@@ -721,6 +721,7 @@ async function main(): Promise<void> {
   },
   E0512: { title: "a router client of something that isn't a router in sight" },
   E0513: { title: "a route that never runs, or whose requests only the order of routes decides" },
+  E0514: { title: "an API version whose response changed with no converter" },
 
   E0601: {
     title: "a path that ends without giving a value",

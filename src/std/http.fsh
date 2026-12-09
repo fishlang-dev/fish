@@ -1297,6 +1297,14 @@ type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response
 // Each route's method, split path, handler, whether it takes every path below its own, and the
 // middleware of the routers mounted around it, outermost first, added together under one lock.
 type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][] };
+type __routerVersion = { name: string; routes: __routerRoutes };
+// A route of an API version whose response changed: the older version's prefix runs the newer
+// handler, and convert makes its response the older one's.
+type __routerConverted = { method: string; path: string; convert: (res: Response) => Promise<Response> };
+
+function __routerCopy(t: Ref<__routerRoutes>): __routerRoutes {
+  return { methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) };
+}
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
@@ -1786,6 +1794,8 @@ class Router {
   // The innermost next, which runs the routes. Holding a Dyn also keeps a Router from being
   // cloned, since clones would share one table.
   private inner: __routerNext;
+  // The API versions added, oldest first, each with the routes its prefix serves, unmounted.
+  private versions: __routerVersion[];
 
   constructor() {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
@@ -1798,6 +1808,8 @@ class Router {
     const held = table.clone();
     this.table = table;
     this.inner = Router.routing(held, 1);
+    const versions: __routerVersion[] = [];
+    this.versions = versions;
   }
 
   // Routes a request from the first route, with no middleware but the routes' own groups', as
@@ -1871,17 +1883,26 @@ class Router {
 
   // Adds each of a child's routes at its path below the prefix, the child's '/' being the prefix
   // itself. A static route's handler sees the path with the prefix taken off, as it would unmounted.
-  private mount(this: Mut<this>, prefix: string, child: Router) {
-    let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
-    if (base.length > 1 && base[base.length - 1] === "") base.pop();
-    const drop = base.length as i64;
+  private mount(this: Mut<this>, prefix: string, child: Router) { this.place(prefix, Router.unmounted(child)); }
+
+  // A copy of a router's routes, its middleware joined to each route's group, outermost first.
+  private static unmounted(child: Ref<Router>): __routerRoutes {
     const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
-    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())) }));
-    for (let i = 0; i < t.paths.length; i++) {
-      const own = t.paths[i].clone();
-      const path = own.length === 2 && own[1] === "" && drop > 1 ? base.clone() : base.concat(own.slice(1));
+    let t = child.table.routes.read((t) => __routerCopy(t));
+    for (let i = 0; i < t.groups.length; i++) {
       let group = outer.map((m) => m.clone());
       for (const m of t.groups[i]) group.push(m.clone());
+      t.groups[i] = group;
+    }
+    return t;
+  }
+
+  // Each of a router's routes added at its path below the prefix.
+  private place(this: Mut<this>, prefix: string, t: __routerRoutes) {
+    const base = Router.prefixPath(prefix);
+    const drop = base.length as i64;
+    for (let i = 0; i < t.paths.length; i++) {
+      const path = Router.below(base, t.paths[i]);
       let handler = t.handlers[i].clone();
       if (t.prefixes[i]) {
         const inner = handler;
@@ -1894,6 +1915,7 @@ class Router {
       }
       const method = t.methods[i].clone();
       const prefixed = t.prefixes[i];
+      const group = t.groups[i].map((m) => m.clone());
       this.table.routes.update((mine) => {
         mine.methods.push(method);
         mine.paths.push(path);
@@ -1901,6 +1923,72 @@ class Router {
         mine.prefixes.push(prefixed);
         mine.groups.push(group);
       });
+    }
+  }
+
+  private static prefixPath(prefix: string): string[] {
+    let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
+    if (base.length > 1 && base[base.length - 1] === "") base.pop();
+    return base;
+  }
+
+  // A route's split path under a prefix's, its '/' being the prefix itself.
+  private static below(base: Ref<string[]>, own: Ref<string[]>): string[] {
+    return own.length === 2 && own[1] === "" && base.length > 1 ? base.clone() : base.concat(own.slice(1));
+  }
+
+  // An API version, Stripe-style: the router's routes mounted under '/<name>', and after them the
+  // routes of the version added before this one that this one doesn't redefine. Each converted
+  // route, one both define whose response changed, is served under the older version's prefix by
+  // this version's handler, its response converted down; the checker writes `converted` from the
+  // converter functions passed here, and checks each version's responses against the last's.
+  version(this: Mut<this>, name: string, router: Router, converted?: __routerConverted[]) {
+    let own = Router.unmounted(router);
+    if (this.versions.length > 0) {
+      const last = this.versions.length - 1;
+      const older = Router.prefixPath(this.versions[last].name);
+      if (converted !== undefined) for (const c of converted!) this.convertDown(older, own, c);
+      const before = __routerCopy(this.versions[last].routes);
+      for (let i = 0; i < before.paths.length; i++) {
+        const key = before.methods[i] + " " + before.paths[i].join("/");
+        let taken = false;
+        for (let j = 0; j < own.paths.length; j++) if (own.methods[j] + " " + own.paths[j].join("/") === key) taken = true;
+        if (taken) continue;
+        own.methods.push(before.methods[i].clone());
+        own.paths.push(before.paths[i].clone());
+        own.handlers.push(before.handlers[i].clone());
+        own.prefixes.push(before.prefixes[i]);
+        own.groups.push(before.groups[i].map((m) => m.clone()));
+      }
+    }
+    this.place(name, __routerCopy(own));
+    this.versions.push({ name: name, routes: own });
+  }
+
+  // The older version's route for a converted method and path, made to run the newer handler and
+  // convert what it answers.
+  private convertDown(this: Mut<this>, older: Ref<string[]>, own: Ref<__routerRoutes>, c: Ref<__routerConverted>) {
+    const split = (c.path.startsWith("/") ? c.path : "/" + c.path).split("/");
+    const key = split.join("/");
+    for (let j = 0; j < own.paths.length; j++) {
+      if (own.methods[j] !== c.method || own.paths[j].join("/") !== key) continue;
+      const inner = own.handlers[j].clone();
+      const convert = c.convert.clone();
+      const handler: ServeHandler = async (r: Request) => {
+        const res = await inner(r);
+        const down = await convert(res);
+        return down;
+      };
+      const group = own.groups[j].map((m) => m.clone());
+      const at = Router.below(older, split).join("/");
+      this.table.routes.update((mine) => {
+        for (let k = 0; k < mine.paths.length; k++) {
+          if (mine.methods[k] !== c.method || mine.paths[k].join("/") !== at) continue;
+          mine.handlers[k] = handler.clone();
+          mine.groups[k] = group.map((m) => m.clone());
+        }
+      });
+      return;
     }
   }
 

@@ -1303,3 +1303,105 @@ async function main(): Promise<void> {
   let app = new Router();
   app.post("/x", async (_req: Request, note: Note, clock: Clock) => new Response(note.text + String(clock.now)));
 }
+// case: router_version
+// expect: 200 [{"id":7,"name":"Ann Lee"}]
+// expect: 200 [{"fullName":"Ann Lee","id":7}]
+// expect: 200 [ok]
+// expect: 200 [ok]
+// expect: 200 [{"id":1}]
+// expect: 200 [{"id":1,"plan":"pro"}]
+// expect: 404 [missing]
+// API versions, Stripe-style: v2 renames a field of the user, so v1's prefix runs v2's handler
+// and converts its answer down; a route v2 doesn't redefine is served under /v2 too; a response
+// that only gains fields needs no converter, and v1 keeps its own handler; an error passes as it is.
+type UserV1 = { id: i64; name: string };
+type UserV2 = { fullName: string; id: i64 };
+type OrgV1 = { id: i64 };
+type OrgV2 = { id: i64; plan: string };
+function userV1(u: UserV2): UserV1 {
+  return { id: u.id, name: u.fullName };
+}
+async function show(api: Ref<Router>, path: string): Promise<void> {
+  const res = await api.handle(new Request("http://h" + path));
+  const text = await res.text();
+  console.log(res.status, "[" + text.trim() + "]");
+}
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users/:id", async (_req: Request): Promise<UserV1> => {
+    return { id: 7, name: "old" };
+  });
+  v1.get("/health", async (_req: Request) => new Response("ok"));
+  v1.get("/orgs", async (_req: Request): Promise<OrgV1> => {
+    return { id: 1 };
+  });
+  let v2 = new Router();
+  v2.get("/users/:id", async (req: Request): Promise<UserV2> => {
+    if (req.param("id") !== "7") throw new Response("missing", { status: 404 });
+    return { fullName: "Ann Lee", id: 7 };
+  });
+  v2.get("/orgs", async (_req: Request): Promise<OrgV2> => {
+    return { id: 1, plan: "pro" };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2, [userV1]);
+  await show(api, "/v1/users/7");
+  await show(api, "/v2/users/7");
+  await show(api, "/v1/health");
+  await show(api, "/v2/health");
+  await show(api, "/v1/orgs");
+  await show(api, "/v2/orgs");
+  await show(api, "/v1/users/8");
+}
+// case: router_version_removed
+// error: the route for 'GET /users' answers a 'UserV2', which doesn't fit the 'UserV1' the version 'v1' answers: the field 'name' is removed; pass a converter
+type UserV1 = { id: i64; name: string };
+type UserV2 = { fullName: string; id: i64 };
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users", async (_req: Request): Promise<UserV1> => {
+    return { id: 7, name: "Ann" };
+  });
+  let v2 = new Router();
+  v2.get("/users", async (_req: Request): Promise<UserV2> => {
+    return { fullName: "Ann", id: 7 };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2);
+}
+// case: router_version_retyped
+// error: the field 'id' is now 'string', not 'i64'
+type UserV1 = { id: i64 };
+type UserV2 = { id: string };
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users", async (_req: Request): Promise<UserV1> => {
+    return { id: 7 };
+  });
+  let v2 = new Router();
+  v2.get("/users", async (_req: Request): Promise<UserV2> => {
+    return { id: "u7" };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2);
+}
+// case: router_version_converter_arrow
+// error: an API version's converter is a top-level function taking one parameter
+type UserV1 = { id: i64 };
+type UserV2 = { id: string };
+async function main(): Promise<void> {
+  let v1 = new Router();
+  v1.get("/users", async (_req: Request): Promise<UserV1> => {
+    return { id: 7 };
+  });
+  let v2 = new Router();
+  v2.get("/users", async (_req: Request): Promise<UserV2> => {
+    return { id: "7" };
+  });
+  let api = new Router();
+  api.version("v1", v1);
+  api.version("v2", v2, [(u: UserV2): UserV1 => ({ id: 7 })]);
+}
