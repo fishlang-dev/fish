@@ -250,11 +250,10 @@ export function featureOf(id: string, module?: string): string | undefined {
   return equivalent.planned ? equivalent.name : undefined;
 }
 
-// The plan titles that provide process members Fish lacks; `exit` and `beforeExit` are the events
-// `process.on` and `once` listen for, as `process.exit` itself is Fish's. Any other member waits on
-// itself, which no plan item names.
+// The plan titles that provide process members Fish lacks. Any other member waits on itself,
+// which no plan item names.
 const PROCESS_PLANNED = new Map<string, string>([
-  ["exitCode", "process.exitCode"], ["hrtime", "process.hrtime"], ["exit", "Exit hooks"], ["beforeExit", "Exit hooks"],
+  ["exitCode", "process.exitCode"], ["hrtime", "process.hrtime"],
 ]);
 
 function processFeature(member: string): string {
@@ -756,9 +755,6 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const name = callee.name;
   if (name === "unref") note(s, "timerForms", at);
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
-  // Fish's process.on and once listen for signals, not the exit events.
-  const event = e.args.length > 0 ? knownText(e.args[0]!) : undefined;
-  if (named(callee.object, "process") && (name === "on" || name === "once") && event !== undefined && (event === "exit" || event === "beforeExit")) noteProcess(s, event, at);
   // Fish's stringify takes a list of keys but no replacer function.
   const replacer = e.args.length > 1 && (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
   if (named(callee.object, "JSON") && name === "stringify" && replacer) note(s, "json", at);

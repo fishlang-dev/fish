@@ -395,3 +395,86 @@ function main() {
 function main() {
   process.exitCode += 1;
 }
+// case: process_exit_hooks
+// beforeExit's listeners run first, then exit's, in the order added, each once and given the code;
+// each owns what it captured.
+// expect: end of main
+// expect: before 0 kept
+// expect: exit 0 kept
+// expect: exit again 0
+// expect: once 0
+function main() {
+  const name = "kept";
+  process.on("exit", (code) => console.log("exit", code, name));
+  process.on("beforeExit", (code) => console.log("before", code, name));
+  process.on("exit", (code) => console.log("exit again", code));
+  process.once("exit", (code) => console.log("once", code));
+  console.log("end of main");
+}
+// case: process_exit_hooks_code
+// A listener sees process.exitCode and may change the code the process exits with.
+// expect: exit 3 3
+// exit: 4
+function main() {
+  process.on("exit", (code) => {
+    console.log("exit", code, process.exitCode ?? -1);
+    process.exitCode = 4;
+  });
+  process.exitCode = 3;
+}
+// case: process_exit_hooks_exit
+// process.exit() runs exit's listeners with its code, not beforeExit's.
+// expect: before exit
+// expect: exit 2
+// exit: 2
+function stop() { process.exit(2); }
+function main() {
+  process.on("beforeExit", () => console.log("never"));
+  process.on("exit", (code) => console.log("exit", code));
+  console.log("before exit");
+  stop();
+}
+// case: process_exit_hooks_exit_inside
+// process.exit() inside a listener ends the process at once.
+// expect: first
+// exit: 7
+function main() {
+  process.on("exit", () => {
+    console.log("first");
+    process.exit(7);
+  });
+  process.on("exit", () => console.log("never"));
+}
+// case: process_exit_hooks_added
+// A listener added by a listener runs in its turn.
+// expect: before
+// expect: added
+function main() {
+  process.on("beforeExit", () => {
+    console.log("before");
+    process.on("exit", () => console.log("added"));
+  });
+}
+// case: process_exit_hooks_main_returns
+// A main returning a code gives it to the listeners.
+// expect: exit 5
+// exit: 5
+function main(): i32 {
+  process.on("exit", (code) => console.log("exit", code));
+  return 5;
+}
+// case: process_exit_hooks_async
+// expect: done
+// expect: exit 0
+async function main(): Promise<void> {
+  process.on("exit", (code) => console.log("exit", code));
+  await Promise.resolve(0);
+  console.log("done");
+}
+// case: process_exit_hooks_panic
+// A panic is no normal exit, so no listener runs.
+// panic: stop
+function main() {
+  process.on("exit", () => console.log("never"));
+  panic("stop");
+}
