@@ -1534,7 +1534,8 @@ export function formatReportMarkdown(r: Ref<Report>): string {
 
 // A summary of one survey, as a comparison shows it then and now.
 type Summary = { files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64; grade: string | null; counts: Record<Action, usize> };
-type Moved = { id: string; action: Action; title: string; then: usize; now: usize; change: i64 };
+// `seen` is where the current survey found the rule, its first examples.
+type Moved = { id: string; action: Action; title: string; then: usize; now: usize; change: i64; seen: Example[] };
 export type Comparison = { then: Summary; now: Summary; rules: Moved[] };
 
 // A saved report's fields as read back. Fish checks their types as it parses; TypeScript doesn't,
@@ -1615,11 +1616,12 @@ function summaryOf(r: Ref<Report>): Summary {
 function tally(moved: Mut<Map<string, Moved>>, list: Ref<RuleCount[]>, now: boolean) {
   for (const r of list) {
     const had = moved.get(r.id);
-    let m: Moved = had !== undefined ? had : { id: r.id, action: r.action, title: r.title, then: 0, now: 0, change: 0 };
+    let m: Moved = had !== undefined ? had : { id: r.id, action: r.action, title: r.title, then: 0, now: 0, change: 0, seen: [] };
     if (now) {
       m.action = r.action;
       m.title = r.title;
       m.now = r.count;
+      m.seen = r.examples.map((e) => copied(e));
     } else m.then = r.count;
     moved.set(r.id, m);
   }
@@ -1636,7 +1638,7 @@ export function compare(then: Ref<Report>, now: Ref<Report>): Comparison {
   let rules: Moved[] = [];
   for (const m of moved.values()) {
     const change = (m.now as i64) - (m.then as i64);
-    if (change !== 0) rules.push({ id: m.id, action: m.action, title: m.title, then: m.then, now: m.now, change });
+    if (change !== 0) rules.push({ id: m.id, action: m.action, title: m.title, then: m.then, now: m.now, change, seen: m.seen.map((e) => copied(e)) });
   }
   rules.sort((a, b) => (Math.abs(a.change) !== Math.abs(b.change) ? Math.abs(b.change) - Math.abs(a.change) : a.id < b.id ? -1 : 1));
   return { then: summaryOf(then), now: summaryOf(now), rules };
@@ -1737,6 +1739,13 @@ export function formatComparisonMarkdown(c: Ref<Comparison>): string {
   if (c.rules.length === 0) {
     lines.push("");
     lines.push("No rule's count changed.");
+  }
+  const blocked = c.rules.filter((m) => (m.action === "reject" || m.action === "unsupported") && m.change > 0);
+  if (blocked.length > 0) {
+    let more: i64 = 0;
+    for (const m of blocked) more += m.change;
+    const rows = blocked.map((m) => [`+${m.change}`, cell(m.title), m.seen.map((e) => `\`${cell(`${e.file}:${e.line}:${e.col}`)}\``).join(", ")]);
+    section(lines, `Newly blocked lines (${more})`, table(" more|construct|found at, e.g.", rows));
   }
   if (porter.length > 0) section(lines, "Rewrites that changed", table(" change|rewrite| then| now", movedRows(porter)));
   if (waiting.length > 0) section(lines, "Waiting on Fish, changed", table(" change|construct| then| now", movedRows(waiting)));

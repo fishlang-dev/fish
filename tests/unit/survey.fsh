@@ -1300,6 +1300,28 @@ test("--fail-on-worse exits 1 when the grade, the score or a rejected construct 
   done(dir);
 });
 
+test("a Markdown comparison lists the newly blocked lines, with where the head has them", () => {
+  const dir = project([["a.ts", "export const a = 1;\n"]]);
+  const base = join(dir, "base.json");
+  try {
+    writeFileSync(base, JSON.stringify(survey(dir)));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const unchanged = cli(["survey", dir, "--compare", base, "--format", "md"]);
+  assert(unchanged.code === 0 && !unchanged.out.includes("Newly blocked"), unchanged.out);
+  try {
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\nexport const b = eval(\"2\");\nexport const c = eval(\"3\");\n");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const md = cli(["survey", dir, "--compare", base, "--format", "md"]).out;
+  assert(md.includes("#### Newly blocked lines (2)"), md);
+  assert(md.includes("| more | construct | found at, e.g. |"), md);
+  assert(md.includes("| +2 | eval and new Function") && md.includes("`a.ts:2:"), md);
+  done(dir);
+});
+
 test("cluster, util.promisify, v8.serialize and module.createRequire are guided rewrites, not built-ins waiting", () => {
   countsAre('import cluster from "node:cluster";\nif (cluster.isPrimary) cluster.fork();\n', ["cluster: 1"]);
   countsAre('const cluster = require("cluster");\n', ["cluster: 1"]);
