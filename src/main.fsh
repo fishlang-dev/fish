@@ -13,7 +13,7 @@ import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, rustDependencyLine, updateLock, type Package as FishPackage } from "./dependencies.fsh";
+import { localDependency, packageLinks, rustDependencyLine, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { validCrate } from "./rust.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
@@ -371,6 +371,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
   const checked: Ref<Checked> = made.checked;
   const shim = rustShim(made.loaded.rust, checked);
   if (shim !== undefined) refuseForeignRust(target);
+  const wanted = packageLinks(made.loaded.fish, links);
   if (!existsSync(dirname(out))) throw new Error(`can't write the library: the directory '${dirname(out)}' doesn't exist`);
   const name = basename(out).replace(/^lib/, "").replace(/\.(a|so|dylib)$/, "");
   const dir = mkdtempSync(join(tmpdir(), "fishc-"));
@@ -390,7 +391,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       const glued = glue === undefined ? [...none] : [...glueFlags, "-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
       const written = glue === undefined ? join(dirname(out), `lib${name}.${extension}`) : out;
       const chosen = linkerFlags(target);
-      run([target.cc ?? "clang", ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
+      run([target.cc ?? "clang", ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...wanted.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
     } else {
       run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "ir", "-", "-o", fish, optimize, ...g], ir);
       if (glue !== undefined) {
@@ -414,7 +415,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       writeFileSync(join(dirname(out), `${name}.h`), header(name, checked.tables, exported));
       const darwin = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
       const file = kind === "static" ? `lib${name}.a` : `lib${name}.${darwin ? "dylib" : "so"}`;
-      const libs = ["-lm", ...threading(target), ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? shim.links : none)];
+      const libs = ["-lm", ...threading(target), ...wanted.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? shim.links : none)];
       writeFileSync(join(dirname(out), `${name}.pc`), pkgConfig(name, packageVersion(file), kind, libs));
       writeFileSync(join(dirname(out), `${name}Config.cmake`), cmakeConfig(name, kind, file, libs));
     }
@@ -666,9 +667,10 @@ export function build(session: BuildSession, file: string, out: string, release 
 function built(session: BuildSession, file: string, out: string, release: boolean, panic: Panic, links: string[], target: Target, leaks: boolean, debug: boolean, looked: Mut<string[]>, profile: Profiling = false): { warnings: CompileError[]; session: BuildSession; tls: boolean } {
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
-  let ready = readied(core, caches, file, release, panic, leaks, debug, looked, target, profile);
+  let libs = links;
+  let ready = readied(core, caches, file, release, panic, leaks, debug, looked, libs, target, profile);
   let known = new Map<string, string[]>();
-  linked(ready.building, ready.natives, ready.split, out, release, links, ready.shim, target, leaks, debug, known);
+  linked(ready.building, ready.natives, ready.split, out, release, libs, ready.shim, target, leaks, debug, known);
   writeFileSync(`${out}.fshnames`, ready.names);
   return { warnings: ready.warnings, session: ready.building, tls: ready.natives.tls };
 }
@@ -677,13 +679,15 @@ function built(session: BuildSession, file: string, out: string, release: boolea
 // so the checked program, the loaded files and the IR, which only `fishc watch` keeps for its next
 // build, are dropped as it returns: clang then compiles with nothing of them held beside it.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function readied(core: Session, caches: Caches, file: string, release: boolean, panic: Panic, leaks: boolean, debug: boolean, looked: Mut<string[]>, target: Ref<Target>, profile: Profiling = false): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string } {
+function readied(core: Session, caches: Caches, file: string, release: boolean, panic: Panic, leaks: boolean, debug: boolean, looked: Mut<string[]>, links: Mut<string[]>, target: Ref<Target>, profile: Profiling = false): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string } {
   let queries = new Queries(file, undefined, new Map<string, string>());
   let given = core;
   given.build = buildFor(given.build, undefined, release);
   given.plain = true;
   const checks = given.build?.overflowChecks === true;
   let prepared = queries.prepared(given, looked);
+  // The C libraries its packages declare are read before the output cache, so a kept build links them.
+  for (const l of packageLinks(prepared.loaded.fish, [])) if (!links.includes(l)) links.push(l);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" || profile === "trace" ? profile : profile ? "cpu" : "none", checks);
   const found = key === "" ? undefined : readOutput(key);
@@ -763,7 +767,7 @@ export function builtKept(session: BuildSession, file: string, out: string, rele
   tables.session = newSession();
   let known = new Map<string, string[]>();
   if (units !== undefined) known = units;
-  linked(building, nativesOf(ir, release, target, leaks, profile), split, out, release, links, shim, target, leaks, debug, known);
+  linked(building, nativesOf(ir, release, target, leaks, profile), split, out, release, packageLinks(loaded.fish, links), shim, target, leaks, debug, known);
   writeFileSync(`${out}.fshnames`, names);
   return { ir, warnings: made.warnings, session: building, kept: { checked: { instances, tables, warnings }, parts: checkerParts, loaded, contents, carried, emitted, units: known } };
 }
@@ -1195,6 +1199,7 @@ export async function buildAsync(session: BuildSession, file: string, out: strin
   const host = hostTarget();
   const halves = parts(made.ir, partSymbols(made.ir, made.checked, release), release, host);
   const shim = rustShim(made.loaded.rust, made.checked);
+  const wanted = packageLinks(made.loaded.fish, links);
   let building = together(made.checked.tables.session, caches);
   // ponytail: each object in turn, as Fish can't map to promises yet; Promise.all over them once it can.
   let objects: string[] = [];
@@ -1209,7 +1214,7 @@ export async function buildAsync(session: BuildSession, file: string, out: strin
   }
   const math = await mathObjectsAsync(building);
   for (const o of math) objects.push(o);
-  const compiler = Bun.spawn([...clangArgs(out, release, links, objects, shim, copyTarget(host), ["-x", "ir", "-"], cc), ...runtimeLinks(made.ir, host)], { stdin: new TextEncoder().encode(halves.program), stderr: "pipe" });
+  const compiler = Bun.spawn([...clangArgs(out, release, wanted, objects, shim, copyTarget(host), ["-x", "ir", "-"], cc), ...runtimeLinks(made.ir, host)], { stdin: new TextEncoder().encode(halves.program), stderr: "pipe" });
   const errors = new Response(compiler.stderr);
   const [code, stderr] = await Promise.all([compiler.exited, errors.text()]);
   if (code !== 0) throw new Error(`clang failed:\n${stderr}`);
@@ -1267,6 +1272,7 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   const sources = [...loaded.sources];
   const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug: coverage || debug, coverage });
   const shim = rustShim(made.loaded.rust, made.checked);
+  const libs = packageLinks(made.loaded.fish, []);
   const host = hostTarget();
   let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
   if (coverage) halves.program = made.ir.join("\n");
@@ -1276,7 +1282,7 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   }
   let building = together(made.checked.tables.session, caches);
   let known = new Map<string, string[]>();
-  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, debug, known);
+  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, libs, shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, debug, known);
   return { tests, ran };
 }
 
@@ -1891,6 +1897,7 @@ function buildFuzzTarget(session: BuildSession, dir: string, files: Ref<string[]
     const release = !asan;
     const made = generated(checked, loaded, { src, file: entry, release, panic: "abort", library: true, fuzz: true, sources, harness: true, debug: false });
     const shim = rustShim(made.loaded.rust, made.checked);
+    const wanted = packageLinks(made.loaded.fish, []);
     const platform = fuzzerTarget(asan);
     const ir = instrumentedPieces(made.ir, platform);
     const halves = parts(ir, partSymbols(ir, made.checked, release), release, platform, false);
@@ -1898,7 +1905,7 @@ function buildFuzzTarget(session: BuildSession, dir: string, files: Ref<string[]
     building.cc = cc;
     building.clang = undefined;
     let none = new Map<string, string[]>();
-    linked(building, nativesOf(ir, release, platform, false), halves, out, release, [], shim, platform, false, false, none);
+    linked(building, nativesOf(ir, release, platform, false), halves, out, release, wanted, shim, platform, false, false, none);
   } finally {
     if (scratchDir !== undefined) rmSync(scratchDir!, { recursive: true, force: true });
   }
@@ -2135,11 +2142,12 @@ function buildBenches(session: BuildSession, dir: string, files: Ref<string[]>, 
     const sources = [...loaded.sources];
     const made = generated(checked, loaded, { src, file: entry, release: true, panic: "abort", sources, harness: true, debug: false });
     const shim = rustShim(made.loaded.rust, made.checked);
+    const wanted = packageLinks(made.loaded.fish, []);
     const host = hostTarget();
     const split = parts(made.ir, partSymbols(made.ir, made.checked, true, false), true, host, false);
     let building = together(made.checked.tables.session, caches);
     let known = new Map<string, string[]>();
-    linked(building, nativesOf(made.ir, true, host, false), { cached: split.cached, program: split.program }, out, true, [], shim, host, false, false, known);
+    linked(building, nativesOf(made.ir, true, host, false), { cached: split.cached, program: split.program }, out, true, wanted, shim, host, false, false, known);
     return benches;
   } finally {
     if (scratchDir !== undefined) rmSync(scratchDir!, { recursive: true, force: true });
