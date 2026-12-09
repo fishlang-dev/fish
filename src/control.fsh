@@ -384,13 +384,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined) throw unsupported("nested functions without a body", s);
+        // Functions calling one another are lifted out of the body together.
+        if (this.host.state.groups.has(s.id)) return this.host.liftGroup(s);
         // An overloaded nested function is made apart from the body around it, as a generic one
         // is, so its calls choose among its signatures' functions as a top-level one's do.
         if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
         if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
-        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
+        // So is a generator, whose generator holds what it is lent for as long as it runs.
+        if ((s.typeParams.some((p) => !isLifetime(p)) || s.generator) && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
         if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
-        if (s.generator) throw unsupported("nested generator functions", s);
         if (s.macro) throw unsupported("nested macros", s);
         const at = { start: s.start, end: s.end };
         // The arrow takes copies of the function's parts, as the statement is replaced.
