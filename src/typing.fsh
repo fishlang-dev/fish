@@ -745,12 +745,6 @@ export function fullDigest(description: string): string {
   return digits === "" ? "0" : digits;
 }
 
-// Why a generic function type can't be held where it is: as `where` it would be boxed, and a box
-// holds one function, where a generic one is a family made one per call.
-export function familyHeld(where: string): string {
-  return `${where} can't hold a generic function type: that would box it in a Dyn, whose table holds one function, and a generic function is a family made one per call; give it one type, as '(x: i64) => i64', or take it as a parameter`;
-}
-
 // The number a kept key holds from the mark at `at`, and where the mark closing it is.
 function numberAt(key: string, at: usize): [usize, usize] {
   let n: usize = 0;

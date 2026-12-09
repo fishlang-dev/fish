@@ -1,12 +1,12 @@
 import type { Declarations, Tables } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { EnumMember, Expr, Interface, Param, PropertyName, Span, Stmt, TupleElement, TypeAlias, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
 import { forEachChild, nextId, NodeMap, reborrowNode, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
-import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
+import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
@@ -55,9 +55,9 @@ const STD_CLASSES = new Set(["AbortError", "IoError", "TextEncoder", "TextDecode
 /** @throws {CompileError} */
 // `taken` says whether a type of the name is already declared.
 export function typeName(name: string, at: Ref<Span>, taken: boolean) {
-  if (BUILT_IN_TYPES.has(name)) throw new CompileError("E0407", `'${name}' is a built-in type`, at.start, at.end);
-  if (STD_CLASSES.has(name) && taken) throw new CompileError("E0407", `'${name}' is a std class; give yours another name`, at.start, at.end);
-  if (taken) throw new CompileError("E0402", `duplicate type name '${name}'`, at.start, at.end);
+  if (BUILT_IN_TYPES.has(name)) throw catalogued("E0407", "resolve.builtInTypeName", [name], at.start, at.end);
+  if (STD_CLASSES.has(name) && taken) throw catalogued("E0407", "resolve.stdClassName", [name], at.start, at.end);
+  if (taken) throw catalogued("E0402", "resolve.duplicateTypeName", [name], at.start, at.end);
 }
 
 // A field holds a value, and an interface type describes values without being one. A
@@ -65,11 +65,11 @@ export function typeName(name: string, at: Ref<Span>, taken: boolean) {
 /** @throws {CompileError} */
 export function storable(typing: Mut<Typing>, written: Type, at: Ref<Span>): Type {
   const w = typeof written === "string" ? undefined : typing.rec(written);
-  if (w?.kind === "function" && w.generic !== undefined) throw new CompileError("E0115", familyHeld("a field"), at.start, at.end);
+  if (w?.kind === "function" && w.generic !== undefined) throw catalogued("E0115", "resolve.fieldGenericFunction", [], at.start, at.end);
   const type = typing.stored(written);
   const r = typeof type === "string" ? undefined : typing.rec(type);
   if (r?.kind === "interface") {
-    throw new CompileError("E0115", `a field can't have the interface type '${r.name}'; use a type parameter instead`, at.start, at.end);
+    throw catalogued("E0115", "resolve.fieldInterface", [r.name], at.start, at.end);
   }
   if (r?.kind === "closure") throw unsupported("functions stored in fields", at);
   return type;
@@ -578,7 +578,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const data = { id: declared.id, name: declared.name, params: copyStrings(declared.params) };
     if (args.length !== data.params.length) {
       const n = data.params.length;
-      throw new CompileError("E0707", `enum '${data.name}' takes ${n} type argument${n === 1 ? "" : "s"}`, at.start, at.end);
+      throw catalogued("E0707", n === 1 ? "expr.enumOneTypeArg" : "expr.enumTypeArgs", [data.name, `${n}`], at.start, at.end);
     }
     let keys: string[] = [];
     for (const t of args) keys.push(this.host.tables.typing.keyId(t));
@@ -596,7 +596,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.host.resolverState.enumBlocks.set(`${data.id} ${key}`, back);
       return { type: back, variants: new Map<string, VariantType>() };
     }
-    if (this.host.resolverState.making.has(data.id)) throw new CompileError("E0707", `enum '${data.name}' holds itself with other type arguments, which would make it infinitely large`, at.start, at.end);
+    if (this.host.resolverState.making.has(data.id)) throw catalogued("E0707", "resolve.enumHoldsItself", [data.name], at.start, at.end);
     this.host.resolverState.making.set(data.id, key);
     let instance: EnumInstance;
     try {
@@ -738,7 +738,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (p.modifiers.length > 0 && !property) throw unsupported("parameter properties", p);
     if (name === "this") throw unsupported("'this' parameters", p);
     if (p.default !== undefined) throw unsupported("default parameter values", p);
-    if (p.type === undefined) throw new CompileError("E0104", `parameter '${name}' implicitly has an 'any' type; add a type annotation`, p.start, p.end);
+    if (p.type === undefined) throw catalogued("E0104", "resolve.paramImplicitAny", [name], p.start, p.end);
     // A parameter with a default is optional to callers, and holds its declared type in the body.
     const lowered = this.host.tables.defaulted.get(p);
     if (lowered !== undefined) {
@@ -746,9 +746,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const low = this.host.tables.typing.lower(declared);
       const kind = this.kindOf(low);
       if (kind !== undefined && ["function", "closure", "dyn", "interface", "param", "ref", "future", "generator", "handle"].includes(kind)) {
-        throw new CompileError("E0801", `defaults on parameters of type '${this.host.tables.typing.show(declared)}' are not supported yet`, p.start, p.end);
+        throw catalogued("E0801", "resolve.defaultParamType", [this.host.tables.typing.show(declared)], p.start, p.end);
       }
-      if (holdsNull(this.host.tables.typing, declared) && !lowered.empty) throw new CompileError("E0801", `a parameter that may be null can have only 'null' as its default so far, since a passed null and a missing argument would look the same; write '${lowered.name}?: ...' and give the default in the body`, p.start, p.end);
+      if (holdsNull(this.host.tables.typing, declared) && !lowered.empty) throw catalogued("E0801", "resolve.nullableDefault", [lowered.name], p.start, p.end);
       this.host.tables.declaredTypes.set(cloneParam(p), declared);
     }
     // A call may leave out an optional parameter, which is then empty.
@@ -758,12 +758,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       type = this.host.tables.typing.unionType([member, "null"]);
     } else type = this.resolveType(p.type!);
     const r = this.recOf(type);
-    if (p.rest && r?.kind !== "array") throw new CompileError("E0408", `a rest parameter takes an array of the values, as in '...${name}: ${this.host.tables.typing.show(type)}[]'`, p.type.start, p.type.end);
+    if (p.rest && r?.kind !== "array") throw catalogued("E0408", "resolve.restParamArray", [name, this.host.tables.typing.show(type)], p.type.start, p.type.end);
     // A comptime parameter makes an instance per value, so its type is one whose values compare.
 
     // A tag's strings, `TemplateStringsArray`, are an array of strings.
     const strings = r?.kind === "array" && r.element === "string";
-    if (p.comptime && (p.optional || !(keyed(this.host.tables.typing, type) || strings))) throw new CompileError("E1102", `a comptime parameter takes an integer, a boolean, a string, an enum member or a string array, not '${this.host.tables.typing.show(type)}'`, p.type.start, p.type.end);
+    if (p.comptime && (p.optional || !(keyed(this.host.tables.typing, type) || strings))) throw catalogued("E1102", "resolve.comptimeParamType", [this.host.tables.typing.show(type)], p.type.start, p.type.end);
     return type;
   }
 
@@ -784,7 +784,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // An async function's error comes at the `await`, with its future, not from the call.
     if (this.host.tables.typing.promiseElement(returns) !== undefined) throw unsupported("function types giving a Promise that throw", thrown);
     const error = this.resolveType(t.throws!);
-    if (error === "void") throw new CompileError("E0118", "a function can't throw 'void'; throw a value", thrown.start, thrown.end);
+    if (error === "void") throw catalogued("E0118", "check.throwsVoid", [], thrown.start, thrown.end);
     if (this.host.tables.typing.holdsRef(error)) throw unsupported("errors holding references", thrown);
     return error;
   }
@@ -795,7 +795,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private array(this: Mut<this>, element: Type, at: Ref<TypeNode>): Type {
     const e = this.recOf(element);
     if (e?.kind === "closure") throw unsupported("arrays of functions", at);
-    if (e?.kind === "function" && e.generic !== undefined) throw new CompileError("E0115", familyHeld("an array"), at.start, at.end);
+    if (e?.kind === "function" && e.generic !== undefined) throw catalogued("E0115", "resolve.arrayGenericFunction", [], at.start, at.end);
     if (e?.kind === "function") {
       const stored = this.host.tables.typing.stored(element);
       return this.host.tables.typing.arrayType(stored);
@@ -807,7 +807,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // An interface describes values of many types, each laid out its own way, so an array of
     // them has no one element size.
     if (e?.kind === "interface") {
-      throw new CompileError("E0115", `an array can't hold the interface type '${e.name}' directly, since its values may each be a different type; use 'Dyn<${e.name}>[]' to hold any of them`, at.start, at.end);
+      throw catalogued("E0115", "resolve.arrayInterface", [e.name], at.start, at.end);
     }
     return this.host.tables.typing.arrayType(element);
   }
@@ -815,20 +815,20 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   // `FixedArray<T, N>`: N elements of T held inline, N a number written in place.
   /** @throws {CompileError} */
   private fixedArray(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "ref" }>>): Type {
-    if (t.args.length !== 2) throw new CompileError("E0116", "'FixedArray' takes an element type and a length, like 'FixedArray<i64, 4>'", t.start, t.end);
+    if (t.args.length !== 2) throw catalogued("E0116", "resolve.fixedArrayArgs", [], t.start, t.end);
     const of: Ref<TypeNode> = t.args[0]!;
     const n: Ref<TypeNode> = t.args[1]!;
-    if (n.kind === "literal" && n.value.kind === "unary" && n.value.op === "-") throw new CompileError("E0116", "a FixedArray's length can't be negative", n.start, n.end);
+    if (n.kind === "literal" && n.value.kind === "unary" && n.value.op === "-") throw catalogued("E0116", "resolve.fixedArrayNegative", [], n.start, n.end);
     const size = n.kind === "literal" && n.value.kind === "int" ? n.value.value : undefined;
-    if (size === undefined) throw new CompileError("E0116", "a FixedArray's length is a number written in place, like 'FixedArray<i64, 4>'", n.start, n.end);
+    if (size === undefined) throw catalogued("E0116", "resolve.fixedArrayLength", [], n.start, n.end);
     const resolved = this.resolveType(of);
     const element = storable(this.host.tables.typing, resolved, spanOf(of));
     // A fixed array copies when its elements do, and a copy of a mutable reference would be a second one.
     if (this.host.tables.typing.holdsMut(element)) throw unsupported("fixed arrays of mutable references", spanOf(of));
     // Its elements live where it does, often the stack, so all of them together are limited.
-    if (size * BigInt(byteSize(this.host.tables.typing, element)) > 65536n) throw new CompileError("E0116", "a FixedArray holds at most 64 KiB inline, whatever its elements hold inline counted; use an array, 'T[]', for more", n.start, n.end);
+    if (size * BigInt(byteSize(this.host.tables.typing, element)) > 65536n) throw catalogued("E0116", "resolve.fixedArrayTooLarge", [], n.start, n.end);
     const e = this.recOf(element);
-    if (e?.kind === "interface") throw new CompileError("E0115", `a FixedArray can't hold the interface type '${e.name}' directly; use 'Dyn<${e.name}>'`, of.start, of.end);
+    if (e?.kind === "interface") throw catalogued("E0115", "resolve.fixedArrayInterface", [e.name], of.start, of.end);
     return this.host.tables.typing.fixedType(element, parseInt(size.toString())! as usize);
   }
 
@@ -882,7 +882,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (held !== undefined) return held;
       return this.typeFns().templateType(t.quasis, holes, spanOf(t), holeAt);
     }
-    if (t.kind === "infer") throw new CompileError("E0114", `'infer ${t.name}' declares a type only inside a conditional type's 'extends' clause, like 'T extends (infer U)[] ? U : never'`, t.start, t.end);
+    if (t.kind === "infer") throw catalogued("E0114", "resolve.inferOutside", [t.name], t.start, t.end);
     if (t.kind === "function") {
       if (t.construct) throw unsupported("constructor types", t);
       const rest = t.params.find((p) => p.rest);
@@ -958,13 +958,13 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (required !== undefined) {
         for (let k: usize = required; k < fixed; k++) {
           const late: Ref<TupleElement> = t.elements[k]!;
-          if (!late.optional) throw new CompileError("E0117", "a required element can't follow an optional one; move it before the optional elements", late.start, late.end);
+          if (!late.optional) throw catalogued("E0117", "resolve.tupleRequiredAfterOptional", [], late.start, late.end);
         }
       }
       if (rest !== undefined && required !== undefined) throw unsupported("tuple types with both optional and rest elements", t.elements[rest]!);
       const many = rest === undefined ? undefined : this.resolveType(t.elements[rest]!.type);
       const m = this.recOf(many);
-      if (many !== undefined && m?.kind !== "array") throw new CompileError("E0117", `a tuple's rest element is an array type, like '...${this.host.tables.typing.show(many)}[]'`, t.elements[rest!]!.start, t.elements[rest!]!.end);
+      if (many !== undefined && m?.kind !== "array") throw catalogued("E0117", "resolve.tupleRestArray", [this.host.tables.typing.show(many)], t.elements[rest!]!.start, t.elements[rest!]!.end);
       const restOf = m?.kind === "array" ? m.element : undefined;
       let elements: Type[] = [];
       for (let k: usize = 0; k < fixed; k++) {
@@ -988,7 +988,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const bound = this.host.resolverState.scope.get(t.name);
     if (bound !== undefined && t.args.length === 0) return bound;
     if (INTEGER_NAMES.includes(t.name) || ["boolean", "void", "number", "f32", "f64", "string", "bigint"].includes(t.name)) {
-      if (t.args.length > 0) throw new CompileError("E0106", `type '${t.name}' is not generic`, t.start, t.end);
+      if (t.args.length > 0) throw catalogued("E0106", "resolve.notGeneric", [t.name], t.start, t.end);
       // `number` is JavaScript's 64-bit float.
       return primitiveNamed(t.name);
     }
@@ -999,12 +999,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (t.name === "FixedArray") return this.fixedArray(t);
     const simd = simdTypeNamed(this.host.tables.typing, t.name);
     if (simd !== undefined) {
-      if (t.args.length > 0) throw new CompileError("E0106", `type '${t.name}' is not generic`, t.start, t.end);
+      if (t.args.length > 0) throw catalogued("E0106", "resolve.notGeneric", [t.name], t.start, t.end);
       return simd;
     }
     // `ReadonlyArray<T>` is `readonly T[]`, a shared borrow of an array.
     if (t.name === "ReadonlyArray") {
-      if (t.args.length !== 1) throw new CompileError("E0116", "'ReadonlyArray' takes the type of its elements, like 'ReadonlyArray<i64>'", t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.readonlyArrayArgs", [], t.start, t.end);
       const element = this.resolveType(t.args[0]!);
       const array = this.array(element, t);
       return this.host.tables.typing.refType(array, false);
@@ -1014,16 +1014,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (t.name === "never" && t.args.length === 0) return "never";
     if (t.name === "unknown" && t.args.length === 0) return this.host.tables.typing.unknownType();
     if (t.name === "null" || t.name === "undefined") {
-      if (t.args.length > 0) throw new CompileError("E0106", `type '${t.name}' is not generic`, t.start, t.end);
+      if (t.args.length > 0) throw catalogued("E0106", "resolve.notGeneric", [t.name], t.start, t.end);
       return "null";
     }
     if (t.name === "Ptr" || t.name === "MutPtr") {
-      if (t.args.length !== 1) throw new CompileError("E0116", `'${t.name}' takes the type it points to, like '${t.name}<u8>'`, t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.pointerArgs", [t.name], t.start, t.end);
       const to = this.resolveType(t.args[0]!);
       return this.host.tables.typing.pointerType(to, t.name === "MutPtr");
     }
     if (INTERIORS.has(t.name)) {
-      if (t.args.length !== 1) throw new CompileError("E0116", `'${t.name}' takes the type it holds, like '${t.name}<i64>'`, t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.holdsArgs", [t.name], t.start, t.end);
       const held = this.resolveType(t.args[0]!);
       return interior(this.host.tables.typing, interiorNamed(t.name), held, spanOf(t));
     }
@@ -1031,54 +1031,54 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const of = t.args.length === 1 ? this.resolveType(t.args[0]!) : undefined;
       const o = this.recOf(of);
       if (o?.kind !== "interface" || this.host.tables.typing.promiseElement(of!) !== undefined || this.host.tables.typing.generatorElement(of!) !== undefined) {
-        throw new CompileError("E0116", "'Dyn' takes the interface its values implement, like 'Dyn<Handler>'", t.start, t.end);
+        throw catalogued("E0116", "resolve.dynArgs", [], t.start, t.end);
       }
       return this.host.tables.typing.dynType(of as InterfaceType);
     }
     if (t.name === "RegExp") {
-      if (t.args.length !== 0) throw new CompileError("E0106", "'RegExp' takes no type arguments", t.start, t.end);
+      if (t.args.length !== 0) throw catalogued("E0106", "expr.noTypeArgs", [], t.start, t.end);
       return ANY_REGEX;
     }
     const block = blockNamed(t.name);
     if (block !== undefined) {
-      if (t.args.length !== 0) throw new CompileError("E0106", `'${t.name}' takes no type arguments`, t.start, t.end);
+      if (t.args.length !== 0) throw catalogued("E0106", "expr.noTypeArgs", [t.name], t.start, t.end);
       return this.host.tables.typing.blockType(block);
     }
     // std's FileHandle's counted descriptor, which closes its file when the last count goes.
     if (t.name === "__FileDescriptor" && t.args.length === 0) return this.host.tables.typing.blockType("FileDescriptor");
     if (t.name === "Channel") {
-      if (t.args.length !== 1) throw new CompileError("E0116", "'Channel' takes the type it carries, like 'Channel<string>'", t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.channelArgs", [], t.start, t.end);
       const held = this.resolveType(t.args[0]!);
       return channel(this.host.tables.typing, held, t);
     }
     // `ReadonlyMap` and `ReadonlySet` are shared borrows of a Map and a Set.
     if (t.name === "Map" || t.name === "Set" || t.name === "ReadonlyMap" || t.name === "ReadonlySet") {
       const set = t.name.endsWith("Set");
-      if (t.args.length !== (set ? 1 : 2)) throw new CompileError("E0116", set ? `'${t.name}' takes the type of its members, like '${t.name}<string>'` : `'${t.name}' takes its key and value types, like '${t.name}<string, i64>'`, t.start, t.end);
+      if (t.args.length !== (set ? 1 : 2)) throw catalogued("E0116", set ? "resolve.setArgs" : "resolve.mapArgs", [t.name], t.start, t.end);
       const key = this.resolveType(t.args[0]!);
       const value = set ? "void" : this.resolveType(t.args[1]!);
       const made = collection(this.host.tables.typing, key, value, set, t);
       return t.name.startsWith("Readonly") ? this.host.tables.typing.refType(made, false) : made;
     }
     if (t.name === "shared") {
-      if (t.args.length !== 1) throw new CompileError("E0116", "'shared' takes the type it holds, like 'shared<State>'", t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.sharedArgs", [], t.start, t.end);
       const held = this.resolveType(t.args[0]!);
       return shareable(this.host.tables.typing, held, t);
     }
     if (t.name === "Rc" || t.name === "Weak") {
-      if (t.args.length !== 1) throw new CompileError("E0116", `'${t.name}' takes the type it holds, like '${t.name}<Node>'`, t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.holdsNodeArgs", [t.name], t.start, t.end);
       const held = this.resolveType(t.args[0]!);
       return counted(this.host.tables.typing, held, t.name === "Rc" ? "Rc" : "Weak", spanOf(t));
     }
     // A `JoinHandle<T>` written out is one whose task can't throw.
     if (t.name === "JoinHandle") {
-      if (t.args.length !== 1) throw new CompileError("E0116", "'JoinHandle' takes the type its task gives, like 'JoinHandle<i64>'", t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.joinHandleArgs", [], t.start, t.end);
       const of = this.resolveType(t.args[0]!);
       const held = this.host.tables.typing.heldArgument(of);
       return this.host.tables.typing.handleType(held, undefined);
     }
     if (t.name === "Promise") {
-      if (t.args.length !== 1) throw new CompileError("E0116", "'Promise' takes the type it gives once awaited, like 'Promise<i64>'", t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.promiseArgs", [], t.start, t.end);
       const of = this.resolveType(t.args[0]!);
       const gives = this.host.tables.typing.heldArgument(of);
       if (this.host.tables.typing.holdsPattern(gives)) throw unsupported("template literal pattern types in promises", t);
@@ -1087,7 +1087,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // `Generator<T, R, N>`: what it yields, what its last `next()` gives, and what `next(x)`
     // sends it.
     if (t.name === "Generator" || t.name === "AsyncGenerator") {
-      if (t.args.length < 1 || t.args.length > 3) throw new CompileError("E0116", `'${t.name}' takes the type it yields, like '${t.name}<i64>', then optionally the type it returns and the type 'next' sends`, t.start, t.end);
+      if (t.args.length < 1 || t.args.length > 3) throw catalogued("E0116", "resolve.generatorArgs", [t.name], t.start, t.end);
       let returned: Type | undefined = undefined;
       if (t.args.length > 1) {
         const written: Ref<TypeNode> = t.args[1]!;
@@ -1105,7 +1105,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields);
     }
     if (t.name === "Option") {
-      if (t.args.length !== 1) throw new CompileError("E0116", "'Option' takes the type it may hold, like 'Option<i64>'", t.start, t.end);
+      if (t.args.length !== 1) throw catalogued("E0116", "resolve.optionArgs", [], t.start, t.end);
       const member = this.unionMember(t.args[0]!, true);
       return this.host.tables.typing.unionType([member, "null"]);
     }
@@ -1138,7 +1138,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     if (alias !== undefined) return this.aliasType(alias, args, t);
     const named = this.host.classNamed(t.name, copyTypes(args), spanOf(t));
-    if (named !== undefined && this.host.tables.typing.rec(named).abstract === true) throw new CompileError("E0701", `'${t.name}' is an abstract class, which only exists embedded in its subclasses, so it can't be a value's type; describe what they share with an interface instead`, t.start, t.end);
+    if (named !== undefined && this.host.tables.typing.rec(named).abstract === true) throw catalogued("E0701", "resolve.abstractClassType", [t.name], t.start, t.end);
     if (named !== undefined) return named;
     const parts = t.name.split(".");
     const owner = parts[0]!;
@@ -1172,7 +1172,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // JavaScript's typed arrays, unless the program declares its own of the name.
     const typed = typedNamed(t.name);
     if (typed !== undefined) {
-      if (t.args.length > 0) throw new CompileError("E0106", `'${t.name}' takes no type arguments`, t.start, t.end);
+      if (t.args.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [t.name], t.start, t.end);
       return this.host.tables.typing.typedArray(typed);
     }
     // Brands and units, unless the program declares its own of the name.
@@ -1184,14 +1184,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
       const powers = written !== undefined ? unitPowers(written) : undefined;
       const base = t.args.length > 0 ? args[0] : undefined;
-      if (t.args.length !== 2 || base === undefined || !isNumeric(base) || powers === undefined) throw new CompileError("E0116", "'Unit' takes a number type and its unit, like 'Unit<f64, \"m/s\">', the unit names with powers over at most one '/'", t.start, t.end);
+      if (t.args.length !== 2 || base === undefined || !isNumeric(base) || powers === undefined) throw catalogued("E0116", "resolve.unitArgs", [], t.start, t.end);
       let cancels = true;
       for (const p of Object.values(powers)) if (p !== 0) cancels = false;
-      if (cancels) throw new CompileError("E0116", `the unit '${written!}' cancels to none, so this is a plain '${this.host.tables.typing.show(base)}'; write that instead`, t.start, t.end);
+      if (cancels) throw catalogued("E0116", "resolve.unitCancels", [written!, this.host.tables.typing.show(base)], t.start, t.end);
       return this.host.tables.typing.unitType(base, powers);
     }
     if (t.name === "Brand") {
-      if (t.args.length !== 2) throw new CompileError("E0116", "'Brand' takes the type it brands and a tag naming it, like 'Brand<usize, \"UserId\">'", t.start, t.end);
+      if (t.args.length !== 2) throw catalogued("E0116", "resolve.brandArgs", [], t.start, t.end);
       return this.brand(args[0]!, args[1]!, spanOf(t.args[0]!), spanOf(t.args[1]!), {});
     }
     if (REFINEMENTS.includes(t.name)) return this.refinement(t, args);
@@ -1200,7 +1200,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (utility !== undefined) {
       const count = utility[0];
       const example = utility[1];
-      if (args.length !== count) throw new CompileError("E0106", `'${t.name}' takes ${count === 1 ? "one type argument" : "two type arguments"}, like '${example}'`, t.start, t.end);
+      if (args.length !== count) throw catalogued("E0106", count === 1 ? "resolve.utilityOneArg" : "resolve.utilityTwoArgs", [t.name, example], t.start, t.end);
       let argAt: Span[] = [];
       for (const a of t.args) argAt.push(spanOf(a));
       // Over a JS handle, a utility type remakes its shape's fields, and gives a handle again.
@@ -1236,11 +1236,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // TypeScript's iterator types, unless the program declares its own of the name: an iterator is
     // what a generator is, and an iterable anything `for...of` reads.
     if (ITERATORS.includes(t.name)) {
-      if (args.length !== 1) throw new CompileError("E0116", `'${t.name}' takes the type it gives, like '${t.name}<i64>'`, t.start, t.end);
+      if (args.length !== 1) throw catalogued("E0116", "resolve.givesArgs", [t.name], t.start, t.end);
       return t.name === "Iterable" ? this.host.tables.typing.iterableInterface(args[0]!) : this.host.tables.typing.generatorInterface(args[0]!);
     }
-    if (t.name === "this") throw new CompileError("E0105", "'this' as a type is supported only in a class's instance methods: in the return type, where it is the receiver's own class, and in parameter types, where it is the class that declares the method", t.start, t.end);
-    throw new CompileError("E0105", `cannot find type '${t.name}'${didYouMean(t.name, [...this.host.resolverState.scope.keys(), ...BUILT_IN_TYPES, "Array", "FixedArray", "Brand", "Unit", ...REFINEMENTS, "never", ...ITERATORS, ...UTILITIES.keys(), ...this.host.typeNames(t.start)])}`, t.start, t.end);
+    if (t.name === "this") throw catalogued("E0105", "resolve.thisType", [], t.start, t.end);
+    throw catalogued("E0105", "resolve.cannotFindType", [t.name, didYouMean(t.name, [...this.host.resolverState.scope.keys(), ...BUILT_IN_TYPES, "Array", "FixedArray", "Brand", "Unit", ...REFINEMENTS, "never", ...ITERATORS, ...UTILITIES.keys(), ...this.host.typeNames(t.start)])], t.start, t.end);
   }
 
   // TypeScript's brand idiom, `usize & { readonly __brand: "X" }`: a primitive and an object of
@@ -1269,14 +1269,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private refinement(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "ref" }>>, args: Ref<Type[]>): Type {
     const range = t.name === "Range";
     const example = range ? "i64 & Range<1, 100>" : `string & ${t.name}<64>`;
-    if (this.host.resolverState.refinable !== t.start) throw new CompileError("E0116", `'${t.name}' refines the type it is intersected with, like '${example}'`, t.start, t.end);
+    if (this.host.resolverState.refinable !== t.start) throw catalogued("E0116", "resolve.refinementIntersected", [t.name, example], t.start, t.end);
     let bounds: bigint[] = [];
     for (const a of args) {
       const r = this.recOf(a);
       if (r?.kind === "literal" && r.owner === undefined && typeof r.value === "bigint") bounds.push(r.value);
     }
     const wrong = bounds.length !== args.length || args.length !== (range ? 2 : 1) || (!range && bounds[0]! < 0n) || (range && bounds[0]! > bounds[1]!);
-    if (wrong) throw new CompileError("E0116", range ? "'Range' takes its least and greatest values as integers, the least first, like 'Range<1, 100>'" : `'${t.name}' takes a length as an integer that isn't negative, like '${t.name}<64>'`, t.start, t.end);
+    if (wrong) throw catalogued("E0116", range ? "resolve.rangeArgs" : "resolve.lengthArgs", [t.name], t.start, t.end);
     const refine: Refinement = range ? { range: { min: bounds[0]!, max: bounds[1]! } } : t.name === "MinLength" ? { minLength: bounds[0]! } : { maxLength: bounds[0]! };
     const tag = this.host.tables.typing.literalType(refinementText(refine));
     return this.host.tables.typing.brandType("never", tag, { refine });
@@ -1300,27 +1300,27 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       }
       found = true;
       const twice = (r.refine.range !== undefined && refine.range !== undefined) || (r.refine.minLength !== undefined && refine.minLength !== undefined) || (r.refine.maxLength !== undefined && refine.maxLength !== undefined);
-      if (twice) throw new CompileError("E0116", "this refinement is written twice", at.start, at.end);
+      if (twice) throw catalogued("E0116", "resolve.refinementTwice", [], at.start, at.end);
       if (r.refine.range !== undefined) refine.range = { min: r.refine.range.min, max: r.refine.range.max };
       if (r.refine.minLength !== undefined) refine.minLength = r.refine.minLength;
       if (r.refine.maxLength !== undefined) refine.maxLength = r.refine.maxLength;
     }
     if (!found) return undefined;
-    if (second !== undefined) throw new CompileError("E0116", "a refinement refines one type, like 'i64 & Range<1, 100>'", second.start, second.end);
+    if (second !== undefined) throw catalogued("E0116", "resolve.refinementOneType", [], second.start, second.end);
     const whole = spanOf(nodes[0]!);
-    if (base === undefined) throw new CompileError("E0116", "a refinement refines a type, like 'i64 & Range<1, 100>'", whole.start, whole.end);
+    if (base === undefined) throw catalogued("E0116", "resolve.refinementNeedsType", [], whole.start, whole.end);
     const [of, at] = base;
     const lengths = refine.minLength !== undefined || refine.maxLength !== undefined;
-    if (refine.range !== undefined && lengths) throw new CompileError("E0116", "'Range' refines a number type and 'MinLength' and 'MaxLength' a string, so they can't refine one type together", whole.start, whole.end);
-    if (refine.range !== undefined && !isNumeric(of)) throw new CompileError("E0116", `'Range' refines a number type, not '${this.host.tables.typing.show(of)}'`, at.start, at.end);
+    if (refine.range !== undefined && lengths) throw catalogued("E0116", "resolve.refinementRangeAndLengths", [], whole.start, whole.end);
+    if (refine.range !== undefined && !isNumeric(of)) throw catalogued("E0116", "resolve.rangeRefinesNumber", [this.host.tables.typing.show(of)], at.start, at.end);
     if (refine.range !== undefined && isInteger(of)) {
       const { bits, signed } = integerInfo(of);
       const least = signed ? -(1n << BigInt(bits - 1)) : 0n;
       const most = (signed ? 1n << BigInt(bits - 1) : 1n << BigInt(bits)) - 1n;
-      if (refine.range.min < least || refine.range.max > most) throw new CompileError("E0116", `'${refinementText(refine)}' doesn't fit in '${of}', which holds ${least} to ${most}`, whole.start, whole.end);
+      if (refine.range.min < least || refine.range.max > most) throw catalogued("E0116", "expr.literalRange", [refinementText(refine), of, `${least}`, `${most}`], whole.start, whole.end);
     }
-    if (lengths && of !== "string") throw new CompileError("E0116", `'MinLength' and 'MaxLength' refine 'string', not '${this.host.tables.typing.show(of)}'`, at.start, at.end);
-    if (refine.minLength !== undefined && refine.maxLength !== undefined && refine.minLength > refine.maxLength) throw new CompileError("E0116", "'MinLength' is greater than 'MaxLength', so no string holds to both", whole.start, whole.end);
+    if (lengths && of !== "string") throw catalogued("E0116", "resolve.lengthRefinesString", [this.host.tables.typing.show(of)], at.start, at.end);
+    if (refine.minLength !== undefined && refine.maxLength !== undefined && refine.minLength > refine.maxLength) throw catalogued("E0116", "resolve.minLengthOverMax", [], whole.start, whole.end);
     const tag = this.host.tables.typing.literalType(refinementText(refine));
     return this.host.tables.typing.brandType(of, tag, { refine });
   }
@@ -1330,7 +1330,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   /** @throws {CompileError} */
   private brand(this: Mut<this>, base: Type, tag: Type, baseNode: Ref<Span>, tagNode: Ref<Span>, how: BrandHow): Type {
     if (typeof base !== "string" || base === "void" || base === "null" || base === "never") {
-      throw new CompileError("E0116", `a brand's base is a number, boolean, string or bigint type, not '${this.host.tables.typing.show(base)}'`, baseNode.start, baseNode.end);
+      throw catalogued("E0116", "resolve.brandBase", [this.host.tables.typing.show(base)], baseNode.start, baseNode.end);
     }
     for (const u of this.host.tables.typing.partsOf(tag)) if (this.kindOf(u) === "param") throw unsupported("brand tags holding type parameters", tagNode);
     return this.host.tables.typing.brandType(base, tag, how);
@@ -1341,17 +1341,17 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   /** @throws {CompileError} */
   private reference(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "ref" }>>): Type {
     if (t.args.length !== 1 && t.args.length !== 2) {
-      throw new CompileError("E0209", `type '${t.name}' takes the type it borrows, and optionally a lifetime`, t.start, t.end);
+      throw catalogued("E0209", "resolve.referenceArgs", [t.name], t.start, t.end);
     }
     const to = this.resolveType(t.args[0]!);
-    if (to === "void") throw new CompileError("E0118", "there is no 'void' value to borrow", t.start, t.end);
+    if (to === "void") throw catalogued("E0118", "resolve.borrowVoid", [], t.start, t.end);
     if (this.kindOf(to) === "function") throw unsupported("references to functions", t);
     // A type parameter standing for a reference makes one too.
     const lowered = this.host.tables.typing.lower(to);
     if (this.kindOf(lowered) === "ref") throw unsupported("references to references", t);
     if (t.args.length < 2) return this.host.tables.typing.refType(to, t.name === "Mut", undefined);
     const life: Ref<TypeNode> = t.args[1]!;
-    if (life.kind !== "ref" || life.args.length > 0) throw new CompileError("E0209", "a lifetime is a name declared as '<A extends Lifetime>'", life.start, life.end);
+    if (life.kind !== "ref" || life.args.length > 0) throw catalogued("E0209", "resolve.lifetimeName", [], life.start, life.end);
     return this.host.tables.typing.refType(to, t.name === "Mut", life.name);
   }
 
@@ -1372,13 +1372,13 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   /** @throws {CompileError} */
   private unionMember(this: Mut<this>, node: Ref<TypeNode>, option = false): Type {
     const t = this.resolveType(node);
-    if (t === "void") throw new CompileError("E0118", "'void' can't be a union member", node.start, node.end);
+    if (t === "void") throw catalogued("E0118", "resolve.unionVoid", [], node.start, node.end);
     const r = this.recOf(t);
-    if (r?.kind === "interface") throw new CompileError("E0115", `an interface can't be a union member; '${r.name}' describes values without being one`, node.start, node.end);
+    if (r?.kind === "interface") throw catalogued("E0115", "resolve.unionInterface", [r.name], node.start, node.end);
     // A union holds a value, so a function type in one is a stored callable.
-    if (r?.kind === "function" && r.generic !== undefined) throw new CompileError("E0115", familyHeld("a union"), node.start, node.end);
+    if (r?.kind === "function" && r.generic !== undefined) throw catalogued("E0115", "resolve.unionGenericFunction", [], node.start, node.end);
     if (r?.kind === "function") return this.host.tables.typing.stored(t);
-    if (r?.kind === "ref" && !option) throw new CompileError("E0801", `unions of bare references are not supported yet; hold each in an object member with a tag, like '{ kind: "a"; node: Ref<A> }'`, node.start, node.end);
+    if (r?.kind === "ref" && !option) throw catalogued("E0801", "resolve.unionBareReferences", [], node.start, node.end);
     return t;
   }
 
@@ -1389,7 +1389,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (e.kind === "unary" && e.op === "-" && e.operand.kind === "int") value = -e.operand.value;
     else if (e.kind === "int") value = e.value;
     else throw unsupported("literal types of this kind", e);
-    if (value > I64_MAX || value < -I64_MAX - 1n) throw new CompileError("E0110", "integer literal does not fit in i64", e.start, e.end);
+    if (value > I64_MAX || value < -I64_MAX - 1n) throw catalogued("E0110", "expr.literalOverflowI64", [], e.start, e.end);
     return this.host.tables.typing.literalType(value);
   }
 
@@ -1404,7 +1404,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let at: usize | undefined = undefined;
     for (let i: usize = 0; i < resolved.length; i++) {
       if (this.kindOf(resolved[i]!) !== "class") continue;
-      if (at !== undefined) throw new CompileError("E0116", `an intersection holds at most one class, which gives its values' layout, not both '${this.host.tables.typing.show(resolved[at]!)}' and '${this.host.tables.typing.show(resolved[i]!)}'`, nodes[i]!.start, nodes[i]!.end);
+      if (at !== undefined) throw catalogued("E0116", "resolve.intersectionClasses", [this.host.tables.typing.show(resolved[at]!), this.host.tables.typing.show(resolved[i]!)], nodes[i]!.start, nodes[i]!.end);
       at = i;
     }
     if (at === undefined) return undefined;
@@ -1414,7 +1414,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const side = resolved[i]!;
       const kind = this.kindOf(side);
       if (kind !== "interface" && kind !== "object") throw unsupported("intersections of a class with other than interfaces and object types", nodes[i]!);
-      if (!this.host.conforms(c, side, spanOf(nodes[i]!))) throw new CompileError("E0107", `'${this.host.tables.typing.show(c)}' doesn't satisfy '${this.host.tables.typing.show(side)}', so the intersection has no values`, nodes[i]!.start, nodes[i]!.end);
+      if (!this.host.conforms(c, side, spanOf(nodes[i]!))) throw catalogued("E0107", "resolve.intersectionUnsatisfied", [this.host.tables.typing.show(c), this.host.tables.typing.show(side)], nodes[i]!.start, nodes[i]!.end);
     }
     return c;
   }
@@ -1546,7 +1546,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         continue;
       }
       const same = copyMethod(this.host.tables.typing.rec(found).methods[at]!);
-      if (this.differ(same, m)) throw new CompileError("E0114", `method '${m.name}' has different types on each side of '&'`, from.start, to.end);
+      if (this.differ(same, m)) throw catalogued("E0114", "resolve.intersectionMethodTypes", [m.name], from.start, to.end);
       if (same.omittable === true && m.omittable !== true) {
         // A side requiring the method makes the whole require it.
         let replaced = this.host.tables.typing.rec(found);
@@ -1597,7 +1597,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     for (const m of t.members) {
       const name = memberName(m);
       if (name === undefined) continue;
-      if (seen.includes(name)) throw new CompileError("E0402", `duplicate member '${name}'`, m.start, m.end);
+      if (seen.includes(name)) throw catalogued("E0402", "resolve.duplicateMember", [name], m.start, m.end);
       seen.push(name);
     }
     if (!this.host.resolverState.inline.has(name)) {
@@ -1669,7 +1669,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private interfaceOf(this: Mut<this>, i: Ref<Interface>, written: Type[], at: Ref<Span>): InterfaceType {
     const args = withDefaults(this.host, i.typeParams, written, undefined);
     if (args.length !== i.typeParams.length) {
-      throw new CompileError("E0106", `interface '${i.name}' expects ${i.typeParams.length} type argument${i.typeParams.length === 1 ? "" : "s"}, but got ${args.length}`, at.start, at.end);
+      throw catalogued("E0106", i.typeParams.length === 1 ? "resolve.interfaceOneTypeArg" : "resolve.interfaceTypeArgs", [i.name, `${i.typeParams.length}`, `${args.length}`], at.start, at.end);
     }
     // Every copy of a package's interface, one per import of it, is one type.
     const owner = i.jsSource !== undefined ? i.jsSource.id : i.id;
@@ -1679,7 +1679,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const key = keys.join(",");
     const found = this.host.resolverState.traits.get(owner)!.get(key);
     if (found !== undefined) return found;
-    if (this.host.resolverState.traits.get(owner)!.size > 64) throw new CompileError("E0113", `instantiating interface '${i.name}' never ends: each instance needs another with larger type arguments`, at.start, at.end);
+    if (this.host.resolverState.traits.get(owner)!.size > 64) throw catalogued("E0113", "resolve.interfaceNeverEnds", [i.name], at.start, at.end);
     let shown: string[] = [];
     for (const a of args) shown.push(this.host.tables.typing.show(a));
     const t = this.host.tables.typing.interfaceType(args.length > 0 ? `${i.name}<${shown.join(", ")}>` : i.name);
@@ -1731,7 +1731,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const shape = this.host.tables.typing.jsShape(resolved);
       const base: Type = shape !== undefined ? shape : resolved;
       const b = this.recOf(base);
-      if (b === undefined || (b.kind !== "interface" && !(i.js !== undefined && b.kind === "object"))) throw new CompileError("E0702", "an interface can only extend interfaces", node.start, node.end);
+      if (b === undefined || (b.kind !== "interface" && !(i.js !== undefined && b.kind === "object"))) throw catalogued("E0702", "resolve.interfaceExtends", [], node.start, node.end);
       let fields: Field[] = [];
       for (const f of b.fields) fields.push(copyField(f));
       let methods: Method[] = [];
@@ -1820,8 +1820,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // A package's method declared with several signatures keeps each, as a call tries them.
     if (i.js !== undefined && method && declared && !field) return;
     if (field || declared) {
-      if (method && declared) throw new CompileError("E0402", `'${name}' is declared twice in interface '${i.name}'; method overloads in interfaces aren't supported yet, so give each signature its own name`, at.start, at.end);
-      throw new CompileError("E0402", `duplicate member '${name}' in interface '${i.name}'`, at.start, at.end);
+      if (method && declared) throw catalogued("E0402", "resolve.interfaceOverloads", [name, i.name], at.start, at.end);
+      throw catalogued("E0402", "resolve.interfaceDuplicateMember", [name, i.name], at.start, at.end);
     }
   }
 
@@ -1835,7 +1835,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (m.kind === "method") {
       if (typeof m.name !== "string") throw symbolKey(m.name);
       if (m.optional && i.js !== undefined) throw unsupported("optional methods", m);
-      if (m.returns === undefined) throw new CompileError("E0104", `method '${m.name}' implicitly returns 'any'; add a return type`, m.start, m.end);
+      if (m.returns === undefined) throw catalogued("E0104", "resolve.methodImplicitAny", [m.name], m.start, m.end);
       this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
       for (const p of m.params) if (p.rest) throw unsupported("rest parameters in interface methods", p);
@@ -1854,7 +1854,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       } finally {
         this.host.resolverState.scope = outer;
       }
-      if (throws === "void") throw new CompileError("E0118", "a function can't throw 'void'; throw a value", m.throws!.start, m.throws!.end);
+      if (throws === "void") throw catalogued("E0118", "check.throwsVoid", [], m.throws!.start, m.throws!.end);
       if (throws !== undefined && this.host.tables.typing.holdsRef(throws)) throw unsupported("errors holding references", m.throws!);
       if (throws !== undefined && this.host.tables.typing.promiseElement(result) !== undefined) throw unsupported("interface methods giving a Promise that throw", m.throws!);
       let method: Method = { name: m.name, params, returns: result, mutable: self ? mutates(m.params[0]!) : false, owned: self ? owns(m.params[0]!) : false };
@@ -1913,14 +1913,14 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private addStatic(this: Mut<this>, i: Ref<Interface>, t: InterfaceType, m: Ref<Extract<TypeMember, { kind: "method" }>>): void {
     if (typeof m.name !== "string") throw symbolKey(m.name);
     const name = m.name;
-    if (i.js !== undefined || this.host.resolverState.inline.has(i.name)) throw new CompileError("E0702", "only an interface declaration can declare static members; declare 'interface' with the static method and use it as a bound", m.start, m.end);
+    if (i.js !== undefined || this.host.resolverState.inline.has(i.name)) throw catalogued("E0702", "resolve.staticOutsideInterface", [], m.start, m.end);
     if (m.optional) throw unsupported("optional static members in interfaces", m);
     if (m.typeParams.length > 0) throw unsupported("generic static members in interfaces", m);
-    if (m.returns === undefined) throw new CompileError("E0104", `static method '${name}' implicitly returns 'any'; add a return type`, m.start, m.end);
+    if (m.returns === undefined) throw catalogued("E0104", "resolve.staticImplicitAny", [name], m.start, m.end);
     const declared = this.host.tables.typing.rec(t).statics;
-    if (declared !== undefined && declared.some((x) => x.name === name)) throw new CompileError("E0402", `duplicate static member '${name}' in interface '${i.name}'`, m.start, m.end);
+    if (declared !== undefined && declared.some((x) => x.name === name)) throw catalogued("E0402", "resolve.interfaceDuplicateStatic", [name, i.name], m.start, m.end);
     for (const p of m.params) {
-      if (isThisParam(p)) throw new CompileError("E0706", "a static method has no 'this'", p.start, p.end);
+      if (isThisParam(p)) throw catalogued("E0706", "resolve.staticNoThis", [], p.start, p.end);
       if (p.rest) throw unsupported("rest parameters in interface methods", p);
     }
     const self = this.selfOf(t);
@@ -1936,7 +1936,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     } finally {
       this.host.resolverState.scope = outer;
     }
-    if (throws === "void") throw new CompileError("E0118", "a function can't throw 'void'; throw a value", m.throws!.start, m.throws!.end);
+    if (throws === "void") throw catalogued("E0118", "check.throwsVoid", [], m.throws!.start, m.throws!.end);
     if (throws !== undefined && this.host.tables.typing.holdsRef(throws)) throw unsupported("errors holding references", m.throws!);
     let method: Method = { name, params, returns: result };
     if (throws !== undefined) method.throws = throws;
@@ -1956,7 +1956,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let r = this.host.tables.typing.rec(t);
     let statics: Method[] = r.statics !== undefined ? r.statics.map((x) => copyMethod(x)) : [];
     for (const m of from) {
-      if (statics.some((x) => x.name === m.name)) throw new CompileError("E0402", `duplicate static member '${m.name}' in interface '${i.name}'`, at.start, at.end);
+      if (statics.some((x) => x.name === m.name)) throw catalogued("E0402", "resolve.interfaceDuplicateStatic", [m.name, i.name], at.start, at.end);
       let method: Method = { name: m.name, params: m.params.map((p) => this.host.tables.typing.replaced(p, swap)), returns: this.host.tables.typing.replaced(m.returns, swap) };
       if (m.throws !== undefined) method.throws = this.host.tables.typing.replaced(m.throws, swap);
       statics.push(method);
@@ -1972,7 +1972,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private aliasType(this: Mut<this>, a: Ref<TypeAlias>, written: Ref<Type[]>, at: Ref<Span>): Type {
     const args = withDefaults(this.host, a.typeParams, written, undefined);
     if (args.length !== a.typeParams.length) {
-      throw new CompileError("E0106", `type '${a.name}' expects ${a.typeParams.length} type argument${a.typeParams.length === 1 ? "" : "s"}, but got ${args.length}`, at.start, at.end);
+      throw catalogued("E0106", a.typeParams.length === 1 ? "resolve.aliasOneTypeArg" : "resolve.aliasTypeArgs", [a.name, `${a.typeParams.length}`, `${args.length}`], at.start, at.end);
     }
     let keys: string[] = [];
     for (const x of args) keys.push(this.host.tables.typing.keyId(x));
@@ -2009,7 +2009,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let laying = false;
     for (const layout of this.host.resolverState.layouts) if (layout.has(key)) laying = true;
     if (laying) {
-      throw new CompileError("E0113", `type '${a.name}' reads a class's fields while that class's own field types are being worked out from it, so it can't be computed yet`, at.start, at.end);
+      throw catalogued("E0113", "resolve.aliasFieldsPending", [a.name], at.start, at.end);
     }
     if (this.host.resolverState.resolving.has(key)) {
       const known = this.host.resolverState.recursives.get(key);
@@ -2027,8 +2027,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // A type that branches as it recurses grows exponentially, so the whole program's type
     // evaluation has a budget, as TypeScript caps instantiations.
     if (this.host.resolverState.resolving.size === 0) this.host.resolverState.computed = 0;
-    if (++this.host.resolverState.computed > 20_000) throw new CompileError("E0113", `computing type '${a.name}' needed more than 20000 alias instances; a type that branches as it recurses grows exponentially`, at.start, at.end);
-    if (this.host.resolverState.resolving.size > 64) throw new CompileError("E0113", `type '${a.name}' is nested more than 64 alias instances deep while being computed; a type that uses itself must reach a branch that stops sooner`, at.start, at.end);
+    if (++this.host.resolverState.computed > 20_000) throw catalogued("E0113", "resolve.aliasTooMany", [a.name], at.start, at.end);
+    if (this.host.resolverState.resolving.size > 64) throw catalogued("E0113", "resolve.aliasTooDeep", [a.name], at.start, at.end);
     this.host.resolverState.resolving.add(key);
     let type: Type;
     try {
@@ -2043,7 +2043,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // name for nothing but itself.
     const r = this.recOf(type);
     if (back !== undefined && (type === back || (r?.kind === "union" && r.members.includes(back)))) {
-      throw new CompileError("E0113", `type '${a.name}' circularly references itself; a type can hold itself only inside an object, a tuple or an array`, a.start, a.end);
+      throw catalogued("E0113", "resolve.aliasCircular", [a.name], a.start, a.end);
     }
     if (back !== undefined) {
       this.host.tables.typing.standsFor(back, type);
@@ -2111,7 +2111,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private mapped(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "mapped" }>>): Type {
     const homomorphic = t.constraint.kind === "operator" && t.constraint.op === "keyof" ? this.resolveType(t.constraint.type) : undefined;
     const keys = this.resolveType(t.constraint);
-    if (t.type === undefined) throw new CompileError("E0114", `a mapped type needs the type of its fields, like '{ [${t.name} in keyof T]: i64 }'`, t.start, t.end);
+    if (t.type === undefined) throw catalogued("E0114", "resolve.mappedNeedsType", [t.name], t.start, t.end);
     const held = standIn(this.host.tables.typing, homomorphic !== undefined ? [homomorphic, keys] : [keys], "a mapped type", spanOf(t.constraint), false, this.host.resolverState.deferring > 0);
     if (held !== undefined) {
       let bound = this.scopeCopy();
@@ -2138,7 +2138,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       const readonly = t.readonly !== undefined ? t.readonly === "+" : from !== undefined && from.readonly === true;
       const optional = from !== undefined ? from.optional : undefined;
       for (const name of names) {
-        for (const f of fields) if (f.name === name) throw new CompileError("E0114", `two keys of this mapped type are both renamed '${name}', and an object type has each field once`, asAt.start, asAt.end);
+        for (const f of fields) if (f.name === name) throw catalogued("E0114", "resolve.mappedRenamedTwice", [name], asAt.start, asAt.end);
         let field: Field;
         if (t.optional === "+") field = this.host.tables.typing.optionalField(name, value);
         else if (t.optional === "-") field = { name, type: optional === "added" ? this.host.tables.typing.withoutNull(value) : value };
@@ -2228,7 +2228,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     let found = new Map<string, Type>();
     if (!this.matches(t.extends, check, found)) return this.resolveType(t.else);
     for (const name of names) {
-      if (!found.has(name)) throw new CompileError("E0114", `'infer ${name}' matched nothing in '${this.host.tables.typing.show(check)}', since the optional field holding it is missing; TypeScript would give 'unknown' for it`, t.extends.start, t.extends.end);
+      if (!found.has(name)) throw catalogued("E0114", "resolve.inferMissingOptional", [name, this.host.tables.typing.show(check)], t.extends.start, t.extends.end);
     }
     return this.resolveIn(this.scopeAnd(found), t.then);
   }
@@ -2386,7 +2386,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const key: Ref<Param> = index.params[0]!;
     const keyType = key.type !== undefined ? this.resolveType(key.type) : undefined;
     const keyAt: Span = key.type !== undefined ? spanOf(key.type) : { start: key.start, end: key.end };
-    if (keyType !== "string") throw new CompileError("E0116", `an index signature is keyed by 'string' so far; for keys of another type use a 'Map'${keyType !== undefined && isInteger(this.host.tables.typing.lower(keyType)) ? ", or an array for consecutive numbers" : ""}`, keyAt.start, keyAt.end);
+    if (keyType !== "string") throw catalogued("E0116", keyType !== undefined && isInteger(this.host.tables.typing.lower(keyType)) ? "resolve.indexSignatureIntegerKey" : "resolve.indexSignatureKey", [], keyAt.start, keyAt.end);
     const value = this.resolveType(index.type);
     return collection(this.host.tables.typing, "string", value, false, index, true);
   }
@@ -2395,7 +2395,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
   private member(this: Mut<this>, m: Ref<TypeMember>): Field {
     if (m.kind !== "property") throw unsupported(MEMBER_FORMS.get(m.kind)!, m);
     if (typeof m.name !== "string") throw symbolKey(m.name);
-    if (m.type === undefined) throw new CompileError("E0104", `property '${m.name}' implicitly has an 'any' type; add a type annotation`, m.start, m.end);
+    if (m.type === undefined) throw catalogued("E0104", "resolve.propertyImplicitAny", [m.name], m.start, m.end);
     // An object may leave out an optional property, which is then empty; one spelled
     // `T | undefined` may be left out too, and printing and JSON leave it out while empty.
     let f: Field;
@@ -2505,7 +2505,7 @@ function isThisParam(p: Ref<Param>): boolean {
 function getterAsField(m: Ref<Extract<TypeMember, { kind: "get" | "set" }>>): TypeMember {
   if (m.kind === "set") throw unsupported("setters in interfaces", m);
   if (typeof m.name !== "string") throw symbolKey(m.name);
-  if (m.returns === undefined) throw new CompileError("E0104", `getter '${m.name}' implicitly returns 'any'; add a return type`, m.start, m.end);
+  if (m.returns === undefined) throw catalogued("E0104", "resolve.getterImplicitAny", [m.name], m.start, m.end);
   return { id: m.id, kind: "property", name: m.name, optional: false, readonly: true, type: cloneTypeNode(m.returns), start: m.start, end: m.end };
 }
 
@@ -2627,7 +2627,7 @@ function merged(typing: Mut<Typing>, a: ObjectType, b: ObjectType, from: Ref<Spa
     // type, where the other holds the finished type: one type either way, kept as the finished one.
     const finished = g.type !== f.type && settled(typing, g.type) && settled(typing, f.type) && typing.unfolded(g.type) === typing.unfolded(f.type) ? typing.unfolded(f.type) : undefined;
     if (g.type !== f.type && finished === undefined && !(x !== undefined && y !== undefined)) {
-      throw new CompileError("E0114", `property '${f.name}' has type '${typing.show(g.type)}' on one side of '&' and '${typing.show(f.type)}' on the other`, from.start, to.end);
+      throw catalogued("E0114", "resolve.intersectionPropertyTypes", [f.name, typing.show(g.type), typing.show(f.type)], from.start, to.end);
     }
     const type = x !== undefined && y !== undefined ? merged(typing, x, y, from, to) : finished ?? f.type;
     let field: Field = { name: f.name, type };
@@ -2664,12 +2664,12 @@ export function interior(typing: Mut<Typing>, which: InteriorRecord["which"], gi
   const of = typing.heldArgument(given);
   const held = typing.lower(of);
   if (which === "Atomic" && (held === "i128" || held === "u128")) {
-    throw new CompileError("E0116", `'Atomic' holds integers of up to 64 bits, not '${typing.show(of)}', which not every processor changes in one step; use a 'Lock'`, at.start, at.end);
+    throw catalogued("E0116", "resolve.atomicWide", [typing.show(of)], at.start, at.end);
   }
   if (which === "Atomic" && held !== "boolean" && !isInteger(held) && !(typeof held !== "string" && typing.kindOf(held) === "param")) {
-    throw new CompileError("E0116", `'Atomic' holds an integer or a boolean, not '${typing.show(of)}'; use a 'Lock' for other values`, at.start, at.end);
+    throw catalogued("E0116", "resolve.atomicKind", [typing.show(of)], at.start, at.end);
   }
-  if (typing.holdsRef(of)) throw new CompileError("E0801", `'${which}' can't hold a reference yet ('${typing.show(of)}')`, at.start, at.end);
+  if (typing.holdsRef(of)) throw catalogued("E0801", "resolve.holdsReference", [which, typing.show(of)], at.start, at.end);
   // Its methods take and give its value as lowered, which would let a plain string in.
   if (typing.holdsPattern(of)) throw unsupported(`template literal pattern types in '${which}' values`, at);
   abstractless(typing, of, `'${which}'`, at);
@@ -2684,7 +2684,7 @@ function abstractless(typing: Mut<Typing>, of: Type, holder: string, at: Ref<Spa
   const lowered = typing.lower(of);
   let found: Type | undefined = undefined;
   for (const u of typing.partsOf(lowered)) if (found === undefined && typeof u !== "string" && ["interface", "function"].includes(typing.kindOf(u))) found = u;
-  if (found !== undefined) throw new CompileError("E0801", `${holder} can't hold a '${typing.show(found)}' yet: name a concrete type`, at.start, at.end);
+  if (found !== undefined) throw catalogued("E0801", "resolve.holdsAbstract", [holder, typing.show(found)], at.start, at.end);
 }
 
 // A `shared<T>` holding a T every thread may use at once: nothing in it borrows, points
@@ -2697,10 +2697,11 @@ export function shareable(typing: Mut<Typing>, given: Type, at: Ref<Span>): Shar
   abstractless(typing, of, "a 'shared' value", at);
   let blocker: Type | undefined = undefined;
   for (const u of typing.partsOf(held)) if (blocker === undefined && unlocked(typing, u)) blocker = u;
-  if (typing.holdsHandle(held)) throw new CompileError("E0303", "a 'shared' value can't hold a JoinHandle: every clone could await it, and a task's result can be awaited in one place only", at.start, at.end);
+  if (typing.holdsHandle(held)) throw catalogued("E0303", "resolve.sharedJoinHandle", [], at.start, at.end);
   if (blocker !== undefined) {
-    const why = kindOf(typing, blocker) === "interior" ? "changes without a lock; use an 'Atomic' or a 'Lock' instead" : kindOf(typing, blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : kindOf(typing, blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from one place, which other threads can't keep alive";
-    throw new CompileError("E0303", `a 'shared' value is used from many threads at once, so it can't hold a '${typing.show(blocker)}', which ${why}`, at.start, at.end);
+    const kind = kindOf(typing, blocker);
+    const key = kind === "interior" ? "resolve.sharedInterior" : kind === "pointer" ? "resolve.sharedPointer" : kind === "shared" ? "resolve.sharedCounted" : "resolve.sharedBorrow";
+    throw catalogued("E0303", key, [typing.show(blocker)], at.start, at.end);
   }
   return typing.sharedType(of);
 }
@@ -2712,9 +2713,9 @@ export function counted(typing: Mut<Typing>, given: Type, which: "Rc" | "Weak", 
   unboxedClosure(typing, given, at);
   const of = typing.heldArgument(given);
   abstractless(typing, of, `an '${which}'`, at);
-  if (typing.holdsRef(of)) throw new CompileError("E0801", `an '${which}' can't hold a reference ('${typing.show(of)}'), which borrows from one place that every clone would outlive`, at.start, at.end);
+  if (typing.holdsRef(of)) throw catalogued("E0801", "resolve.countedReference", [which, typing.show(of)], at.start, at.end);
   const lowered = typing.lower(of);
-  if (typing.holdsHandle(lowered)) throw new CompileError("E0303", `an '${which}' can't hold a JoinHandle: every clone could await it, and a task's result can be awaited in one place only`, at.start, at.end);
+  if (typing.holdsHandle(lowered)) throw catalogued("E0303", "resolve.countedJoinHandle", [which], at.start, at.end);
   return typing.sharedType(of, which);
 }
 
@@ -2727,19 +2728,20 @@ export function channel(typing: Mut<Typing>, given: Type, at: Ref<Span>): BlockT
   const held = typing.lower(of);
   const h = typeof held === "string" ? undefined : typing.rec(held);
   if (h?.kind === "union" && h.members.includes("null") || held === "null") {
-    throw new CompileError("E0116", `a 'Channel' can't carry '${typing.show(held)}': 'receive' gives null once the channel is closed, so a null sent through it would look the same; wrap it, as in 'Channel<{ value: ${typing.show(held)} }>'`, at.start, at.end);
+    throw catalogued("E0116", "resolve.channelNull", [typing.show(held)], at.start, at.end);
   }
   abstractless(typing, of, "a 'Channel'", at);
   if (typing.holdsPattern(of)) throw unsupported("template literal pattern types in channels", at);
   const lowered = typing.lower(of);
   let blocker: Type | undefined = undefined;
   for (const u of typing.partsOf(lowered)) if (blocker === undefined && unlocked(typing, u)) blocker = u;
-  if (blocker !== undefined) throw new CompileError("E0303", `a 'Channel' carries values to other tasks, so it can't carry a '${typing.show(blocker)}', which ${kindOf(typing, blocker) === "interior" ? "changes without a lock" : kindOf(typing, blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : kindOf(typing, blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from where it was made"}`, at.start, at.end);
+  if (blocker !== undefined) {
+    const kind = kindOf(typing, blocker);
+    const key = kind === "interior" ? "resolve.channelInterior" : kind === "pointer" ? "resolve.channelPointer" : kind === "shared" ? "resolve.channelCounted" : "resolve.channelBorrow";
+    throw catalogued("E0303", key, [typing.show(blocker)], at.start, at.end);
+  }
   return typing.blockType("Channel", of);
 }
-
-// Why an Rc or a Weak can't cross to another thread.
-export const COUNTED_UNLOCKED = "counts its owners without atomics, so only one thread may use it; use a 'shared' value instead";
 
 // Whether a part of a value can't cross to another thread: a reference, a raw pointer, a Cell,
 // an Rc or a Weak.
@@ -2769,7 +2771,7 @@ const MEMBER_FORMS = new Map<string, string>([
 /** @throws {CompileError} */
 export function fields(list: Field[], at: Ref<Span[]>): Field[] {
   for (let i: usize = 0; i < list.length; i++) {
-    for (let k: usize = 0; k < i; k++) if (list[k]!.name === list[i]!.name) throw new CompileError("E0402", `duplicate property '${list[i]!.name}'`, at[i]!.start, at[i]!.end);
+    for (let k: usize = 0; k < i; k++) if (list[k]!.name === list[i]!.name) throw catalogued("E0402", "expr.duplicateProperty", [list[i]!.name], at[i]!.start, at[i]!.end);
   }
   return list;
 }
@@ -2809,11 +2811,11 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
   let scope = new Map<string, Type>();
   let defaulted = false;
   for (const p of params) {
-    if (p.modifiers.includes("const") && variance) throw new CompileError("E0801", "'const' type parameters of classes, interfaces and type aliases aren't supported; write 'const' on a function's or a method's type parameter", p.start, p.end);
+    if (p.modifiers.includes("const") && variance) throw catalogued("E0801", "resolve.constTypeParam", [], p.start, p.end);
     const variant = p.modifiers.find((m) => m !== "const");
-    if (variant !== undefined && !variance) throw new CompileError("E0106", `'${variant}' can only be written on a type parameter of a class, an interface or a type alias`, p.start, p.end);
+    if (variant !== undefined && !variance) throw catalogued("E0106", "resolve.varianceMisplaced", [variant], p.start, p.end);
     if (p.default !== undefined) defaulted = true;
-    else if (defaulted) throw new CompileError("E0106", `required type parameter '${p.name}' can't follow one with a default`, p.start, p.end);
+    else if (defaulted) throw catalogued("E0106", "resolve.requiredTypeParamAfterDefault", [p.name], p.start, p.end);
     let bound: ObjectType | InterfaceType | undefined = undefined;
     let within: Type | undefined = undefined;
     if (p.constraint !== undefined) {
@@ -2852,7 +2854,7 @@ export function placeholders<R extends BoundResolver>(r: Mut<R>, params: Ref<Typ
         bound = sides[0]! as ObjectType | InterfaceType;
       } else if (kind === "interface" || kind === "object") bound = t as ObjectType | InterfaceType;
       else if (valueBound(r.tables.typing, t)) within = t;
-      else throw new CompileError("E0107", `a type parameter's bound must be an interface, an object type, or a union, primitive, literal or brand type, not '${r.tables.typing.show(t)}'`, p.constraint.start, p.constraint.end);
+      else throw catalogued("E0107", "resolve.boundKind", [r.tables.typing.show(t)], p.constraint.start, p.constraint.end);
     }
     const stands = concrete !== undefined ? concrete.get(p.name) : undefined;
     scope.set(p.name, stands !== undefined ? r.tables.typing.wrapped(p.name, bound, stands) : r.tables.typing.typeParameter(p.name, bound, within));
@@ -2886,8 +2888,7 @@ function varianceIn(n: AnyNode, out: boolean, marks: Ref<Map<string, boolean>>, 
     const mark = marks.get(n.node.name);
     if (mark !== undefined && mark !== out) {
       const name = n.node.name;
-      const message = mark ? `type parameter '${name}' is marked 'out', so it can only be used where values come out, such as a field or a return type, not in a parameter's type; drop 'out' or write 'in out'` : `type parameter '${name}' is marked 'in', so it can only be used where values go in, such as a parameter's type, not in a field or a return type; drop 'in' or write 'in out'`;
-      found.error = new CompileError("E0106", message, n.node.start, n.node.end);
+      found.error = catalogued("E0106", mark ? "resolve.varianceOut" : "resolve.varianceIn", [name], n.node.start, n.node.end);
       return;
     }
   }

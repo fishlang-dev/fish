@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Span } from "./parser.fsh";
 import { TypeSet, isNumeric, type ClassType, type Field, type Hole, type ObjectType, type ParamType, type Type, type Typing, type VariantType, isFloat, isInteger, type MapType } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -51,7 +51,7 @@ export function standIn(typing: Ref<Typing>, types: Ref<Type[]>, what: string, a
     const open = openParam(typing, t, deep);
     if (open === undefined) continue;
     if (deferring) return open;
-    throw new CompileError("E0114", `${what} of the type parameter '${typing.rec(open).name}' isn't supported yet: it is computed while compiling, from a type known then`, at.start, at.end);
+    throw catalogued("E0114", "typefns.typeParamNotYet", [what, typing.rec(open).name], at.start, at.end);
   }
   return undefined;
 }
@@ -59,7 +59,7 @@ export function standIn(typing: Ref<Typing>, types: Ref<Type[]>, what: string, a
 // Whether `e` is a type function `standIn` refused over a type parameter, as `keyof T` or `T[K]`,
 // which a generic definition can't compute but each instance, its type arguments known, can.
 export function perInstance(e: Ref<CompileError>): boolean {
-  return e.code === "E0114" && e.message.includes(" of the type parameter '") && e.message.endsWith("isn't supported yet: it is computed while compiling, from a type known then");
+  return e.key === "typefns.typeParamNotYet";
 }
 
 // The type the checker stands in for a `keyof` or `T[K]` known only per instance, where a caller
@@ -147,7 +147,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     }
     if (r !== undefined && r.kind === "class") {
       const name = r.name;
-      if (!this.host.fieldsKnown(t as ClassType)) throw new CompileError("E0114", `${what} of '${name}' is needed while the field types of '${name}' are being worked out, so it can't be computed yet`, at.start, at.end);
+      if (!this.host.fieldsKnown(t as ClassType)) throw catalogued("E0114", "typefns.fieldsPending", [what, name], at.start, at.end);
       let out: Field[] = [];
       for (const f of this.typing().allFields(t as ClassType)) {
         if (f.access !== undefined && f.access !== "public") continue;
@@ -161,9 +161,9 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     const concrete = this.concreteOf(t);
     if (concrete !== undefined) return this.fieldsOf(concrete, what, at);
     if (r !== undefined && r.kind === "interface") {
-      throw new CompileError("E0114", `${what} takes an object type or a class, not the interface '${this.typing().show(t)}', whose methods aren't values in Fish; any type with a method is an interface, so move its fields into a 'type' with no methods and use that`, at.start, at.end);
+      throw catalogued("E0114", "typefns.interfaceNotObject", [what, this.typing().show(t)], at.start, at.end);
     }
-    throw new CompileError("E0114", `${what} takes an object type or a class, not '${this.typing().show(t)}'`, at.start, at.end);
+    throw catalogued("E0114", "typefns.notObject", [what, this.typing().show(t)], at.start, at.end);
   }
 
   // The keys a type names: a string literal, or a union of them.
@@ -179,7 +179,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       else all = false;
     }
     if (all) return keys;
-    throw new CompileError("E0114", `${what} takes keys written as string literals, like '"a" | "b"', not '${this.typing().show(k)}'`, at.start, at.end);
+    throw catalogued("E0114", "typefns.keysNotLiterals", [what, this.typing().show(k)], at.start, at.end);
   }
 
   // `keyof T`: the union of T's field names.
@@ -193,7 +193,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     const r = this.recOf(t);
     if (r !== undefined && r.kind === "map" && r.dict === true) return "string";
     const fields = this.fieldsOf(t, "'keyof'", at);
-    if (fields.length === 0) throw new CompileError("E0114", `'${this.typing().show(t)}' has no public fields, so 'keyof' of it has no keys`, at.start, at.end);
+    if (fields.length === 0) throw catalogued("E0114", "typefns.keyofNoFields", [this.typing().show(t)], at.start, at.end);
     let keys: Type[] = [];
     for (const f of fields) keys.push(this.typing().literalType(f.name));
     return this.typing().unionType(keys);
@@ -212,11 +212,11 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     const r = this.recOf(t);
     if (r !== undefined && r.kind === "array") {
       if (isNumeric(k)) return r.element;
-      throw new CompileError("E0114", `an array type is indexed by 'number', which gives its element type, here '${this.typing().show(r.element)}'`, keyAt.start, keyAt.end);
+      throw catalogued("E0114", "typefns.arrayIndex", [this.typing().show(r.element)], keyAt.start, keyAt.end);
     }
     if (r !== undefined && r.kind === "fixed") {
       if (isNumeric(k)) return r.element;
-      throw new CompileError("E0114", `a 'FixedArray' type is indexed by 'number', which gives its element type, here '${this.typing().show(r.element)}'`, keyAt.start, keyAt.end);
+      throw catalogued("E0114", "typefns.fixedArrayIndex", [this.typing().show(r.element)], keyAt.start, keyAt.end);
     }
     // A dictionary gives its value type for any string key, a literal one included.
     if (r !== undefined && r.kind === "map" && r.dict === true) {
@@ -226,7 +226,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
         if (m !== "string" && (mr === undefined || mr.kind !== "literal" || typeof mr.value !== "string")) named = false;
       }
       if (named) return r.value;
-      throw new CompileError("E0114", `a dictionary type is indexed by 'string' or string literals, which give its value type, here '${this.typing().show(r.value)}'`, keyAt.start, keyAt.end);
+      throw catalogued("E0114", "typefns.dictionaryIndex", [this.typing().show(r.value)], keyAt.start, keyAt.end);
     }
     // A tuple's `T[number]` is the union of its elements, and `T[0]` its first.
     if (r !== undefined && r.kind === "object" && r.tuple === true) {
@@ -264,7 +264,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
         const mr = this.recOf(m);
         const kind = mr !== undefined ? mr.kind : undefined;
         if (kind !== "object" && kind !== "class" && kind !== "param") {
-          throw new CompileError("E0114", `an indexed access type of a union takes object types or classes, but '${this.typing().show(t)}' has the member '${this.typing().show(m)}'`, at.start, at.end);
+          throw catalogued("E0114", "typefns.unionIndexMember", [this.typing().show(t), this.typing().show(m)], at.start, at.end);
         }
         for (const name of names) types.push(this.fieldType(m, name, at, keyAt, t));
       }
@@ -280,7 +280,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
   private fieldType(this: Mut<this>, t: Type, name: string, at: Ref<Span>, keyAt: Ref<Span>, whole: Type | undefined): Type {
     let found: Type | undefined = undefined;
     for (const f of this.fieldsOf(t, "an indexed access type", at)) if (found === undefined && f.name === name) found = f.type;
-    if (found === undefined) throw new CompileError("E0114", `'${name}' isn't a field of '${this.typing().show(t)}'${whole !== undefined ? `, a member of '${this.typing().show(whole)}'` : ""}`, keyAt.start, keyAt.end);
+    if (found === undefined) throw whole === undefined ? catalogued("E0114", "typefns.notField", [name, this.typing().show(t)], keyAt.start, keyAt.end) : catalogued("E0114", "typefns.notFieldOfMember", [name, this.typing().show(t), this.typing().show(whole)], keyAt.start, keyAt.end);
     return found;
   }
 
@@ -310,7 +310,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       case "NonNullable": return this.nonNullableType(first);
       case "ReturnType": return this.returnType(first, at);
       case "Parameters": return this.parametersType(first, at);
-      case "ConstructorParameters": throw new CompileError("E0114", `'ConstructorParameters' takes a class named with 'typeof', like 'ConstructorParameters<typeof Point>', not '${this.typing().show(first)}'`, at.start, at.end);
+      case "ConstructorParameters": throw catalogued("E0114", "typefns.constructorParametersClass", [this.typing().show(first)], at.start, at.end);
       case "Awaited": return this.awaitedType(first);
       default: return this.intrinsic(name, first, at);
     }
@@ -345,7 +345,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     if (tuple !== undefined) {
       const { rest } = this.typing().rec(tuple);
       const elements = this.typing().elementsOf(tuple);
-      if (rest !== undefined && elements.length > 0) throw new CompileError("E0114", `'Partial' of '${this.typing().show(t)}' would make a tuple with both optional and rest elements, which aren't supported yet`, at.start, at.end);
+      if (rest !== undefined && elements.length > 0) throw catalogued("E0114", "typefns.partialTupleRest", [this.typing().show(t)], at.start, at.end);
       let optional: Type[] = [];
       for (const e of elements) optional.push(this.typing().unionType([e, "null"]));
       const many = rest === undefined ? undefined : this.typing().unionType([rest, "null"]);
@@ -413,7 +413,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
   private pickType(this: Mut<this>, t: Type, k: Type, at: Ref<Span>, keyAt: Ref<Span>): Type {
     const fields = this.fieldsOf(t, "'Pick'", at);
     const names = this.keysOf(k, "'Pick'", keyAt);
-    for (const name of names) if (!fields.some((f) => f.name === name)) throw new CompileError("E0114", `'${name}' isn't a field of '${this.typing().show(t)}', so 'Pick' can't keep it`, keyAt.start, keyAt.end);
+    for (const name of names) if (!fields.some((f) => f.name === name)) throw catalogued("E0114", "typefns.pickNotField", [name, this.typing().show(t)], keyAt.start, keyAt.end);
     let kept: Field[] = [];
     for (const f of fields) if (names.includes(f.name)) kept.push(copyField(f));
     return this.typing().objectType(kept);
@@ -473,7 +473,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     if (concrete !== undefined) return this.returnType(concrete, at);
     const r = this.recOf(f);
     if (r !== undefined && (r.kind === "function" || r.kind === "closure")) return r.returns;
-    throw new CompileError("E0114", `'ReturnType' takes a function type, like 'ReturnType<() => i64>' or 'ReturnType<typeof f>', not '${this.typing().show(f)}'`, at.start, at.end);
+    throw catalogued("E0114", "typefns.returnTypeFunction", [this.typing().show(f)], at.start, at.end);
   }
 
   // `Parameters<F>`: the tuple of F's parameter types.
@@ -482,7 +482,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     const concrete = this.concreteOf(f);
     if (concrete !== undefined) return this.parametersType(concrete, at);
     const r = this.recOf(f);
-    if (r === undefined || (r.kind !== "function" && r.kind !== "closure")) throw new CompileError("E0114", `'Parameters' takes a function type, like 'Parameters<(a: i64) => void>' or 'Parameters<typeof f>', not '${this.typing().show(f)}'`, at.start, at.end);
+    if (r === undefined || (r.kind !== "function" && r.kind !== "closure")) throw catalogued("E0114", "typefns.parametersFunction", [this.typing().show(f)], at.start, at.end);
     let params: Type[] = [];
     for (const p of r.params) params.push(p);
     return this.parameterTuple(params, "Parameters", at);
@@ -492,7 +492,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
   // caller's value in the tuple, which has no lifetime to name it by.
   /** @throws {CompileError} */
   parameterTuple(this: Mut<this>, params: Type[], what: string, at: Ref<Span>): Type {
-    for (const p of params) if (this.typing().holdsRef(p)) throw new CompileError("E0114", `'${what}' of a function taking '${this.typing().show(p)}' would make a tuple holding a borrow, which isn't supported yet`, at.start, at.end);
+    for (const p of params) if (this.typing().holdsRef(p)) throw catalogued("E0114", "typefns.parametersBorrow", [what, this.typing().show(p)], at.start, at.end);
     return this.typing().tupleType(params);
   }
 
@@ -528,14 +528,14 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
         if (r !== undefined && r.kind === "literal") pieces.push({ quasis: [spelling(r.value)], holes: [] });
         else if (m === "string" || isNumeric(m)) pieces.push({ quasis: ["", ""], holes: [m] });
         else if (r !== undefined && r.kind === "pattern") pieces.push({ quasis: [...r.quasis], holes: [...r.holes] });
-        else throw new CompileError("E0114", `a template literal type's hole takes a string, a number type, or string, number or boolean literals, not '${this.typing().show(m)}'`, holeAt[i]!.start, holeAt[i]!.end);
+        else throw catalogued("E0114", "typefns.templateHole", [this.typing().show(m)], holeAt[i]!.start, holeAt[i]!.end);
       }
-      if (spelled.length * pieces.length > 10_000) throw new CompileError("E0114", "this template literal type spells more than 10000 strings, too many for one union", at.start, at.end);
+      if (spelled.length * pieces.length > 10_000) throw catalogued("E0114", "typefns.templateTooMany", [], at.start, at.end);
       const after: Spelled = { quasis: [quasis[i + 1]!], holes: [] };
       let next: Spelled[] = [];
       for (const s of spelled) for (const p of pieces) next.push(joined(joined(s, p), after));
       spelled = next;
-      if (spelled.some((s) => s.quasis.some((q) => q.length > 100_000))) throw new CompileError("E0114", "this template literal type spells a string longer than 100000 characters", at.start, at.end);
+      if (spelled.some((s) => s.quasis.some((q) => q.length > 100_000))) throw catalogued("E0114", "typefns.templateTooLong", [], at.start, at.end);
     }
     let made: Type[] = [];
     while (spelled.length > 0) {
@@ -560,7 +560,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     let made: Type[] = [];
     for (const m of this.membersOf(s)) {
       const r = this.recOf(m);
-      if (r === undefined || r.kind !== "literal" || typeof r.value !== "string") throw new CompileError("E0114", `'${what}' takes string literals, like '${what}<"a" | "b">', not '${this.typing().show(m)}'`, at.start, at.end);
+      if (r === undefined || r.kind !== "literal" || typeof r.value !== "string") throw catalogued("E0114", "typefns.stringLiterals", [what, this.typing().show(m)], at.start, at.end);
       made.push(this.typing().literalType(changed(what, r.value)));
     }
     return this.kept(made);
@@ -694,23 +694,22 @@ export function unboxedClosure(typing: Mut<Typing>, t: Type, at: Ref<Span>) {
   if (typeof lowered === "string") return;
   const c = typing.rec(lowered);
   if ((c.kind !== "closure" && c.kind !== "function") || c.generic !== undefined) return;
-  throw new CompileError("E0115", `'${p.name}' is a closure's own type here, which a type argument can't hold; write '${p.name}' where it is called, as in '<${c.name}>', or name it in a type argument of the signature, as in 'Box<${p.name}>'`, at.start, at.end);
+  throw catalogued("E0115", "typefns.closureOwnType", [p.name, c.name], at.start, at.end);
 }
 
 // A `Map<K, V>`, or a `Set<K>` when `set`: keys it can hash, and values it can own.
 /** @throws {CompileError} */
 export function collection(typing: Mut<Typing>, key: Type, value: Type, set: boolean, at: Ref<Span>, dict?: true): MapType {
-  const what = set ? "a 'Set'" : "a 'Map'";
   if (!keyable(typing, key)) {
-    const lowered = typing.lower(key);
-    const hint = typeof lowered === "string" ? "" : "; a tuple, or a class or an enum with '@derive(Hash, Eq)', is a key when everything in it is, and a float never is";
-    throw new CompileError("E0116", `${what} ${set ? "holds" : "is keyed by"} strings or numbers, or unions of their literals, not '${typing.show(key)}'${hint}`, at.start, at.end);
+    const compound = typeof typing.lower(key) !== "string";
+    const which = set ? (compound ? "typefns.setKeyCompound" : "typefns.setKey") : compound ? "typefns.mapKeyCompound" : "typefns.mapKey";
+    throw catalogued("E0116", which, [typing.show(key)], at.start, at.end);
   }
   if (typing.holdsRef(value)) throw unsupported("maps of references", at);
   const lowered = typing.lower(value);
   const v = typeof lowered === "string" ? undefined : typing.rec(lowered);
   if ((v?.kind === "closure" || v?.kind === "function") && v.generic !== undefined) throw unsupported("maps of generic functions", at);
-  if (v?.kind === "interface") throw new CompileError("E0115", `a 'Map' can't hold the interface type '${v.name}' directly, since its values may each be a different type; use 'Dyn<${v.name}>'`, at.start, at.end);
+  if (v?.kind === "interface") throw catalogued("E0115", "typefns.mapInterface", [v.name], at.start, at.end);
   unboxedClosure(typing, value, at);
   const held = typing.heldArgument(value);
   const stored = typing.stored(held);
