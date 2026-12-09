@@ -36,7 +36,7 @@ export interface Union<B extends UnionContext> {
   /** @throws {CompileError} */
   coerce(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, message: string): void;
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void;
+  coerceAs(this: Mut<this>, e: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void;
 }
 
 // The shape a fresh object literal takes when its literal-valued properties fit the literal
@@ -393,8 +393,8 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(host: Mut<
     throw new CompileError("E0101", `both sides of '?:' must have the same type, not '${host.ctx.tables().typing.show(then)}' and '${host.ctx.tables().typing.show(otherwise)}'`, e.start, e.end);
   }
   const union = host.ctx.tables().typing.unionType([then, otherwise]);
-  host.coerceAs(e.then, then, union, "type ", " is not assignable to type ", "");
-  host.coerceAs(e.else, otherwise, union, "type ", " is not assignable to type ", "");
+  host.coerceAs(e.then, then, union, "expr.typeNotAssignable", []);
+  host.coerceAs(e.else, otherwise, union, "expr.typeNotAssignable", []);
   return union;
 }
 
@@ -408,8 +408,8 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(host: Mut<H
   const signature: FunctionRecord = fn.throws !== undefined ? { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, throws: fn.throws, fields: [] } : { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, fields: [] };
   const own = host.ctx.tables().typing.callableFrom(signature);
   const union = host.ctx.tables().typing.unionType([own, "null"]);
-  host.coerceAs(e.then, then, union, "type ", " is not assignable to type ", "");
-  host.coerceAs(e.else, otherwise, union, "type ", " is not assignable to type ", "");
+  host.coerceAs(e.then, then, union, "expr.typeNotAssignable", []);
+  host.coerceAs(e.else, otherwise, union, "expr.typeNotAssignable", []);
   return union;
 }
 

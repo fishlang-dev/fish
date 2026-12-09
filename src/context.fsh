@@ -31,10 +31,9 @@ export const ROUTE_METHODS = ["get", "post", "put", "patch", "delete", "all"];
 // the request's body as, what it gives when that isn't a Response, each as the handler wrote it
 // when it is an arrow, whether its call is awaited, and whether it says it throws.
 export type RouteHandler = { params: usize; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
-// Stands in for an argument's mismatch message until an error needs the real one.
-export const ARGUMENT_MISMATCH = "\u0000argument mismatch\u0000";
 // What `coerceAs` passes for the message it makes only when the value doesn't fit: this, then the
-// renames `coerceNow` made of the message's start, each "\u0001<from>\u0002<to>", then "\u0000".
+// renames `coerceNow` made of the type the message starts with, each "\u0001<from>\u0002<to>" with
+// both types shown, then "\u0000".
 export const MISMATCH = "\u0000mismatch";
 
 // `String.raw`'s text: the parts as written, each value between two, as a template; a literal
@@ -403,10 +402,14 @@ export interface Context {
   embeddedIterated(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined;
   /** @throws {CompileError} */
   args(this: Mut<this>, list: Ref<Expr[]>, argTypes: Ref<Type[]>, target: InstanceId, at: Ref<Span>): void;
-  // `coerce` with the message `<lead>'<type>'<middle>'<to>'<tail>`, which is made only when the
-  // value doesn't fit: showing both types on every value checked was much of checking's time.
+  // `coerce` with the catalog's message `key`, its arguments the two types shown then `args`, made
+  // only when the value doesn't fit: showing both types on every value checked was much of
+  // checking's time.
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void;
+  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void;
+  // `coerceAs`, naming `shown` as the type the value meets.
+  /** @throws {CompileError} */
+  coerceShown(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type, key: string, args: string[]): void;
   /** @throws {CompileError} */
   value(this: Mut<this>, given: Ref<Expr>): Type;
   // An object literal with computed keys, as the same literal with each key's name written.

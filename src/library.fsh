@@ -82,8 +82,7 @@ export class Library<C extends Context> {
     const many = this.ctx.tables().typing.arrayType(each);
     this.ctx.expect(gathered, many);
     const t = this.ctx.value(gathered);
-    const arg2811_1 = `'String.${name}' takes ${name === "fromCharCode" ? "u16" : "u32"} values, and these are '${this.typing().show(t)}'`;
-    this.ctx.coerce(gathered, t, many, arg2811_1);
+    this.ctx.coerceAs(gathered, t, many, name === "fromCharCode" ? "expr.stringFromU16" : "expr.stringFromU32", [name]);
     const tables = this.ctx.tables();
     const made = tables.rewrites.replace(e, { ...e, args: [cloneExpr(gathered)] });
     this.ctx.tables().stringBuilds.setId(made.id, name === "fromCharCode" ? "units" : "points");
@@ -145,7 +144,7 @@ export class Library<C extends Context> {
     }
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i === 0 && first !== undefined ? first : this.ctx.value(e.args[i]!);
-      this.ctx.coerceAs(e.args[i]!, t, params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, t, params[i]!, "expr.argumentNotAssignable", []);
     }
     return { type: returns, what: `'${callee.name}'` };
   }
@@ -337,7 +336,7 @@ export class Library<C extends Context> {
       const i: Ref<Expr> = e.args[0]!;
       this.ctx.expect(i, "i64");
       const t = this.ctx.value(i);
-      this.ctx.coerceAs(i, t, "i64", "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(i, t, "i64", "expr.argumentNotAssignable", []);
       const element = this.typing().rec(array).element;
       return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'at'" };
     }
@@ -350,7 +349,7 @@ export class Library<C extends Context> {
     if (callee.name === "pop") return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'pop'" };
     this.ctx.expect(e.args[0]!, element);
     const t = this.ctx.value(e.args[0]!);
-    this.ctx.coerceAs(e.args[0]!, t, element, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(e.args[0]!, t, element, "expr.argumentNotAssignable", []);
     return { type: "void", what: "'push'" };
   }
 
@@ -500,7 +499,7 @@ export class Library<C extends Context> {
       const target: Type = i === 0 || (i === 1 && name === "toSpliced") ? "i64" : element;
       this.ctx.expect(e.args[i]!, target);
       const given = this.ctx.value(e.args[i]!);
-      this.ctx.coerceAs(e.args[i]!, given, target, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, given, target, "expr.argumentNotAssignable", []);
     }
     return { type: array, what: `'${name}'` };
   }
@@ -562,8 +561,7 @@ export class Library<C extends Context> {
     const t = this.constType(x);
     this.ctx.expect(x, t);
     const given = this.ctx.value(x);
-    const arg3257_1 = `type '${this.typing().show(this.ctx.held().types.get(x) ?? t)}' is not assignable to type '${this.typing().show(t)}'`;
-    this.ctx.coerce(x, given, t, arg3257_1);
+    this.ctx.coerceAs(x, given, t, "expr.typeNotAssignable", []);
     return t;
   }
 
@@ -699,7 +697,7 @@ export class Library<C extends Context> {
     for (let i = fixed.length; i < elements.length; i++) fixed.push({ id: nextId(this.ctx.tables().ids), kind: "null", start: e.end, end: e.end });
     for (let i: usize = 0; i < fixed.length; i++) {
       const t = this.ctx.value(fixed[i]!);
-      this.ctx.coerceAs(fixed[i]!, t, elements[i]!, "type ", " is not assignable to type ", "");
+      this.ctx.coerceAs(fixed[i]!, t, elements[i]!, "expr.typeNotAssignable", []);
     }
     // A rest tuple's further elements are an array literal of its rest type, spreads allowed.
     if (this.typing().rec(tuple).rest !== undefined) {
@@ -708,7 +706,7 @@ export class Library<C extends Context> {
       const extra: Expr = last.length > 0 ? last.pop()! : { id: nextId(this.ctx.tables().ids), kind: "array", elements: beyond, start: e.start, end: e.end };
       this.ctx.expect(extra, rest);
       const t = this.ctx.value(extra);
-      this.ctx.coerceAs(extra, t, rest, "type ", " is not assignable to type ", "");
+      this.ctx.coerceAs(extra, t, rest, "expr.typeNotAssignable", []);
       fixed.push(extra);
     }
     if (e.kind === "array") {
@@ -905,7 +903,7 @@ export class Library<C extends Context> {
     this.receivers().clonable(this.typing().rec(written).element, { start: e.start, end: e.end }, "FixedArray.filled");
     this.ctx.expect(e.args[0]!, this.typing().rec(written).element);
     const t = this.ctx.value(e.args[0]!);
-    this.ctx.coerceAs(e.args[0]!, t, this.typing().rec(written).element, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(e.args[0]!, t, this.typing().rec(written).element, "expr.argumentNotAssignable", []);
     // Each instance's own type, as a generic body's differ, and a statement keeps it too.
     this.ctx.tables().fixedFills.addId(e.id);
     this.ctx.types().set(e, written);
@@ -934,7 +932,7 @@ export class Library<C extends Context> {
     if (e.callee.kind === "member") this.coercion().loaded(e.callee.object, this.ctx.held().types.get(e.callee.object)!);
     if (e.args.length > 0) {
       const radix = this.ctx.value(e.args[0]!);
-      this.ctx.coerce(e.args[0]!, radix, "i64", "a radix is an 'i64' from 2 to 36");
+      this.ctx.coerceAs(e.args[0]!, radix, "i64", "expr.radixI64", []);
     }
     return { type: "string", what: "'toString'" };
   }

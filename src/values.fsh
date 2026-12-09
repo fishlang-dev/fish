@@ -3,6 +3,7 @@ import { inherited, isLifetime } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes } from "./diag.fsh";
+import { message as messageOf } from "./messages.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
@@ -362,7 +363,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length > 1) throw catalogued("E0504", "expr.bigintToStringArgs", [], e.start, e.end);
       if (e.args.length > 0) {
         const radix = this.value(e.args[0]!);
-        this.coerce(e.args[0]!, radix, "i64", "a radix is an 'i64' from 2 to 36");
+        this.coerceAs(e.args[0]!, radix, "i64", "expr.radixI64", []);
       }
       return { type: "string", what: "'toString'" };
     }
@@ -484,7 +485,7 @@ export class Expressions<C extends Context> implements Union<C> {
       for (let i: usize = 0; i < e.args.length; i++) {
         const t = given[i]!;
         const held = this.typing().rec(v).fields[i]!.type;
-        this.coerce(e.args[i]!, t, held, `argument of type '${this.typing().show(t)}' is not assignable to '${this.typing().rec(v).name}', which holds '${this.typing().show(held)}'`);
+        this.coerceAs(e.args[i]!, t, held, "expr.argumentNotHeld", [this.typing().rec(v).name]);
       }
       this.ctx.types().set(callee, v);
       return { type: v, what: `'${this.typing().rec(v).name}'` };
@@ -573,7 +574,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length === 1) {
         this.expect(e.args[0]!, "i64");
         const n = this.value(e.args[0]!);
-        this.coerce(e.args[0]!, n, "i64", `'maxConcurrent' is an 'i64', not '${this.typing().show(n)}'`);
+        this.coerceAs(e.args[0]!, n, "i64", "expr.maxConcurrentI64", []);
       }
       return { type: this.ctx.tables().typing.blockType("TaskGroup"), what: "'taskGroup'" };
     }
@@ -582,7 +583,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length !== 1 && e.args.length !== 2) throw catalogued("E0504", "expr.sleepArgs", [], e.start, e.end);
       this.expect(e.args[0]!, "i64");
       const t = this.value(e.args[0]!);
-      this.coerce(e.args[0]!, t, "i64", `'sleep' takes milliseconds as an 'i64', not '${this.typing().show(t)}'`);
+      this.coerceAs(e.args[0]!, t, "i64", "expr.sleepMillis", []);
       if (e.args.length === 1) return { type: SLEEP, what: "'sleep'" };
       this.interop().signalArgument(e.args[1]!, "'sleep'");
       const abort = this.interop().abortError();
@@ -594,11 +595,11 @@ export class Expressions<C extends Context> implements Union<C> {
       const reading = callee.name === "fileRead";
       if (e.args.length !== (reading ? 1 : 2)) throw catalogued("E0504", reading ? "expr.takesPath" : "expr.takesPathAndBytes", [callee.name], e.start, e.end);
       const path = this.value(e.args[0]!);
-      this.coerce(e.args[0]!, path, "string", `a path is a 'string', not '${this.typing().show(path)}'`);
+      this.coerceAs(e.args[0]!, path, "string", "expr.pathString", []);
       if (!reading) {
         const bytes = this.value(e.args[1]!);
         const wanted = this.ctx.tables().typing.arrayType("u8");
-        this.coerce(e.args[1]!, bytes, wanted, `the bytes are a 'u8[]', not '${this.typing().show(bytes)}'`);
+        this.coerceAs(e.args[1]!, bytes, wanted, "expr.bytesU8", []);
       }
       this.ctx.tables().fileCalls.addId(e.id);
       const io = this.interop().ioError();
@@ -615,7 +616,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length !== params.length) throw catalogued("E0504", params.length === 1 ? "expr.oneArg" : "expr.takesArgs", [name, `${params.length}`], e.start, e.end);
       for (let i: usize = 0; i < e.args.length; i++) {
         const t = this.value(e.args[i]!);
-        this.coerceAs(e.args[i]!, t, params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
+        this.coerceAs(e.args[i]!, t, params[i]!, "expr.argumentNotAssignable", []);
       }
       if (throws) {
         const error = this.interop().ioError();
@@ -638,7 +639,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.expect(e.args[0]!, callback);
       this.builtins().coerceValue(e.args[0]!, callback, "a timer runs an async function");
       const delay = this.value(e.args[1]!);
-      this.coerce(e.args[1]!, delay, "i64", `a delay is milliseconds as an 'i64', not '${this.typing().show(delay)}'`);
+      this.coerceAs(e.args[1]!, delay, "i64", "expr.delayMillis", []);
       this.builtins().coerceValue(e.args[2]!, "boolean", "whether it repeats is a 'boolean'");
       this.value(e.args[3]!);
       return { type: "i64", what: "'timerSet'" };
@@ -660,7 +661,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (this.ctx.st.generator) throw unsupported("'cString' inside generators", { start: callee.start, end: callee.end });
       if (this.ctx.st.async) throw unsupported("'cString' inside async functions", { start: callee.start, end: callee.end });
       const t = this.value(e.args[0]!);
-      this.coerce(e.args[0]!, t, "string", `'cString' takes a string, not '${this.typing().show(t)}'`);
+      this.coerceAs(e.args[0]!, t, "string", "expr.cStringArg", []);
       return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'cString'" };
     }
     // `copyFrom(p, n)`: an array of its own holding a copy of the `n` elements at `p`. `viewFrom(p,
@@ -679,7 +680,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const laidOut = isNumeric(element) || element === "boolean" || r?.kind === "pointer" || (r?.kind === "class" && r.c === true);
       if (!laidOut) throw catalogued("E1006", "expr.viewElement", [name, this.ctx.typing().show(element)], pointer.start, pointer.end);
       const n = this.value(count);
-      this.coerce(count, n, "usize", `'${name}' takes its count of elements as a 'usize', not '${this.ctx.typing().show(n)}'`);
+      this.coerceAs(count, n, "usize", "expr.countUsize", [name]);
       const array = this.ctx.tables().typing.arrayType(element);
       if (name === "copyFrom") return { type: array, what: "'copyFrom'" };
       if (!this.place(pointer)) throw catalogued("E1006", "expr.viewFromPlace", [], pointer.start, pointer.end);
@@ -692,7 +693,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (e.args.length !== 1) throw catalogued("E1006", "expr.fromCStringArgs", [], e.start, e.end);
       const want = this.ctx.tables().typing.pointerType("u8", false);
       const t = this.value(e.args[0]!);
-      this.coerce(e.args[0]!, t, want, `'fromCString' takes a 'Ptr<u8>', not '${this.typing().show(t)}'`);
+      this.coerceAs(e.args[0]!, t, want, "expr.fromCStringArg", []);
       return { type: "string", what: "'fromCString'" };
     }
     // The time as an HTTP Date header gives it, for the std HTTP server alone.
@@ -877,10 +878,17 @@ export class Expressions<C extends Context> implements Union<C> {
     }
   }
 
-  // `coerce` with the message `<lead>'<type>'<middle>'<to>'<tail>`, which is made only when the
-  // value doesn't fit: showing both types on every value checked was much of checking's time.
+  // `coerce` with the catalog's message `key`, its arguments the two types shown then `args`, made
+  // only when the value doesn't fit: showing both types on every value checked was much of
+  // checking's time.
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void {
+  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void {
+    this.coerceShown(a, type, to, to, key, args);
+  }
+
+  // `coerceAs`, naming `shown` as the type the value meets.
+  /** @throws {CompileError} */
+  coerceShown(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type, key: string, args: string[]): void {
     try {
       this.coerce(a, type, to, `${MISMATCH}\u0000`);
     } catch (err) {
@@ -889,12 +897,21 @@ export class Expressions<C extends Context> implements Union<C> {
       if (at < 0) throw err;
       const from = at + (MISMATCH.length as i64);
       const end = err.message.indexOf("\u0000", from);
-      let text = `${lead}'${this.typing().show(type)}'${middle}'${this.typing().show(to)}'${tail}`;
+      const block = err.message.slice(at, end + 1);
+      let said = [this.typing().show(type), this.typing().show(shown), ...args];
+      // A rename of the type a message starts with, as `coerceNow` made it, names the operand a
+      // wrapper lends.
       for (const rename of err.message.slice(from, end).split("\u0001")) {
         if (rename === "") continue;
         const sides = rename.split("\u0002");
-        if (text.startsWith(sides[0]!)) text = `${sides[1]!}${text.slice(sides[0]!.length as i64)}`;
+        if (said[0] === sides[0]! && messageOf(key, said).startsWith(`type '${sides[0]!}'`)) said[0] = sides[1]!;
       }
+      const text = messageOf(key, said);
+      // The message is the whole error's, or one argument of the catalogued message holding it.
+      if (err.key === "" && err.message === block) {
+        err.key = key;
+        err.args = said;
+      } else if (err.key !== "") err.args = err.args.map((x) => x.split(block).join(text));
       err.message = `${err.message.slice(0, at)}${text}${err.message.slice(end + 1)}`;
       throw err;
     }
@@ -1012,8 +1029,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (isFixed(this.typing(), object)) {
           if (e.optional) throw unsupported("optional index expressions", e);
           const index = this.value(e.index);
-          const arg7775_1 = `a fixed array's index is a 'usize', not '${this.typing().show(index)}'`;
-          this.coerce(e.index, index, "usize", arg7775_1);
+          this.coerceAs(e.index, index, "usize", "expr.fixedIndexUsize", []);
           const arg7803_1 = this.typing().rec(object).element;
           return this.ctx.tables().typing.unfolded(arg7803_1);
         }
@@ -1024,8 +1040,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (array && object !== through) this.ctx.coercions().set(e.object, object);
         if (!array) this.receivers().text(e.object, object, false);
         const index = this.value(e.index);
-        const arg7826_1 = `${array ? "an array" : "a string"}'s index is a 'usize', not '${this.typing().show(index)}'`;
-        this.coerce(e.index, index, "usize", arg7826_1);
+        this.coerceAs(e.index, index, "usize", array ? "expr.arrayIndexUsize" : "expr.stringIndexUsize", []);
         return array ? this.ctx.tables().typing.unfolded(this.typing().rec(object as ArrayType).element) : "string";
       }
       // Text alone is a literal; with substitutions, a new string.
@@ -1404,9 +1419,9 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.coercions().delete(e);
       this.ctx.coercions().delete(inner);
       // What is lent is the operand, so a message naming the wrapper's type names the operand's.
-      const named = `type '${this.typing().show(type)}'`;
-      const lent = `type '${this.typing().show(this.ctx.held().types.get(inner)!)}'`;
-      const said = message.startsWith(MISMATCH) ? `${message.slice(0, (message.length as i64) - 1)}\u0001${named}\u0002${lent}\u0000` : message.startsWith(named) ? `${lent}${message.slice(named.length as i64)}` : message;
+      const named = this.typing().show(type);
+      const lent = this.typing().show(this.ctx.held().types.get(inner)!);
+      const said = message.startsWith(MISMATCH) ? `${message.slice(0, (message.length as i64) - 1)}\u0001${named}\u0002${lent}\u0000` : message;
       this.coerce(inner, this.ctx.held().types.get(inner)!, to, said);
       const coerced = this.ctx.held().coercions.get(inner);
       this.ctx.types().set(e, coerced !== undefined ? coerced : this.ctx.held().types.get(inner)!);
@@ -1463,7 +1478,7 @@ export class Expressions<C extends Context> implements Union<C> {
         return;
       }
       const field = shape !== undefined ? this.interop().missingField(type, shape) : undefined;
-      throw new CompileError("E0101", field !== undefined && field !== "" ? `${message}: ${field}` : message, e.start, e.end);
+      throw field !== undefined && field !== "" ? catalogued("E0101", "expr.because", [message, field!], e.start, e.end) : new CompileError("E0101", message, e.start, e.end);
     }
     // A literal meets a refinement as its base, once its value is checked.
     const refining = recOf(this.typing(), to);
@@ -1667,7 +1682,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.args.length > 0) {
       this.expect(e.args[0]!, "string");
       const given = this.value(e.args[0]!);
-      this.coerce(e.args[0]!, given, "string", `'console.${name}' takes its label as a 'string', not '${this.ctx.typing().show(given)}'`);
+      this.coerceAs(e.args[0]!, given, "string", "expr.consoleLabelString", [name]);
     }
     this.ctx.tables().consoleCalls.setId(e.id, name);
     return { type: "void", what: `'console.${name}'` };
