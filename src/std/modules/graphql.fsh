@@ -16,6 +16,7 @@ export class GqlArgDef {
   value: Json = null;
   // An input field written 'name?: T', left out of its object when a request doesn't give it.
   optional: boolean = false;
+  description: string = "";
 }
 
 // An argument or input field, its default given as JSON text, "" for none.
@@ -57,12 +58,15 @@ export class GqlTypeDef {
 // The schema's types, the built-in scalars first, each object type added by its class.
 export class GqlTypes {
   types: GqlTypeDef[] = [];
+  // The query root's type, whose fields include __schema and __type.
+  root: string = "";
 
   constructor() {
     for (const n of ["Int", "Float", "String", "Boolean", "ID"]) {
       let t = new GqlTypeDef();
       t.name = n;
       t.kind = "SCALAR";
+      t.description = gqlScalarDescription(n);
       this.types.push(t);
     }
   }
@@ -86,6 +90,7 @@ export class GqlTypes {
   }
 
   field(this: Ref<this>, type: string, name: string): GqlFieldDef | null {
+    if (type === this.root && (name === "__schema" || name === "__type")) return gqlMetaRootField(name);
     const i = this.at(type);
     if (i < 0) return null;
     for (const f of this.types[i as usize].fields) if (f.name === name) return f.clone();
@@ -963,6 +968,8 @@ export class Schema {
       mutationType = mutation.__gqlTypes(types);
       roots.push(mutation);
     }
+    types.root = queryType.clone();
+    gqlIntrospectionTypes(types);
     this.#state = shared(new GqlState(query, roots, types, queryType, mutationType));
   }
 
@@ -979,7 +986,7 @@ export class Schema {
     // temporary.
     const types = st.types.clone();
     for (const t of types.types) {
-      if (t.kind === "SCALAR") continue;
+      if (t.kind === "SCALAR" || t.name.startsWith("__")) continue;
       let text = gqlDescription(t.description, "");
       if (t.kind === "UNION") {
         out.push(text + "union " + t.name + " = " + t.values.join(" | "));
@@ -1079,9 +1086,9 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
   if (problems2.length > 0) return gqlDocumentErrors(source, problems2);
   let a = new GqlAnswer();
   if (op.kind === "mutation") {
-    a.body = await gqlExecute(state.mutation[0], state.mutationType, op, doc, state.types.clone(), vars);
+    a.body = await gqlExecute(state.clone(), state.mutation[0], state.mutationType, op, doc, state.types.clone(), vars);
   } else {
-    a.body = await gqlExecute(state.query, state.queryType, op, doc, state.types.clone(), vars);
+    a.body = await gqlExecute(state.clone(), state.query, state.queryType, op, doc, state.types.clone(), vars);
   }
   return a;
 }

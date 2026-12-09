@@ -384,3 +384,101 @@ type Size = "small" | "x-large";
 }
 
 function main() {}
+// case: graphql_introspection
+// expect: "type Query {\n  \"Says hello.\"\n  hello(name: String! = \"world\"): String!\n  user(id: ID!): User\n  search: [SearchResult!]!\n  role: Role!\n}\n\n\"A person.\"\ntype User implements Node {\n  id: ID!\n  name: String!\n  role: Role!\n}\n\n\"Has an id.\"\ninterface Node {\n  id: ID!\n}\n\nenum Role {\n  ADMIN\n  USER\n}\n\nunion SearchResult = User | Post\n\ntype Post implements Node {\n  id: ID!\n  title: String!\n}\n\ntype Mutation {\n  add(input: NewPost!, role: Role! = USER): String!\n}\n\ninput NewPost {\n  tags: [String!]! = []\n  title: String!\n}\n"
+// expect: {"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":{"name":"Mutation"},"subscriptionType":null,"types":[{"kind":"SCALAR","name":"String"},{"kind":"SCALAR","name":"Boolean"},{"kind":"SCALAR","name":"ID"},{"kind":"OBJECT","name":"Query"},{"kind":"OBJECT","name":"User"},{"kind":"INTERFACE","name":"Node"},{"kind":"ENUM","name":"Role"},{"kind":"UNION","name":"SearchResult"},{"kind":"OBJECT","name":"Post"},{"kind":"OBJECT","name":"Mutation"},{"kind":"INPUT_OBJECT","name":"NewPost"},{"kind":"OBJECT","name":"__Schema"},{"kind":"OBJECT","name":"__Type"},{"kind":"ENUM","name":"__TypeKind"},{"kind":"OBJECT","name":"__Field"},{"kind":"OBJECT","name":"__InputValue"},{"kind":"OBJECT","name":"__EnumValue"},{"kind":"OBJECT","name":"__Directive"},{"kind":"ENUM","name":"__DirectiveLocation"}]}}}
+// expect: {"data":{"__type":{"kind":"OBJECT","name":"User","description":"A person.","interfaces":[{"name":"Node"}],"fields":[{"name":"id","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"ID"}}},{"name":"name","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}},{"name":"role","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"ENUM","name":"Role"}}}]}}}
+// expect: {"data":{"__type":{"fields":[{"name":"hello","description":"Says hello.","args":[{"name":"name","description":null,"defaultValue":"\"world\"","type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String"}}}],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"String","ofType":null}}},{"name":"user","description":null,"args":[{"name":"id","description":null,"defaultValue":null,"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"SCALAR","name":"ID"}}}],"type":{"kind":"OBJECT","name":"User","ofType":null}},{"name":"search","description":null,"args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"LIST","name":null,"ofType":{"kind":"NON_NULL","name":null,"ofType":{"kind":"UNION","name":"SearchResult"}}}}},{"name":"role","description":null,"args":[],"type":{"kind":"NON_NULL","name":null,"ofType":{"kind":"ENUM","name":"Role","ofType":null}}}]}}}
+// expect: {"data":{"node":{"kind":"INTERFACE","possibleTypes":[{"name":"User"},{"name":"Post"}],"fields":[{"name":"id"}],"enumValues":null,"inputFields":null},"union":{"kind":"UNION","possibleTypes":[{"name":"User"},{"name":"Post"}],"fields":null}}}
+// expect: {"data":{"role":{"kind":"ENUM","enumValues":[{"name":"ADMIN","description":null,"isDeprecated":false,"deprecationReason":null},{"name":"USER","description":null,"isDeprecated":false,"deprecationReason":null}]},"input":{"kind":"INPUT_OBJECT","inputFields":[{"name":"tags","defaultValue":"[]","type":{"kind":"NON_NULL"}},{"name":"title","defaultValue":null,"type":{"kind":"NON_NULL"}}]},"none":null,"float":null}}
+// expect: {"data":{"__typename":"Mutation","add":"t USER"}}
+// expect: {"data":{"__schema":{"directives":[{"name":"include","isRepeatable":false,"locations":["FIELD","FRAGMENT_SPREAD","INLINE_FRAGMENT"],"args":[{"name":"if","type":{"kind":"NON_NULL","ofType":{"name":"Boolean"}},"defaultValue":null}]},{"name":"skip","isRepeatable":false,"locations":["FIELD","FRAGMENT_SPREAD","INLINE_FRAGMENT"],"args":[{"name":"if","type":{"kind":"NON_NULL","ofType":{"name":"Boolean"}},"defaultValue":null}]},{"name":"deprecated","isRepeatable":false,"locations":["FIELD_DEFINITION","ARGUMENT_DEFINITION","INPUT_FIELD_DEFINITION","ENUM_VALUE"],"args":[{"name":"reason","type":{"kind":"SCALAR","ofType":null},"defaultValue":"\"No longer supported\""}]},{"name":"specifiedBy","isRepeatable":false,"locations":["SCALAR"],"args":[{"name":"url","type":{"kind":"NON_NULL","ofType":{"name":"String"}},"defaultValue":null}]}]}}}
+// expect: {"errors":[{"message":"Cannot query field \"__schema\" on type \"User\".","locations":[{"line":1,"column":30}]}]}
+// expect: {"errors":[{"message":"Cannot query field \"__schema\" on type \"Mutation\".","locations":[{"line":1,"column":12}]}]}
+// expect: {"data":{"__type":{"name":"ID","kind":"SCALAR","description":"The `ID` scalar type represents a unique identifier, often used to refetch an object or as key for a cache. The ID type appears in a JSON response as a String; when serialized, the ID type is a String. Should not be presented as a human-readable string. When expected as an input type, any string (such as `\"4\"`) or integer (such as `4`) input value will be accepted as an ID.","specifiedByURL":null,"fields":null,"ofType":null}}}
+// GraphiQL's and codegen tools' introspection: __schema and __type answered from the schema's
+// own types, with the introspection types, graphql-js's directives and the standard query.
+import { objectType, inputType, interfaceType, Schema, type ID } from "std:graphql";
+
+type Role = "ADMIN" | "USER";
+
+/** Has an id. */
+@interfaceType
+interface Node {
+  id: ID;
+}
+
+/** A person. */
+@objectType
+class User implements Node {
+  id: ID;
+  name: string;
+  role: Role;
+  constructor(id: ID, name: string, role: Role) {
+    this.id = id;
+    this.name = name;
+    this.role = role;
+  }
+}
+
+@objectType
+class Post implements Node {
+  id: ID;
+  title: string;
+  constructor(id: ID, title: string) {
+    this.id = id;
+    this.title = title;
+  }
+}
+
+type SearchResult = User | Post;
+
+@inputType
+class NewPost {
+  tags: string[] = [];
+  constructor(public title: string) {}
+}
+
+@objectType
+class Query {
+  /** Says hello. */
+  hello(name: string = "world"): string {
+    return "hello " + name;
+  }
+  user(id: ID): User | null {
+    return new User(id, "ann", "ADMIN");
+  }
+  search: SearchResult[] = [new Post("2", "hello")];
+  role: Role = "ADMIN";
+}
+
+@objectType
+class Mutation {
+  add(input: NewPost, role: Role = "USER"): string {
+    return input.title + " " + role;
+  }
+}
+
+const INTROSPECTION = "query IntrospectionQuery { __schema { queryType { name } mutationType { name } subscriptionType { name } types { ...FullType } directives { name description locations args { ...InputValue } } } } fragment FullType on __Type { kind name description fields(includeDeprecated: true) { name description args { ...InputValue } type { ...TypeRef } isDeprecated deprecationReason } inputFields { ...InputValue } interfaces { ...TypeRef } enumValues(includeDeprecated: true) { name description isDeprecated deprecationReason } possibleTypes { ...TypeRef } } fragment InputValue on __InputValue { name description type { ...TypeRef } defaultValue } fragment TypeRef on __Type { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } } }";
+
+async function show(schema: Ref<Schema>, source: string) {
+  const r = await schema.execute(source);
+  console.log(JSON.stringify(r));
+}
+
+async function main(): Promise<void> throws JsonError {
+  const schema = new Schema(new Query(), new Mutation());
+  console.log(JSON.stringify(schema.sdl()));
+  await show(schema, "{ __schema { queryType { name } mutationType { name } subscriptionType { name } types { kind name } } }");
+  await show(schema, "{ __type(name: \"User\") { kind name description interfaces { name } fields { name type { kind name ofType { kind name } } } } }");
+  await show(schema, "{ __type(name: \"Query\") { fields { name description args { name description defaultValue type { kind name ofType { kind name } } } type { kind name ofType { kind name ofType { kind name ofType { kind name } } } } } } }");
+  await show(schema, "{ node: __type(name: \"Node\") { kind possibleTypes { name } fields { name } enumValues { name } inputFields { name } } union: __type(name: \"SearchResult\") { kind possibleTypes { name } fields { name } } }");
+  await show(schema, "{ role: __type(name: \"Role\") { kind enumValues { name description isDeprecated deprecationReason } } input: __type(name: \"NewPost\") { kind inputFields { name defaultValue type { kind } } } none: __type(name: \"Nope\") { name } float: __type(name: \"Float\") { name } }");
+  await show(schema, "mutation { __typename add(input: { title: \"t\" }) }");
+  await show(schema, "{ __schema { directives { name isRepeatable locations args { name type { kind ofType { name } } defaultValue } } } }");
+  await show(schema, "{ hello user(id: \"1\") { name __schema { description } } }");
+  await show(schema, "mutation { __schema { description } }");
+  await show(schema, "{ __type(name: \"ID\") { name kind description specifiedByURL fields { name } ofType { name } } }");
+  const full = JSON.stringify(await schema.execute(INTROSPECTION));
+  console.log(full.length > 1000, full.includes("\"errors\""));
+}
