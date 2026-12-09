@@ -64,6 +64,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
+  add(m, ["@pollyjs/core", "nock-record"], IN_STD("std:cassette's cassette, fetch recorded once and replayed offline"));
   add(m, ["k6", "@types/k6", "autocannon", "artillery"], IN_STD("fishc load, running a k6-style scenario with std:load's check"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["lru-cache", "quick-lru", "node-cache"], IN_STD("std:cache's Cache"));
