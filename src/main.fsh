@@ -3961,14 +3961,16 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   // A bare `--lib` builds the default kind, a static library; `--release=size` is a release build
-  // tuned for size.
+  // tuned for size. `fmt`'s `--diff` takes no value, unlike `bloat`'s and `allocs`', so it is given
+  // as empty.
   const given = watchPaths(Bun.argv.slice(2));
+  const formatting = given.find((a) => !a.startsWith("-")) === "fmt";
   const releaseProfile = given.find((a) => a.startsWith("--release=") && a !== "--release=size");
   if (releaseProfile !== undefined) fail(`fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`);
   const { values, positionals } = (() => {
     try {
       return parseArgs({
-        args: given.flatMap((a) => (a === "--lib" ? ["--lib=static"] : a === "--release=size" ? ["--release", "--release-size"] : [a])),
+        args: given.flatMap((a) => (a === "--lib" ? ["--lib=static"] : a === "--release=size" ? ["--release", "--release-size"] : formatting && a === "--diff" ? ["--diff="] : [a])),
         allowPositionals: true,
         options: {
           out: { type: "string", short: "o" },
@@ -4371,8 +4373,9 @@ async function main(): Promise<void> {
   if (command === "fmt") {
     const usage = usageOf("fmt");
     let paths = positionals.slice(1);
-    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude") || (paths.includes("-") && paths.length > 1)) fail(usage);
+    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude" && k !== "diff") || (paths.includes("-") && paths.length > 1) || (values.diff !== undefined && values.diff !== "")) fail(usage);
     const check = values.check === true;
+    const diff = values.diff === "";
     const found = findManifest(process.cwd());
     let width: i64 = 80;
     let listed: string[] = [];
@@ -4387,7 +4390,7 @@ async function main(): Promise<void> {
         process.exit(1);
       }
     }
-    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check, width));
+    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check, width, diff));
     if (paths.length === 0) {
       if (found === undefined) fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
       paths.push(dirname(found!));
@@ -4396,7 +4399,7 @@ async function main(): Promise<void> {
     let skip: Excluded = { dir: found === undefined ? process.cwd() : dirname(found!), globs: given };
     for (const g of skip.globs) if (g === "" || g.startsWith("/") || g.split("/").includes("..")) fail(`fishc fmt: '--exclude ${g}' reaches outside the package; a glob is relative to the directory holding ${MANIFEST}, with no '..'`);
     for (const g of listed) skip.globs.push(g);
-    process.exit(formatPaths(paths, check, skip, width));
+    process.exit(formatPaths(paths, check, skip, width, diff));
   }
   if (command === "lint") {
     let paths = positionals.slice(1);
