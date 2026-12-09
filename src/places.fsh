@@ -67,7 +67,8 @@ export function needsDrop(typing: Ref<Typing>, type: Type | undefined): boolean 
   if (type === "string" || type === "bigint" || (type !== undefined && rustClassOf(typing, type) !== undefined)) return true;
   if (type === undefined || typeof type === "string") return false;
   const r = typing.rec(type);
-  if (r.kind === "handle") return true;
+  // A pattern is a string, owned as one.
+  if (r.kind === "handle" || r.kind === "pattern") return true;
   if (r.kind === "union") return r.members.some((m) => needsDrop(typing, m));
   if (r.kind === "array" || r.kind === "map" || r.kind === "shared" || r.kind === "block" || r.kind === "dyn" || r.kind === "recursive") return true;
   if (r.kind === "fixed") return r.size > 0 && needsDrop(typing, r.element);

@@ -1776,6 +1776,7 @@ export class Statements<H extends CodegenHost> {
   copied(this: Mut<this>, v: string, type: Type): string {
     const r = this.host.recOf(type);
     if (r?.kind === "interior" && !isLock(r)) return this.copied(v, r.of);
+    if (r?.kind === "pattern") return this.copied(v, "string");
     if (!this.host.needsDrop(type)) return v;
     if (this.host.moveOnly(type)) assert(false, `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`);
     if (type === "string") {
@@ -1803,6 +1804,10 @@ export class Statements<H extends CodegenHost> {
     const r = this.host.recOf(type);
     if (r?.kind === "interior" && !isLock(r)) {
       this.dispose(v, r.of);
+      return;
+    }
+    if (r?.kind === "pattern") {
+      this.dispose(v, "string");
       return;
     }
     if (!this.host.needsDrop(type)) return;

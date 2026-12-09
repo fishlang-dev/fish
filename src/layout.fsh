@@ -25,11 +25,13 @@ function primitive(t: string): string {
   return "ptr";
 }
 
-// A type with a brand or a settled type parameter read through, without making any new type.
+// A type with a brand, a pattern or a settled type parameter read through, without making any new
+// type.
 function settled(typing: Ref<Typing>, t: Type): Type {
   if (typeof t === "string") return t;
   const r = typing.rec(t);
   if (r.kind === "brand") return r.base;
+  if (r.kind === "pattern") return "string";
   if (r.kind === "param" && r.concrete !== undefined && r.within !== true) return settled(typing, r.concrete);
   return t;
 }
@@ -81,7 +83,8 @@ function colored(typing: Ref<Typing>, roots: Ref<Type[]>, known: Ref<TypeMap<Typ
       continue;
     }
     let shape = shapeOf(typing, t);
-    // A brand is laid out as its base and held as one, so it is colored as its base.
+    // A brand is laid out as its base and held as one, so it is colored as its base, and a
+    // pattern as a string.
     shape.inner = shape.inner.map((c) => unbranded(typing, c));
     for (const c of shape.inner) if (typeof c !== "string" && !index.has(c)) queue.push(c);
     shapes.push(shape);
@@ -263,12 +266,13 @@ function signatureOf(shapeA: i64, shapeB: i64, edges: Ref<i64[]>, colorA: Ref<i6
   return key;
 }
 
-// A type with its brands taken off.
+// A type with its brands taken off, and a pattern as the string it is.
 function unbranded(typing: Ref<Typing>, given: Type): Type {
   let t = given;
   for (;;) {
     if (typeof t === "string") return t;
     const r = typing.rec(t);
+    if (r.kind === "pattern") return "string";
     if (r.kind !== "brand") return t;
     t = r.base;
   }
@@ -637,6 +641,7 @@ export function layoutOf(typing: Ref<Typing>, t: Type): string {
   if (typeof t === "string") return primitive(t);
   const r = typing.rec(t);
   if (r.kind === "brand") return llvmOf(typing, r.base);
+  if (r.kind === "pattern") return primitive("string");
   // A Rust type's handle is the pointer to its boxed value, the one field its class has.
   if (r.kind === "ref" || r.kind === "pointer" || r.kind === "handle" || r.kind === "shared" || r.kind === "block" || r.kind === "map" || r.kind === "regex" || r.kind === "recursive" || rustClassOf(typing, t) !== undefined) return "ptr";
   if (r.kind === "array") return ARRAY;
@@ -720,6 +725,7 @@ function leavesInto(typing: Ref<Typing>, t: Type, at: usize, path: string, out: 
   if (typeof t === "string") return false;
   const r = typing.rec(t);
   if (r.kind === "brand") return leavesInto(typing, r.base, at, path, out);
+  if (r.kind === "pattern") return leavesInto(typing, "string", at, path, out);
   if (r.kind === "union") {
     if (at % 8 !== 0) return false;
     out.push({ path: deeper(path, 0), ll: "i32", at });
@@ -784,8 +790,9 @@ function literalOf(typing: Ref<Typing>, t: Type): string | undefined {
   return r.kind === "literal" ? literalText(r.value) : undefined;
 }
 
-// A literal type's base type, or the type itself.
+// A literal type's base type, a pattern's string, or the type itself.
 function baseOf(typing: Ref<Typing>, t: Type): Type {
+  if (typeof t !== "string" && typing.kindOf(t) === "pattern") return "string";
   if (literalOf(typing, t) === undefined) return t;
   return typing.baseOf(t as LiteralType);
 }

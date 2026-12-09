@@ -676,12 +676,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         for (const a of args) if (this.host.tables.typing.holdsRef(a)) given = true;
         throw unsupported("enum members holding references", given ? at : t);
       }
-      // An enum is laid out as written; one made from a pattern type argument is remade from its lowered argument.
-      if (this.host.tables.typing.holdsPattern(type)) {
-        let patterned = false;
-        for (const a of args) if (this.host.tables.typing.holdsPattern(a)) patterned = true;
-        if (!patterned) throw unsupported("template literal pattern types in enum members", t);
-      }
       out.push(type);
     }
     return out;
@@ -932,7 +926,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const p of t.params) params.push(this.callbackParam(p));
       const thrown = this.thrownBy(t, returns);
       const fn = this.host.tables.typing.functionType(names, params, returns, thrown, rest);
-      if ([this.host.tables.typing.rec(fn).returns, ...this.host.tables.typing.rec(fn).params].some((t) => this.host.tables.typing.holdsPattern(t))) throw unsupported("template literal pattern types in function types", t);
       return fn;
     }
     if (t.kind === "object") {
@@ -1099,7 +1092,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (t.args.length !== 1) throw new CompileError("E0116", "'Promise' takes the type it gives once awaited, like 'Promise<i64>'", t.start, t.end);
       const of = this.resolveType(t.args[0]!);
       const gives = this.host.tables.typing.heldArgument(of);
-      if (this.host.tables.typing.holdsPattern(gives)) throw unsupported("template literal pattern types in promises", t);
       return this.host.tables.typing.promiseInterface(gives);
     }
     // `Generator<T, R, N>`: what it yields, what its last `next()` gives, and what `next(x)`
@@ -1887,16 +1879,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         for (const x of own.values()) placeholdersOwn.push(x);
         method.generic = { names, node, scope: around, own: placeholdersOwn };
       }
-      let patterned = this.host.tables.typing.holdsPattern(method.returns);
-      for (const p of method.params) if (this.host.tables.typing.holdsPattern(p)) patterned = true;
-      if (method.throws !== undefined && this.host.tables.typing.holdsPattern(method.throws)) patterned = true;
-      if (patterned) throw unsupported("template literal pattern types in interface methods", m);
       let r = this.host.tables.typing.rec(t);
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
     } else {
       const f = m.kind === "get" || m.kind === "set" ? this.member(getterAsField(m)) : this.member(m);
-      if (this.host.tables.typing.holdsPattern(f.type)) throw unsupported("template literal pattern types in interface fields", m);
       const name = f.name;
       this.noteMember(i, t, inherited, name, m, false, false);
       let r = this.host.tables.typing.rec(t);
@@ -2669,7 +2656,6 @@ export function channel(typing: Mut<Typing>, given: Type, at: Ref<Span>): BlockT
     throw new CompileError("E0116", `a 'Channel' can't carry '${typing.show(held)}': 'receive' gives null once the channel is closed, so a null sent through it would look the same; wrap it, as in 'Channel<{ value: ${typing.show(held)} }>'`, at.start, at.end);
   }
   abstractless(typing, of, "a 'Channel'", at);
-  if (typing.holdsPattern(of)) throw unsupported("template literal pattern types in channels", at);
   const lowered = typing.lower(of);
   let blocker: Type | undefined = undefined;
   for (const u of typing.partsOf(lowered)) if (blocker === undefined && unlocked(typing, u)) blocker = u;

@@ -3298,54 +3298,55 @@ export class Typing {
   }
 
   // A type lowered as `lower` does, except that its brands stay, through the forms that hold a
-  // value directly: what a function type checks its arguments and result against.
-  lowerKeepingBrands(this: Mut<this>, t: Type): Type {
-    if (!this.holdsBrand(t)) return this.lower(t);
+  // value directly: what a function type checks its arguments and result against. With
+  // `patterns`, its pattern types stay too, for a place that checks what goes in against them.
+  lowerKeepingBrands(this: Mut<this>, t: Type, patterns: boolean = false): Type {
+    if (!this.holdsBrand(t) && !(patterns && this.holdsPattern(t))) return this.lower(t);
     const nonPrim = t as Exclude<Type, string>;
     const r = this.rec(nonPrim);
     const tied = this.ties.get(nonPrim);
     if (tied !== undefined) {
       const { args } = this.rec(tied);
       if (this.heldBlocks.get(nonPrim) !== tied) {
-        if (!args.some((a) => this.lowerKeepingBrands(a) !== a)) return t;
-        const keptArgs = args.map((a) => this.lowerKeepingBrands(a));
+        if (!args.some((a) => this.lowerKeepingBrands(a, patterns) !== a)) return t;
+        const keptArgs = args.map((a) => this.lowerKeepingBrands(a, patterns));
         const inst = this.instanceRecursive(tied, keptArgs);
         return this.rec(inst).of;
       }
     }
     const loop = this.members.get(nonPrim);
-    if (loop !== undefined && !this.rec(loop).args.some((a) => this.lowerKeepingBrands(a) !== a)) return t;
-    if (r.kind === "brand") return t;
-    if (r.kind === "param" && r.concrete !== undefined && r.within !== true) return this.lowerKeepingBrands(r.concrete);
+    if (loop !== undefined && !this.rec(loop).args.some((a) => this.lowerKeepingBrands(a, patterns) !== a)) return t;
+    if (r.kind === "brand" || (patterns && r.kind === "pattern")) return t;
+    if (r.kind === "param" && r.concrete !== undefined && r.within !== true) return this.lowerKeepingBrands(r.concrete, patterns);
     if (r.kind === "union") {
-      const members = r.members.map((m) => this.lowerKeepingBrands(m));
+      const members = r.members.map((m) => this.lowerKeepingBrands(m, patterns));
       return this.unionType(members, r.name);
     }
     if (r.kind === "array") {
-      const element = this.lowerKeepingBrands(r.element);
+      const element = this.lowerKeepingBrands(r.element, patterns);
       return this.arrayType(element);
     }
     if (r.kind === "fixed") {
-      const element = this.lowerKeepingBrands(r.element);
+      const element = this.lowerKeepingBrands(r.element, patterns);
       return this.fixedType(element, r.size, r.simd === true);
     }
     if (r.kind === "ref") {
-      const to = this.lowerKeepingBrands(r.to);
+      const to = this.lowerKeepingBrands(r.to, patterns);
       return this.refType(to, r.mutable, r.life);
     }
     if (r.kind === "map") {
-      const key = this.lowerKeepingBrands(r.key);
-      const value = this.lowerKeepingBrands(r.value);
+      const key = this.lowerKeepingBrands(r.key, patterns);
+      const value = this.lowerKeepingBrands(r.value, patterns);
       return this.mapType(key, value, r.set, r.dict);
     }
     if (r.kind === "object" && r.tuple === true && r.match !== true) {
-      const elements = this.elementsOf(t as ObjectType).map((e) => this.lowerKeepingBrands(e));
-      const rest = r.rest === undefined ? undefined : this.lowerKeepingBrands(r.rest);
-      const tail = this.tailOf(t as ObjectType).map((u) => this.lowerKeepingBrands(u));
+      const elements = this.elementsOf(t as ObjectType).map((e) => this.lowerKeepingBrands(e, patterns));
+      const rest = r.rest === undefined ? undefined : this.lowerKeepingBrands(r.rest, patterns);
+      const tail = this.tailOf(t as ObjectType).map((u) => this.lowerKeepingBrands(u, patterns));
       return this.retuple(t as ObjectType, elements, rest, tail);
     }
     if (r.kind === "object" && r.match !== true) {
-      const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lowerKeepingBrands(f.type) }));
+      const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lowerKeepingBrands(f.type, patterns) }));
       return this.objectType(fields);
     }
     if (r.kind === "class" && r.generic !== undefined) {
@@ -3354,15 +3355,15 @@ export class Typing {
       return this.instanceClass(t as ClassType, keptArgs);
     }
     if (r.kind === "block") {
-      const of = this.lowerKeepingBrands(r.of);
+      const of = this.lowerKeepingBrands(r.of, patterns);
       return this.blockType(r.which, of);
     }
     if (r.kind === "interior") {
-      const of = this.lowerKeepingBrands(r.of);
+      const of = this.lowerKeepingBrands(r.of, patterns);
       return this.interiorType(r.which, of);
     }
     if (r.kind === "shared") {
-      const of = this.lowerKeepingBrands(r.of);
+      const of = this.lowerKeepingBrands(r.of, patterns);
       return this.sharedType(of, r.which);
     }
     return this.lower(t);

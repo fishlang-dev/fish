@@ -1073,7 +1073,7 @@ export class Builtins<C extends Context> {
     // The std's own non-waiting send, which a promise's resolve and reject make.
     if (callee.name === "send" || callee.name === "trySend" || callee.name === "settle") {
       const held = this.typing().rec(t).of;
-      const of = this.ctx.tables().typing.lowerKeepingBrands(held);
+      const of = this.ctx.tables().typing.lowerKeepingBrands(held, true);
       this.ctx.expect(e.args[0]!, of);
       const given = this.ctx.value(e.args[0]!);
       this.ctx.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
@@ -1087,7 +1087,7 @@ export class Builtins<C extends Context> {
       return { type: this.ctx.tables().typing.unionType([permit, "null"]), what: "'tryAcquire'" };
     }
     if (callee.name === "trySend" || callee.name === "tryReceive") {
-      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of);
+      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of, true);
       return { type: this.ctx.tables().typing.unionType([of, "null"]), what: `'${callee.name}'` };
     }
     // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
@@ -1137,7 +1137,7 @@ export class Builtins<C extends Context> {
     if (callee.name === "close" || callee.name === "settle") return { type: "void", what: `'${callee.name}'` };
     const waited: "acquire" | "send" | "receive" = callee.name === "acquire" || callee.name === "acquireMany" ? "acquire" : callee.name === "send" ? "send" : "receive";
     const held = this.typing().rec(t).of;
-    const of = this.ctx.tables().typing.lowerKeepingBrands(held);
+    const of = this.ctx.tables().typing.lowerKeepingBrands(held, true);
     const error = signalled ? this.interop().abortError() : undefined;
     return { type: this.ctx.tables().typing.leafFuture(waited, of, error, signalled), what: `'${callee.name}'` };
   }
