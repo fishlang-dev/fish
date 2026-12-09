@@ -1665,6 +1665,21 @@ class Spaces implements Scoping {
           for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
           return true;
         }
+        // `process.hrtime.bigint()`: a member of a module's function, called through the module's
+        // `__hrtimeBigint`.
+        if (owner.kind === "member") {
+          const space: Ref<Expr> = owner.object;
+          const fn = `__${owner.name}${callee.name.slice(0, 1).toUpperCase()}${callee.name.slice(1)}`;
+          const on = space.kind === "ident" && !hidden.has(space.name) ? this.spaces.get(space.name) : undefined;
+          if (space.kind === "ident" && on !== undefined && on.exports.includes(fn)) {
+            let args: Expr[] = [];
+            for (const a of n.args) {
+              scopedWalk(this, { of: "expr", node: a }, hidden);
+              args.push(cloneExpr(a));
+            }
+            return this.tableCall(n, { from: on.from, owner: space.name }, fn, args);
+          }
+        }
       }
     }
     if (n.kind === "member") {

@@ -227,6 +227,27 @@ export function uptime(): f64 {
   return unsafe { fsh_rt_performance_now() } / 1000;
 }
 
+declare function fsh_rt_hrtime(): i64;
+
+// Node's process.hrtime(): a monotonic clock as [seconds, nanoseconds], or the time since time, an
+// earlier result, normalized as Node does so the nanoseconds never go negative.
+export function hrtime(time?: [i64, i64]): [i64, i64] {
+  const now = unsafe { fsh_rt_hrtime() };
+  if (time === undefined) return [now / 1000000000, now % 1000000000];
+  let seconds = now / 1000000000 - time[0];
+  let nanoseconds = now % 1000000000 - time[1];
+  if (nanoseconds < 0) {
+    seconds -= 1;
+    nanoseconds += 1000000000;
+  }
+  return [seconds, nanoseconds];
+}
+
+// process.hrtime.bigint(), which the loader turns into a call of this: the same clock in nanoseconds.
+export function __hrtimeBigint(): bigint {
+  return BigInt(unsafe { fsh_rt_hrtime() });
+}
+
 // Node's process.memoryUsage(), in bytes. heapTotal and heapUsed are malloc's, Fish's only heap,
 // and there are no external or ArrayBuffer bytes apart from it.
 export function memoryUsage(): { rss: i64; heapTotal: i64; heapUsed: i64; external: i64; arrayBuffers: i64 } {
