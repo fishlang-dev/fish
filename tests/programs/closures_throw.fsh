@@ -466,3 +466,110 @@ function main() {
   }
 }
 // expect: a!
+// case: closures_throw_named_variable
+// A declared function that throws, held in a variable, raises its error where the variable is called.
+class ParseError {
+  constructor(public text: string) {}
+}
+function parse(s: string): i64 throws ParseError {
+  if (s === "one") return 1
+  throw new ParseError(s)
+}
+function main() {
+  const p = parse
+  try {
+    print(p("one"))
+    print(p("two"))
+  } catch (e) {
+    print("bad", e.text)
+  }
+}
+// expect: 1
+// expect: bad two
+// case: closures_throw_named_callback
+// A declared function that throws, passed as a callback whose type throws the same error.
+class ParseError {
+  constructor(public text: string) {}
+}
+function parse(s: string): i64 throws ParseError {
+  if (s === "one") return 1
+  throw new ParseError(s)
+}
+function apply(f: (s: string) => i64 throws ParseError, s: string): i64 throws ParseError {
+  return f(s) * 10
+}
+function main() {
+  try {
+    print(apply(parse, "one"))
+    print(apply(parse, "three"))
+  } catch (e) {
+    print("bad", e.text)
+  }
+}
+// expect: 10
+// expect: bad three
+// case: closures_throw_named_array_callback
+// A declared function that throws, given to an array method, raises its error at the method call.
+function half(n: i64): i64 throws string {
+  return n % 2 === 0 ? n / 2 : throw "odd " + String(n)
+}
+function main() {
+  try {
+    print([2, 4].map(half))
+    print([2, 3].map(half))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: [ 1, 2 ]
+// expect: caught odd 3
+// case: closures_throw_named_method
+// A method that throws, named on its object as a value, raises its error where it is called.
+class Stock {
+  constructor(public left: i64) {}
+  take(n: i64): i64 throws string {
+    if (n > this.left) throw "only " + String(this.left)
+    return this.left - n
+  }
+}
+function main() {
+  const stock = new Stock(5)
+  const take = stock.take
+  try {
+    print(take(2))
+    print(take(9))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: 3
+// expect: caught only 5
+// case: closures_throw_named_literal
+// The error a function held as a value throws is the one it declares, not widened as a `let` is.
+function check(n: i64): i64 throws "negative" {
+  if (n < 0) throw "negative"
+  return n
+}
+function apply(f: (n: i64) => i64 throws "negative", n: i64): i64 throws "negative" {
+  return f(n)
+}
+function main() {
+  const f = check
+  try {
+    print(apply(f, 2))
+    print(apply(f, -1))
+  } catch (e) {
+    print("caught", e)
+  }
+}
+// expect: 2
+// expect: caught negative
+// case: closures_throw_named_quiet_callback
+// A declared function that throws can't be given as a callback whose type throws nothing.
+function cmp(a: i64, b: i64): i64 throws string {
+  return a === b ? throw "tie" : a - b
+}
+function main() {
+  print([2, 1].toSorted(cmp))
+}
+// error: 'cmp' can throw 'string', but the closure is given as

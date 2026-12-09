@@ -4730,11 +4730,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.exprs().finish();
     const stale = this.state.copiedParams.find((c) => this.st.changedParams.has(c.local.localId));
     if (stale !== undefined) throw catalogued("E0210", "check.asyncNestedCopy", [stale.nested, stale.local.name], stale.at.start, stale.at.end);
-    // An inferred error is every one the body lets out, widened as a `let` is.
+    // An inferred error is every one the body lets out, widened as a `let` is, except in an arrow
+    // made to call a declared function, which throws what that function declares.
     let inferring: [Expr | Stmt, Type][] = this.state.inferring !== undefined ? this.state.inferring.splice(0) : [];
     if (inferring.length > 0) {
+      const made = this.f().closure?.made === true;
       let widened: Type[] = [];
-      for (const [, t] of inferring) widened.push(this.cx.tables.typing.widenLet(t));
+      for (const [, t] of inferring) widened.push(made ? t : this.cx.tables.typing.widenLet(t));
       const errorType = this.cx.tables.typing.unionType(widened);
       this.state.errorType = errorType;
       while (inferring.length > 0) {
