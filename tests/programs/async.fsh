@@ -997,6 +997,57 @@ async function main() {
   await count(3);
 }
 // error: an async function can't await another of itself
+// case: async_recursive_nested
+// expect: 10
+// expect: c/b/a
+async function main() {
+  const step = 1;
+  async function sum(n: i64): Promise<i64> {
+    if (n <= 0) return 0;
+    await yieldNow();
+    const rest = await sum(n - step);
+    return n + rest;
+  }
+  const total = await sum(4);
+  console.log(total);
+  const names = ["a", "b", "c"];
+  async function path(i: i64): Promise<string> {
+    const here = names[i]!;
+    if (i === 0) return here;
+    const rest = await path(i - 1);
+    return here + "/" + rest;
+  }
+  const joined = await path(2);
+  console.log(joined);
+  const unused = sum(3);
+}
+// case: async_recursive_nested_throws
+// error: which can't throw yet
+async function main() {
+  async function down(n: i64): Promise<i64> throws string {
+    if (n < 0) throw "negative";
+    if (n === 0) return 0;
+    const r = await down(n - 1);
+    return r + 1;
+  }
+  try {
+    const v = await down(2);
+    console.log(v);
+  } catch (e) {
+    console.log(e);
+  }
+}
+// case: async_recursive_nested_ref
+// error: can't take a 'Ref<string>'
+async function main() {
+  const s = "abc" + "";
+  async function count(t: Ref<string>, n: i64): Promise<i64> {
+    if (n === 0) return 0;
+    const r = await count(t, n - 1);
+    return r + 1;
+  }
+  const v = await count(s, 2);
+}
 // case: async_sleep
 async function after(ms: i64, label: string): Promise<string> {
   await sleep(ms);
