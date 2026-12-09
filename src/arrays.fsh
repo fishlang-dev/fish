@@ -1,7 +1,8 @@
 import type { Expr } from "./parser.fsh";
+import type { InstanceId } from "./arenas.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { type ClosureType, type FixedType, integerInfo, type ArrayType, isFloat, isInteger, redundantBang, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { type ClosureType, type DynType, type FixedType, type FutureType, integerInfo, type ArrayType, isFloat, isInteger, redundantBang, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { isDyn } from "./context.fsh";
 import { type CodegenHost, exprKey, unwrappedConsume, Hooks } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
@@ -155,6 +156,23 @@ export class Arrays<H extends CodegenHost> {
     return v;
   }
 
+  // An async callback's call: its future's frame, holding its own copy of the closure, then the
+  // arguments, ready to start.
+  private started(this: Mut<this>, target: InstanceId, env: string, args: Ref<string[]>, machine: FutureType): string {
+    const closure = this.host.inst(target).closure!;
+    const held = this.host.temp();
+    this.host.emit(`${held} = load ${this.host.llvm(closure)}, ptr ${env}`);
+    let frame = this.host.temp();
+    const copy = this.host.copied(held, closure);
+    this.host.emit(`${frame} = insertvalue ${this.host.llvm(machine)} zeroinitializer, ${this.host.llvm(closure)} ${copy}, 1`);
+    for (let i: usize = 0; i < args.length; i++) {
+      const next = this.host.temp();
+      this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${args[i]!}, ${i + 2}`);
+      frame = next;
+    }
+    return frame;
+  }
+
   // Puts `v` at the end of the array at `at`, growing it when it is full.
   appended(this: Mut<this>, at: string, element: Type, v: string) {
     const t = this.host.llvm(element);
@@ -289,8 +307,15 @@ export class Arrays<H extends CodegenHost> {
       passed.unshift(`${this.host.llvm(accumulator)} ${this.host.convert(acc, result, accumulator)}`);
     }
     const slice2 = passed.slice(0, this.host.bodyAt(target).params.length as i64);
-    const gives = this.transfers().invoke(target, env, slice2, exprKey(e), new Hooks<H>(undefined, undefined));
-    if (method === "map") this.appended(out, this.host.tables.typing.rec(closure).returns, gives!);
+    const machine = this.host.inst(target).future;
+    const gives = machine !== undefined ? this.started(target, env, slice2, machine) : this.transfers().invoke(target, env, slice2, exprKey(e), new Hooks<H>(undefined, undefined));
+    if (method === "map") {
+      // A future is boxed as the `Promise<T>` the array holds.
+      const kept = this.host.tables.typing.rec(result as ArrayType).element;
+      const returns = this.host.tables.typing.rec(closure).returns;
+      const v = this.host.kindOf(returns) === "future" && isDyn(this.host.tables.typing, kept) ? this.host.box(gives!, returns, kept as DynType) : gives!;
+      this.appended(out, kept, v);
+    }
     else if (method === "forEach") {
       // What the callback gives is dropped; JavaScript's forEach ignores it.
       if (gives !== undefined && this.host.needsDrop(this.host.tables.typing.rec(closure).returns)) this.host.dispose(gives, this.host.tables.typing.rec(closure).returns);
