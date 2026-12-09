@@ -2,7 +2,7 @@ import assert from "node:assert";
 import { type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError } from "./diag.fsh";
-import { comptimeBody, comptimeValue, toFloat } from "./comptime.fsh";
+import { comptimeBody, comptimeFold, comptimeValue, toFloat } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
@@ -467,6 +467,8 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "call": {
+        const folded = this.folded(e);
+        if (folded !== undefined) return folded;
         const result = this.transfers().call(e);
         if ((result === undefined || result === "")) {
           assert(false, "internal error: void call used as a value");
@@ -945,6 +947,23 @@ export class Evaluation<H extends CodegenHost> {
 
   // An array's element or a string's one-unit string, as the index expression's type, which in
   // an optional chain is its Option.
+  // In a release build, a plain function's call with only literal arguments, run by the comptime
+  // interpreter and baked when it gives a number, boolean or string within FOLD_STEPS.
+  folded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+    if (!this.host.release || e.callee.kind !== "ident" || e.args.length === 0 || !e.args.every(literal)) return undefined;
+    const target = this.host.cur().calls.get(e);
+    if (target === undefined) return undefined;
+    const b = this.host.bodyAt(target);
+    if (b.foreign === true || b.comptime !== undefined || b.async === true || b.generator === true) return undefined;
+    const type = this.host.cur().types.get(e);
+    if (type === undefined || !(isNumeric(type) || type === "boolean" || type === "string")) return undefined;
+    // What the call gives now depends on the callee's body, as a comptime expression's does.
+    const here = this.host.current;
+    this.host.ranComptime.add(here);
+    const v = comptimeFold(this.host, here, e, FOLD_STEPS);
+    return v === undefined ? undefined : this.constants().bake(v, type);
+  }
+
   indexed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
     const object = this.host.valueType(e.object);
     const type = this.host.cur().types.get(e);
@@ -1170,4 +1189,13 @@ export class Evaluation<H extends CodegenHost> {
     this.host.pending.push({ v: result, type: "string" });
     return result;
   }
+}
+
+// The most steps a release build's interpreter spends folding one call.
+const FOLD_STEPS: i64 = 100_000;
+
+// A number, string or boolean written as itself, or a negated number.
+function literal(a: Ref<Expr>): boolean {
+  if (a.kind === "unary") return a.op === "-" && (a.operand.kind === "int" || a.operand.kind === "float");
+  return a.kind === "int" || a.kind === "float" || a.kind === "string" || a.kind === "bool";
 }

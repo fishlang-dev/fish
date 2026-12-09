@@ -186,6 +186,23 @@ function renamed(spans: Ref<Set<string>>, v: Value, from: string, to: string): V
   return { kind: "record", type: v.type, fields, quote: v.quote };
 }
 
+// The value of `call`, written in `instance`, when the interpreter can run it within `steps`, or
+// undefined when it refuses, panics, throws or runs out: a release build folds a call this way
+// and emits the call itself otherwise, so whatever the call would do at run time still happens.
+export function comptimeFold<H extends ComptimeHost>(host: Mut<H>, instance: InstanceId, call: Ref<Expr>, steps: i64): Value | undefined {
+  const frame = seeded(host.tables, instance);
+  let run = new Interpreter(host);
+  run.limit = steps;
+  try {
+    const f = run.enter(frame);
+    return run.expr(f, call);
+  } catch (_e) {
+    return undefined;
+  } finally {
+    run.finish();
+  }
+}
+
 // A function run while compiling with the given arguments, as a macro runs on a declaration;
 // a failure is reported at `site`.
 /** @throws {CompileError} */
@@ -456,6 +473,8 @@ class Interpreter<H extends ComptimeHost> {
     return this.inst(f).calls.get(e);
   }
   private steps = 0;
+  // A step limit of the run's own, in place of the session's.
+  limit: i64 | undefined = undefined;
   private depth = 0;
   // The frames of the calls running, innermost last; a place names its frame by its index here.
   private frames: Frame[] = [];
@@ -527,7 +546,7 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {Stop} */
   private step<S extends Span>(this: Mut<this>, at: Ref<S>) {
-    const limit = this.host.tables.session.comptimeSteps ?? STEPS;
+    const limit = this.limit ?? this.host.tables.session.comptimeSteps ?? STEPS;
     if (++this.steps > limit) throw new Stop(`this comptime code took more than ${grouped(limit)} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>`, span(at), false);
   }
 
