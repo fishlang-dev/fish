@@ -831,11 +831,12 @@ In TypeScript, the form is valid.
 
 To fix it, rewrite it with what the message suggests. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
       example: `function main() {
-  debugger;
-  console.log(1);
+  const last = (1, 2);
+  console.log(last);
 }`,
       fixed: `function main() {
-  console.log(1);
+  const last = 2;
+  console.log(last);
 }`,
     },
   },
