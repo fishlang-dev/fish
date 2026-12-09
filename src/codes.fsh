@@ -781,7 +781,46 @@ function main() {
   E0606: { title: "invalid use of a generator or 'yield'" },
   E0607: { title: "a match that doesn't cover every case, or a pattern that can't match" },
   E0608: { title: "a switch with more than one default" },
+  E0609: {
+    title: "a '@noPanic' function may panic",
+    long: {
+      text: `A function marked '@noPanic' is proven unable to panic, by reasoning about the range of
+each integer it computes. Every place codegen guards with a panic has to be shown unreachable: an
+overflowing '+', '-', '*', '**' or unary '-', a shift by a negative amount or by the type's width
+or more, a division or remainder by zero or of the least value by -1, an index outside its array,
+'!' on undefined, an 'assert' that may fail, and an 'as' to a refinement or a union member. The
+proof holds for debug builds, where overflow panics, so the mark means the same in release.
 
+A '@noPanic' function may call only other '@noPanic' functions, each proven on its own, and std's
+integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max'.
+
+The ranges come from integer types, 'Range<min, max>' refinements, constants, conditions checked
+on the way, and array lengths compared against. Running out of memory or stack isn't a panic and
+isn't covered.
+
+Rust has no built-in check like this; crates such as 'no-panic' get the same guarantee from the
+linker after optimizing.
+
+To fix it, check the value first, so the condition narrows its range, or use a 'wrapping',
+'checked' or 'saturating' method where overflow is expected.`,
+      example: `@noPanic
+function add(a: u8, b: u8): u8 {
+  return a + b;
+}
+
+function main() {
+  console.log(add(1, 2));
+}`,
+      fixed: `@noPanic
+function add(a: u8, b: u8): u8 {
+  return a.saturatingAdd(b);
+}
+
+function main() {
+  console.log(add(1, 2));
+}`,
+    },
+  },
   E0701: { title: "invalid use of an abstract class or member" },
   E0702: { title: "a class that doesn't implement what it says it does" },
   E0703: { title: "a constructor that doesn't set up its object first" },
