@@ -314,6 +314,30 @@ test("fishc build --json prints errors and warnings as versioned JSON on stdout"
   removed(root);
 }, { timeout: 60_000 });
 
+test("fishc build --deny-warnings fails a build that reports a warning, showing each as an error", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "deny", [
+    ["warned.fsh", `function main() {\n  const x = 1;\n  const y = 2;\n}\n`],
+    ["fine.fsh", `function main() {\n  console.log(1);\n}\n`],
+  ]);
+  const denied = fishcIn(p, ["build", "warned.fsh", "--deny-warnings"]);
+  assert(denied.code === 1, `exited with ${denied.code}: ${denied.err}`);
+  assert(denied.err.includes("error[W0001]: unused variable 'x'") && denied.err.includes("error[W0001]: unused variable 'y'"), `stderr: ${denied.err}`);
+  assert(denied.err.endsWith("fishc build: 2 warnings denied by '--deny-warnings'\n"), `stderr: ${denied.err}`);
+  const json = fishcIn(p, ["build", "warned.fsh", "--deny-warnings", "--json"]);
+  assert(json.code === 1 && json.out.startsWith(`{"version":1,"diagnostics":[{"severity":"error","code":"W0001"`), `--json: ${json.code} ${json.out}`);
+  const github = fishcIn(p, ["build", "warned.fsh", "--deny-warnings", "--error-format", "github"]);
+  assert(github.code === 1 && github.err.startsWith("::error file=warned.fsh,line=2,"), `github: ${github.code} ${github.err}`);
+  const llvm = fishcIn(p, ["build", "warned.fsh", "--deny-warnings", "--emit-llvm"]);
+  assert(llvm.code === 1 && llvm.out === "", `--emit-llvm: ${llvm.code} ${llvm.out}`);
+  ran(fishcIn(p, ["build", "fine.fsh", "--deny-warnings"]), 0, "", "", "a clean build");
+  same(ranOut(join(p, "fine")), "1\n", "the clean build's program");
+  const warned = fishcIn(p, ["build", "warned.fsh"]);
+  assert(warned.code === 0 && warned.err.includes("warning[W0001]: unused variable 'x'"), `without the flag: ${warned.code} ${warned.err}`);
+  ran(fishcIn(p, ["check", "warned.fsh", "--deny-warnings"]), 2, "", "fishc check: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'\n", "another command");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc build --emit-asm and --emit-obj write the assembly or object beside the binary", () => {
   const root = scratch("fish-cli-");
   const p = dir(root, "emit", [["hello.fsh", `function main() {\n  console.log(1);\n}\n`]]);
