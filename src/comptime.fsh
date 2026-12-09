@@ -2009,6 +2009,13 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (kind === "variant" && isVariant(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, i < v.args.length ? copyValue(v.args[i]) : undefined);
     if (kind === "object" && isRecord(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, copyValue(v.fields.get(keys[i]!)));
+    if (info.kind === "object" && info.rest !== undefined && isRecord(v)) {
+      const restType = info.rest[1] as ObjectType;
+      let fields = new Map<string, Value>();
+      const kept = this.host.tables.typing.rec(restType).fields.map((field) => field.name);
+      for (const name of kept) fields.set(name, copyValue(v.fields.get(name)));
+      this.bind(f, clonePattern(info.rest[0]), { kind: "record", type: restType, fields });
+    }
     if (info.kind === "template" && typeof v === "string") {
       const bounds = templateBounds(v, info.quasis)!;
       for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, v.slice(bounds[i]![0], bounds[i]![1]));

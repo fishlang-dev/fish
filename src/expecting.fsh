@@ -5,7 +5,7 @@ import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
-import type { Integer, Access, ArrayType, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
+import type { Integer, Access, ArrayType, Field, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
 import type { Facts } from "./narrow.fsh";
@@ -1077,7 +1077,6 @@ export class Expecting<C extends Context> {
   // names, each field's pattern meeting that field's type across them.
   /** @throws {CompileError} */
   private objectTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "object" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
-    if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
     let keys: string[] = [];
     for (const prop of p.props) {
       if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
@@ -1102,7 +1101,25 @@ export class Expecting<C extends Context> {
       this.pattern(p.props[i]!.value, ft, borrowing, cantMove);
       fields.push([keys[i]!, clonePattern(p.props[i]!.value), ft]);
     }
-    return { kind: "object", shapes, fields };
+    if (p.rest === undefined) return { kind: "object", shapes, fields };
+    // `...name` binds an object of the fields the pattern doesn't name, which only one shape has.
+    const named: Ref<Pattern> = p.rest!;
+    if (named.kind !== "ident") throw unsupported("rest patterns other than a name", named);
+    if (shapes.length > 1) throw new CompileError("E0607", "'...' takes the other fields of one shape, and this pattern can match several; add a literal field that picks one, as in '{ kind: \"a\", ...rest }'", named.start, named.end);
+    const restType = this.restOf(shapes[0]!, keys, named);
+    this.pattern(named, restType, borrowing, cantMove);
+    return { kind: "object", shapes, fields, rest: [clonePattern(named), restType] };
+  }
+
+  // The object of a shape's public fields that an object pattern's `...rest` takes.
+  /** @throws {CompileError} */
+  private restOf(this: Mut<this>, shape: Type, keys: Ref<string[]>, at: Ref<Pattern>): Type {
+    const r = recOf(this.typing(), shape);
+    if (r?.kind !== "object" && r?.kind !== "class") throw unsupported("rest patterns over a type parameter's or a recursive type's fields", at);
+    const all = r.kind === "class" ? this.typing().allFields(shape as ClassType) : r.fields.slice();
+    let fields: Field[] = [];
+    for (const f of all) if (!keys.includes(f.name) && (f.access ?? "public") === "public") fields.push({ name: f.name, type: f.type });
+    return this.ctx.tables().typing.objectType(fields);
   }
 
   // The class among a type's members that a pattern names.

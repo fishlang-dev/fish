@@ -910,7 +910,7 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
     case "or":
       return { type, kind: "or", alternatives: test.alternatives };
     case "object":
-      return { type, kind: "object", shapes: test.shapes, fields: test.fields };
+      return test.rest !== undefined ? { type, kind: "object", shapes: test.shapes, fields: test.fields, rest: test.rest } : { type, kind: "object", shapes: test.shapes, fields: test.fields };
     case "array":
       return { type, kind: "array", element: test.element, items: test.items };
     case "range":

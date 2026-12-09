@@ -2313,3 +2313,75 @@ function main() {
   console.log(show(Value.Int(1)));
 }
 // error: here but a 'i64' in the first alternative
+// case: match_object_rest
+type Event = { kind: "move"; x: i64; y: i64; by: string } | { kind: "quit"; code: i64 };
+
+class Point {
+  x: i64;
+  y: i64;
+  label: string;
+  private seen: i64;
+  constructor(x: i64, y: i64, label: string) {
+    this.x = x;
+    this.y = y;
+    this.label = label;
+    this.seen = 0;
+  }
+}
+
+function describe(e: Event): string {
+  return match (e) {
+    case { kind: "move", x, ...others } => `${x} ${others.y} ${others.by}`,
+    case { kind: "quit", ...others } => `quit ${others.code}`,
+  };
+}
+
+function make(i: i64): Event {
+  if (i === 0) return { kind: "move", x: 1, y: 2, by: "made" + i };
+  return { kind: "quit", code: i };
+}
+
+function main() {
+  console.log(describe({ kind: "move", x: 3, y: 4, by: "me" + 1 }));
+  console.log(describe({ kind: "quit", code: 9 }));
+  for (let i = 0; i < 2; i++) {
+    const by = match (make(i)) {
+      case { kind: "move", ...rest } if rest.x > 5 => "far",
+      case { kind: "move", ...rest } => rest.by,
+      case { kind: "quit", ...rest } => `code ${rest.code}`,
+    };
+    console.log(by);
+  }
+  for (let i = 0; i < 1; i++) {
+    match (make(i)) {
+      case { kind: "move", x, ...rest } => {
+        const kept = rest;
+        console.log(x, kept.y, kept.by);
+      },
+      case _ => {},
+    }
+  }
+  const p = new Point(5, 6, "pt" + 1);
+  match (p) {
+    case { x, ...more } => console.log(x, more.y, more.label),
+  }
+}
+// expect: 3 4 me1
+// expect: quit 9
+// expect: made0
+// expect: code 1
+// expect: 1 2 made0
+// expect: 5 6 pt1
+// case: match_object_rest_several_shapes
+type Ev = { kind: "a"; n: i64 } | { kind: "b"; n: i64 };
+
+function count(e: Ev): i64 {
+  return match (e) {
+    case { n, ...more } => n,
+  };
+}
+
+function main() {
+  console.log(count({ kind: "a", n: 1 }));
+}
+// error: '...' takes the other fields of one shape, and this pattern can match several

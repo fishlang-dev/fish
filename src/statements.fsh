@@ -1448,6 +1448,7 @@ export class Statements<H extends CodegenHost> {
         const fieldOf2 = this.fieldOf(held, holder, key, type);
         this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined, again);
       }
+      if (info.rest !== undefined) this.bindRest(info.rest[0], info.rest[1], held, holder, single !== undefined ? holderAt : undefined, move, again);
       return;
     }
     if (info.kind === "at") {
@@ -1521,6 +1522,36 @@ export class Statements<H extends CodegenHost> {
         this.bindAll(info.arg, convert2, undefined, false, again);
       }
     }
+  }
+
+  // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes
+  // them out of the subject, where `holderAt` is its one shape's place; otherwise the object is a
+  // copy, which a borrowing binding points at.
+  bindRest(this: Mut<this>, named: Ref<Pattern>, restType: Type, held: string, holder: Type, holderAt: string | undefined, move: boolean, again: boolean): void {
+    const shape = this.host.tables.typing.rec(restType as ObjectType);
+    const t = this.host.llvm(restType);
+    let value = "zeroinitializer";
+    for (const f of shape.fields) {
+      const part = this.fieldOf(held, holder, f.name, f.type);
+      const next = this.host.temp();
+      this.host.emit(`${next} = insertvalue ${t} ${value}, ${this.host.llvm(f.type)} ${part}, ${this.host.tables.typing.fieldPath(restType as ObjectType, f.name).join(", ")}`);
+      value = next;
+    }
+    const taking = move && holderAt !== undefined && holderAt !== "";
+    if (!taking) {
+      this.bindAll(named, value, undefined, false, again);
+      return;
+    }
+    const single = holder as ObjectType | ClassType;
+    for (const f of shape.fields) {
+      if (!this.host.needsDrop(f.type)) continue;
+      const fieldAt = this.host.temp();
+      this.host.emit(`${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt!}, i32 0, ${this.host.tables.typing.fieldPath(single, f.name).map((i) => `i32 ${i}`).join(", ")}`);
+      this.host.emit(`store ${this.host.llvm(f.type)} zeroinitializer, ptr ${fieldAt}`);
+    }
+    const restAt = this.host.alloca(t);
+    this.host.emit(`store ${t} ${value}, ptr ${restAt}`);
+    this.bindAll(named, value, restAt, true, again);
   }
 
   // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds
