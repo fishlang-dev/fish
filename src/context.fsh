@@ -558,7 +558,7 @@ export function integerMethod(name: string): [string, string] | undefined {
 export const MATH_FLOAT: Record<string, usize> = {
   floor: 1, ceil: 1, round: 1, trunc: 1, sqrt: 1, cbrt: 1, exp: 1, expm1: 1, log: 1, log1p: 1, log2: 1, log10: 1,
   sin: 1, cos: 1, tan: 1, asin: 1, acos: 1, atan: 1, sinh: 1, cosh: 1, tanh: 1, asinh: 1, acosh: 1, atanh: 1,
-  pow: 2, atan2: 2, hypot: 2,
+  fround: 1, pow: 2, atan2: 2, hypot: 2,
 };
 // Number's constants, as the literals they stand for: the safe integers adapt to the integer
 // type around them as a written literal does, and the rest are f64.
