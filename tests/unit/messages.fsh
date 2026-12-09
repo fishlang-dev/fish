@@ -1,6 +1,7 @@
 import { catalogued, noted, noteSaid, said } from "../../src/diag.fsh";
 import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
 import { parse } from "../../src/parser.fsh";
+import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
 import { same } from "./support.fsh";
 
 test("a message's arguments fill its numbered places, and other braces stay", () => {
@@ -185,6 +186,28 @@ test("a note raised by key keeps its key and arguments, and is shown in English 
   same(n.message, "'f' is used here", "its message");
   same(`${n.key!} ${n.args!.join(",")}`, "expr.usedHere f", "its key and arguments");
   if ((process.env.FISH_LANG ?? "") === "") same(noteSaid(n, { local: new Set(), madeUp: new Map() }), n.message, "shown as raised");
+});
+
+test("loader and manifest messages choose between whole messages", () => {
+  same(message("modules.textWhole", ["./a.txt"]), "a file imported as text has its text as its only export; import it whole, as 'import data from \"./a.txt\" with { type: \"text\" }'", "a text import's only export");
+  same(message("modules.bytesWhole", ["./a.bin"]), "a file imported as bytes has its bytes as its only export; import it whole, as 'import data from \"./a.bin\" with { type: \"bytes\" }'", "a bytes import's only export");
+  same(message("modules.encodingOptionLiteral", ["readFile"]), "'readFile' takes its encoding as a literal, like { encoding: \"utf8\" }, so its type is known while compiling", "an encoding given in options");
+  same(message("modules.libNoDefault", ["default", "util", "src/lib.fsh", ""]), "the package 'util' has no default export in its lib src/lib.fsh", "a lib without a default export");
+  same(message("modules.fishPrefixMoved", ["fish:tar", "tar"]), "'fish:tar' names no module: std's modules are named 'std:'; this one is 'std:tar'", "a std module's old name");
+  same(message("manifest.notCapability", ["disk", "\"net\""]), "'disk' isn't a capability; 'capabilities' is a list of \"net\", as in capabilities = [\"net\"]", "an unknown capability");
+  same(message("manifest.stringExample", ["entry"]), "'entry' is a string, as in entry = \"...\"", "a string with its example");
+  same(message("workspace.memberOutside", ["/x"]), "the member at '/x' is outside the workspace; a member is a directory inside the workspace, or a pattern ending in one '*', as in members = [\"app\", \"crates/*\"]", "a member outside the workspace");
+  same(message("dependencies.cycle", ["b", "a", "a -> b"]), "'b' depends back on 'a': a -> b -> b; packages can't depend on each other in a cycle", "a dependency cycle");
+});
+
+test("a manifest's errors are raised by key", () => {
+  let raised = "";
+  try {
+    readManifest("[package]\nname = \"Bad\"\nversion = \"0.1.0\"\n", ".");
+  } catch (e) {
+    raised = `${e.key} | ${e.message}`;
+  }
+  same(raised, `manifest.nameRule | ${NAME_RULE}`, "an invalid package name");
 });
 
 test("every catalog's messages are English's, with the same arguments", () => {

@@ -332,3 +332,15 @@ function main() {
   };
   console.log(n);
 }
+// case: messages_modules_missing_json
+// error: error[E0901]: can't find the file './nope.json' imports from
+import data from "./nope.json";
+function main() {
+  console.log(data);
+}
+// case: messages_modules_import_type
+// error: error[E0911]: an import's type 'yaml' isn't supported; Fish takes 'json', 'text', 'bytes' and 'openapi'
+import data from "./data.yaml" with { type: "yaml" };
+function main() {
+  console.log(data);
+}
