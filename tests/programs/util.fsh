@@ -7,11 +7,35 @@ function main() {
   print("%d items, first %s", xs.length, xs[0]);
   print("100%% kept alone");
 }
-// case: util_format_json_refused
-// error: '%j' in a format isn't supported yet; pass 'JSON.stringify(x)' to '%s' instead
+// case: util_format_json
+// expect: {"a":1,"b":[1,"x"],"c":null}
+// expect: "q\"uote"|1.5|true|null|null
+// expect: {"x":1} "w" 7
+// expect: [1,2] and { a: { b: { c: [Object] } } }
+// expect: "%j" left 1
 import { format } from "node:util";
+@derive(Json)
+class P {
+  x: i64 = 1;
+}
 function main() {
-  console.log(format("%j", { a: 1 }));
+  const c: string | null = null;
+  console.log(format("%j", { a: 1, b: [1, "x"], c }));
+  const zero = 0.0;
+  console.log(format("%j|%j|%j|%j|%j", "q\"uote", 1.5, true, null, zero / zero));
+  const u: i64 | string = "w";
+  print("%j %j", new P(), u, 7);
+  console.log("%j and %O", [1, 2], { a: { b: { c: { d: 1 } } } });
+  console.log(format("%j left", "%j", 1));
+}
+// case: util_format_json_refused
+// error: values of type 'Q' can't be written as JSON: a class is written as JSON when it has '@derive(Json)', which 'Q' doesn't
+import { format } from "node:util";
+class Q {
+  x: i64 = 1;
+}
+function main() {
+  console.log(format("%s %j", 1, new Q()));
 }
 // case: util_format_function_refused
 // error: printing a function isn't supported yet
@@ -296,11 +320,21 @@ function main() {
   console.log(format("%f", fs));
 }
 // case: util_format_json_at_run_time
-// panic: '%j' in a format isn't supported yet
+// expect: 1 {"a":"b"} "s" 3 [1.5]
 import { format } from "node:util";
 function main() {
-  const fmt: string = "%s %j %d";
-  console.log(format(fmt, 1, 2, 3));
+  const fmt: string = "%s %j %j %d %j";
+  console.log(format(fmt, 1, { a: "b" }, "s", 3, [1.5]));
+}
+// case: util_format_json_at_run_time_refused
+// panic: '%j' was given a value JSON can't write
+import { format } from "node:util";
+class Q {
+  x: i64 = 1;
+}
+function main() {
+  const fmt: string = "%j";
+  console.log(format(fmt, new Q()));
 }
 // case: util_equal_floats
 // expect: true true false false

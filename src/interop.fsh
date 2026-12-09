@@ -271,6 +271,12 @@ export class Interop<C extends Context> {
     throw new CompileError("E0509", `values of type '${this.typing().show(part)}' can't be ${verb} JSON: ${why}`, at.start, at.end);
   }
 
+  // Whether JSON can write t, with nothing left to ask once the program is checked.
+  /** @throws {CompileError} */
+  writable(this: Mut<this>, t: Type): boolean {
+    return !this.typing().holdsPart(t, (u) => this.typing().isUnknown(u), true) && this.unjsonPart(t) === undefined;
+  }
+
   // The first part of t JSON can't hold. Whether a class or a data enum derives Json is asked
   // outside the walk, which can't lend the checker: the walk stops at the first not yet known,
   // which is asked and the walk run again, so they are asked in the order the walk reaches them.
