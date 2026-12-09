@@ -2046,6 +2046,10 @@ export class Interop<C extends Context> {
     const r = recOf(this.typing(), t);
     if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined && isDyn(this.typing(), t)) return t;
     if (isFutureOrHandle(this.typing(), t)) return t;
+    // A `Promise<T>` parameter at its definition gives what its bound describes, as a boxed
+    // future would; each instance takes its concrete future above.
+    const bound = r !== undefined && r.kind === "param" ? r.bound : r !== undefined && r.kind === "interface" ? t : undefined;
+    if (bound !== undefined && kindOf(this.typing(), bound) === "interface" && this.typing().promiseElement(bound) !== undefined) return this.ctx.tables().typing.dynType(bound as InterfaceType);
     throw new CompileError("E0305", `${name} takes Promises, like an async function's call, not '${this.typing().show(t)}'`, x.start, x.end);
   }
 
