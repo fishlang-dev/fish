@@ -1,7 +1,7 @@
 import { shownName } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { parseExpression, type Expr, type ObjectProp, type Span, type TypeNode } from "./parser.fsh";
+import { parseExpression, type Expr, type ObjectProp, type Pattern, type Span, type TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields, counted } from "./resolve.fsh";
 import { integerInfo, isFloat, isInteger, isNumeric, range, typedSize, type TypedName, type Typing } from "./typing.fsh";
@@ -19,6 +19,7 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
+import type { InstanceId } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = { panic: "", todo: "not yet implemented", unreachable: "internal error: entered unreachable code" };
@@ -437,10 +438,66 @@ export class Library<C extends Context> {
     if (name === "flatMap" && (typeof many === "string" || this.typing().kindOf(many) !== "array")) {
       throw new CompileError("E0506", `'flatMap''s callback gives an array for each element, whose elements make up the result; this one gives '${this.typing().show(gives)}'`, callback.start, callback.end);
     }
-    const type = name === "map" ? this.ctx.tables().typing.arrayType(gives) : name === "flatMap" ? many : name === "filter" ? array : name === "find" || name === "findLast" ? this.ctx.tables().typing.unionType([this.typing().rec(array).element, "null"])
+    // A callback's `x is S` keeps only S's elements, as TypeScript's `filter<S>` and `find<S>` do.
+    const kept = name === "filter" || name === "find" || name === "findLast" ? this.keptBy(called as ClosureType, this.typing().rec(array).element, { start: callback.start, end: callback.end }) : this.typing().rec(array).element;
+    const type = name === "map" ? this.ctx.tables().typing.arrayType(gives) : name === "flatMap" ? many : name === "filter" ? (kept === this.typing().rec(array).element ? array : this.ctx.tables().typing.arrayType(kept)) : name === "find" || name === "findLast" ? this.ctx.tables().typing.unionType([kept, "null"])
       : name === "findIndex" || name === "findLastIndex" ? "i64" : name === "forEach" ? "void" : acc ?? "boolean";
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
     return { type, what: `'${name}'` };
+  }
+
+  // What a callback's type predicate on its element keeps of `element`: the type it names, some
+  // of the element's union members, or `element` itself when it names none. Fish lays a member
+  // out apart from the union holding it, so only members can be kept, each converted as it is.
+  /** @throws {CompileError} */
+  private keptBy(this: Mut<this>, called: ClosureType, element: Type, at: Span): Type {
+    const innerId = this.ctx.closureBody(called);
+    const named = this.elementPredicate(innerId);
+    if (named === undefined) return element;
+    const narrowed = this.ctx.resolveWith(named.type, named.scope);
+    if (narrowed === element) return element;
+    if (!this.ctx.tables().typing.fits(narrowed, element)) {
+      throw new CompileError("E0101", `a type predicate's type must be assignable to its parameter's type, and '${this.typing().show(narrowed)}' isn't a '${this.typing().show(element)}'`, at.start, at.end);
+    }
+    const whole = recOf(this.typing(), element);
+    const members: Type[] = whole?.kind === "union" ? whole.members.slice() : [];
+    const r = recOf(this.typing(), narrowed);
+    const keeps: Type[] = r?.kind === "union" ? r.members.slice() : [narrowed];
+    if (keeps.some((m) => !members.includes(m))) {
+      throw unsupported(`type predicates on a callback keeping elements other than some of the members of their union, as '${this.typing().show(narrowed)}' is of '${this.typing().show(element)}',`, at);
+    }
+    return narrowed;
+  }
+
+  // The `x is T` an element callback answers for its first parameter, and the type arguments it
+  // is read with: the arrow's own, or, for an arrow made from a function's name, the function's.
+  private elementPredicate(this: Mut<this>, innerId: InstanceId): { type: TypeNode; scope: Map<string, Type> } | undefined {
+    const arenas = this.ctx.view().arenas;
+    const inner = arenas.instanceOf(innerId);
+    const body = arenas.bodyOf(inner.body);
+    if (body.params.length === 0) return undefined;
+    const pattern: Ref<Pattern> = body.params[0]!.pattern;
+    if (pattern.kind !== "ident") return undefined;
+    const first = pattern.name;
+    if (body.returnType !== undefined) {
+      const p = cloneTypeNode(body.returnType!);
+      if (p.kind !== "predicate" || p.type === undefined || p.name !== first) return undefined;
+      return { type: p.type!, scope: new Map<string, Type>([...inner.bindings]) };
+    }
+    const value = body.closure?.value === undefined ? undefined : cloneExpr(body.closure!.value!);
+    if (value === undefined || value.kind !== "call") return undefined;
+    const targetId = inner.calls.get(value);
+    if (targetId === undefined) return undefined;
+    const target = arenas.instanceOf(targetId);
+    const f = arenas.bodyOf(target.body);
+    if (f.returnType === undefined) return undefined;
+    const p = cloneTypeNode(f.returnType!);
+    if (p.kind !== "predicate" || p.type === undefined) return undefined;
+    const index = f.params.findIndex((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
+    if (index < 0 || index >= (value.args.length as i64)) return undefined;
+    const arg: Ref<Expr> = value.args[index as usize]!;
+    if (arg.kind !== "ident" || arg.name !== first) return undefined;
+    return { type: p.type!, scope: new Map<string, Type>([...target.bindings]) };
   }
 
   // `sort()` orders numbers numerically and strings by UTF-16 code units; `sort(compare)` by

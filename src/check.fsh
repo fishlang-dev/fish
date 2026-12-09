@@ -4122,6 +4122,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const scope = this.cx.instancing().scopeOf(instanceId);
       const signature = cloneSignature(this.f());
       this.state.declared = this.cx.instancing().returnTypeOf(signature, scope);
+    } else if (this.f().returnType !== undefined && this.f().returnType!.kind === "predicate") {
+      this.state.declared = this.closurePredicate(cloneTypeNode(this.f().returnType!));
     } else if (this.f().returnType !== undefined) {
       const written = cloneTypeNode(this.f().returnType!);
       const resolved = this.cx.resolver().resolveType(written);
@@ -5128,6 +5130,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     for (const [n, t] of target.bindings) scope.set(n, t);
     const type = this.cx.resolver().resolveIn(scope, written);
     return { index, type };
+  }
+
+  // An arrow's `x is T` is a boolean naming one of its parameters, as a function's is; what the
+  // arrow's caller narrows is read from the arrow where it is called.
+  /** @throws {CompileError} */
+  private closurePredicate(this: Mut<this>, p: TypeNode): Type {
+    if (p.kind !== "predicate") return "boolean";
+    if (p.asserts) throw unsupported("assertion signatures", p);
+    if (p.name === "this") throw unsupported("'this' type predicates", p);
+    if (!this.f().params.some((x) => x.pattern.kind === "ident" && x.pattern.name === p.name)) throw new CompileError("E0114", `a type predicate names one of the function's parameters, and '${p.name}' isn't one`, p.start, p.end);
+    if (p.type !== undefined) this.cx.resolver().resolveType(p.type);
+    return "boolean";
   }
 
   predicateNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>, index: usize, type: Type, yes: boolean, no: boolean): void {
