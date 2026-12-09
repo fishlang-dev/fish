@@ -89,7 +89,7 @@ export function programsOf(dir: string, tmp: string, entry: string): Program[] t
 export function environment(extra: string): { [name: string]: string } {
   let env: { [name: string]: string } = {};
   // A program that serves or runs tasks would trace, inspect, profile, or simulate from the runner's env.
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("OTEL_") && k !== "FISH_INSPECT" && k !== "FISH_PROFILE" && k !== "FISH_PROFILE_HZ" && k !== "FISH_SIM_SEED") env[k] = v;
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith("OTEL_") && k !== "FISH_INSPECT" && k !== "FISH_PROFILE" && k !== "FISH_PROFILE_HZ" && k !== "FISH_SIM_SEED" && k !== "FISH_ALLOCS") env[k] = v;
   env[extra] = "1";
   return env;
 }
