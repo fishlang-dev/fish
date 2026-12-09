@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, grade, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
 import { fishc, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -1099,4 +1099,38 @@ test("a spread argument is a guided rewrite unless it spreads a name the file ty
     "}",
     "",
   ].join("\n"), ["spread: 1"]);
+});
+
+test("--files lists the files waiting on nothing first, then by fewest blockers", () => {
+  const dir = project([
+    ["d.ts", 'import vm from "vm";\nexport function f(m: WeakMap<object, number>): void {}\n'],
+    ["c.ts", 'import vm from "vm";\n'],
+    ["b.ts", "export function f(x: any): void {}\n"],
+    ["a.ts", "var a = 1;\n"],
+  ]);
+  const text = formatReadiness(readiness(dir));
+  same(text, [
+    "fishc survey --files: 4 files, 2 waiting on nothing in Fish",
+    "",
+    "ready to port, fewest rewrites first",
+    "  a.ts  (1 line, 0 rewrites)",
+    "  b.ts  (1 line, 1 rewrite)",
+    "",
+    "waiting on Fish, fewest blockers first",
+    "  c.ts  (1 line, 0 rewrites): node:vm (1)",
+    "  d.ts  (2 lines, 0 rewrites): WeakMap and WeakSet over Rc (1), node:vm (1)",
+  ].join("\n"), "the text");
+  same(cli(["survey", dir, "--files"]).out, `${text}\n`, "the command");
+  const json = cli(["survey", dir, "--files", "--json"]);
+  try {
+    const parsed = JSON.parse<{ files: { file: string; blockers: { name: string; count: usize }[] }[] }>(json.out);
+    same(parsed.files.map((f) => `${f.file} ${f.blockers.length}`).join(", "), "a.ts 0, b.ts 0, c.ts 1, d.ts 2", "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse: ${e.message}\n${json.out}${json.err}`);
+  }
+  const clash = cli(["survey", dir, "--files", "--rank"]);
+  assert(clash.code === 2 && clash.err.includes("leave out --rank and --compare"), clash.err);
+  const md = cli(["survey", dir, "--files", "--format", "md"]);
+  assert(md.code === 2 && md.err.includes("--files prints as text or json"), md.err);
+  done(dir);
 });

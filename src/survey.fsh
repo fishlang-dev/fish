@@ -265,6 +265,20 @@ const BUILTINS = new Map<string, Equivalent>([
   ["async_hooks", STD("std:async_hooks, for AsyncLocalStorage's run and getStore")], ["tty", PLANNED("Terminal detection and styled text")],
 ]);
 const FEATURES = features();
+const ACTIONS = actions();
+const TITLES = titles();
+
+function actions(): Map<string, Action> {
+  let m = new Map<string, Action>();
+  for (const r of RULES) m.set(r.id, r.action);
+  return m;
+}
+
+function titles(): Map<string, string> {
+  let m = new Map<string, string>();
+  for (const r of RULES) m.set(r.id, r.title);
+  return m;
+}
 
 function features(): Map<string, string> {
   let m = new Map<string, string>();
@@ -326,6 +340,84 @@ function builtinsOf(scans: Ref<FileScan[]>): Builtin[] {
   }
   out.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.module < b.module ? -1 : 1));
   return out;
+}
+
+// A file's readiness to port: the rewrites a person makes in it, and what it waits on in Fish, each
+// with how often it is found there, the most found first.
+export type Blocker = { name: string; count: usize };
+export type Readiness = { file: string; lines: usize; read: boolean; rewrites: usize; blockers: Blocker[] };
+
+// Every file under `dir` by where to start a port: those waiting on nothing first, fewest rewrites
+// first, then those with fewest things to wait on, and of those the fewest found.
+export function readiness(dir: string): Readiness[] {
+  let out: Readiness[] = [];
+  for (const f of scanFiles(dir)) {
+    let counts = new Map<string, usize>();
+    let rewrites: usize = 0;
+    for (const [id, example] of f.findings) {
+      const action = ACTIONS.get(id);
+      if (action === "reject" || action === "guided") rewrites++;
+      if (action !== "unsupported") continue;
+      const name = blockerOf(id, example.module);
+      if (name === undefined) continue;
+      const had = counts.get(name);
+      counts.set(name, (had !== undefined ? had : 0) + 1);
+    }
+    let blockers: Blocker[] = [];
+    for (const [name, count] of counts) blockers.push({ name, count });
+    blockers.sort((a, b) => (a.count !== b.count ? (b.count as i64) - (a.count as i64) : a.name < b.name ? -1 : 1));
+    out.push({ file: f.file, lines: f.lines, read: f.read, rewrites, blockers });
+  }
+  out.sort((a, b) => {
+    if (a.blockers.length !== b.blockers.length) return (a.blockers.length as i64) - (b.blockers.length as i64);
+    const found = (total(a.blockers) as i64) - (total(b.blockers) as i64);
+    if (found !== 0) return found;
+    if (a.rewrites !== b.rewrites) return (a.rewrites as i64) - (b.rewrites as i64);
+    return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
+  });
+  return out;
+}
+
+function total(blockers: Ref<Blocker[]>): usize {
+  let n: usize = 0;
+  for (const b of blockers) n += b.count;
+  return n;
+}
+
+// What an unsupported finding waits on: the planned feature that lifts it, the Node built-in by its
+// name when nothing replaces it, or else its rule; none for a built-in std replaces.
+function blockerOf(id: string, module: string | undefined): string | undefined {
+  if (id === "nodeBuiltins") {
+    const feature = featureOf(id, module);
+    if (feature === undefined) return undefined;
+    return feature === FEATURES.get(id) && module !== undefined ? `node:${module}` : feature;
+  }
+  const feature = FEATURES.get(id);
+  return feature !== undefined ? feature : TITLES.get(id);
+}
+
+function readinessLine(r: Ref<Readiness>): string {
+  const what = r.read ? `${plural(r.lines, "line")}, ${plural(r.rewrites, "rewrite")}` : "unread";
+  const waits = r.blockers.map((b) => `${b.name} (${b.count})`).join(", ");
+  return `  ${r.file}  (${what})${waits !== "" ? `: ${waits}` : ""}`;
+}
+
+// The files by readiness as text: those ready to port, then those waiting on Fish.
+export function formatReadiness(all: Ref<Readiness[]>): string {
+  const ready = all.filter((r) => r.blockers.length === 0);
+  const waiting = all.filter((r) => r.blockers.length > 0);
+  let lines = [`fishc survey --files: ${plural(all.length, "file")}, ${ready.length} waiting on nothing in Fish`];
+  if (ready.length > 0) {
+    lines.push("");
+    lines.push("ready to port, fewest rewrites first");
+    for (const r of ready) lines.push(readinessLine(r));
+  }
+  if (waiting.length > 0) {
+    lines.push("");
+    lines.push("waiting on Fish, fewest blockers first");
+    for (const r of waiting) lines.push(readinessLine(r));
+  }
+  return lines.join("\n");
 }
 
 // A report from its rules' counts: the counts by action, the score and the grade, so a saved
