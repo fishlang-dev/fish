@@ -33,7 +33,7 @@ import { RUNTIME } from "./runtime.fsh";
 import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, testImage, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
-import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
+import { type Excluded, fishFiles, formatPaths, formatStdin, printed, rewrite, unifiedDiff } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import { derivedOf, describe, hostOs, learnRun, profileFor, type Allowed, type SandboxOs } from "./sandbox.fsh";
 import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
@@ -2119,12 +2119,14 @@ function runBenches(session: BuildSession, dir: string, files: Ref<string[]>, fi
 // and what is left is reported. Gives the exit code: 1 when anything is to change or couldn't be
 // read or written, else 0. `rules`, when given, are the only rules reported and fixed, and a `.ts`
 // file moves only when A10, whose fix that is, is among them. With `json`, the hits are printed as
-// one JSON object and every other line goes to stderr.
+// one JSON object and every other line goes to stderr. With `diff`, the fixes are printed as a
+// unified diff `git apply` takes, a move included, instead of written, and every other line goes to
+// stderr.
 /** @throws {IoError} */
-function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined, json: boolean): i64 {
+function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined, json: boolean, diff: boolean): i64 {
   let code = 0;
   const say = (line: string) => {
-    if (json) console.error(line);
+    if (json || diff) console.error(line);
     else console.log(line);
   };
   const renaming = rules === undefined || rules.includes("A10");
@@ -2171,6 +2173,8 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
   let changed = 0;
   // A file a fix left unparsable, which fixedText has reported.
   let unfixable = false;
+  // Whether a diff was printed.
+  let patched = false;
   for (const { path, named } of files) {
     let at = path;
     let shown = fromHere(path);
@@ -2198,7 +2202,11 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
       let found: Hit[] = [];
       if (edition === "native") {
         found = unsuppressedHits(src, needless(path, findManifest(dirname(path)), src, rules));
-        if (fixing && found.length > 0) {
+        if (fixing && found.length > 0 && diff) {
+          printed(unifiedDiff(src, withEdits(src, found), shown));
+          patched = true;
+          found = [];
+        } else if (fixing && found.length > 0) {
           const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
           if (failed !== undefined) {
             problem(`fishc lint: can't write '${shown}': ${failed}`);
@@ -2221,7 +2229,11 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
             unfixable = true;
             continue;
           }
-          if (text !== src || to !== undefined) {
+          if (diff && (text !== src || to !== undefined)) {
+            const moved = to === undefined ? shown : fromHere(to);
+            printed(`${to === undefined ? "" : `diff --git a/${shown} b/${moved}\nrename from ${shown}\nrename to ${moved}\n`}${unifiedDiff(src, text, shown, moved)}`);
+            patched = true;
+          } else if (text !== src || to !== undefined) {
             const failed = rewrite(path, text, Buffer.from(src), to);
             if (failed !== undefined) {
               const target = resolve(path);
@@ -2233,11 +2245,11 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
             }
           }
           for (const target of settledImports(path, src, settled)) importers.set(target, [...(importers.get(target) ?? [...noFiles]), to !== undefined ? fromHere(to) : shown]);
-          if (fixed > 0) say(`fixed ${fixed} in ${shown}`);
+          if (fixed > 0 && !diff) say(`fixed ${fixed} in ${shown}`);
           if (to !== undefined) {
             at = to;
             shown = fromHere(to);
-            say(`renamed ${fromHere(path)} to ${shown}`);
+            if (!diff) say(`renamed ${fromHere(path)} to ${shown}`);
           }
           src = text;
         }
@@ -2249,7 +2261,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
       for (const hit of found) {
         const message = hit.message ?? REJECTS[hit.rule]!;
         if (!json) {
-          console.log(formatError(new CompileError("E0802", message, hit.start, hit.end), shown, src, `${hit.action} ${hit.rule}`));
+          say(formatError(new CompileError("E0802", message, hit.start, hit.end), shown, src, `${hit.action} ${hit.rule}`));
           continue;
         }
         const from = locate(src, hit.start);
@@ -2265,8 +2277,8 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
     }
   }
   if (json) console.log(indented(JSON.stringify({ hits: reported, files: changed })));
-  else console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
-  return hits > 0 || unfixable ? 1 : code;
+  else say(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
+  return hits > 0 || unfixable || patched ? 1 : code;
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
@@ -3961,10 +3973,10 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   // A bare `--lib` builds the default kind, a static library; `--release=size` is a release build
-  // tuned for size. `fmt`'s `--diff` takes no value, unlike `bloat`'s and `allocs`', so it is given
-  // as empty.
+  // tuned for size. `fmt`'s and `lint`'s `--diff` take no value, unlike `bloat`'s and `allocs`', so
+  // it is given as empty.
   const given = watchPaths(Bun.argv.slice(2));
-  const formatting = given.find((a) => !a.startsWith("-")) === "fmt";
+  const formatting = ["fmt", "lint"].includes(given.find((a) => !a.startsWith("-")) ?? "");
   const releaseProfile = given.find((a) => a.startsWith("--release=") && a !== "--release=size");
   if (releaseProfile !== undefined) fail(`fishc: '${releaseProfile}' isn't a release profile; give '--release' or '--release=size'`);
   const { values, positionals } = (() => {
@@ -4411,7 +4423,9 @@ async function main(): Promise<void> {
       else console.log(explainRule(values.explain!) ?? fail(`fishc lint: '${values.explain!}' isn't a rule; the rules are ${RULES.join(", ")}`));
       process.exit(0);
     }
-    if (flags.some((k) => k !== "panic" && k !== "fix" && k !== "rule" && k !== "json")) fail(usageOf("lint"));
+    if (flags.some((k) => k !== "panic" && k !== "fix" && k !== "rule" && k !== "json" && k !== "diff")) fail(usageOf("lint"));
+    const diff = values.diff !== undefined;
+    if (diff && (values.diff !== "" || values.fix !== true || values.json === true)) fail(usageOf("lint"));
     const rules = values.rule === undefined ? undefined : [...values.rule];
     const unknown = rules === undefined ? undefined : rules.find((r) => !RULES.includes(r));
     if (unknown !== undefined) fail(`fishc lint: '${unknown}' isn't a rule; the rules are ${RULES.join(", ")}`);
@@ -4419,7 +4433,7 @@ async function main(): Promise<void> {
       const found = findManifest(process.cwd()) ?? fail(`fishc lint: no ${MANIFEST} here or in any directory above; name the files to lint, or run it inside a package`);
       paths.push(dirname(found!));
     }
-    process.exit(lintPaths(paths, values.fix === true, rules, values.json === true));
+    process.exit(lintPaths(paths, values.fix === true, rules, values.json === true, diff));
   }
   if (command === "fix") {
     const usage = usageOf("fix");

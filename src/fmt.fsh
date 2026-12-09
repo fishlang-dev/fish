@@ -136,7 +136,7 @@ export function formatStdin(check: boolean, width: i64 = 80, diff: boolean = fal
 // Writes `text` to standard output, false when the reader went away, as `| head` does; nothing
 // more can be said to it.
 /** @throws {IoError} */
-function printed(text: string): boolean {
+export function printed(text: string): boolean {
   try {
     writeAll(1, Buffer.from(text));
   } catch (e) {
@@ -245,10 +245,10 @@ function range(first: usize, count: usize): string {
   return count === 1 ? `${start}` : `${start},${count}`;
 }
 
-// The changes from `before` to `after` as a unified diff of `name` with three lines of context,
-// its names prefixed as git prefixes them so `git apply` and `patch -p1` take it; empty when
-// nothing changed.
-export function unifiedDiff(before: string, after: string, name: string): string {
+// The changes from `before` to `after` as a unified diff of `name`, or of its move to `to`, with
+// three lines of context, its names prefixed as git prefixes them so `git apply` and `patch -p1`
+// take it; empty when nothing changed.
+export function unifiedDiff(before: string, after: string, name: string, to: string = name): string {
   const all = edits(linesOf(before), linesOf(after));
   // Each edit's line in `before` and in `after`, counted from 1.
   let atA: usize[] = [];
@@ -287,7 +287,7 @@ export function unifiedDiff(before: string, after: string, name: string): string
       body += e.kind + e.text;
       if (!e.text.endsWith("\n")) body += "\n\\ No newline at end of file\n";
     }
-    if (out === "") out = `--- a/${name}\n+++ b/${name}\n`;
+    if (out === "") out = `--- a/${name}\n+++ b/${to}\n`;
     out += `@@ -${range(atA[start]!, countA)} +${range(atB[start]!, countB)} @@\n${body}`;
     i = end;
   }
