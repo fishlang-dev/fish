@@ -284,13 +284,16 @@ function staticField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring
   d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init, access, readonly: true, start: m.start, end: m.end });
 }
 
-// TypeScript's rules: only an abstract class has abstract members, which are methods or
-// accessors without a body, never private or static.
+// TypeScript's rules: only an abstract class has abstract members, which are fields, or methods
+// or accessors without a body, never private or static.
 /** @throws {CompileError} */
 function abstractMember(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<ClassMember>) {
   const at = { start: m.start, end: m.end };
   if (!node.abstract) throw catalogued("E0701", "classes.abstractOutsideAbstractClass", [], m.start, m.end);
-  if (m.kind === "field") throw unsupported("unsupported.abstractFields", at);
+  if (m.kind === "field") {
+    abstractField(tables, node, d, m);
+    return;
+  }
   if (m.kind !== "method" && m.kind !== "get" && m.kind !== "set") throw unsupported(m.kind === "index" || m.kind === "staticBlock" ? memberForm(m.kind) : "unsupported.abstractMembers", at);
   const name = spelledName(m);
   if (m.modifiers.includes("static")) throw catalogued("E0701", "classes.staticAbstract", [], m.start, m.end);
@@ -308,6 +311,35 @@ function abstractMember(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declar
     signature.abstract = true;
   }
   d.abstracts.push({ name, table, access, start: m.start, end: m.end });
+}
+
+// An abstract field has no storage of its own: it is an abstract getter, and unless it is
+// `readonly` an abstract setter, which each concrete class supplies with a field or accessors.
+/** @throws {CompileError} */
+function abstractField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>) {
+  if (typeof m.name !== "string") throw symbolKey(m.name);
+  const name = m.name;
+  if (m.modifiers.includes("static")) throw catalogued("E0701", "classes.staticAbstract", [], m.start, m.end);
+  if (m.modifiers.includes("private") || name.startsWith("#")) throw catalogued("E0701", "classes.abstractPrivate", [], m.start, m.end);
+  if (m.init !== undefined) throw catalogued("E0701", "classes.abstractInitializer", [name], m.start, m.end);
+  if (m.optional) throw unsupported("unsupported.optionalAbstractFields", { start: m.start, end: m.end });
+  if (m.type === undefined) throw catalogued("E0701", "classes.abstractFieldType", [name], m.start, m.end);
+  const type: Ref<TypeNode> = m.type;
+  const kept = m.modifiers.filter((x) => x !== "abstract" && x !== "readonly");
+  const access = modifiers(kept, { start: m.start, end: m.end }, name);
+  const get: Extract<ClassMember, { kind: "get" | "set" }> = { id: m.id, kind: "get", name, params: [], returnType: cloneTypeNode(type), body: [], modifiers: kept.clone(), decorators: [], start: m.start, end: m.end };
+  const getterId = accessor(tables, node, d, get);
+  let getter = tables.arenas.bodyMut(getterId);
+  getter.abstract = true;
+  d.abstracts.push({ name, table: "getters", access, field: true, start: m.start, end: m.end });
+  if (m.modifiers.includes("readonly")) return;
+  const pattern: Pattern = { id: nextId(tables.ids), kind: "ident", name: "value", start: m.start, end: m.end };
+  const param: Param = { id: nextId(tables.ids), pattern, type: cloneTypeNode(type), optional: false, rest: false, default: undefined, modifiers: [], decorators: [], comptime: false, start: m.start, end: m.end };
+  const set: Extract<ClassMember, { kind: "get" | "set" }> = { id: nextId(tables.ids), kind: "set", name, params: [param], returnType: undefined, body: [], modifiers: kept, decorators: [], start: m.start, end: m.end };
+  const setterId = accessor(tables, node, d, set);
+  let setter = tables.arenas.bodyMut(setterId);
+  setter.abstract = true;
+  d.abstracts.push({ name, table: "setters", access, field: true, start: m.start, end: m.end });
 }
 
 /** @throws {CompileError} */
@@ -1042,7 +1074,7 @@ function checkAbstracts(arenas: Ref<Arenas>, typing: Ref<Typing>, classId: Class
       let field = false;
       if (a.table !== "methods") for (const at of chain) if (arenas.classOf(at).fields.some((f) => f.name === a.name)) field = true;
       if (field) continue;
-      const named = `${memberKind(a.table)} '${a.name}' of '${typing.rec(b.type).name}'`;
+      const named = `${a.field === true ? "field" : memberKind(a.table)} '${a.name}' of '${typing.rec(b.type).name}'`;
       if (!missing.includes(named)) missing.push(named);
     }
   }
