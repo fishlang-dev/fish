@@ -55,6 +55,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
+  m.set("pg-logical-replication", IN_STD("std:postgres's Replication, committed row changes from a logical replication slot"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
@@ -99,6 +100,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"], IN_STD("std:toml's parseToml<T>"));
   add(m, ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"], IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"));
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
+  add(m, ["testcontainers", "@testcontainers/postgresql", "@testcontainers/redis"], IN_STD("std:services's postgres, redis and container, torn down with the test"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   add(m, ["http-proxy", "http-proxy-middleware", "express-http-proxy", "@fastify/http-proxy"], IN_STD("std:proxy's proxyTo, forwarding a Router's other requests to a service"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
