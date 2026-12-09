@@ -143,7 +143,7 @@ export function derivedOf(session: Session, file: string, src: string): Allowed 
     throw e;
   }
   // The binary `fishc build` writes by default.
-  const program = resolve(file.slice(0, file.length - ".fsh".length));
+  const program = resolve(file.slice(0, (file.length as i64) - 4));
   return { capabilities: programUses(loaded), reads: [], writes: [], learned: false, program };
 }
 
@@ -158,16 +158,20 @@ export function learnRun(command: string[], os: SandboxOs): { allowed: Allowed; 
   try {
     const lib = join(dir, os === "macos" ? "learn.dylib" : "learn.so");
     writeFileSync(join(dir, "learn.c"), LEARN_C);
-    const cc = spawnSync("clang", ["-shared", "-fPIC", "-O1", "-o", lib, join(dir, "learn.c"), ...(os === "linux" ? ["-ldl"] : [])]);
+    let flags = ["-shared", "-fPIC", "-O1", "-o", lib, join(dir, "learn.c")];
+    if (os === "linux") flags.push("-ldl");
+    const cc = spawnSync("clang", flags);
     if (cc.status !== 0) throw new Error(`clang couldn't build the recorder: ${new TextDecoder().decode(cc.stderr).trim()}`);
     const log = join(dir, "learned.txt");
     let env: { [name: string]: string } = {};
     for (const [k, v] of Object.entries(process.env)) env[k] = v;
     env[os === "macos" ? "DYLD_INSERT_LIBRARIES" : "LD_PRELOAD"] = lib;
     env["FISH_SANDBOX_LEARN"] = log;
-    const run = spawnSync(real, command.slice(1), { stdio: "inherit", env: env });
+    let argv = [real];
+    for (const a of command.slice(1)) argv.push(a);
+    const run = Bun.spawnSync(argv, { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
     const seen = existsSync(log) ? readFileSync(log, "utf8") : "";
-    return { allowed: learnedOf(seen, real), status: run.status ?? 1 };
+    return { allowed: learnedOf(seen, real), status: run.exitCode ?? 1 };
   } finally {
     try {
       rmSync(dir, { recursive: true, force: true });
