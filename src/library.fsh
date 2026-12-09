@@ -1372,8 +1372,9 @@ export class Library<C extends Context> {
     return e.kind === "ident" && e.name === "Math" && (this.ctx.lookup("Math", undefined) === undefined) && !this.ctx.classes().has("Math") && !this.ctx.byName().has("Math") && !this.ctx.byName().has("const Math") && !this.ctx.enums().has("Math");
   }
 
-  // `Math.abs`, `sign`, `min` and `max` keep the numeric type they are given, a literal taking
-  // the type of the numbers beside it as with an operator; the rest take and give `f64`.
+  // `Math.abs`, `sign`, `min`, `max`, `imul` and `clz32` keep the numeric type they are given, a
+  // literal taking the type of the numbers beside it as with an operator; the rest take and give
+  // `f64`.
   /** @throws {CompileError} */
   mathCall(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
     const what = `'Math.${name}'`;
@@ -1395,9 +1396,10 @@ export class Library<C extends Context> {
       this.ctx.tables().maths.addId(e.id);
       return { type: "f64", what };
     }
-    if (!["abs", "sign", "min", "max"].includes(name)) throw new CompileError("E0801", `'Math' has no '${name}' in Fish yet`, e.start, e.end);
+    if (!["abs", "sign", "min", "max", "imul", "clz32"].includes(name)) throw new CompileError("E0801", `'Math' has no '${name}' in Fish yet`, e.start, e.end);
     const many = name === "min" || name === "max";
-    if (many ? e.args.length === 0 : e.args.length !== 1) throw new CompileError("E0504", many ? `${what} takes one or more numbers` : `${what} takes one number`, e.start, e.end);
+    const count: usize = name === "imul" ? 2 : 1;
+    if (many ? e.args.length === 0 : e.args.length !== count) throw new CompileError("E0504", many ? `${what} takes one or more numbers` : `${what} takes ${count === 2 ? "two numbers" : "one number"}`, e.start, e.end);
     let given: Type[] = [];
     for (const a of e.args) {
       const read = this.ctx.read(a);
