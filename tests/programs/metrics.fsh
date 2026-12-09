@@ -106,3 +106,53 @@ async function main(): Promise<void> throws IoError | AbortError {
     if (line.startsWith("http_requests_total{") || line.startsWith("http_request_duration_seconds_count")) console.log(line);
   }
 }
+// case: metrics_request_cost
+// expect: in a request: true
+// expect: http_request_cpu_seconds_total true
+// expect: http_request_allocations_total true
+// expect: http_request_allocated_bytes_total true
+// serve charges each request what its tasks cost until it answers, read with cost() in a handler
+// and added up by method and status.
+import { cost, metrics } from "std:metrics";
+async function main(): Promise<void> throws IoError | AbortError {
+  let app = new Router();
+  app.get("/", async (_req) => {
+    let rows: i64[][] = [];
+    for (let i = 0; i < 100; i++) rows.push([i]);
+    const c = cost();
+    return new Response(String(c !== null && c!.allocations >= 100) + " " + String(rows.length));
+  });
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const res = await fetch("http://127.0.0.1:" + String(found.port.load()) + "/");
+  const body = await res.text();
+  console.log("in a request:", body.startsWith("true"));
+  for (const line of metrics().split("\n")) {
+    const m = line.match(/^(http_request_(?:cpu_seconds|allocations|allocated_bytes)_total)\{method="GET",status="200"\} (.+)$/);
+    if (m !== null) console.log(m[1]!, m[1]! === "http_request_cpu_seconds_total" ? Number(m[2]!)! >= 0 : Number(m[2]!)! > 0);
+  }
+}
+// case: metrics_measure
+// expect: true
+// expect: 1000 true true 1 true
+// measure() runs a task and gives its value and what it and the tasks it spawned cost; outside a
+// request or measure(), cost() is null.
+import { cost, measure } from "std:metrics";
+async function leaf(): Promise<i64> {
+  return 1;
+}
+async function work(n: i64): Promise<i64> {
+  let rows: i64[][] = [];
+  for (let i = 0; i < n; i++) rows.push([i, i]);
+  const h = spawn(leaf());
+  await h;
+  return rows.length as i64;
+}
+async function main() {
+  const outside = cost();
+  console.log(outside === null);
+  const m = await measure(work(1000));
+  console.log(m.value, m.cost.allocations >= 1000, m.cost.allocatedBytes >= 16000, m.cost.tasks, m.cost.cpuMs >= 0);
+}

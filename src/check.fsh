@@ -4,7 +4,7 @@ import { cloneBody, cloneSignature, declareClass, inherited, instanceCopy, isLif
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
-import { warnings } from "./warnings.fsh";
+import { refuseUnstable, warnings } from "./warnings.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
@@ -34,7 +34,7 @@ import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
-import { deprecation } from "./docs.fsh";
+import { deprecation, unstability } from "./docs.fsh";
 import { Control } from "./control.fsh";
 
 export type { Type } from "./typing.fsh";
@@ -758,8 +758,10 @@ function clearRequired(tables: Mut<Tables>, id: ClassId): void {
 
 function addBodyTo(tables: Mut<Tables>, f: Func): BodyId {
   const deprecated = deprecation(f.name, f.doc);
+  const unstable = unstability(f.name, f.doc);
   let body = tables.arenas.addBody(f);
   if (deprecated !== undefined) body.deprecated = deprecated;
+  if (unstable !== undefined) body.unstable = unstable;
   return body.bodyId;
 }
 
@@ -2104,6 +2106,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.tables.typing.closeUnknown();
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
+    refuseUnstable(this.tables, compiledIds);
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
     tookNotes(this.tables, found);
