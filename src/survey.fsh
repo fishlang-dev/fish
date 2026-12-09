@@ -64,6 +64,7 @@ const RULES: Rule[] = [
   { id: "A8", action: "auto", title: "JSON.parse(s) as T: JSON.parse<T>(s)" },
   { id: "A9", action: "auto", title: "function expressions: arrow functions" },
   { id: "structuredClone", action: "auto", title: "structuredClone(x): a deep x.clone()" },
+  { id: "constMutation", action: "auto", title: "a const array, Map, Set or object changed later: let, since a Fish const is deeply immutable" },
   { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
   { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
   { id: "jsx", action: "guided", title: "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one" },
@@ -90,6 +91,7 @@ const RULES: Rule[] = [
   { id: "namespaces", action: "unsupported", title: "module declarations and global augmentations", feature: "Namespaces" },
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
+  { id: "arrayCallbacks", action: "guided", title: "an array method's callback taking the array as its last parameter: Fish passes the element and its index, since the array is already borrowed; use the array by its name" },
   { id: "tagged", action: "guided", title: "tagged templates: a Fish tag takes its strings as 'comptime strings: TemplateStringsArray', so its code over them runs while compiling" },
   { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
@@ -545,6 +547,8 @@ type Scan = {
   path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
   envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>;
   spreads: Spread[]; loops: Loop[]; tuples: Set<string>; arrays: Set<string>;
+  // Where each const holding an array, Map, Set or object is declared, by name, and the names changed.
+  consts: Map<string, usize[]>; mutated: Set<string>;
   // Node built-ins used, and the local names bound to one whole, by import or `require`.
   uses: BuiltinUse[]; bound: Map<string, string>;
 };
@@ -559,6 +563,7 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
     path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
     envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), heads: new Set<usize>(), writes: new Set<usize>(),
     spreads: [], loops: [], tuples: new Set<string>(), arrays: new Set<string>(),
+    consts: new Map<string, usize[]>(), mutated: new Set<string>(),
     uses: [], bound: new Map<string, string>(),
   };
   for (const st of program) {
@@ -579,6 +584,7 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   let late: Hit[] = [];
   for (const loop of s.loops) if (loop.array || (loop.name !== undefined && s.arrays.has(loop.name))) late.push({ id: "forAwaitArrays", at: loop.at, module: undefined });
   for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
+  for (const [name, at] of s.consts) if (s.mutated.has(name)) for (const offset of at) late.push({ id: "constMutation", at: offset, module: undefined });
   while (late.length > 0) s.hits.push(late.shift()!);
   while (s.uses.length > 0) uses.push(s.uses.shift()!);
   return s.hits;
@@ -659,6 +665,24 @@ const PROCESS_MEMBERS = ["argv", "env", "exit", "platform", "arch", "execPath", 
 const STREAMS = ["stdout", "stderr"];
 // The array methods that give a new array, as in `for await (const r of urls.map(fetch))`.
 const ARRAY_MAKERS = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "toSpliced", "with"]);
+// The methods that change an array, a Map or a Set in place.
+const MUTATORS = new Set(["push", "pop", "shift", "unshift", "splice", "sort", "reverse", "fill", "copyWithin", "set", "add", "delete", "clear"]);
+// The array methods taking a callback, which JavaScript passes the array last and Fish doesn't.
+const CALLBACK_METHODS = new Set(["map", "filter", "find", "some", "every", "forEach", "flatMap", "findIndex", "findLast", "findLastIndex"]);
+
+// The name a member or index chain starts from, as `xs` in `xs[0].name`.
+function rootName(e: Ref<Expr>): string | undefined {
+  if (e.kind === "ident") return e.name;
+  if (e.kind === "member" || e.kind === "index") return rootName(e.object);
+  return undefined;
+}
+
+// A value a const holds that Fish's const would keep from changing: an array, an object or
+// anything constructed.
+function changeable(init: Ref<Expr | undefined>, type: Ref<TypeNode | undefined>): boolean {
+  if (type !== undefined) return arrayType(type) || type.kind === "object" || (type.kind === "ref" && (type.name === "Map" || type.name === "Set" || type.name === "Record"));
+  return init !== undefined && (init.kind === "object" || init.kind === "new" || arrayMade(init));
+}
 
 // Whether an expression is an array whatever names the file declares: a literal, an array
 // method's result or `Array.from`. Read from syntax alone, so an array reached any other way is
@@ -681,15 +705,20 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     if (named(e.callee, "WeakMap") || named(e.callee, "WeakSet")) note(s, "collections", e.start);
     if (named(e.callee, "RegExp") && args !== undefined && !args.every(literalString)) note(s, "dynamicRegex", e.start);
   } else if (e.kind === "member") memberRules(e, s);
+  else if (e.kind === "unary") {
+    if (e.op === "delete") changed(s, e.operand);
+  }
   else if (e.kind === "meta") {
     if (e.name === "import.meta" && !s.metaRead.has(e.id)) note(s, "importMeta", e.start);
   } else if (e.kind === "object") {
     // `{ ...process.env, NAME: value }` copies the environment.
     for (const p of e.props) if (p.kind === "spread" && processEnv(p.value)) s.envKeys.add(p.value.id);
   } else if (e.kind === "assign") {
+    changed(s, e.target);
     if (envEntry(e.target) && e.op !== "=") note(s, "process", e.start);
     if (e.op === "??=" && !s.statements.has(e.id)) note(s, "nullishAssignment", e.start);
   } else if (e.kind === "update") {
+    changed(s, e.operand);
     if (envEntry(e.operand)) note(s, "process", e.start);
   } else if (e.kind === "index") {
     const object: Ref<Expr> = e.object;
@@ -719,6 +748,13 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   } else if (e.kind === "class") decorators(s, e.decorators);
 }
 
+// A write through a member or index chain changes the const it starts from.
+function changed(s: Mut<Scan>, target: Ref<Expr>) {
+  if (target.kind !== "member" && target.kind !== "index") return;
+  const name = rootName(target);
+  if (name !== undefined) s.mutated.add(name);
+}
+
 function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const callee: Ref<Expr> = e.callee;
   // An HTML element's attributes with a spread among them, which ports as written.
@@ -735,6 +771,15 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   }
   if (callee.kind !== "member") return;
   const name = callee.name;
+  if (MUTATORS.has(name)) {
+    const root = rootName(callee.object);
+    if (root !== undefined) s.mutated.add(root);
+  }
+  if (e.args.length > 0 && (CALLBACK_METHODS.has(name) || name === "reduce" || name === "reduceRight")) {
+    const f: Ref<Expr> = e.args[0]!;
+    const passed: usize = CALLBACK_METHODS.has(name) ? 3 : 4;
+    if ((f.kind === "arrow" || f.kind === "function") && f.params.length >= passed) note(s, "arrayCallbacks", f.params[passed - 1]!.start);
+  }
   if (name === "unref") note(s, "timerForms", at);
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
   // Fish's parse takes no reviver, and its stringify a list of keys but no replacer function.
@@ -783,6 +828,12 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         const type: Ref<TypeNode | undefined> = d.type;
         if ((type !== undefined && arrayType(type)) || (init !== undefined && arrayMade(init))) s.arrays.add(name);
         if (type !== undefined && tupleType(type)) s.tuples.add(name);
+        if (st.keyword === "const" && !ambient && changeable(init, type)) {
+          const had = s.consts.get(name);
+          let at: usize[] = had !== undefined ? had : [];
+          at.push(st.start);
+          s.consts.set(name, at);
+        }
       }
       const head = s.heads.has(st.id);
       letRules(st, s, ambient, head);

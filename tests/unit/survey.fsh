@@ -165,6 +165,12 @@ test("the timer forms Fish doesn't take are counted, and the timers it does aren
   countsAre("function main() {\n  auth.refresh();\n  page.hasRef();\n}\n", []);
 });
 
+test("a const changed later and a callback taking the array are counted", () => {
+  countsAre("function f() {\n  const xs = [1];\n  xs.push(2);\n  const m = new Map<string, i64>();\n  m.set(\"a\", 1);\n  const o = { n: 1 };\n  o.n++;\n  const p: { k: i64[] } = g();\n  p.k[0] = 1;\n  const d = { a: 1 };\n  delete d.a;\n}\n", ["constMutation: 5"]);
+  countsAre("function f() {\n  const xs = [1];\n  const n = xs.length;\n  const ys = xs.map((x) => x);\n  let zs = [1];\n  zs.push(2);\n  const t = g();\n  t.push(1);\n}\n", []);
+  countsAre("function f() {\n  const a = xs.map((x, i, all) => all.length);\n  const b = xs.reduce((acc, x, i, all) => acc, 0);\n  const c = xs.filter((x, i) => i > 0);\n  const d = xs.reduce((acc, x, i) => acc + i, 0);\n}\n", ["arrayCallbacks: 2"]);
+});
+
 test("forms that look alike are told apart", () => {
   countsAre("const a = JSON.parse(s) as User;\nconst b = JSON.stringify(a);\n", ["A8: 1"]);
   countsAre("const a = JSON.parse(s);\nconst b = JSON.stringify(a, null, 2);\nconst c = JSON.stringify(a, [\"k\"]);\n", []);
