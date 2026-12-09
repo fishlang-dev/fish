@@ -31,6 +31,57 @@ function main() {
   const { q, ...left } = v;
   console.log(q, left.r, left.s);
 }
+// case: destructure_holes
+// expect: got 2
+// expect: drop 2
+// expect: drop 1
+// expect: drop 3
+// expect: got 5
+// expect: drop 5
+// expect: drop 4
+// expect: drop 6
+// expect: drop 7
+// expect: got 3
+// expect: drop 1
+// expect: drop 2
+// expect: drop 3
+// expect: 1 3 4
+// expect: 1
+// expect: 12 34
+// Holes skip elements; a skipped element that doesn't copy is dropped with what it was read
+// from: a temporary's at the end of the scope, a named tuple's with the tuple.
+class Res {
+  id: i64;
+  constructor(id: i64) { this.id = id; }
+  [Symbol.dispose]() { console.log("drop", this.id); }
+}
+function three(): [Res, Res, Res] { return [new Res(1), new Res(2), new Res(3)]; }
+function main() {
+  {
+    const [, b] = three();
+    console.log("got", b.id);
+  }
+  {
+    const t: [Res, Res, Res] = [new Res(4), new Res(5), new Res(6)];
+    const [, e] = t;
+    console.log("got", e.id);
+  }
+  {
+    let a = new Res(7);
+    [, , a] = three();
+    console.log("got", a.id);
+  }
+  const xs = [1, 2, 3];
+  const [first, , third = 9, fourth = 4] = xs;
+  console.log(first, third, fourth);
+  const [only, ,] = xs;
+  console.log(only);
+  const m = /(\d+)-(\d+)/.exec("12-34");
+  if (m !== null) {
+    const [, y, mo] = m;
+    console.log(y, mo);
+  }
+}
 // case: destructure_index_once
 // expect: 1 2 1
 // expect: f
