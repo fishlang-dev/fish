@@ -1134,7 +1134,7 @@ export class Expressions<C extends Context> implements Union<C> {
       case "arrow":
         // A generic arrow is a family of functions: a generic function value, named by the
         // function it is lifted to.
-        if (e.typeParams.some((p) => !isLifetime(p))) {
+        if (e.typeParams.some((p) => !isLifetime(p)) || this.ctx.takesInterface(e.params)) {
           const lifted = this.ctx.liftArrow(e);
           return this.typeOf(lifted);
         }

@@ -1221,7 +1221,7 @@ export class Expecting<C extends Context> {
   // infers the generic function's types from them.
   /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
-    if (e.kind === "arrow" && e.typeParams.some((p) => !isLifetime(p))) {
+    if (e.kind === "arrow" && (e.typeParams.some((p) => !isLifetime(p)) || this.ctx.takesInterface(e.params))) {
       const lifted = this.ctx.liftArrow(e);
       return this.identArrow(lifted) ?? lifted;
     }
