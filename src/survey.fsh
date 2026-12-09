@@ -34,7 +34,7 @@ export type Report = {
 // `files` counts the files where the module still waits, `used` every file using it: by import,
 // `require`, or the `Buffer` and `process` globals; `functions` what those files use of it, the
 // most used first, and whether Fish has each.
-export type Builtin = { module: string; files: usize; used: usize; functions: BuiltinFunction[]; equivalent?: { name: string; planned: boolean } };
+export type Builtin = { module: string; files: usize; used: usize; functions: BuiltinFunction[]; equivalent?: { name: string; planned: boolean; rewrite: boolean } };
 export type BuiltinFunction = { name: string; files: usize; fish: boolean };
 // One use of a Node built-in: a member of it, or the module itself when `name` is undefined.
 export type BuiltinUse = { module: string; name: string | undefined; fish: boolean };
@@ -91,6 +91,10 @@ const RULES: Rule[] = [
   { id: "namespaces", action: "unsupported", title: "module declarations and global augmentations", feature: "Namespaces" },
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
+  { id: "cluster", action: "guided", title: "the cluster module: Fish's runtime runs tasks on every core, so one process serves on all of them; drop the fork and run the server once" },
+  { id: "promisify", action: "guided", title: "util.promisify: std's I/O is already awaitable, as in node:fs/promises; wrap a callback API by hand in new Promise((resolve, reject) => ...)" },
+  { id: "v8Serialize", action: "guided", title: "v8.serialize and v8.deserialize: give the type @derive(Json) and use JSON.stringify and JSON.parse<T>, or structuredClone(x) for a copy" },
+  { id: "createRequire", action: "guided", title: "module.createRequire: import the package, or a JSON file with 'with { type: \"json\" }', as Fish bundles both while compiling" },
   { id: "tagged", action: "guided", title: "tagged templates: a Fish tag takes its strings as 'comptime strings: TemplateStringsArray', so its code over them runs while compiling" },
   { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, hrtime, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
@@ -249,10 +253,17 @@ export function featureOf(id: string, module?: string): string | undefined {
 }
 
 // What replaces each Node built-in in Fish: std, only where std covers what the module is used
-// for, or a planned feature by its title. A subpath is looked up before its module.
-type Equivalent = { name: string; planned: boolean };
-const STD = (name: string): Equivalent => ({ name, planned: false });
-const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
+// for, a planned feature by its title, or a rewrite where Fish does the module's job another way.
+// A subpath is looked up before its module, and a member filed on its own as `module.name`.
+type Equivalent = { name: string; planned: boolean; rewrite: boolean };
+const STD = (name: string): Equivalent => ({ name, planned: false, rewrite: false });
+const PLANNED = (title: string): Equivalent => ({ name: title, planned: true, rewrite: false });
+const REWRITE = (how: string): Equivalent => ({ name: how, planned: false, rewrite: true });
+// The built-ins Fish replaces by design, by the guided rule a use of each is counted under.
+const REPLACED = new Map<string, string>([
+  ["cluster", "cluster"], ["util.promisify", "promisify"], ["v8.serialize", "v8Serialize"], ["v8.deserialize", "v8Serialize"],
+  ["module.createRequire", "createRequire"],
+]);
 const BUILTINS = new Map<string, Equivalent>([
   ["net", STD("std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")], ["string_decoder", STD("TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream")],
   ["timers/promises", STD("sleep")],
@@ -272,6 +283,9 @@ const BUILTINS = new Map<string, Equivalent>([
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
   ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, hrtime, on, once, kill, signals, stdout.write, stderr.write and their isTTY")], ["perf_hooks", STD("the global performance, for now()")],
   ["async_hooks", STD("std:async_hooks, for AsyncLocalStorage's run and getStore")], ["tty", PLANNED("Terminal detection and styled text")],
+  ["cluster", REWRITE("one process, as the runtime uses every core")], ["util.promisify", REWRITE("awaitable std calls, or new Promise")],
+  ["v8.serialize", REWRITE("@derive(Json) with JSON.stringify")], ["v8.deserialize", REWRITE("@derive(Json) with JSON.parse<T>")],
+  ["module.createRequire", REWRITE("import, with { type: \"json\" } for JSON")],
 ]);
 const FEATURES = features();
 const ACTIONS = actions();
@@ -770,8 +784,7 @@ function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   else if (object.name === "Buffer" || object.name === "process") use(s, object.name === "Buffer" ? "buffer" : "process", e.name);
   const whole = s.wholes.get(object.name);
   if (whole === undefined || whole.has.has(e.name)) return;
-  const filed = whole.names.get(e.name);
-  s.hits.push({ id: "nodeBuiltins", at: e.start, module: filed !== undefined ? filed : whole.module });
+  waits(s, e.start, filedUnder(whole.module, e.name, whole.names));
 }
 
 function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
@@ -1044,7 +1057,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   if (stdHas(s, u, specifier)) return;
   if (specifier.startsWith("node:") || NODE_MODULES.has(specifier.split("/")[0]!)) {
     const modules = waitingModules(s, u.names, specifier);
-    for (const module of modules) s.hits.push({ id: "nodeBuiltins", at, module });
+    for (const module of modules) waits(s, at, module);
     return;
   }
   let rule: string | undefined = undefined;
@@ -1085,6 +1098,11 @@ function requireOf(e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined 
 // Records a use of a built-in, and whether Fish has the member used: Buffer's statics and the
 // process members the survey takes, else what the module's std counterpart exports.
 function use(s: Mut<Scan>, module: string, name: string | undefined) {
+  // A member Fish replaces by design is listed as a built-in of its own.
+  if (name !== undefined && REPLACED.has(`${module}.${name}`)) {
+    s.uses.push({ module: `${module}.${name}`, name: undefined, fish: false });
+    return;
+  }
   let fish = false;
   if (name !== undefined) {
     if (module === "buffer") fish = BUFFER_STATICS.includes(name) || name === "Buffer";
@@ -1169,17 +1187,32 @@ function stdExports(s: Mut<Scan>, name: string): Set<string> {
 function waitingModules(s: Mut<Scan>, names: Ref<string[]>, specifier: string): string[] {
   const name = stdModule(specifier);
   const module = builtinModule(specifier);
-  if (name === undefined) return [module];
-  const has = stdExports(s, name);
-  const filed = nameModules(name);
+  const has = name !== undefined ? stdExports(s, name) : new Set<string>();
+  const filed = name !== undefined ? nameModules(name) : new Map<string, string>();
   let modules: string[] = [];
   for (const n of names) {
     if (has.has(n)) continue;
-    const other = filed.get(n);
-    const m = other !== undefined ? other : module;
+    const m = filedUnder(module, n, filed);
     if (!modules.includes(m)) modules.push(m);
   }
   return modules.length > 0 ? modules : [module];
+}
+
+// The built-in a name std lacks is filed under: itself when Fish replaces it by design, where
+// `filed` puts it, or else its module.
+function filedUnder(module: string, name: string, filed: Ref<Map<string, string>>): string {
+  const own = `${module}.${name}`;
+  if (REPLACED.has(own)) return own;
+  const other = filed.get(name);
+  return other !== undefined ? other : module;
+}
+
+// A use of a built-in that std lacks: a guided rewrite for one Fish replaces by design, else a
+// built-in waiting on Fish.
+function waits(s: Mut<Scan>, at: usize, module: string) {
+  const rule = REPLACED.get(module);
+  if (rule !== undefined) note(s, rule, at);
+  else s.hits.push({ id: "nodeBuiltins", at, module });
 }
 
 // The built-in an import names: its subpath when that has its own equivalent, else its module.
@@ -1214,9 +1247,15 @@ function top(rules: Ref<RuleCount[]>): string[] {
   return lines;
 }
 
+// What Fish has in a built-in's place.
+function inFish(e: Ref<Equivalent | undefined>): string {
+  if (e === undefined) return "nothing planned";
+  return `${e.planned ? "planned" : e.rewrite ? "rewrite" : "in std"}: ${e.name}`;
+}
+
 function builtinLine(b: Ref<Builtin>): string {
   const e: Ref<Equivalent | undefined> = b.equivalent;
-  const by = e !== undefined ? (e.planned ? `planned: ${e.name}` : `in std: ${e.name}`) : "nothing planned";
+  const by = inFish(e);
   return `  ${b.module.padEnd(16)}${`${b.used}`.padStart(5)} file${b.used === 1 ? " " : "s"}  ${by}${b.files >= b.used ? "" : b.files === 0 ? ", none waiting" : `, waiting in ${b.files}`}`;
 }
 
@@ -1330,7 +1369,7 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     let rows: string[][] = [];
     for (const b of builtins) {
       const e: Ref<Equivalent | undefined> = b.equivalent;
-      rows.push([`\`${b.module}\``, `${b.used}`, `${b.files}`, e !== undefined ? cell(e.planned ? `planned: ${e.name}` : `in std: ${e.name}`) : "nothing planned", cell(functionsText(b))]);
+      rows.push([`\`${b.module}\``, `${b.used}`, `${b.files}`, cell(inFish(e)), cell(functionsText(b))]);
     }
     section(lines, "Node built-ins", table("module| files| waiting|in Fish|used", rows));
   }

@@ -342,7 +342,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 60, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 64, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -1231,5 +1231,30 @@ test("--fail-on-worse exits 1 when the grade, the score or a rejected construct 
   assert(gated.out.includes("grade "), gated.out);
   const alone = cli(["survey", dir, "--fail-on-worse"]);
   assert(alone.code === 2 && alone.err.includes("give the baseline with --compare"), alone.err);
+  done(dir);
+});
+
+test("cluster, util.promisify, v8.serialize and module.createRequire are guided rewrites, not built-ins waiting", () => {
+  countsAre('import cluster from "node:cluster";\nif (cluster.isPrimary) cluster.fork();\n', ["cluster: 1"]);
+  countsAre('const cluster = require("cluster");\n', ["cluster: 1"]);
+  countsAre('import { promisify } from "util";\nexport const f = promisify(g);\n', ["promisify: 1"]);
+  countsAre('import util from "node:util";\nexport const f = util.promisify(g);\nexport const s = util.format("%s", "x");\n', ["promisify: 1"]);
+  countsAre('import { promisify, callbackify } from "util";\n', ["nodeBuiltins: 1", "promisify: 1"]);
+  countsAre('import { serialize, deserialize } from "v8";\nexport const c = deserialize(serialize(x));\n', ["v8Serialize: 2"]);
+  countsAre('import { serialize, getHeapStatistics } from "node:v8";\n', ["nodeBuiltins: 1", "v8Serialize: 1"]);
+  countsAre('import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\n', ["createRequire: 1"]);
+  const dir = project([
+    ["a.ts", 'import cluster from "node:cluster";\ncluster.fork();\n'],
+    ["b.ts", 'import { promisify } from "node:util";\nexport const f = promisify(g);\n'],
+    ["c.ts", 'import { serialize } from "v8";\nexport const b = serialize(1);\n'],
+    ["d.ts", 'import { createRequire } from "module";\nexport const r = createRequire("/x");\n'],
+  ]);
+  same(features(dir), "[[],[],[],[]]", "the features");
+  const all = survey(dir).builtins;
+  let rows: string[] = [];
+  if (all !== undefined) for (const b of all) rows.push(`${b.module} ${b.files} ${b.equivalent !== undefined && b.equivalent.rewrite ? "rewrite" : "other"}`);
+  list(sorted(rows.filter((r) => !r.startsWith("util ") && !r.startsWith("v8 ") && !r.startsWith("module "))), ["cluster 0 rewrite", "module.createRequire 0 rewrite", "util.promisify 0 rewrite", "v8.serialize 0 rewrite"], "the built-ins");
+  const text = formatReport(survey(dir));
+  assert(text.includes("rewrite: one process, as the runtime uses every core"), text);
   done(dir);
 });
