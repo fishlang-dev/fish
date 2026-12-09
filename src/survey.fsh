@@ -93,7 +93,7 @@ const RULES: Rule[] = [
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
   { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
   { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace" },
-  { id: "json", action: "unsupported", title: "JSON.parse revivers and JSON.stringify replacer functions" },
+  { id: "json", action: "unsupported", title: "JSON.stringify replacer functions" },
   { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
   { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
 ];
@@ -731,9 +731,9 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const name = callee.name;
   if (name === "unref") note(s, "timerForms", at);
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
-  // Fish's parse takes no reviver, and its stringify a list of keys but no replacer function.
+  // Fish's stringify takes a list of keys but no replacer function.
   const replacer = e.args.length > 1 && (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
-  if (named(callee.object, "JSON") && ((name === "parse" && e.args.length > 1) || (name === "stringify" && replacer))) note(s, "json", at);
+  if (named(callee.object, "JSON") && name === "stringify" && replacer) note(s, "json", at);
   // Object.entries(process.env) and Object.keys(process.env) read the whole environment.
   if (named(callee.object, "Object") && (name === "entries" || name === "keys") && e.args.length > 0 && processEnv(e.args[0]!)) s.envKeys.add(e.args[0]!.id);
   // A regex literal or a string literal ports; a pattern built while the program runs can't.

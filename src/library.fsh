@@ -1237,7 +1237,8 @@ export class Library<C extends Context> {
   jsonParse(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     // Without a type it reads the dynamic `Json` value, as TypeScript's gives `any`.
     if (e.typeArgs.length > 1) throw new CompileError("E0106", "'JSON.parse' takes one type argument, the type to read", e.start, e.end);
-    if (e.args.length > 1) throw unsupported("'JSON.parse' revivers", e.args[1]!);
+    if (e.args.length > 2) throw new CompileError("E0504", "'JSON.parse' takes the text to read and a reviver", e.args[2]!.start, e.args[2]!.end);
+    if (e.args.length === 2) return this.revived(e);
     if (e.args.length === 0) throw new CompileError("E0509", "'JSON.parse' takes the text to read", e.start, e.end);
     const written: TypeNode = e.typeArgs.length > 0 ? cloneTypeNode(e.typeArgs[0]!) : { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: e.start, end: e.end };
     const t = this.ctx.resolveType(written);
@@ -1257,6 +1258,29 @@ export class Library<C extends Context> {
     this.ctx.raise(e, error, "'JSON.parse'");
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "parse");
     return { type: t, what: "'JSON.parse'" };
+  }
+
+  // `JSON.parse(text, reviver)`: the text read as a Json value, then each value handed to the
+  // reviver bottom up by std's walk. With a type argument the revived value is written out and
+  // read back as that type, so the typed reader checks it.
+  /** @throws {CompileError} */
+  private revived(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const at = { start: e.start, end: e.end };
+    const named: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], ...at };
+    const json = this.ctx.resolveType(named);
+    const reviver = cloneExpr(e.args[1]!);
+    const fn = this.ctx.tables().typing.functionType(["key", "value"], ["string", json], json);
+    this.ctx.expect(reviver, fn);
+    const parsed: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(e.callee), args: [cloneExpr(e.args[0]!)], typeArgs: [], optional: false, ...at };
+    let by = this.interop().stdHelper("'JSON.parse'", "json revive", [parsed, reviver], e);
+    if (e.typeArgs.length > 0) {
+      const object: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "JSON", ...at };
+      const stringify: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object, name: "stringify", optional: false, ...at };
+      const written: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: stringify, args: [by], typeArgs: [], optional: false, ...at };
+      by = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(e.callee), args: [written], typeArgs: e.typeArgs.map((t) => cloneTypeNode(t)), optional: false, ...at };
+    }
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
   }
 
   // `structuredClone(x)`: a deep copy, which is `x.clone()`. JavaScript's can't copy a function,
