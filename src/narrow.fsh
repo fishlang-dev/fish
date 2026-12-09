@@ -22,7 +22,7 @@ export type Guard = { yes: Facts; no: Facts };
 export const presentKey = (root: string, name: string): string => `${root}.${name}()`;
 
 // What `typeof` says for a value of each type. Every sized number is "number", as in
-// TypeScript, and every object and instance "object".
+// TypeScript, every function or stored callable "function", and every object and instance "object".
 export function category(typing: Ref<Typing>, t: Type): string {
   if (isNumeric(t)) return "number";
   if (t === "null") return "undefined";
@@ -31,6 +31,7 @@ export function category(typing: Ref<Typing>, t: Type): string {
   if (r.kind === "brand") return category(typing, r.base);
   if (r.kind === "literal") return typeof r.value === "string" ? "string" : typeof r.value === "boolean" ? "boolean" : "number";
   if (r.kind === "pattern") return "string";
+  if (r.kind === "closure" || r.kind === "function" || (r.kind === "dyn" && typing.callableOf.has(r.of))) return "function";
   return "object";
 }
 
@@ -42,7 +43,7 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
 }
 
 // The names a `typeof` comparison can check for, and for a JsValue, all JS gives.
-export const TYPEOF = new Set(["number", "boolean", "string", "bigint", "object", "undefined"]);
+export const TYPEOF = new Set(["number", "boolean", "string", "bigint", "object", "function", "undefined"]);
 export const JS_TYPEOF = new Set(["number", "boolean", "string", "object", "undefined", "function", "bigint", "symbol"]);
 
 // The operand of `typeof x === "name"` or `"name" !== typeof x`, and the name, if `e` is one.
