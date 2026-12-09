@@ -907,10 +907,6 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const blocking = given.some((d) => isMark(d, "blocking"));
   const probe = given.some((d) => isMark(d, "probe"));
   const decorators = given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe"));
-  const foreign = (blocking || probe) && decorators.length === 0 && c.at("declare") && isToken(next, "function");
-  // `@blocking` is no macro: the checker reads it, so it costs no macro round.
-  const blocking = given.some((d) => isBlockingMark(d));
-  const decorators = given.filter((d) => !isBlockingMark(d));
   const foreign = c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
