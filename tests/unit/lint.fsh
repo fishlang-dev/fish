@@ -3,7 +3,9 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { explainRule, LINT_RULES } from "../../src/lintrules.fsh";
 import { REJECTS } from "../../src/migrate.fsh";
+import { RULES } from "../../src/suppress.fsh";
 import { fishc, ran, read, same, type Ran } from "./support.fsh";
 
 // A fresh directory for one test, by its real path.
@@ -47,6 +49,10 @@ function reject(rule: string): string {
 
 function guidedG7(): string {
   return "top-level code runs when the module loads, which Fish doesn't do; move it into 'main()', or into a 'Lazy<T>' for a value made once";
+}
+
+function usage(): string {
+  return "usage: fishc lint [<path>...] [--fix] [--rule <id>]... [--json]\n       fishc lint --list\n       fishc lint --explain <rule>\n";
 }
 
 function compat(): string {
@@ -147,7 +153,7 @@ test("unknown flags, a missing path and no package are refused", () => {
     const run = lint(pkg, [flag]);
     assert(run.code === 2, `${flag}: exit code ${run.code}`);
   }
-  ran(lint(pkg, ["--panic=abort"]), 2, "", "usage: fishc lint [<path>...] [--fix] [--rule <id>]... [--json]\n", "--panic=abort");
+  ran(lint(pkg, ["--panic=abort"]), 2, "", usage(), "--panic=abort");
   const missing = lint(pkg, ["nope.fsh"]);
   assert(missing.code === 1, `nope.fsh: exit code ${missing.code}`);
   same(missing.err, "fishc lint: can't find 'nope.fsh'\n", "nope.fsh's stderr");
@@ -520,4 +526,35 @@ test("a native file that doesn't check is reported as a build reports it, and no
   assert(run.err.includes("main.fsh:4:15: error[E0201]"), `stderr: ${run.err}`);
   same(read(join(at, "main.fsh")), text, "main.fsh");
   done(top);
+});
+
+test("--list names every rule with its kind and title, and --explain gives one rule's explanation", () => {
+  const top = fresh();
+  const list = lint(top, ["--list"]);
+  assert(list.code === 0, `--list: exit code ${list.code}`);
+  const lines = list.out.trimEnd().split("\n");
+  same(`${lines.length}`, `${RULES.length}`, "one line per rule");
+  same(lines[0]!, "A1   auto   var becomes const or let", "the first line");
+  assert(lines.some((l) => l.startsWith("R1   reject eval and new Function")), `--list: ${list.out}`);
+  assert(lines.some((l) => l.startsWith("O3   auto   ")), `--list: ${list.out}`);
+  const a3 = lint(top, ["--explain", "a3"]);
+  assert(a3.code === 0, `--explain a3: exit code ${a3.code}`);
+  assert(a3.out.startsWith("A3 (auto): == and != become === and !==\n\n"), `--explain a3: ${a3.out}`);
+  assert(a3.out.includes("For example, the lint finds this:\n\n    if (a == b) {}\n\nand 'fishc lint --fix' makes it:\n\n    if (a === b) {}\n"), `--explain a3: ${a3.out}`);
+  const g1 = lint(top, ["--explain=G1"]);
+  assert(g1.out.includes("and Fish takes, for one:\n"), `--explain G1: ${g1.out}`);
+  const unknown = lint(top, ["--explain", "R9"]);
+  assert(unknown.code === 2, `--explain R9: exit code ${unknown.code}`);
+  assert(unknown.err.startsWith("fishc lint: 'R9' isn't a rule; the rules are A1, A2,"), `--explain R9: stderr ${unknown.err}`);
+  for (const args of [["--list", "src"], ["--list", "--json"], ["--list", "--explain", "A1"], ["--explain", "A1", "--fix"]]) {
+    ran(lint(top, args), 2, "", usage(), args.join(" "));
+  }
+  done(top);
+});
+
+test("every rule has an explanation with an example", () => {
+  for (const r of LINT_RULES) {
+    assert(r.title !== "" && r.text !== "" && r.example !== "" && r.fixed !== "", `${r.id} is missing a part`);
+    assert(explainRule(r.id) !== undefined, `${r.id} has no explanation`);
+  }
 });
