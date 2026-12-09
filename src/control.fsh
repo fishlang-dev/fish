@@ -17,6 +17,9 @@ import { bodyOf, type BodyId, type LocalId } from "./arenas.fsh";
 import { stringLike, notIterable, kindOf, recOf, isRefType } from "./context.fsh";
 import { Awaited, type BodyHost, type CheckerHost, SUPER, Target, arrowFunction, declaredNames, endsAwaited, innerOf, isUsing, labeledOf, letOf, lowered, objectOf, patternText, quietPlace, standIn, startedName, thrownName, unwrapped, usingInHead } from "./bodies.fsh";
 
+// Why an await or a yield in a match arm is refused, `%` standing for which.
+const PAUSING_MATCH = "'%' in a match arm needs the match to be a statement of its own, or all of a declaration's initializer or a return's value, matching a value it makes or a variable or a field of one; give the match's value a name first";
+
 // Statements: each statement's check, statement lists and the `using` bindings they dispose of.
 export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   host: Mut<H>;
@@ -274,6 +277,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.expr.kind === "unary" && s.expr.op === "await") this.awaiting(s.expr);
+        if (s.expr.kind === "match") this.host.st.pausable.addId(s.expr.id);
         if (s.expr.kind === "assign" && s.expr.value.kind === "yield") {
           // The target is found after the generator resumes, so it must be one that can be.
           let root: Ref<Expr> = s.expr.target;
@@ -335,6 +339,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if ((d.init === undefined) && s.keyword === "const") throw new CompileError("E0406", "a 'const' needs its value where it is declared, as TypeScript requires; use 'let' to assign it later", d.start, d.end);
         if ((d.init === undefined)) return this.host.unassigned(s, d, d.target.name);
         if (d.init.kind === "unary" && d.init.op === "await") this.awaiting(d.init);
+        if (d.init.kind === "match") this.host.st.pausable.addId(d.init.id);
         if (d.init.kind === "yield") this.host.st.yieldable.add(cloneExpr(d.init));
         // A function type there makes the variable a stored callable.
         const declared = this.host.declaredType(s, d);
@@ -827,6 +832,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             throw new CompileError("E0605", "this match's value isn't used, so a 'return' in its arm can't give one, and it never leaves the function; return after the match instead", s.start, s.end);
           }
           if (s.value !== undefined) {
+            if (s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
+            if (s.value.kind === "match") this.host.st.pausable.addId(s.value.id);
             const given = wanted ? this.exprs().value(s.value) : this.exprs().result(s.value);
             let target: Mut<Target> = this.host.state.targets[armAt as usize]!;
             if (target.gives !== undefined) target.gives.push([cloneExpr(s.value), given]);
@@ -847,6 +854,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
+        if (s.value !== undefined && s.value.kind === "match") this.host.st.pausable.addId(s.value.id);
         if (this.host.f().self?.constructor === true && s.value !== undefined) throw new CompileError("E0605", "a constructor can't return a value", s.start, s.end);
         if (this.host.state.unset.size > 0) throw new CompileError("E0605", "a constructor can't return before every field is assigned", s.start, s.end);
         const declared = this.host.state.declared;
@@ -922,7 +930,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       const sofar = this.host.state.yielded;
       throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"}, void, string>'`, e.start, e.end);
     }
-    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
+    if (this.host.st.matching.some((ok) => !ok)) throw new CompileError("E0801", PAUSING_MATCH.replace("%", "yield"), e.start, e.end);
     if (this.host.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
     if (e.delegate) throw unsupported("'yield*'", e);
     if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
@@ -946,7 +954,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   awaiting(this: Mut<this>, e: Ref<Expr>) {
     if ((this.host.f().async !== true)) return;
-    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'await' inside match arms", e);
+    if (this.host.st.matching.some((ok) => !ok)) throw new CompileError("E0801", PAUSING_MATCH.replace("%", "await"), e.start, e.end);
     if (this.host.state.finalizing > 0) throw unsupported("'await' statements in a 'try' with a 'finally'", e);
     this.host.st.awaitable.add(cloneExpr(e));
   }
