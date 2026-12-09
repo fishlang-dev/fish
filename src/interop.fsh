@@ -80,7 +80,7 @@ export class Interop<C extends Context> {
     const base: Ref<Expr> = e.expr;
     const name = base.kind === "ident" ? this.expecting().genericNamed(base) : undefined;
     const named = name === undefined ? undefined : this.ctx.view().arenas.bodyOf(this.ctx.byName().get(name));
-    if (named === undefined) throw unsupported("instantiation expressions of anything but a generic function's name", e);
+    if (named === undefined) throw unsupported("unsupported.instantiationExpressionsAnythingButGenericFunction", e);
     const f = cloneSignature(named!);
     this.expecting().plainParams(f, e);
     let typeParams: TypeParam[] = [];
@@ -130,7 +130,7 @@ export class Interop<C extends Context> {
   // closure reads the same one each time.
   /** @throws {CompileError} */
   methodValue(this: Mut<this>, id: usize, at: Span, from: Span, onThis: boolean, held: string, name: string, mId: BodyId): Expr {
-    if (genericIn(this.ctx.view().arenas.bodyOf(mId))) throw unsupported("generic methods used as values", at);
+    if (genericIn(this.ctx.view().arenas.bodyOf(mId))) throw unsupported("unsupported.genericMethodsUsedValues", at);
     const receiver: Expr = onThis ? { id: nextId(this.ctx.tables().ids), kind: "this", start: from.start, end: from.end } : { id: nextId(this.ctx.tables().ids), kind: "ident", name: held, start: from.start, end: from.end };
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: receiver, name, optional: false, start: at.start, end: at.end };
     const avoid = onThis ? [name] : [name, held];
@@ -165,16 +165,16 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr): Expr | undefined {
     const f = this.ctx.view().arenas.bodyOf(fId);
-    if (f.foreign === true) throw unsupported(`${f.rust !== undefined ? "Rust" : "C"} functions used as values`, e);
+    if (f.foreign === true) throw unsupported(f.rust !== undefined ? "unsupported.rustFunctionsAsValues" : "unsupported.cFunctionsAsValues", e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
     let refused = f.js !== undefined ? this.ctx.tables().typing.jsUncalled.get(f) : undefined;
     if (refused !== undefined) {
       if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
       throw refused;
     }
-    if (f.throws !== undefined) throw unsupported("functions that throw used as values", e);
+    if (f.throws !== undefined) throw unsupported("unsupported.functionsThrowUsedValues", e);
     for (const p of f.params) {
-      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? "functions with comptime parameters used as values" : p.rest ? "functions with rest parameters used as values" : "functions with defaulted parameters used as values", e);
+      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? "unsupported.functionsWithComptimeParametersAsValues" : p.rest ? "unsupported.functionsWithRestParametersAsValues" : "unsupported.functionsWithDefaultsAsValues", e);
     }
     // Typed where it is declared, so a type name means what it means there.
     // A function it takes is a stored callable, as a function type's parameters are.
@@ -185,7 +185,7 @@ export class Interop<C extends Context> {
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);
       const stored = r?.kind === "function" && r.generic === undefined ? this.ctx.tables().typing.stored(fn as FunctionType) : t;
-      if (kindOf(this.typing(), stored) === "function" || kindOf(this.typing(), stored) === "closure" || boundFunction(this.typing(), stored) !== undefined) throw unsupported("functions taking functions used as values", e);
+      if (kindOf(this.typing(), stored) === "function" || kindOf(this.typing(), stored) === "closure" || boundFunction(this.typing(), stored) !== undefined) throw unsupported("unsupported.functionsTakingFunctionsUsedValues", e);
       types.push(stored);
     }
     const at = { start: e.start, end: e.end };
@@ -370,7 +370,7 @@ export class Interop<C extends Context> {
   // own body, spawning into its own group, can say so.
   /** @throws {CompileError} */
   groupSpawn(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'TaskGroup' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingTaskGroupMethods", callee);
     if (e.args.length !== 1) throw catalogued("E0305", "expr.groupSpawnArgs", [], e.start, e.end);
     const given: Ref<Expr> = e.args[0]!;
     if (given.kind === "arrow" && given.async && given.params.length === 0) {
@@ -1857,7 +1857,7 @@ export class Interop<C extends Context> {
   // `new C(...)` of a package's class: its constructor's parameters, giving a handle.
   /** @throws {CompileError} */
   jsNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, c: Ref<Interface>): Type {
-    if (c.typeParams.length > 0) throw unsupported("generic classes of a package", e);
+    if (c.typeParams.length > 0) throw unsupported("unsupported.genericClassesPackage", e);
     // A class without its own constructor takes its base's, as in JS.
     let constructor: Param[] = [];
     let found = false;
@@ -1922,7 +1922,7 @@ export class Interop<C extends Context> {
   // its controller has aborted: values computed by the runtime, not fields.
   /** @throws {CompileError} */
   blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): Type {
-    if (this.receivers().linked(e)) throw unsupported(`optional chains through '${this.typing().rec(t).which}' values`, e);
+    if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsThroughNamedValues", e, [this.typing().rec(t).which]);
     this.ctx.tables().computed.addId(e.id);
     if (this.typing().rec(t).which === "JsValue") return this.jsProperty(e, t);
     if (this.typing().rec(t).which === "AbortController" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
@@ -2005,7 +2005,7 @@ export class Interop<C extends Context> {
       const shown = this.receivers().placeText(object);
       throw catalogued("E0304", "expr.rcChangesObject", [callee.name, shown], callee.start, callee.end);
     }
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling methods through an Rc", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingMethodsThroughRc", callee);
     const name = "rc value";
     const paramId = nextId(this.ctx.tables().ids);
     const pattern: Pattern = { id: nextId(this.ctx.tables().ids), kind: "ident", name, start: e.start, end: e.end };
@@ -2053,7 +2053,7 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   private weakCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: SharedType): { type: Type; what: string } {
     if (callee.name !== "upgrade") throw catalogued("E0502", "expr.weakNoMethod", [callee.name], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Weak' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingWeakMethods", callee);
     if (e.args.length > 0) throw catalogued("E0504", "expr.noArgs", ["upgrade"], e.start, e.end);
     const of = this.typing().rec(t).of;
     const rc = this.ctx.tables().typing.sharedType(of, "Rc");
@@ -2064,7 +2064,7 @@ export class Interop<C extends Context> {
   // since it changes only through its own methods; any other is copied out under the lock.
   /** @throws {CompileError} */
   sharedField(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: SharedType): Type {
-    if (this.receivers().linked(e)) throw unsupported("optional chains through shared values", e);
+    if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsThroughSharedValues", e);
     const object = this.expecting().bare(e.object);
     const shown = this.receivers().placeText(object);
     if (this.typing().rec(t).which === "Weak") throw catalogued("E0502", "expr.weakRead", [shown], e.start, e.end);
@@ -2107,9 +2107,9 @@ export class Interop<C extends Context> {
     if (method !== "update" && !(method === "read" && which === "RwLock") && !trying) {
       throw catalogued("E0502", which === "RwLock" ? "expr.rwLockNoMethod" : "expr.lockNoMethod", [which, method], callee.start, callee.end);
     }
-    if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingNamedMethods", callee, [which]);
     if (e.args.length !== 1) throw catalogued("E0506", "expr.lockCallbackArgs", [method], e.start, e.end);
-    if (e.args[0]!.kind !== "arrow") throw unsupported(`callbacks passed to '${method}' by name; write the arrow function in place`, e.args[0]!);
+    if (e.args[0]!.kind !== "arrow") throw unsupported("unsupported.callbacksByName", e.args[0]!, [method]);
     const of = this.typing().rec(t).of;
     const kept = this.ctx.tables().typing.lowerKeepingBrands(of);
     const held = this.ctx.tables().typing.refType(kept, method !== "read");
@@ -2271,16 +2271,16 @@ export class Interop<C extends Context> {
     if (!async && callee.name === "throw") return this.generatorThrow(e, callee, generator, yields);
     if (callee.name !== "next") throw catalogued("E0502", "expr.generatorNoMethod", [callee.name, didYouMean(callee.name, async ? ["next"] : ["next", "return", "throw", ...helpers])], callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw catalogued("E0305", "expr.asyncNextAwaited", [], e.start, e.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethods", callee);
     const sends = this.typing().generatorSends(generator);
-    if (e.args.length > 0 && async) throw unsupported("values sent into an async generator's 'next'", e.args[0]!);
+    if (e.args.length > 0 && async) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e.args[0]!);
     if (e.args.length > 0 && sends === undefined) throw catalogued("E0606", "expr.generatorTakesNothing", [this.typing().show(yields)], e.args[0]!.start, e.args[0]!.end);
     if (e.args.length > 1) throw catalogued("E0606", "expr.nextArgs", [], e.args[1]!.start, e.args[1]!.end);
     // Like JavaScript, `next()` with nothing sent is allowed; a `yield` whose value is used panics.
     if (e.args.length > 0 && sends !== undefined) {
       this.ctx.expect(e.args[0]!, sends);
       const t = this.ctx.value(e.args[0]!);
-      if (this.typing().holdsRef(t)) throw unsupported("references sent into generators", e.args[0]!);
+      if (this.typing().holdsRef(t)) throw unsupported("unsupported.referencesSentIntoGenerators", e.args[0]!);
       this.ctx.coerceAs(e.args[0]!, t, sends, "expr.argumentNotAssignable", []);
     }
     const held = this.ctx.held().types.get(callee.object)!;
@@ -2301,7 +2301,7 @@ export class Interop<C extends Context> {
   // `{ done: true }`; one that returns a value is given it, as `return(v)`, and gives it back.
   /** @throws {CompileError} */
   private generatorReturn(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethods", callee);
     const returns = this.ctx.typing().generatorReturns(generator);
     if (returns === undefined && e.args.length > 0) throw catalogued("E0606", "expr.generatorReturnNoValue", [], e.args[0]!.start, e.args[0]!.end);
     if (returns !== undefined) this.generatorArgument(e, returns, "expr.generatorReturnArg");
@@ -2315,7 +2315,7 @@ export class Interop<C extends Context> {
   // clause declares; what the generator doesn't catch comes back out of `throw()`.
   /** @throws {CompileError} */
   private generatorThrow(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, generator: Type, yields: Type): { type: Type; what: string } {
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethods", callee);
     const error = this.ctx.typing().generatorThrows(generator);
     if (error === undefined) throw catalogued("E0606", "expr.generatorThrowsNone", [], callee.start, callee.end);
     this.generatorArgument(e, error, "expr.generatorThrowArg");
@@ -2334,7 +2334,7 @@ export class Interop<C extends Context> {
     }
     this.ctx.expect(e.args[0]!, type);
     const t = this.ctx.value(e.args[0]!);
-    if (this.typing().holdsRef(t)) throw unsupported("references passed into generators", e.args[0]!);
+    if (this.typing().holdsRef(t)) throw unsupported("unsupported.referencesPassedIntoGenerators", e.args[0]!);
     this.ctx.coerceAs(e.args[0]!, t, type, "expr.argumentNotAssignable", []);
   }
 
@@ -2354,7 +2354,7 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   private helperCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, yields: Type): { type: Type; what: string } {
     const name = callee.name;
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethods", callee);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [name], e.start, e.end);
     if (isRefType(this.typing(), this.ctx.held().types.get(callee.object)!)) throw catalogued("E0202", "expr.helperBorrowed", [name], callee.object.start, callee.object.end);
     this.ctx.exprsState.once.add(callee.object.id);

@@ -94,7 +94,7 @@ export class Calls<C extends Context> {
   /** @throws {CompileError} */
   private callResult(this: Mut<this>, e: Ref<Call>, result: { type: Type; what: string }): { type: Type; what: string } {
     if (this.ctx.view().optionalCallables.has(e)) return { type: result.type === "void" ? "void" : this.receivers().optional(result.type, { start: e.start, end: e.end }), what: result.what };
-    if (e.optional && !this.ctx.view().optionalCalls.has(e)) throw unsupported("optional calls", e);
+    if (e.optional && !this.ctx.view().optionalCalls.has(e)) throw unsupported("unsupported.optionalCalls", e);
     if (e.callee.kind !== "member" || !(this.receivers().linked(e.callee) || e.optional) || result.type === "void") return result;
     return { type: this.receivers().optional(result.type, { start: e.start, end: e.end }), what: result.what };
   }
@@ -839,7 +839,7 @@ export class Calls<C extends Context> {
   // A generic function named as a value: its own type, each call of which instantiates it.
   /** @throws {CompileError} */
   genericValue(this: Mut<this>, f: Ref<Body>, e: Ref<Expr>): Type {
-    if ((f.foreign === true)) throw unsupported(`${(f.rust !== undefined) ? "Rust" : "C"} functions used as values`, e);
+    if ((f.foreign === true)) throw unsupported(f.rust !== undefined ? "unsupported.rustFunctionsAsValues" : "unsupported.cFunctionsAsValues", e);
     return this.ctx.tables().typing.genericFunctionType(f.name, "a generic function");
   }
 
@@ -862,7 +862,7 @@ export class Calls<C extends Context> {
       // A getter on the way runs code the direct call would skip.
       const t = this.expecting().heldBy(held);
       const r = recOf(this.typing(), t);
-      if (r?.kind === "closure" && (r.generic !== undefined) && this.throughGetter(callee)) throw unsupported("calls of a generic function value read through a getter", callee);
+      if (r?.kind === "closure" && (r.generic !== undefined) && this.throughGetter(callee)) throw unsupported("unsupported.callsGenericFunctionValueReadThrough", callee);
     }
     if (held === undefined) return undefined;
     const t = this.expecting().heldBy(held)!;
@@ -944,7 +944,7 @@ export class Calls<C extends Context> {
     const through = this.expecting().heldBy(held)!;
     // A generic function value reached here isn't a name or a field, which `callee` calls.
     const r = recOf(this.typing(), through);
-    if (r?.kind === "closure" && (r.generic !== undefined)) throw unsupported("calls of a generic function value that isn't a name or a field", callee);
+    if (r?.kind === "closure" && (r.generic !== undefined)) throw unsupported("unsupported.callsGenericFunctionValueIsntName", callee);
     if (this.expecting().isCallable(through)) return this.interop().callableCall(e, callee, through as DynType);
     // A parameter of a function type calls it through its signature; its instance, the
     // closure it was given.
@@ -1039,7 +1039,7 @@ export class Calls<C extends Context> {
       return true;
     }
     if (n >= BigInt(count)) throw catalogued("E0117", "expr.tupleIndex", [this.typing().show(object), `${count}`, `${n}`], e.index.start, e.index.end);
-    if (e.optional) throw unsupported("optional index expressions", e);
+    if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
     const tables = this.ctx.tables();
     tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name: String(n), optional: false, start: e.start, end: e.end });
     return true;
@@ -1056,7 +1056,7 @@ export class Calls<C extends Context> {
     const name = this.ctx.knownKey(e.index);
     if (name === DISPOSE || name === ASYNC_DISPOSE) throw disposedByHand(e, name === ASYNC_DISPOSE);
     if (name.startsWith("#")) throw catalogued("E0502", "expr.privateFieldName", [name, this.receivers().placeText(e.object)], e.index.start, e.index.end);
-    if (e.optional) throw unsupported("optional index expressions", e);
+    if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
     const parts = { ...e };
     const tables = this.ctx.tables();
     tables.rewrites.replace(e, { id: 0, kind: "member", object: parts.object, name, optional: false, start: e.start, end: e.end });

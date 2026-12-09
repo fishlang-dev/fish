@@ -37,12 +37,12 @@ function takeFunc(s: Stmt): Func {
 /** @throws {CompileError} */
 function replaceStmtFunc(rewrites: Mut<Rewrites>, s: Ref<Stmt>, overloadNames: string[]): void {
   if (s.kind === "function") {
-    if (s.async || s.generator) throw unsupported("overloads of async functions and generators", span(s));
+    if (s.async || s.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(s));
     let implClone = cloneFunc(s);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s, implClone);
   } else if (s.kind === "export" && s.body.kind === "function") {
-    if (s.body.async || s.body.generator) throw unsupported("overloads of async functions and generators", span(s.body));
+    if (s.body.async || s.body.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(s.body));
     let implClone = cloneFunc(s.body);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s.body, implClone);
@@ -161,7 +161,7 @@ function lowerRuns(ids: Mut<Ids>, rewrites: Mut<Rewrites>, list: Ref<Stmt[]>) {
     }
     const implStmt: Ref<Stmt> = list[j]!;
     let impl = funcCopy(implStmt);
-    if (impl.async || impl.generator) throw unsupported("overloads of async functions and generators", span(impl));
+    if (impl.async || impl.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(impl));
     let wrappers: Func[] = [];
     let overloadNames: string[] = [];
     for (let n: usize = 0; k + n < j; n++) {
@@ -271,8 +271,8 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
     for (let k = i; k < j; k++) run.push(asMethod(members[k]!)!);
     const mixed = run.find((s) => s.modifiers.includes("static") !== isStatic);
     if (mixed !== undefined) throw catalogued("E0410", "overloads.staticMismatch", [implName], mixed.start, mixed.end);
-    if (impl.generator || impl.modifiers.includes("async")) throw unsupported("overloads of async methods and generator methods", span(impl));
-    if (isStatic && c.name === undefined) throw unsupported("static method overloads in unnamed classes", span(impl));
+    if (impl.generator || impl.modifiers.includes("async")) throw unsupported("unsupported.overloadsAsyncMethodsAndGeneratorMethods", span(impl));
+    if (isStatic && c.name === undefined) throw unsupported("unsupported.staticMethodOverloadsInUnnamedClasses", span(impl));
     const receiver = (params: Ref<Param[]>): Param | undefined => {
       if (params.length === 0) return undefined;
       const first: Ref<Param> = params[0]!;

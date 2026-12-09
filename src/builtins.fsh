@@ -614,13 +614,13 @@ export class Builtins<C extends Context> {
     const count: usize | undefined = reads || callee.name === "isNull" ? 0 : writes || callee.name === "offset" ? 1 : undefined;
     if (count === undefined) throw catalogued("E1006", "expr.pointerNoMethod", [callee.name], callee.start, callee.end);
     this.expecting().needsUnsafe(`'${callee.name}' on a raw pointer`, { start: callee.start, end: callee.end });
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling raw pointer methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingRawPointerMethods", callee);
     const held = this.ctx.held().types.get(callee.object)!;
     if (isRefType(this.typing(), held)) this.ctx.coercions().set(callee.object, p);
     if (e.args.length !== count) throw catalogued("E0504", count === 1 ? "expr.oneArg" : "expr.noArgs", [callee.name], e.start, e.end);
     const { to } = this.typing().rec(p);
     const plain = isNumeric(to) || to === "boolean" || kindOf(this.typing(), to) === "pointer";
-    if ((reads || writes) && !plain) throw unsupported(`raw reads and writes of '${this.typing().show(to)}'`, callee);
+    if ((reads || writes) && !plain) throw unsupported("unsupported.rawReadsAndWrites", callee, [this.typing().show(to)]);
     if (reads) return { type: to, what: `'${callee.name}'` };
     if (callee.name === "isNull") return { type: "boolean", what: "'isNull'" };
     const want = writes ? to : "i64";
@@ -691,7 +691,7 @@ export class Builtins<C extends Context> {
     if (this.typing().rec(t).which !== "Atomic") throw catalogued("E0502", "expr.noMethod", [this.typing().rec(t).which, callee.name, ""], callee.start, callee.end);
     const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : ATOMIC_UPDATES.has(callee.name) || callee.name === "store" || callee.name === "exchange" ? 1 : undefined;
     if (takes === undefined) throw catalogued("E0502", "expr.atomicNoMethod", [callee.name], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Atomic' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingAtomicMethods", callee);
     if (e.args.length !== takes) throw catalogued("E0504", takes === 1 ? "expr.oneArg" : "expr.takesArgs", [callee.name, `${takes}`], e.start, e.end);
     const arg4607_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4607_1);
@@ -742,7 +742,7 @@ export class Builtins<C extends Context> {
   private cellCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
     const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" || callee.name === "update" || callee.name === "swap" ? 1 : undefined;
     if (takes === undefined) throw catalogued("E0502", "expr.cellNoMethod", [callee.name], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Cell' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingCellMethods", callee);
     if (e.args.length !== takes) throw catalogued("E0504", takes === 1 ? "expr.oneArg" : "expr.noArgs", [callee.name], e.start, e.end);
     const arg4652_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4652_1);
@@ -825,7 +825,7 @@ export class Builtins<C extends Context> {
     const operation = isSet ? SET_OPERATIONS[name] : undefined;
     if (operation !== undefined) return this.setOperation(e, callee, operation);
     if (isSet ? !SET_METHODS.has(name) : !MAP_METHODS.has(name)) throw catalogued("E0502", "expr.collectionNoMethod", [kind, name, didYouMean(name, isSet ? [...SET_METHODS] : [...MAP_METHODS])], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${kind}' methods`, callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingNamedMethods", callee, [kind]);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [name], e.start, e.end);
     const count = MAP_ARGUMENTS[name]!;
     if (e.args.length !== count) throw catalogued("E0504", count === 0 ? "expr.noArgs" : count === 1 ? "expr.oneArg" : "expr.takesArgs", [name, `${count}`], e.start, e.end);
@@ -914,7 +914,7 @@ export class Builtins<C extends Context> {
   // which borrows both, so an argument of another type is refused as any argument is.
   /** @throws {CompileError} */
   private setOperation(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, helper: string): { type: Type; what: string } {
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Set' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingSetMethods", callee);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end);
     if (e.args.length !== 1) throw catalogued("E0504", "expr.setOperationArgs", [callee.name], e.start, e.end);
     const tables = this.ctx.tables();
@@ -996,7 +996,7 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   handleCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: HandleType): { type: Type; what: string } {
     if (callee.name === "abort" && this.typing().rec(t).joined === undefined) {
-      if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'abort'", callee);
+      if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingAbort", callee);
       if (e.args.length !== 0) throw catalogued("E0305", "expr.noArgs", ["abort"], e.start, e.end);
       const held = this.ctx.held().types.get(callee.object)!;
       const lent = recOf(this.typing(), held);
@@ -1006,7 +1006,7 @@ export class Builtins<C extends Context> {
     }
     if (callee.name !== "join") throw catalogued("E0305", this.typing().rec(t).joined !== undefined ? "expr.joinedNoMethod" : "expr.handleNoMethod", [this.typing().show(t), callee.name], callee.start, callee.end);
     if ((this.typing().rec(t).joined !== undefined)) throw catalogued("E0305", "expr.joinedJoin", [], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'join'", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingJoin", callee);
     if (e.args.length !== 0) throw catalogued("E0305", "expr.noArgs", ["join"], e.start, e.end);
     if (isRefType(this.typing(), this.ctx.held().types.get(callee.object)!)) throw catalogued("E0305", "expr.joinBorrowed", [], callee.object.start, callee.object.end);
     this.ctx.tables().joinCalls.addId(e.id);
@@ -1036,7 +1036,7 @@ export class Builtins<C extends Context> {
         : which === "TcpListener" ? "expr.tcpListenerNoMethod" : which === "UnixListener" ? "expr.unixListenerNoMethod" : which === "TcpStream" ? "expr.tcpStreamNoMethod" : which === "UnixStream" ? "expr.unixStreamNoMethod" : "expr.permitNoMethod";
       throw catalogued("E0502", key, [this.typing().show(t), callee.name], callee.start, callee.end);
     }
-    if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingNamedMethods", callee, [which]);
     const signalled = waits && e.args.length === count + 1;
     // `abort(reason?)`: the reason is a string, and may be left out.
     if (which === "AbortController" && callee.name === "abort" && e.args.length > 0) {
@@ -1120,7 +1120,7 @@ export class Builtins<C extends Context> {
   // literal names a half or is refused here; any other string is checked when it runs.
   /** @throws {CompileError} */
   private shutdownCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'shutdown'", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingShutdown", callee);
     if (e.args.length > 1) throw catalogued("E0504", "expr.shutdownArgs", [], e.start, e.end);
     if (e.args.length === 1) {
       const arg: Ref<Expr> = e.args[0]!;
@@ -1138,7 +1138,7 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   private addressCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const what = `'${callee.name}'`;
-    if (this.receivers().linked(callee)) throw unsupported(`optional chains calling ${what}`, callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingNamed", callee, [callee.name]);
     if (e.args.length !== 0) throw catalogued("E0504", "expr.noArgs", [callee.name], e.start, e.end);
     const error = this.interop().ioError();
     this.ctx.raise(e, error, what);
@@ -1154,7 +1154,7 @@ export class Builtins<C extends Context> {
     if (UDP_OPTIONS.includes(name)) return this.udpOption(e, callee);
     const count: usize | undefined = name === "sendTo" ? 3 : name === "connect" ? 2 : name === "send" ? 1 : name === "receiveFrom" || name === "receive" ? 0 : undefined;
     if (count === undefined) throw catalogued("E0502", "expr.udpNoMethod", [name], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingUdpSocketMethods", callee);
     const signalled = name !== "connect" && e.args.length === count + 1;
     const key = name === "sendTo" ? "expr.udpSendToArgs" : name === "connect" ? "expr.udpConnectArgs" : name === "send" ? "expr.udpSendArgs" : "expr.noArgsOrSignal";
     if (e.args.length !== count && !signalled) throw catalogued("E0504", key, [name], e.start, e.end);
@@ -1188,7 +1188,7 @@ export class Builtins<C extends Context> {
   private udpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     const what = `'${name}'`;
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingUdpSocketMethods", callee);
     const group = name === "joinMulticast" || name === "leaveMulticast";
     const want: Type = group ? "string" : name === "setMulticastTtl" ? "i64" : "boolean";
     const usage = group ? "expr.udpGroupAddress" : name === "setMulticastTtl" ? "expr.udpTtl" : "expr.udpFlag";
@@ -1211,7 +1211,7 @@ export class Builtins<C extends Context> {
   private tcpOption(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     const what = `'${name}'`;
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'TcpStream' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingTcpStreamMethods", callee);
     const timeout = name === "setReadTimeout" || name === "setWriteTimeout";
     const wants: Type[] = timeout ? ["i64"] : name === "setKeepAlive" ? ["boolean", "i64"] : ["boolean"];
     const usage = timeout ? "expr.tcpTimeout" : name === "setKeepAlive" ? "expr.tcpKeepAlive" : "expr.tcpNoDelay";
@@ -1255,7 +1255,7 @@ export class Builtins<C extends Context> {
   private abortListener(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const handler = callee.name === ONABORT;
     const what = handler ? "'onabort'" : "'addEventListener'";
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'AbortSignal' methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingAbortSignalMethods", callee);
     if (!handler) {
       if (e.args.length !== 2) throw catalogued("E0504", "expr.abortListenerArgs", [], e.start, e.end);
       const event: Ref<Expr> = e.args[0]!;

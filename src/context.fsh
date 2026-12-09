@@ -1143,7 +1143,7 @@ export function bangMark(e: Ref<Expr>): boolean | undefined {
   return e.kind === "nonNull" ? e.redundant : undefined;
 }
 
-// What an expression form the checker has no meaning for is called.
+// The message rejecting an expression form the checker has no meaning for, by its key.
 export function expressionForm(kind: string): string {
   switch (kind) {
     case "super":
@@ -1174,7 +1174,7 @@ export function expressionForm(kind: string): string {
       return EXPRESSION_FORMS.tagged;
   }
   // As reading a form with no name gives.
-  return "undefined";
+  return "unsupported.undefinedForm";
 }
 
 // The name a place written in JS has, as a message shows it.

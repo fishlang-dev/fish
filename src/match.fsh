@@ -64,7 +64,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
         const r = typeof s === "string" ? undefined : typing.rec(s);
         return r?.kind === "class" && !objectFields(typing, s as ClassType).some((f) => f.name === key);
       };
-      if (shapes.some((s) => getter(s))) throw unsupported("object patterns reading a field a getter provides", { start: p.start, end: p.end });
+      if (shapes.some((s) => getter(s))) throw unsupported("unsupported.objectPatternsReadingFieldGetterProvides", { start: p.start, end: p.end });
     }
     return { ...info, type, shapes, fields: info.fields.map(([k, p, t]): [string, Pattern, Type] => [k, clonePattern(p), typing.lower(t)]) };
   }

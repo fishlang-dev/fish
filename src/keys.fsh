@@ -105,9 +105,9 @@ export const isAsyncDisposeKey = (key: Ref<Expr>): boolean => key.kind === "memb
 
 // A key `Symbol.iterator` and its kind, which no name stands for.
 export function symbolKey(key: Ref<Expr>): CompileError {
-  if (isAsyncDisposeKey(key)) return unsupported("'[Symbol.asyncDispose]' members other than a class's method, which an 'await using' declaration awaits,", { start: key.start, end: key.end });
-  if (isDisposeKey(key)) return unsupported("'[Symbol.dispose]' members other than a class's method, which runs when an instance is dropped,", { start: key.start, end: key.end });
-  return unsupported(key.kind === "member" ? `'[Symbol.${key.name}]' members` : "computed property names", { start: key.start, end: key.end });
+  if (isAsyncDisposeKey(key)) return unsupported("unsupported.symbolAsyncDisposeMembersOtherThanClass", { start: key.start, end: key.end });
+  if (isDisposeKey(key)) return unsupported("unsupported.symbolDisposeMembersOtherThanClass", { start: key.start, end: key.end });
+  return key.kind === "member" ? unsupported("unsupported.symbolMembers", { start: key.start, end: key.end }, [key.name]) : unsupported("unsupported.computedPropertyNames", { start: key.start, end: key.end });
 }
 
 // The catalog's message `what` with `args`, saying why a computed key isn't known while compiling.

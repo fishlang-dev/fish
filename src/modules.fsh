@@ -1430,7 +1430,7 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     } else if (s.kind === "importEquals") {
       throw catalogued("E0801", "modules.importEquals", [s.name], s.start, s.end);
     } else if (s.kind === "exportAll") {
-      if (s.alias !== undefined) throw unsupported("namespace re-exports ('export * as name from')", s);
+      if (s.alias !== undefined) throw unsupported("unsupported.namespaceReExportsExportNameFrom", s);
       l.stars.push(to);
     } else if (s.kind === "exportNamed") {
       for (const sp of s.specifiers) l.exports.set(sp.alias !== undefined ? sp.alias : sp.name, from !== undefined ? { from, name: sp.name } : { local: sp.name });

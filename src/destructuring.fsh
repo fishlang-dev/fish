@@ -351,7 +351,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
   // part is null.
   /** @throws {CompileError} */
   destructured(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>, d: Ref<Declarator>, pattern: Ref<Extract<Pattern, { kind: "array" | "object" }>>): undefined {
-    if (this.host.state.walking !== s.id) throw unsupported("destructuring patterns here", pattern);
+    if (this.host.state.walking !== s.id) throw unsupported("unsupported.destructuringPatternsHere", pattern);
     // A place is read part by part where it is, so only the parts named move out of it, as in
     // Rust; any other value goes to a variable named for the pattern, as messages show it.
     if (d.init === undefined) throw catalogued("E0406", "destructuring.needsValue", [], d.start, d.end);
@@ -407,8 +407,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const partId = nextId(this.host.cx.tables.ids);
         this.addPart(parts, p.value, { id: partId, kind: "member", object, name: key, optional: false, start: p.start, end: p.end }, fieldType);
       }
-      if (pattern.rest !== undefined && w?.kind === "union") throw unsupported("rest patterns over a union of objects", pattern.rest!);
-      if (pattern.rest !== undefined && w?.kind === "interface") throw unsupported("rest patterns over an interface's fields", pattern.rest!);
+      if (pattern.rest !== undefined && w?.kind === "union") throw unsupported("unsupported.restPatternsOverUnionObjects", pattern.rest!);
+      if (pattern.rest !== undefined && w?.kind === "interface") throw unsupported("unsupported.restPatternsOverInterfaceFields", pattern.rest!);
       // The rest is an object of the fields the pattern didn't name, taken over.
       if (pattern.rest !== undefined && (w?.kind === "object" || w?.kind === "class")) {
         const rest: Ref<Pattern> = pattern.rest!;
@@ -428,7 +428,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
       // part after the names taken from it, as an array pattern's rest is, when they copy.
       const later = (pattern.elements.length as i64) - (elements.length as i64);
-      if (pattern.rest !== undefined && many !== undefined && (later < 0 || (later > 0 && !this.host.cx.tables.typing.isCopy(many)))) throw unsupported(later < 0 ? "rest patterns that don't start where a tuple's rest elements do" : "rest patterns after names taken from rest elements whose type doesn't copy", pattern.rest!);
+      if (pattern.rest !== undefined && many !== undefined && (later < 0 || (later > 0 && !this.host.cx.tables.typing.isCopy(many)))) throw unsupported(later < 0 ? "unsupported.restPatternsOffTupleRest" : "unsupported.restPatternsAfterMovedRestElements", pattern.rest!);
       for (let i: usize = 0; i < pattern.elements.length; i++) {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
@@ -576,7 +576,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (rest !== undefined) parts.push(rest);
     if (parts.length === 0) throw catalogued("E0119", "destructuring.emptyTupleLoop", [], s.right.start, s.right.end);
     const element = parts.every((p) => this.host.cx.tables.typing.isCopy(p)) ? this.host.cx.tables.typing.unionType(parts) : parts.every((p) => p === parts[0]) ? this.host.cx.tables.typing.refType(parts[0]!, false) : undefined;
-    if (element === undefined) throw unsupported("'for...of' loops over a tuple whose elements differ in type and don't all copy", s.right);
+    if (element === undefined) throw unsupported("unsupported.forLoopsOverTupleWhoseElements", s.right);
     const at = { start: s.right.start, end: s.right.end };
     // JavaScript's loop keeps the tuple it started with, and this one reads the variable on each
     // pass, so a body giving the variable a new tuple is refused rather than read differently.
@@ -648,14 +648,14 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const at = i;
         i++;
         if (p === undefined) continue;
-        if (p.kind !== "ident") throw unsupported(p.kind === "default" ? "defaults in destructuring patterns" : "nested destructuring patterns", p);
+        if (p.kind !== "ident") throw unsupported(p.kind === "default" ? "unsupported.defaultsInDestructuringPatterns" : "unsupported.nestedDestructuringPatterns", p);
         parts.push({ id: p.id, name: p.name, at: { start: p.start, end: p.end }, index: at, key: "", read: { start: p.start, end: p.end } });
       }
     } else {
       for (const p of pattern.props) {
         const key = typeof p.key === "string" ? p.key : this.exprs().knownKey(p.key);
         const v: Ref<Pattern> = p.value;
-        if (v.kind !== "ident") throw unsupported(v.kind === "default" ? "defaults in destructuring patterns" : "nested destructuring patterns", v);
+        if (v.kind !== "ident") throw unsupported(v.kind === "default" ? "unsupported.defaultsInDestructuringPatterns" : "unsupported.nestedDestructuringPatterns", v);
         parts.push({ id: v.id, name: v.name, at: { start: v.start, end: v.end }, index: undefined, key, read: { start: p.start, end: p.end } });
       }
     }

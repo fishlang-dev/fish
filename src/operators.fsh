@@ -35,7 +35,7 @@ export function binaryType(typing: Mut<Typing>, op: BinaryOp, left: Type, right:
   // Value equality comes through Eq, which objects don't have yet. A literal's value is known.
   const comparable = (t: Type) => typeof t === "string" || ["literal", "pattern", "pointer"].includes(typing.kindOf(t));
   if ((op === "===" || op === "!==") && (!comparable(left) || !comparable(right))) {
-    throw unsupported("comparisons of objects", at);
+    throw unsupported("unsupported.comparisonsObjects", at);
   }
   if (op === "===" || op === "!==") {
     if (left === right) return "boolean";
@@ -95,7 +95,7 @@ function simdType(typing: Mut<Typing>, op: BinaryOp, left: Type, right: Type, at
   }
   if (op === "+" || op === "-" || op === "*") return left;
   if ((op === "/" || op === "%") && isFloat(lane)) return left;
-  if (op === "/" || op === "%") throw unsupported("lane-wise integer division", at);
+  if (op === "/" || op === "%") throw unsupported("unsupported.laneWiseIntegerDivision", at);
   if ((op === "&" || op === "|" || op === "^") && isInteger(lane)) return left;
   throw catalogued("E0103", "operators.vector", [op, typing.show(left)], at.start, at.end);
 }

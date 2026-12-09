@@ -358,7 +358,7 @@ export class Registry<H extends RegistryHost> {
     // A class is laid out as written, so a pattern in a field would reach the binary; one coming
     // from a generic class's type argument goes when the class is made from the lowered argument.
     const patterned = this.patterned(type);
-    if (patterned !== undefined) throw unsupported("template literal pattern types in class fields", { start: spans[patterned]!.start, end: spans[patterned]!.end });
+    if (patterned !== undefined) throw unsupported("unsupported.templateLiteralPatternTypesInClass", { start: spans[patterned]!.start, end: spans[patterned]!.end });
     if (this.host.tables.typing.rec(type).c === true) {
       const fields = this.host.tables.typing.rec(type).fields;
       for (let i: usize = 0; i < fields.length; i++) {

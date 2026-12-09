@@ -456,7 +456,7 @@ export function namesOnly(p: Ref<Extract<Pattern, { kind: "array" | "object" }>>
 /** @throws {CompileError} */
 export function loopLet(left: Ref<Stmt | Pattern>): Ref<Extract<Stmt, { kind: "let" }>> {
   if (left.kind === "let") return left;
-  throw unsupported("loops whose left side isn't a declaration here", left);
+  throw unsupported("unsupported.loopsWhoseLeftSideIsntDeclaration", left);
 }
 
 // Array and object nodes from their parts, typed where they are made.
@@ -683,18 +683,18 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
     if (n.of !== "expr" || n.node.kind !== "function") return;
     try {
       const e = n.node;
-      if (e.generator) throw unsupported("generator function expressions", e);
-      if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("'this' parameters", e.params[0]!);
+      if (e.generator) throw unsupported("unsupported.generatorFunctionExpressions", e);
+      if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("unsupported.thisParameters", e.params[0]!);
       const own = ownThis(e.body);
       // TypeScript's noImplicitThis refuses it too; as an arrow it would read the `this` around it.
       if (own !== undefined) throw catalogued("E0708", "bodies.functionExpressionThis", [], own.start, own.end);
       const name = e.name;
       const holder = held.get(e.id);
       const recursive = name !== undefined && freeNames(e.params, e.body).has(name);
-      if (recursive && holder === undefined) throw unsupported("named function expressions calling themselves anywhere but a const's value", e);
+      if (recursive && holder === undefined) throw unsupported("unsupported.namedFunctionExpressionsCallingThemselvesAnywhere", e);
       if (recursive) {
         const declared = declaredIn(e);
-        if (declared.has(name!) || declared.has(holder!)) throw unsupported("named function expressions whose body declares their own or their const's name", e);
+        if (declared.has(name!) || declared.has(holder!)) throw unsupported("unsupported.namedFunctionExpressionsWhoseBodyDeclares", e);
         walk({ of: "stmts", node: e.body }, (m) => {
           if (m.of === "expr" && m.node.kind === "ident" && m.node.name === name) rewrites.replace(m.node, { ...m.node, name: holder! });
         });
