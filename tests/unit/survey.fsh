@@ -1022,9 +1022,9 @@ test("optional and rest tuple elements are portable, wherever the rest is; one b
   done(dir);
 });
 
-test("node:fs, fs/promises and util are std, and a util member std lacks waits on Node built-ins", () => {
+test("node:fs, fs/promises and util are std, and a util member std lacks waits on its plan item", () => {
   const dir = project([["a.ts", 'import { readFileSync } from "node:fs";\n'], ["b.ts", 'import { readFile } from "node:fs/promises";\nreadFile("x");\n'], ["c.ts", 'import { parseArgs, format } from "node:util";\n'], ["d.ts", 'import { promisify } from "node:util";\n']]);
-  same(features(dir), '[[],[],[],["Node built-ins"]]', "the features");
+  same(features(dir), '[[],[],[],["Survey guidance for modules Fish replaces by design"]]', "the features");
   done(dir);
 });
 
@@ -1040,13 +1040,31 @@ test("generic arrows not held by a const are portable", () => {
   done(dir);
 });
 
-test("node:fs members the std module answers are portable; others are Node built-ins", () => {
+test("node:fs members the std module answers are portable; others wait on themselves", () => {
   const dir = project([
     ["a.ts", 'import { readFileSync, statSync, rmSync, mkdirSync, renameSync, copyFileSync, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, constants, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync } from "node:fs";\n'],
     ["c.ts", 'import { access, utimes, lutimes, chmod, symlink, link, readlink, realpath, constants, open } from "fs/promises";\n'],
     ["b.ts", 'import { watchFile } from "fs";\n'],
   ]);
-  same(features(dir), '[[],["Node built-ins"],[]]', "the features");
+  same(features(dir), '[[],["fs.watchFile"],[]]', "the features");
+  done(dir);
+});
+
+test("each fs, fs/promises, path, util and os member std lacks waits on its own plan item, or on itself", () => {
+  const dir = project([
+    ["a.ts", 'import { watchFile, readFileSync, createReadStream } from "node:fs";\nimport { opendir } from "fs/promises";\n'],
+    ["b.ts", 'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.networkInterfaces();\n'],
+    ["c.ts", 'import { promisify, inspect } from "util";\n'],
+  ]);
+  same(features(dir), '[["fs.createReadStream","fs.watchFile","fs/promises.opendir"],["os.networkInterfaces","path.posix, sep and delimiter"],["Survey guidance for modules Fish replaces by design"]]', "the features");
+  same(featureOf("nodeBuiltins", "fs", "watchFile") ?? "undefined", "fs.watchFile", "featureOf");
+  const r = readiness(dir);
+  const a = r.find((x) => x.file === "a.ts")!;
+  same(a.blockers.map((b) => `${b.name} ${b.count}`).join(", "), "fs.createReadStream 1, fs.watchFile 1, fs/promises.opendir 1", "the blockers");
+  const all = survey(dir).builtins;
+  const p = all !== undefined ? all.find((b) => b.module === "path") : undefined;
+  const e: Ref<{ name: string; planned: boolean } | undefined> = p !== undefined ? p.equivalent : undefined;
+  assert(e !== undefined && e.name.startsWith("std:path, for ") && e.name.includes("join") && e.name.includes(" and "), e !== undefined ? e.name : "no path");
   done(dir);
 });
 
