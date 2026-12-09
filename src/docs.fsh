@@ -31,6 +31,18 @@ export function deprecation(name: string, doc: string | undefined): Deprecation 
 
 export type Deprecation = { name: string; note: string };
 
+// What a doc comment's `@unstable` tag says of `name`: the feature a package enables to use it from
+// outside its own package, the tag's first word or, for a bare tag, the name itself, and the rest
+// of the tag as its note. Undefined without the tag.
+export function unstability(name: string, doc: string | undefined): Unstable | undefined {
+  if (doc === undefined) return undefined;
+  const tag = /(?:^|\n)[ \t]*@unstable\b[ \t]*([\w.-]*)([\s\S]*?)(?=\n[ \t]*@|$)/.exec(doc!);
+  if (tag === null) return undefined;
+  return { name, feature: tag[1]! === "" ? name : tag[1]!, note: tag[2]!.trim().split(/\s*\n\s*/).join(" ") };
+}
+
+export type Unstable = { name: string; feature: string; note: string };
+
 // The doc comment written just before `at`, with only whitespace between, or undefined.
 export function docBefore(
   src: string,
