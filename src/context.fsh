@@ -379,6 +379,11 @@ export interface Context {
   constructs(this: Mut<this>, f: BodyId, args: Ref<Expr[]>, argTypes: Type[]): void;
   // Whether a variable whose type is still open takes `to`, for a use needing it.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean;
+  // Whether `e` names a `let` written with neither a type nor a value, whether its first
+  // assignment is still to come, and the type that assignment gave it.
+  untyped(this: Mut<this>, e: Ref<Expr>): { waiting: boolean; type: Type | undefined } | undefined;
+  // Gives such a `let` the type of its first assigned value, for the next pass.
+  typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void;
   // The expression checker's entry points, which a part of it checking one kind of expression
   // re-enters through, since checking an expression nests others of every kind.
   // An expression of only number literals and operators takes the number type it meets where

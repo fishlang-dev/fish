@@ -77,7 +77,6 @@ const RULES: Rule[] = [
   { id: "destructuringAssignment", action: "guided", title: "a destructuring assignment used as a value or as a for update: write it as a statement of its own" },
   { id: "nullishAssignment", action: "guided", title: "a '??=' assignment used as a value: write it as a statement of its own" },
   { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
-  { id: "declarators", action: "guided", title: "a let with neither a type nor a value: write its type, as in 'let x: string', since Fish doesn't work it out from later assignments" },
   { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
   { id: "spread", action: "guided", title: "rest parameters on arrow functions, and spread arguments: Fish takes rest parameters on declared functions and methods, and spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
@@ -539,11 +538,11 @@ type Loop = { at: usize; array: boolean; name: string | undefined };
 // `envKeys` holds the `process.env` nodes read by key or whole through Object.entries and
 // Object.keys, which Fish takes (any other use of it, it doesn't), `statements` the destructuring
 // and `??=` assignments written as statements of their own, `metaRead` the `import.meta` nodes whose
-// member is read, `heads` the declarations heading a loop, and `writes` the `process.stdout` and
+// member is read, and `writes` the `process.stdout` and
 // `process.stderr` nodes whose `write` or `isTTY` is read.
 type Scan = {
   path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
-  envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>;
+  envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; writes: Set<usize>;
   spreads: Spread[]; loops: Loop[]; tuples: Set<string>; arrays: Set<string>;
   // Node built-ins used, and the local names bound to one whole, by import or `require`.
   uses: BuiltinUse[]; bound: Map<string, string>;
@@ -557,7 +556,7 @@ function note(s: Mut<Scan>, id: string, at: usize) {
 function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[] {
   let s: Scan = {
     path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
-    envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), heads: new Set<usize>(), writes: new Set<usize>(),
+    envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), writes: new Set<usize>(),
     spreads: [], loops: [], tuples: new Set<string>(), arrays: new Set<string>(),
     uses: [], bound: new Map<string, string>(),
   };
@@ -574,7 +573,7 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
     s.wholes.set(whole, { module: builtinModule(st.module), has, names: nameModules(name) });
   }
   for (const st of program) if (declaresBun(st)) s.ownBun = true;
-  visit({ of: "stmts", node: program }, s, false);
+  visit({ of: "stmts", node: program }, s);
   for (const st of program) importUses(s, st);
   let late: Hit[] = [];
   for (const loop of s.loops) if (loop.array || (loop.name !== undefined && s.arrays.has(loop.name))) late.push({ id: "forAwaitArrays", at: loop.at, module: undefined });
@@ -584,21 +583,19 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   return s.hits;
 }
 
-// Walks a tree, judging each node before those it holds. `ambient` marks declarations under
-// `declare`.
-function visit(n: AnyNode, s: Mut<Scan>, ambient: boolean): void {
-  if (n.of !== "stmts") judge(reborrowNode(n), s, ambient);
-  const under = ambient || (n.of === "stmt" && n.node.kind === "declare");
-  forEachChild(n, (c) => visit(c, s, under));
+// Walks a tree, judging each node before those it holds.
+function visit(n: AnyNode, s: Mut<Scan>): void {
+  if (n.of !== "stmts") judge(reborrowNode(n), s);
+  forEachChild(n, (c) => visit(c, s));
 }
 
-function judge(n: AnyNode, s: Mut<Scan>, ambient: boolean) {
+function judge(n: AnyNode, s: Mut<Scan>) {
   switch (n.of) {
     case "expr":
       exprRules(n.node, s);
       break;
     case "stmt":
-      stmtRules(n.node, s, ambient);
+      stmtRules(n.node, s);
       break;
     case "func":
       decorators(s, n.node.decorators);
@@ -770,7 +767,7 @@ function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   s.hits.push({ id: "nodeBuiltins", at: e.start, module: filed !== undefined ? filed : whole.module });
 }
 
-function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
+function stmtRules(st: Ref<Stmt>, s: Mut<Scan>) {
   switch (st.kind) {
     case "let":
       for (const d of st.declarations) {
@@ -784,15 +781,12 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         if ((type !== undefined && arrayType(type)) || (init !== undefined && arrayMade(init))) s.arrays.add(name);
         if (type !== undefined && tupleType(type)) s.tuples.add(name);
       }
-      const head = s.heads.has(st.id);
-      letRules(st, s, ambient, head);
+      letRules(st, s);
       break;
     case "forOf":
-      s.heads.add(st.left.id);
       if (st.await) s.loops.push({ at: st.right.start, array: arrayMade(st.right), name: identName(st.right) });
       break;
     case "forIn":
-      s.heads.add(st.left.id);
       if (st.left.kind !== "let" || st.left.keyword === "var") note(s, "forIn", st.start);
       break;
     case "namespace":
@@ -980,9 +974,7 @@ function fishPattern(p: Ref<Pattern>): boolean {
   }
 }
 
-function letRules(st: Ref<Extract<Stmt, { kind: "let" }>>, s: Mut<Scan>, ambient: boolean, head: boolean) {
-  // A declaration under `declare` describes a value defined elsewhere, so it has no initializer.
-  if (!head && !ambient && st.declarations.some((d) => d.init === undefined && d.type === undefined)) note(s, "declarators", st.start);
+function letRules(st: Ref<Extract<Stmt, { kind: "let" }>>, s: Mut<Scan>) {
   if (st.declarations.some((d) => d.target.kind !== "ident" && !fishPattern(d.target))) note(s, "destructuring", st.start);
 }
 
