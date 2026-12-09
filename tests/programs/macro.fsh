@@ -866,3 +866,38 @@ macro function withLines(input: AstStmt): Ast[] {
 function main() {
   printed();
 }
+// case: macro_declaration_of
+// expect: class Point, typeAlias Id, interface Shape, null
+// std:comptime's declarationOf reads the declaration a name refers to in the decorated
+// declaration's file, or null for a name it neither declares nor imports.
+import { declarationOf } from "std:comptime";
+type Id = string;
+class Point {
+  x: i64 = 0;
+}
+interface Shape {
+  area(): f64;
+}
+function described(name: string): string {
+  const d = declarationOf(name);
+  if (d === null) return "null";
+  if (d.kind === "class") return "class " + (d.name === null ? "" : d.name);
+  if (d.kind === "typeAlias") return "typeAlias " + d.name;
+  if (d.kind === "interface") return "interface " + d.name;
+  return d.kind;
+}
+macro function report(input: AstStmt): Ast[] {
+  const text: AstExpr = { kind: "string", value: described("Point") + ", " + described("Id") + ", " + described("Shape") + ", " + described("Nope"), start: 0, end: 0 };
+  return [input, quote`function ${ident("names")}(): string { return ${text}; }`];
+}
+@report function base() {}
+function main() {
+  console.log(names());
+}
+// case: macro_declaration_of_outside_macro
+// error: 'declarationOf' runs only in a macro
+import { declarationOf } from "std:comptime";
+const found = declarationOf("found") === null;
+function main() {
+  console.log(found);
+}
