@@ -16,6 +16,7 @@ import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
+import { lowerZod } from "./zod.fsh";
 import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -195,6 +196,7 @@ class Loader {
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    if (!std) lowerZod(cx.ids, parsed);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.
@@ -995,6 +997,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
   let parsed = parse(text, ids);
   if (m.base > 0) shiftSpansStmts(parsed, m.base);
   lowerImportMeta(ids, parsed, m.path, index === 0);
+  lowerZod(ids, parsed);
   if (parsed.some((s) => isRustBlock(s))) return { statements: [], fallback: "the file declares Rust" };
   if (m.rc === true) return { statements: [], fallback: "the file is in the reference-counted edition" };
   if (m.spaced === true || parsed.some((s) => s.kind === "namespace" || (s.kind === "export" && s.body.kind === "namespace"))) return { statements: [], fallback: "the file declares or imports namespaces" };

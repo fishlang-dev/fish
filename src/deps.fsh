@@ -87,6 +87,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
+  m.set("zod", IN_STD("zod's schemas lowered to Fish types while compiling, read by JSON.parse"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["lru-cache", "quick-lru", "node-cache"], IN_STD("std:cache's Cache"));
   add(m, ["generic-pool", "tarn"], IN_STD("std:pool's Pool"));
