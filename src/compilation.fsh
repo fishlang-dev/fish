@@ -1089,7 +1089,7 @@ export type Place =
 // so a JS reference stands for one.
 export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
 
-export type Kind = "Map" | "Set" | "Array";
+export type Kind = "Map" | "Set" | "Array" | "Error";
 
 // Whether a member of `v` has key `x`, for `"x" in v`: "both" when its `x` is optional, since a
 // value may have left it out.

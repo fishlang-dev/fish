@@ -254,6 +254,8 @@ export class Expressions<C extends Context> implements Union<C> {
     if (simdNamed !== undefined && (SIMD_TYPES.has(simdNamed) || SIMD_MASKS.has(simdNamed)) && (this.ctx.lookup(simdNamed, undefined) === undefined) && !this.ctx.classes().has(simdNamed) && !this.ctx.byName().has(simdNamed)) return this.library().simdStatic(e, callee, simdNamed);
     if (callee.kind === "ident" && callee.name === "parsePattern" && (this.ctx.lookup("parsePattern", undefined) === undefined) && !this.ctx.byName().has("parsePattern")) return this.library().parsePattern(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Array" && (this.ctx.lookup("Array", undefined) === undefined) && !this.ctx.classes().has("Array")) return this.builtins().arrayStatic(e, callee);
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Error" && callee.name === "isError" && this.ctx.lookup("Error", undefined) === undefined) return this.builtins().errorIsError(e, callee);
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Iterator" && callee.name === "from" && this.library().unhidden("Iterator")) return this.builtins().iteratorFrom(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident") {
       const typed = typedNamed(callee.object.name);
       if (typed !== undefined && (this.ctx.lookup(callee.object.name, undefined) === undefined) && !this.ctx.classes().has(callee.object.name)) return typed === "Buffer" ? this.library().bufferStatic(e, callee) : this.library().typedStatic(e, callee, typed);

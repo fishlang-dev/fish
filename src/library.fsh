@@ -1309,6 +1309,19 @@ export class Library<C extends Context> {
       this.ctx.tables().clocks.setId(e.id, "Math.random");
       return { type: "f64", what };
     }
+    // `Math.sumPrecise(xs)` sums f64s as Math's other functions take them, so an array literal's
+    // integers are f64 too.
+    if (name === "sumPrecise") {
+      if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.sumPreciseArgs", [], e.start, e.end);
+      const xs: Ref<Expr> = e.args[0]!;
+      if (xs.kind === "array") {
+        const numbers = this.ctx.tables().typing.arrayType("f64");
+        this.ctx.expect(xs, numbers);
+      }
+      const by = this.interop().stdHelper("Math.sumPrecise", "math sum precise", [cloneExpr(xs)], e);
+      const made = this.ctx.tables().rewrites.replace(e, by);
+      return this.receivers().callMade(made);
+    }
     const arity = MATH_FLOAT[name];
     if (arity !== undefined) {
       if (e.args.length !== arity) throw catalogued("E0504", arity === 1 ? "expr.callOneNumber" : "expr.callTwoNumbers", [what], e.start, e.end);
