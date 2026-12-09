@@ -17,7 +17,7 @@ import { inferredRef } from "./ownership.fsh";
 import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
 import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, type Union } from "./unions.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
 import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
@@ -1203,7 +1203,8 @@ export class Expressions<C extends Context> implements Union<C> {
     let earlier = names.slice(0, -1);
     earlier.reverse();
     for (const name of earlier) {
-      const tested: Expr = { id: nextId(this.ctx.tables().ids), kind: "unary", op: "typeof", operand: cloneExpr(e.operand), ...at };
+      // Each test reads the operand afresh, with ids of its own, as each is narrowed apart.
+      const tested: Expr = { id: nextId(this.ctx.tables().ids), kind: "unary", op: "typeof", operand: renumberExpr(cloneExpr(e.operand), () => nextId(this.ctx.tables().ids)), ...at };
       const right: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: name, ...at };
       const cond: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "===", left: tested, right, ...at };
       const then: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: name, ...at };
