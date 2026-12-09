@@ -51,7 +51,8 @@ import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
-import { compare, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
+import { formatUnused, unused } from "./unused.fsh";
+import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
@@ -3413,6 +3414,32 @@ function schemaFile(file: string, named: string, pretty: boolean, out: string | 
   return process.exit(0);
 }
 
+// `fishc unused`: the files, exports and dependencies of the package around `dir` that none of its
+// entry points reach, as text or JSON.
+/** @throws {IoError} */
+function unusedIn(dir: string, json: boolean): i64 {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) fail(`fishc unused: '${dir}' isn't a directory; give a package's directory, or run it inside one`);
+  const found = findManifest(dir);
+  let root = dir;
+  let entries: string[] = [];
+  let dependencies: string[] = [];
+  if (found !== undefined) {
+    try {
+      const m = loadManifest(found);
+      root = m.dir;
+      entries = [join(m.dir, m.entry), join(m.dir, m.lib)];
+      for (const d of m.dependencies) dependencies.push(d.name);
+    } catch (e) {
+      if (!(e instanceof CompileError)) throw e;
+      console.error(painted(e, relative(process.cwd(), found!), readFileSync(found!, "utf8")));
+      return 1;
+    }
+  }
+  const u = unused(root, entries, dependencies);
+  console.log(json ? indented(JSON.stringify(u)) : formatUnused(u));
+  return 0;
+}
+
 // A directory `fishc survey` can read, holding TypeScript.
 /** @throws {IoError} */
 function checkProject(dir: string, fish: boolean = false) {
@@ -3797,6 +3824,8 @@ async function main(): Promise<void> {
           title: { type: "string" },
           version: { type: "string" },
           rank: { type: "boolean" },
+          files: { type: "boolean" },
+          "fail-on-worse": { type: "boolean" },
           self: { type: "string" },
           plan: { type: "string" },
           compare: { type: "string" },
@@ -4062,6 +4091,10 @@ async function main(): Promise<void> {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
     bindFile(positionals[2]!, values.out, positionals.slice(3));
   }
+  if (command === "unused") {
+    if (positionals.length > 2 || flags.some((k) => k !== "json" && k !== "panic")) fail(usageOf("unused"));
+    process.exit(unusedIn(positionals.length > 1 ? positionals[1]! : ".", values.json === true));
+  }
   if (command === "survey") {
     const dirs = positionals.slice(1);
     const usage = usageOf("survey");
@@ -4072,6 +4105,9 @@ async function main(): Promise<void> {
     if (format !== "text" && format !== "md" && format !== "json") fail(`fishc survey: '${format}' isn't a format; give text, md or json`);
     if (values.json === true && format !== "json") fail("fishc survey: --json and --format md ask for different formats; give one");
     if (values.rank === true && format === "md") fail("fishc survey: rankings print as text or json, not md");
+    if (values.files === true && (values.rank === true || values.compare !== undefined)) fail("fishc survey: --files lists one project's files by readiness; leave out --rank and --compare");
+    if (values["fail-on-worse"] === true && values.compare === undefined) fail("fishc survey: --fail-on-worse gates on a comparison; give the baseline with --compare <old.json>");
+    if (values.files === true && format === "md") fail("fishc survey: --files prints as text or json, not md");
     for (const dir of dirs) checkProject(dir);
     if (values.self !== undefined) checkProject(values.self, true);
     // A directory given twice, or inside another given, would count its files twice.
@@ -4088,6 +4124,9 @@ async function main(): Promise<void> {
       const planned = plan !== undefined;
       const ranking = rank(dirs, values.self, plan);
       console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
+    } else if (values.files === true) {
+      const files = readiness(file!);
+      console.log(format === "json" ? indented(JSON.stringify({ files })) : formatReadiness(files));
     } else if (values.compare !== undefined) {
       let then: SurveyReport | undefined = undefined;
       try {
@@ -4101,6 +4140,11 @@ async function main(): Promise<void> {
       }
       const c = compare(then!, survey(file!));
       console.log(format === "json" ? indented(JSON.stringify(c)) : format === "md" ? formatComparisonMarkdown(c) : formatComparison(c));
+      if (values["fail-on-worse"] === true) {
+        const why = worse(c);
+        for (const w of why) console.error(`fishc survey: worse than the baseline: ${w}`);
+        if (why.length > 0) process.exit(1);
+      }
     } else {
       const report = survey(file!);
       console.log(format === "json" ? indented(JSON.stringify(report)) : format === "md" ? formatReportMarkdown(report) : formatReport(report));
@@ -4645,7 +4689,7 @@ async function main(): Promise<void> {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
     process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true));
   }
-  if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
+  if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.files === true || values["fail-on-worse"] === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
     if (command !== undefined && command!.endsWith(".fsh")) fail(`fishc: can't find '${command!}'`);
     if (command !== undefined && commandNamed(command!) === undefined) fail(`fishc: '${command!}' isn't a command; run 'fishc help' for the list`);
     fail(command === undefined ? overview() : usageOf(command!));

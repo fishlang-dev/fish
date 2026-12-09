@@ -4,7 +4,7 @@
 import { CompileError } from "./diag.fsh";
 import { dup, nextId, type Ids } from "./nodes.fsh";
 import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
-import { cloneFunc, cloneTypeMember } from "./rebuild.fsh";
+import { cloneExpr, cloneFunc, cloneTypeMember } from "./rebuild.fsh";
 import {
   align, conditionalGroup, fill, group, ifBreak, indent, indentIfBreak, join, label, lineSuffix, newBreakParent, newHardline,
   newLine, newLineSuffixBoundary, newLiteralline, newSoftline, print, share, sharedDoc, unshared, type Doc,
@@ -1892,11 +1892,14 @@ class Printer {
         // A line break after `declare` would end the statement, so the body's leading comments
         // print before `declare`.
         // `@blocking declare function` prints its mark before `declare`.
+        // Its macros print there too.
         const blocking = s.body.kind === "function" && s.body.blocking === true;
+        const macros: Expr[] = s.body.kind === "function" && s.body.decorators !== undefined ? s.body.decorators.map((d) => cloneExpr(d)) : [];
         let bare: Stmt | undefined = undefined;
-        if (s.body.kind === "function" && blocking) {
+        if (s.body.kind === "function" && (blocking || macros.length > 0)) {
           let f = cloneFunc(s.body);
           f.blocking = undefined;
+          f.decorators = undefined;
           bare = f;
         }
         const declaredNode: Ref<Stmt> = bare !== undefined ? bare : s.body;
@@ -1905,7 +1908,8 @@ class Printer {
         let leading: Doc[] = [];
         for (const p of list) if (p.placement === "leading") leading.push(leadingComment(p, src, this.printComment(p)));
         const doc = this.statementDoc(declared, src);
-        return [leading, blocking ? ["@blocking", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        const printed: Doc = [leading, blocking ? ["@blocking", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        return this.macroDecorators(macros, printed, path, src);
       }
       case "import":
         return this.importDoc(s, path, src);

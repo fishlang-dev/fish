@@ -1270,7 +1270,7 @@ function main() {
   console.log(inner());
 }
 // case: generic_arrow_capture
-// error: 'addK' is generic, so it is made apart from the function around it and can't use 'k' from there; pass it as a parameter, or declare it at the top level
+// expect: 3
 function main() {
   const k = 3;
   const addK = <T>(x: T): i64 => k;
@@ -1307,8 +1307,8 @@ function on<T>(h: (e: T) => void): i64 { return 1; }
 function main() {
   console.log(on((e) => console.log("hi")));
 }
-// case: generic_arrow_refuses_local_arrow
-// error: 'twice' is generic, so it is made apart from the function around it and can't use 'pick' from there; pass it as a parameter, or declare it at the top level
+// case: generic_arrow_calls_local_arrow
+// expect: local
 function id<T>(x: T): T { return x.clone(); }
 function pick<T>(x: T): string { return "top"; }
 function main() {
