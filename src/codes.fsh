@@ -1025,6 +1025,32 @@ function main() {
 }`,
     },
   },
+  W0016: {
+    title: "a value overwritten before anything reads it",
+    long: {
+      text: `A 'let' or an '=' gives a variable a value that every path from there assigns again before
+anything reads it, so the value is never used and the work computing it is wasted. It often means
+a read was meant to come between the two, or the second assignment was meant for another variable.
+It is a warning, so the program still builds.
+
+A value still unread where the function returns, throws or ends isn't warned about here, and
+neither is a variable a closure captures, since the closure may read it at any time.
+
+Rust's 'unused_assignments' and ESLint's 'no-useless-assignment' are the same lint; turn it off as
+'dead-store'.
+
+To fix it, remove the first assignment, or read the value before assigning again.`,
+      example: `function main() {
+  let total = 0;
+  total = 1 + 2;
+  console.log(total);
+}`,
+      fixed: `function main() {
+  const total = 1 + 2;
+  console.log(total);
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1130,7 +1156,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'prefer-const' or 'dead-code', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'prefer-const', 'dead-code' or 'dead-store', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

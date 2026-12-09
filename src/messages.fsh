@@ -2375,6 +2375,7 @@ export const ENGLISH: Record<string, string> = {
   "warnings.unreachableAfterTry": "unreachable code after a 'try' every path of which leaves",
   "warnings.unusedParameter": "unused parameter '{0}'; if it's intentional, name it '_{0}'",
   "warnings.unusedVariable": "unused variable '{0}'; if it's intentional, name it '_{0}'",
+  "warnings.deadStore": "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
   "warnings.couldBeConst": "'{0}' is never reassigned or changed; declare it with 'const'",
   "warnings.unusedDeclaration": "{0} '{1}' is never used; remove it, export it, or name it '_{1}'",
   "warnings.unusedPrivateField": "private field '{0}' is never read; remove it",
