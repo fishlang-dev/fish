@@ -74,6 +74,8 @@ export function needsDrop(typing: Ref<Typing>, type: Type | undefined): boolean 
   if (r.kind === "interior" && !isLock(r)) return needsDrop(typing, r.of);
   // An instance with a disposer runs it when dropped, whatever its fields own.
   if (r.kind === "class" && r.disposes === true) return true;
+  // A generator stopped inside a `try` with a `finally` runs it when dropped.
+  if (r.kind === "generator" && r.async !== true && r.finalizes === true) return true;
   return partsOf(typing, type).some(([t]) => needsDrop(typing, t));
 }
 

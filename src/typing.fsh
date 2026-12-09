@@ -654,8 +654,9 @@ export type HandleType = Brand<usize, "handle">;
 // An async function's future, a `Promise<T>`: what it gives once awaited, what it may throw,
 // its parameters, which say what it borrows, and the frame its state lives in, as a
 // generator's. Polled where it lives and never moved after its first poll. One per async
-// instance, so `===` is nominal identity; it has no properties.
-export type FutureRecord = { kind: "future"; name: string; gives: Type; throws?: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean };
+// instance, so `===` is nominal identity; it has no properties. `finalizes` marks one that can
+// stop inside a `try` with a `finally`, which a cancel there runs.
+export type FutureRecord = { kind: "future"; name: string; gives: Type; throws?: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; finalizes?: true };
 export type FutureType = Brand<usize, "future">;
 
 // `sleep(ms)`'s future: its state, then the delay, then the deadline the runtime sets.
@@ -701,8 +702,9 @@ export type RecursiveType = Brand<usize, "recursive">;
 // state lives in, filled once the body is checked. It has no properties, so `fields` stays
 // empty. One per generator instance, so `===` is nominal identity. An async one's `next()` gives
 // a future, and its body may await between yields. `throws` is what advancing it may throw, and
-// `sends` what `next(x)` gives the `yield` it resumes at.
-export type GeneratorRecord = { kind: "generator"; name: string; yields: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; async?: boolean; throws?: Type; sends?: Type; returns?: Type };
+// `sends` what `next(x)` gives the `yield` it resumes at. `finalizes` marks one that can stop
+// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs.
+export type GeneratorRecord = { kind: "generator"; name: string; yields: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; async?: boolean; throws?: Type; sends?: Type; returns?: Type; finalizes?: true };
 export type GeneratorType = Brand<usize, "generator">;
 
 export const INTERIORS = new Set(["Atomic", "Lock", "RwLock", "Cell"]);
