@@ -878,14 +878,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (this.host.state.unset.size > 0) throw new CompileError("E0605", "a constructor can't return before every field is assigned", s.start, s.end);
         const declared = this.host.state.declared;
         if (declared !== undefined && s.value !== undefined) this.exprs().expect(s.value, declared);
+        // A field initializer's body is checked only for the type it gives, which the field holds
+        // as the callable an arrow's signature describes.
+        const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
+        // An arrow returned with no return type written is stored in the callable inferred below,
+        // so it owns what it captures, as under a written function return type.
+        if (declared === undefined && s.value !== undefined && s.value.kind === "arrow" && !fieldArrow) this.host.exprsState.owning.add(s.value.id);
         // An arrow's expression body may be a call returning nothing.
         const type = s.value === undefined ? "void" : s.value.id === this.host.f().closure?.value?.id && (s.value.kind === "call" || s.value.kind === "tagged") ? this.exprs().result(s.value) : this.exprs().value(s.value);
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = recOf(this.host.cx.tables.typing, type);
-        // A field initializer's body is checked only for the type it gives, which the field holds
-        // as the callable an arrow's signature describes.
-        const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
         // With no return type written, a closure returned makes the function give the stored
         // callable of its signature, as TypeScript infers the function type.
         let callable: Type | undefined = undefined;

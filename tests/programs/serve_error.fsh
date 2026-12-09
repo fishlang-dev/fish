@@ -30,7 +30,7 @@ async function main(): Promise<void> throws IoError | AbortError {
     port: 0,
     hostname: "127.0.0.1",
     onListen: (info: ServeInfo) => { seen.port.store(info.port); },
-    error(e: TaskPanic) {
+    error: (e: TaskPanic) => {
       let res = new Response("sorry: " + e.message, { status: 503 });
       res.headers.set("x-why", e.message);
       return res;
@@ -79,7 +79,7 @@ async function main(): Promise<void> throws IoError | AbortError {
     port: 0,
     hostname: "127.0.0.1",
     onListen: (info: ServeInfo) => { twiceSeen.port.store(info.port); },
-    error(e: TaskPanic) {
+    error: (e: TaskPanic) => {
       assert(e.message === "", "the error handler panics too");
       return new Response("unreached");
     },
@@ -110,7 +110,7 @@ async function main(): Promise<void> throws IoError | AbortError {
     port: 0,
     hostname: "127.0.0.1",
     onListen: (info: ServeInfo) => { seen.port.store(info.port); },
-    error(e: TaskPanic) { return new Response("teapot: " + e.message, { status: 418 }); },
+    error: (e: TaskPanic) => new Response("teapot: " + e.message, { status: 418 }),
   }, async (req: Request) => {
     if (req.path === "/boom") assert(false, "boom");
     return new Response("fine");

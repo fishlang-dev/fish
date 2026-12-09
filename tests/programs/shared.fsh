@@ -255,7 +255,7 @@ function bump(c: Mut<Counter>) {
 }
 function count(c: Mut<Counter>): i64 {
   c.names.push("x" + "");
-  return c.names.length;
+  return c.names.length as i64;
 }
 function main() {
   const state = shared<Counter>({ hits: 0, names: [] });
@@ -276,7 +276,7 @@ function main() {
   state.update(bump);
 }
 // case: shared_update_named_owned
-// error: and 'take' takes its own 'Counter'
+// error: and 'take' takes its own '{ hits: i64 }'
 type Counter = { hits: i64 };
 function take(c: Counter): i64 {
   return c.hits;
