@@ -1,5 +1,5 @@
 import { inherited, isLifetime, selfTyped } from "./classes.fsh";
-import { CompileError, named } from "./diag.fsh";
+import { catalogued, CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { bindings } from "./match.fsh";
@@ -169,9 +169,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const at = { start: s.start, end: s.end };
     for (let k = from; k < this.host.state.awaited.length; k++) {
       const a: Awaited = { ...this.host.state.awaited[k]! };
-      const leaves = `this '${s.kind}' leaves the scope of 'await using ${a.name}'`;
-      if (this.host.state.finalizing > a.finalizing) throw new CompileError("E0412", `${leaves} from inside a 'try' with a 'finally', where its disposer can't be awaited yet; leave the scope after the 'try', as by setting a variable in it and testing that after it`, at.start, at.end);
-      if (this.host.peek(a.name) !== a.local) throw new CompileError("E0412", `${leaves} where another '${a.name}' hides it, so its disposer can't be awaited here; give the inner '${a.name}' another name`, at.start, at.end);
+      if (this.host.state.finalizing > a.finalizing) throw catalogued("E0412", "control.awaitUsingLeavesFinally", [s.kind, a.name], at.start, at.end);
+      if (this.host.peek(a.name) !== a.local) throw catalogued("E0412", "control.awaitUsingLeavesHidden", [s.kind, a.name], at.start, at.end);
     }
     let made: Stmt[] = [];
     let exit: Stmt;
@@ -235,7 +234,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
   /** @throws {CompileError} */
   nullishAssign(this: Mut<this>, s: Ref<Stmt>, e: Ref<Extract<Expr, { kind: "assign" }>>): Stmt {
-    if (!quietPlace(e.target)) throw new CompileError("E0801", "'??=' can only assign to a variable, or a field or element reached through variables, for now; read the rest into a 'const' first", e.target.start, e.target.end);
+    if (!quietPlace(e.target)) throw catalogued("E0801", "control.nullishAssignTarget", [], e.target.start, e.target.end);
     const { start, end } = e;
     const read = renumberExpr(cloneExpr(e.target), () => nextId(this.host.cx.tables.ids));
     const cond: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "===", left: read, right: { id: nextId(this.host.cx.tables.ids), kind: "null", start, end }, start, end };
@@ -279,7 +278,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           let root: Ref<Expr> = s.expr.target;
           while (root.kind === "member") root = objectOf(root);
           if (s.expr.op !== "=" || (root.kind !== "ident" && root.kind !== "this")) {
-            throw new CompileError("E0801", "'yield' can only be assigned with '=' to a variable or a field for now; yield into a 'const' first, then use it", s.expr.start, s.expr.end);
+            throw catalogued("E0801", "control.yieldAssign", [], s.expr.start, s.expr.end);
           }
           this.host.st.yieldable.add(cloneExpr(s.expr.value));
         }
@@ -289,7 +288,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           let root: Ref<Expr> = s.expr.target;
           while (root.kind === "member") root = objectOf(root);
           if (s.expr.op !== "=" || (root.kind !== "ident" && root.kind !== "this")) {
-            throw new CompileError("E0801", "'await' can only be assigned with '=' to a variable or a field for now; await into a 'const' first, then use it", s.expr.start, s.expr.end);
+            throw catalogued("E0801", "control.awaitAssign", [], s.expr.start, s.expr.end);
           }
           this.awaiting(s.expr.value);
         }
@@ -308,11 +307,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const closure = recOf(this.host.cx.tables.typing, executor);
           if (closure?.kind === "closure") {
             const written = bodyOf(this.host.cx.tables.arenas, this.host.cx.tables.arenas.instanceOf(this.host.cx.closureBodies.get(executor as ClosureType)!));
-            throw new CompileError("E0305", "an executor runs at once and what it gives is dropped, so the Promise it gives would never run; keep 'resolve' and await that call beside this Promise, as in 'Promise.all([promise, later(resolve)])'", written.start, written.end);
+            throw catalogued("E0305", "control.executorDropped", [], written.start, written.end);
           }
           // `spawn` runs only an async function's call, and only inside an async function.
           const spawnable = this.host.f().async === true && !pausing && !boxed && r?.kind === "future" && !this.host.cx.tables.typing.leafOf.has(made as FutureType);
-          throw new CompileError("E0302", `this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'${spawnable ? ", or wrap the call in 'spawn(...)' for fire-and-forget" : ""}`, s.expr.start, s.expr.end);
+          throw catalogued("E0302", spawnable ? "control.lazyPromiseSpawn" : "expr.lazyPromise", [], s.expr.start, s.expr.end);
         }
         // Past an assertion its condition holds, as TypeScript's `asserts cond` says.
         if (s.expr.kind === "call" && this.host.cx.tables.asserts.has(s.expr)) return this.host.proves(s.expr.args[0]!).yes;
@@ -320,7 +319,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
         return assigned.kind === "assign" && assigned.op === "=" ? this.host.settles(assigned) : undefined;
       case "let": {
-        if (s.keyword === "var") throw new CompileError("E0802", "'var' is not supported; use 'let' or 'const'", s.start, s.start + 3);
+        if (s.keyword === "var") throw catalogued("E0802", "control.var", [], s.start, s.start + 3);
         const first: Ref<Declarator> = s.declarations[0]!;
         const peeked = this.host.cx.tables.rewrites.rewrittenDeclarator(first);
         const d: Ref<Declarator> = peeked !== undefined ? peeked : first;
@@ -332,7 +331,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (d.target.kind === "array" || d.target.kind === "object") return this.host.destructured(s, d, d.target);
         if (this.host.cx.tables.loopParts.has(d)) return this.host.loopPart(s, d);
         if (d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
-        if ((d.init === undefined) && s.keyword === "const") throw new CompileError("E0406", "a 'const' needs its value where it is declared, as TypeScript requires; use 'let' to assign it later", d.start, d.end);
+        if ((d.init === undefined) && s.keyword === "const") throw catalogued("E0406", "control.constNeedsValue", [], d.start, d.end);
         if ((d.init === undefined)) return this.host.unassigned(s, d, d.target.name);
         if (d.init.kind === "unary" && d.init.op === "await") this.awaiting(d.init);
         if (d.init.kind === "yield") this.host.st.yieldable.add(cloneExpr(d.init));
@@ -348,14 +347,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (s.keyword === "let") this.exprs().readOnlySubarray(d.init);
         if (annotated !== undefined) this.exprs().coerceAs(d.init, type, annotated, "expr.typeNotAssignable", []);
         const closure = recOf(this.host.cx.tables.typing, type);
-        if (family !== undefined && !(closure?.kind === "closure" && closure.generic !== undefined)) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to type '${this.host.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, d.init.start, d.init.end);
+        if (family !== undefined && !(closure?.kind === "closure" && closure.generic !== undefined)) throw catalogued("E0101", "control.genericFunctionNotAssignable", [this.host.cx.tables.typing.show(type), this.host.cx.tables.typing.show(family)], d.init.start, d.init.end);
         // An interface describes the value, which keeps its own concrete type.
         // A `let` may later hold another member of an enum, so it holds the enum.
         const widened = s.keyword === "let" && annotated === undefined ? this.host.cx.tables.typing.widenLet(type) : type;
         if (widened !== type) this.exprs().coerce(d.init, type, widened, "");
         const array = recOf(this.host.cx.tables.typing, widened);
         if (annotated === undefined && array?.kind === "array" && array.element === "never") {
-          throw new CompileError("E0104", `an empty array needs a type to say what it will hold, like 'let ${d.target.name}: string[] = []'`, d.init.start, d.init.end);
+          throw catalogued("E0104", "control.emptyArrayType", [d.target.name], d.init.start, d.init.end);
         }
         // So does a regex given as a 'RegExp', which keeps its pattern's captures.
         const describes = annotated !== undefined && ((kindOf(this.host.cx.tables.typing, annotated) === "interface") || (annotated === ANY_REGEX && s.keyword === "const"));
@@ -457,12 +456,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       // `for (const k in o)` loops over what `Object.keys(o)` gives, each key a string.
       case "forIn": {
-        if (s.await) throw new CompileError("E0004", "'for await' loops over values with 'of', not 'in'", s.start, s.end);
+        if (s.await) throw catalogued("E0004", "control.forAwaitIn", [], s.start, s.end);
         const left: Ref<Stmt | Pattern> = s.left;
         if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...in' loops over a variable declared outside them", left);
         const d: Ref<Declarator> = left.declarations[0]!;
-        if (left.declarations.length > 1 || d.target.kind !== "ident") throw new CompileError("E0004", "a 'for...in' variable can't be a destructuring pattern; it holds each key, a string", d.target.start, d.target.end);
-        if (d.type !== undefined) throw new CompileError("E0004", "a 'for...in' variable can't have a type annotation; it holds each key, a string", d.type.start, d.type.end);
+        if (left.declarations.length > 1 || d.target.kind !== "ident") throw catalogued("E0004", "control.forInPattern", [], d.target.start, d.target.end);
+        if (d.type !== undefined) throw catalogued("E0004", "control.forInAnnotation", [], d.type.start, d.type.end);
         const at = { start: s.right.start, end: s.right.end };
         const keys: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "Object", ...at }, name: "keys", optional: false, ...at };
         const right: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: keys, args: [cloneExpr(s.right)], typeArgs: [], optional: false, ...at };
@@ -473,7 +472,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       case "forOf": {
         if (s.await) {
           const fId = this.host.f().id;
-          if (this.host.f().async !== true || this.host.cx.tables.timerMains.hasId(fId)) throw new CompileError("E0301", "'for await' can only be used inside an 'async' function", s.start, s.end);
+          if (this.host.f().async !== true || this.host.cx.tables.timerMains.hasId(fId)) throw catalogued("E0301", "control.forAwaitOutsideAsync", [], s.start, s.end);
           if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'for await' loops inside match arms", s);
           if (this.host.state.finalizing > 0) throw unsupported("'for await' loops in a 'try' with a 'finally'", s);
         }
@@ -486,7 +485,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return this.host.statement(lowered);
         }
         if (left.declarations.length > 1 || d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
-        if (d.type !== undefined) throw new CompileError("E0004", "a 'for...of' variable can't have a type annotation; its type comes from what it loops over", d.type.start, d.type.end);
+        if (d.type !== undefined) throw catalogued("E0004", "control.forOfAnnotation", [], d.type.start, d.type.end);
         const through = this.exprs().value(s.right);
         const referred = isRefType(this.host.cx.tables.typing, through) ? this.host.cx.tables.typing.rec(through).to : through;
         // An `Iterable<T>` parameter is looped over as what it stands for in an instance; at its
@@ -495,7 +494,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const looped = typeof referred === "string" ? undefined : this.host.cx.tables.typing.rec(referred);
         if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.host.cx.tables.typing.holdsMut(looped.element)) throw unsupported("'for...of' loops over arrays of mutable references", s.right);
         if (s.mutable === true) {
-          if (looped?.kind !== "array" || s.await) throw new CompileError("E0119", `'for...of mut' lends the elements of an array, not of '${this.host.cx.tables.typing.show(referred)}'`, s.right.start, s.right.end);
+          if (looped?.kind !== "array" || s.await) throw catalogued("E0119", "control.forOfMutArray", [this.host.cx.tables.typing.show(referred)], s.right.start, s.right.end);
           this.exprs().lendsElements(s.right);
         }
         const element = this.host.cx.tables.typing.iterableElement(referred);
@@ -552,7 +551,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A getter's result is made for the read, so the walk ends at it.
         while (!this.host.givesRef(root) && ((root.kind === "member" && !this.host.calls().has(root)) || root.kind === "index" || root.kind === "nonNull")) root = root.kind === "nonNull" ? innerOf(root) : objectOf(root);
         if (root.id !== s.right.id && !this.host.givesRef(root) && root.kind !== "ident" && root.kind !== "this" && !stringLike(this.host.cx.tables.typing, object)) {
-          throw new CompileError("E0212", "this loop would read from a value made just for it, which is gone before the loop's first pass; give the value a name first, as in 'const xs = ...;'", s.right.start, s.right.end);
+          throw catalogued("E0212", "control.loopTemporary", [], s.right.start, s.right.end);
         }
         // A string gives each of its code points, as a string of its own.
         if (stringLike(this.host.cx.tables.typing, object)) {
@@ -569,7 +568,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // loop ends, the loop takes an owned generator over; one behind a `Mut` is lent.
         const yields = this.host.cx.tables.typing.yieldsOf(object);
         if (yields !== undefined) {
-          if (isRefType(this.host.cx.tables.typing, through) && !this.host.cx.tables.typing.rec(through).mutable) throw new CompileError("E0206", "a 'for...of' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'", s.right.start, s.right.end);
+          if (isRefType(this.host.cx.tables.typing, through) && !this.host.cx.tables.typing.rec(through).mutable) throw catalogued("E0206", "control.forOfGeneratorRef", [], s.right.start, s.right.end);
           const error = this.host.cx.tables.typing.generatorThrows(object);
           if (error !== undefined) this.host.raise(s.right, error, "this generator");
           this.host.pushScope(new Map<string, LocalId>());
@@ -615,8 +614,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const lowered = this.host.tupleLoop(s, object as ObjectType);
           return this.host.statement(lowered);
         }
-        if (this.host.cx.tables.typing.yieldsOf(object, true) !== undefined) throw new CompileError("E0119", "an async generator's values are awaited, so loop over it with 'for await'", s.right.start, s.right.end);
-        if (o?.kind !== "array") throw new CompileError("E0119", `'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not '${this.host.cx.tables.typing.show(object)}'`, s.right.start, s.right.end);
+        if (this.host.cx.tables.typing.yieldsOf(object, true) !== undefined) throw catalogued("E0119", "control.forOfAsyncGenerator", [], s.right.start, s.right.end);
+        if (o?.kind !== "array") throw catalogued("E0119", "control.forOfIterable", [this.host.cx.tables.typing.show(object)], s.right.start, s.right.end);
         if (object !== through) this.host.coercions().set(s.right, object);
         this.host.pushScope(new Map<string, LocalId>());
         const elementType = o.element;
@@ -640,14 +639,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const union = r?.kind === "union" ? (type as UnionType) : undefined;
         if (r !== undefined && union === undefined && r.kind !== "literal" && r.kind !== "brand") throw unsupported("comparisons of objects", s.discriminant);
         const defaults = s.cases.filter((c) => c.test === undefined);
-        if (defaults.length > 1) throw new CompileError("E0608", "a 'switch' can have only one 'default'", defaults[1]!.start, defaults[1]!.end);
+        if (defaults.length > 1) throw catalogued("E0608", "control.switchDefaults", [], defaults[1]!.start, defaults[1]!.end);
         // The case bodies share one scope, as in JavaScript, but any case may be entered
         // directly, skipping the bodies before it, so a binding one case declares is usable
         // only in that case.
         // A switch's cases share one scope, which no case's statements end.
         for (const c of s.cases) {
           const direct = c.body.find((x) => x.kind === "let" && x.keyword === "await using");
-          if (direct !== undefined) throw new CompileError("E0411", "'await using' can't be declared straight in a 'switch' case, whose scope is the whole 'switch' and not the case, as in TypeScript; put the case's statements in a block", direct.start, direct.start + 11);
+          if (direct !== undefined) throw catalogued("E0411", "control.awaitUsingInCase", [], direct.start, direct.start + 11);
         }
         this.host.pushScope(new Map<string, LocalId>());
         this.host.enterTarget({ stmt: standIn(s), kind: "switch" as const });
@@ -672,7 +671,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           if (test !== undefined && objectsMeet(this.host.cx.tables.typing, type, test)) throw unsupported("comparisons of objects", c.test!);
           if (test !== undefined && test !== type) {
             const loweredType = this.host.cx.tables.typing.lower(type);
-            if (!comparable(this.host.cx.tables.typing, loweredType, test)) throw new CompileError("E0112", `type '${this.host.cx.tables.typing.show(test)}' is not comparable to type '${this.host.cx.tables.typing.show(type)}'`, c.test!.start, c.test!.end);
+            if (!comparable(this.host.cx.tables.typing, loweredType, test)) throw catalogued("E0112", "control.caseNotComparable", [this.host.cx.tables.typing.show(test), this.host.cx.tables.typing.show(type)], c.test!.start, c.test!.end);
           }
           let tested: Facts = new Map<string, Type>();
           if (c.test !== undefined) {
@@ -700,13 +699,13 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       }
       case "labeled": {
         if (this.host.state.targets.some((t) => t.label === s.label)) {
-          throw new CompileError("E0402", `duplicate label '${s.label}'`, s.start, s.start + s.label.length);
+          throw catalogued("E0402", "control.duplicateLabel", [s.label], s.start, s.start + s.label.length);
         }
         let body: Ref<Stmt> = s.body;
         while (body.kind === "labeled") body = labeledOf(body);
         // A jump straight after a label is in no list, so nothing could be put before it.
         if (this.host.state.awaited.length > 0 && (body.kind === "return" || body.kind === "break" || body.kind === "continue")) {
-          throw new CompileError("E0412", `this '${body.kind}' is written straight after a label, where the disposer of 'await using ${this.host.state.awaited.at(-1)!.name}' can't be awaited before it; put it in a block, as in '${s.label}: { ... }'`, body.start, body.end);
+          throw catalogued("E0412", "control.awaitUsingAfterLabel", [body.kind, this.host.state.awaited.at(-1)!.name, s.label], body.start, body.end);
         }
         const loop = ["while", "doWhile", "for", "forIn", "forOf"].includes(body.kind) ? standIn(body) : undefined;
         this.host.enterTarget({ stmt: standIn(s), kind: "label" as const, label: s.label, loop });
@@ -718,7 +717,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       case "continue": {
         const target = this.host.jumpTarget(s);
         if (this.host.state.floors.length > 0 && this.host.state.targets.findIndex((t) => t.stmt.id === target.id) < (this.host.state.floors.at(-1)! as i64)) {
-          throw new CompileError("E1102", `'${s.kind}' can't leave a comptime block, which runs while compiling, before the program does`, s.start, s.end);
+          throw catalogued("E1102", "control.jumpOutOfComptime", [s.kind], s.start, s.end);
         }
         if (this.host.cx.tables.session.plain === true) this.host.jumps().setId(s.id, { id: target.id, start: target.start, end: target.end });
         else this.host.jumps().set(cloneStmt(s), { id: target.id, start: target.start, end: target.end });
@@ -753,7 +752,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.finalizer !== undefined) this.host.state.finalizing++;
-        if (s.paramType !== undefined) throw new CompileError("E0004", "a catch parameter takes no type annotation: its type is what the 'try' can throw", s.paramType.start, s.paramType.end);
+        if (s.paramType !== undefined) throw catalogued("E0004", "control.catchAnnotation", [], s.paramType.start, s.paramType.end);
         // What the block raises goes to the catch, which takes the union of it.
         this.host.state.handlers.push([]);
         this.host.scoped(s.id, "block", s.block);
@@ -771,7 +770,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (sites.length === 0) {
-          const never = new CompileError("E0603", "nothing in this 'try' can throw, so its 'catch' never runs; remove the try/catch", s.start, s.start + 3);
+          const never = catalogued("E0603", "control.catchNeverRuns", [], s.start, s.start + 3);
           let callees: BodyId[] = [];
           for (const [x, i] of this.host.instance().calls.entries()) if (x.start >= s.start && x.end <= s.end) callees.push(this.host.cx.tables.arenas.instanceOf(i).body);
           this.host.cx.tryCallees.push([never.clone(), callees]);
@@ -810,7 +809,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A `return` in a match arm gives the arm its value, and never leaves the function.
         const armAt = this.host.state.targets.findLastIndex((t) => t.kind === "arm");
         if (this.host.state.floors.length > 0 && (armAt < 0 || armAt < (this.host.state.floors.at(-1)! as i64))) {
-          throw new CompileError("E1102", "'return' can't leave a comptime block, which runs while compiling; give a value with a 'comptime' expression instead", s.start, s.end);
+          throw catalogued("E1102", "control.returnOutOfComptime", [], s.start, s.end);
         }
         if (armAt >= 0) {
           const wanted = this.host.state.targets[armAt as usize]!.wanted === true;
@@ -819,10 +818,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const armEnd = this.host.state.targets[armAt as usize]!.stmt.end;
           if (this.host.cx.tables.session.plain === true) this.host.jumps().setId(s.id, { id: armId, start: armStart, end: armEnd });
           else this.host.jumps().set(cloneStmt(s), { id: armId, start: armStart, end: armEnd });
-          if (wanted && s.value === undefined) throw new CompileError("E0605", "this match gives a value, so a 'return' in its arm needs one", s.start, s.end);
+          if (wanted && s.value === undefined) throw catalogued("E0605", "control.matchReturnNeedsValue", [], s.start, s.end);
           // In TypeScript this would leave the function, which a return in an arm never does.
           if (!wanted && s.value !== undefined) {
-            throw new CompileError("E0605", "this match's value isn't used, so a 'return' in its arm can't give one, and it never leaves the function; return after the match instead", s.start, s.end);
+            throw catalogued("E0605", "control.matchReturnUnused", [], s.start, s.end);
           }
           if (s.value !== undefined) {
             const given = wanted ? this.exprs().value(s.value) : this.exprs().result(s.value);
@@ -835,18 +834,18 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const returned = this.host.state.returned;
           if (s.value !== undefined && returned === undefined) {
             const yielded = this.host.state.yielded;
-            throw new CompileError("E0606", `to return a value from a generator, declare what it returns, as in 'Generator<${(yielded !== undefined) ? this.host.cx.tables.typing.show(yielded) : "T"}, string>'`, s.value.start, s.value.end);
+            throw catalogued("E0606", "control.generatorReturnType", [(yielded !== undefined) ? this.host.cx.tables.typing.show(yielded) : "T"], s.value.start, s.value.end);
           }
           if (returned === undefined) return undefined;
-          if (s.value === undefined) throw new CompileError("E0101", `this generator returns '${this.host.cx.tables.typing.show(returned)}', so its 'return' needs a value`, s.start, s.end);
+          if (s.value === undefined) throw catalogued("E0101", "control.generatorReturnNeedsValue", [this.host.cx.tables.typing.show(returned)], s.start, s.end);
           this.exprs().expect(s.value, returned);
           const t = this.exprs().value(s.value);
           this.exprs().coerceAs(s.value, t, returned, "expr.returnNotAssignable", []);
           return undefined;
         }
         if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
-        if (this.host.f().self?.constructor === true && s.value !== undefined) throw new CompileError("E0605", "a constructor can't return a value", s.start, s.end);
-        if (this.host.state.unset.size > 0) throw new CompileError("E0605", "a constructor can't return before every field is assigned", s.start, s.end);
+        if (this.host.f().self?.constructor === true && s.value !== undefined) throw catalogued("E0605", "control.constructorReturnValue", [], s.start, s.end);
+        if (this.host.state.unset.size > 0) throw catalogued("E0605", "control.constructorEarlyReturn", [], s.start, s.end);
         const declared = this.host.state.declared;
         if (declared !== undefined && s.value !== undefined) this.exprs().expect(s.value, declared);
         // An arrow's expression body may be a call returning nothing.
@@ -858,7 +857,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // as the callable an arrow's signature describes.
         const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
         if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn" && !fieldArrow) {
-          if (this.host.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
+          if (this.host.f().comptime === "const") throw catalogued("E0801", "control.constFunctionArrow", [], s.value!.start, s.value!.end);
           throw unsupported("functions returned without a function return type", s.value!);
         }
         // A top-level const lives for the whole program, with no holder for the borrow checker
@@ -869,19 +868,19 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const expected = this.host.state.declared ?? this.host.state.inferred;
         // A subclass's copy of a member returning `this` must give back the subclass.
         const ownType = this.host.f().self?.type;
-        const inherits = this.host.f().copyOf !== undefined && selfTyped(this.host.f()) ? `: '${this.host.cx.tables.typing.show(ownType!)}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'` : "";
+        const inherits = this.host.f().copyOf !== undefined && selfTyped(this.host.f());
         if (expected !== undefined && s.value !== undefined) {
-          if (inherits === "") this.exprs().coerceAs(s.value, type, expected, "expr.returnNotAssignable", []);
+          if (!inherits) this.exprs().coerceAs(s.value, type, expected, "expr.returnNotAssignable", []);
           else this.exprs().coerceAs(s.value, type, expected, "expr.returnNotAssignableInherited", [this.host.cx.tables.typing.show(ownType!)]);
         }
-        else if (expected !== undefined && type !== expected) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.show(expected)}'${inherits}`, s.start, s.end);
+        else if (expected !== undefined && type !== expected) throw catalogued("E0101", inherits ? "expr.returnNotAssignableInherited" : "expr.returnNotAssignable", inherits ? [this.host.cx.tables.typing.show(type), this.host.cx.tables.typing.show(expected), this.host.cx.tables.typing.show(ownType!)] : [this.host.cx.tables.typing.show(type), this.host.cx.tables.typing.show(expected)], s.start, s.end);
         const bound = r?.kind === "param" ? recOf(this.host.cx.tables.typing, r.bound) : undefined;
         const passedOn = bound?.kind === "function" && bound.generic !== undefined;
         const family = this.host.state.family;
-        if (family !== undefined && !passedOn && !(r?.kind === "closure" && r.generic !== undefined)) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
+        if (family !== undefined && !passedOn && !(r?.kind === "closure" && r.generic !== undefined)) throw catalogued("E0101", "control.genericFunctionReturn", [this.host.cx.tables.typing.show(type), this.host.cx.tables.typing.show(family)], s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
         const trait = this.host.state.trait;
         const reason = trait !== undefined ? unsatisfied(type, trait, this.host.members(), s.value !== undefined ? { start: s.value.start, end: s.value.end } : { start: s.start, end: s.end }) : undefined;
-        if (reason !== undefined) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.rec(this.host.state.trait!).name}': ${reason}`, s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
+        if (reason !== undefined) throw catalogued("E0101", "control.returnInterfaceReason", [this.host.cx.tables.typing.show(type), this.host.cx.tables.typing.rec(this.host.state.trait!).name, reason], s.value !== undefined ? s.value.start : s.start, s.value !== undefined ? s.value.end : s.end);
         this.host.state.inferred = expected ?? type;
         return undefined;
       }
@@ -897,9 +896,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const o = recOf(this.host.cx.tables.typing, object);
     const channel = o?.kind === "block" && o.which === "Channel" ? this.host.cx.tables.typing.lowerKeepingBrands(o.of) : undefined;
     if (yields === undefined && channel === undefined) {
-      throw new CompileError("E0119", `'for await' loops over an async generator, a Channel or a ReadableStream, not '${this.host.cx.tables.typing.show(through)}'`, s.right.start, s.right.end);
+      throw catalogued("E0119", "control.forAwaitIterable", [this.host.cx.tables.typing.show(through)], s.right.start, s.right.end);
     }
-    if (yields !== undefined && isRefType(this.host.cx.tables.typing, through) && !this.host.cx.tables.typing.rec(through).mutable) throw new CompileError("E0206", "a 'for await' loop advances its generator, so it needs a 'Mut' reference to it, not a 'Ref'", s.right.start, s.right.end);
+    if (yields !== undefined && isRefType(this.host.cx.tables.typing, through) && !this.host.cx.tables.typing.rec(through).mutable) throw catalogued("E0206", "control.forAwaitGeneratorRef", [], s.right.start, s.right.end);
     const error = this.host.cx.tables.typing.generatorThrows(object);
     if ((error !== undefined)) this.host.raise(s.right, error, "this generator");
     this.host.pushScope(new Map<string, LocalId>());
@@ -917,16 +916,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   // so nothing the statement made is pending across it. Its value is what `next(x)` sends.
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
-    if ((this.host.state.generatorType === undefined)) throw new CompileError("E0606", "'yield' can only be used inside a 'function*'", e.start, e.end);
+    if ((this.host.state.generatorType === undefined)) throw catalogued("E0606", "expr.yieldOutsideGenerator", [], e.start, e.end);
     if (this.host.st.yieldable.has(e) && this.host.f().async === true) throw unsupported("values sent into an async generator's 'next'", e);
     if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
       const sofar = this.host.state.yielded;
-      throw new CompileError("E0606", `this 'yield' gives what 'next(x)' sends, so declare what that is, as in 'Generator<${(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"}, void, string>'`, e.start, e.end);
+      throw catalogued("E0606", "control.yieldSentType", [(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"], e.start, e.end);
     }
     if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
     if (this.host.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
     if (e.delegate) throw unsupported("'yield*'", e);
-    if ((e.value === undefined)) throw new CompileError("E0606", "a generator's 'yield' gives a value, like 'yield x;'", e.start, e.end);
+    if ((e.value === undefined)) throw catalogued("E0606", "control.yieldNeedsValue", [], e.start, e.end);
     const yielded = this.host.state.yielded;
     if (yielded !== undefined) this.exprs().expect(e.value, yielded);
     const t = this.exprs().value(e.value);

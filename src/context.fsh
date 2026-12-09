@@ -27,10 +27,14 @@ export type Elements = Extract<Expr, { kind: "array" }>["elements"];
 export const I64_MAX = (1n << 63n) - 1n;
 // The methods of std's Router that add a route for one path and one handler.
 export const ROUTE_METHODS = ["get", "post", "put", "patch", "delete", "all"];
-// What a route's handler says beyond a plain one: how many parameters it takes, the type it reads
-// the request's body as, what it gives when that isn't a Response, each as the handler wrote it
-// when it is an arrow, whether its call is awaited, and whether it says it throws.
-export type RouteHandler = { params: usize; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
+// What a route's handler says beyond a plain one: what each of its parameters is given, the type it
+// reads the request's body as, what it gives when that isn't a Response, each as the handler wrote
+// it when it is an arrow, whether its call is awaited, and whether it says it throws.
+export type RouteHandler = { roles: HandlerRole[]; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
+// What one parameter of a route's handler is given: the request, the router's state, the body read
+// as JSON, what a class implementing std's FromRequest makes of the request, or a field of the
+// state found by its type.
+export type HandlerRole = { kind: "req" } | { kind: "state" } | { kind: "body" } | { kind: "from"; name: string; awaits: boolean } | { kind: "field"; name: string; copies: boolean };
 // What `coerceAs` passes for the message it makes only when the value doesn't fit: this, then the
 // renames `coerceNow` made of the type the message starts with, each "\u0001<from>\u0002<to>" with
 // both types shown, then "\u0000".

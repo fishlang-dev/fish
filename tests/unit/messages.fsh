@@ -65,7 +65,7 @@ test("expectation, receiver and call messages choose between whole messages", ()
 });
 
 test("JS interop messages choose between whole messages", () => {
-  same(message("expr.handlerStateParams", ["3"]), "a route's handler takes the request, the router's state and, to have its body read as JSON, a parameter of the body's type, not 3 parameters", "a handler with the router's state");
+  same(message("expr.handlerUnresolved", ["i64", "NewUser"]), "a route's handler can't be given a 'i64': it isn't the request, the router's state, a field of the state by its type, or a class implementing FromRequest, and the body, read as JSON, is already the 'NewUser'", "a handler parameter nothing gives");
   same(message("expr.socketHostConnectArgs", ["TcpStream.connect", "TcpStream", "connect"]), "'TcpStream.connect' takes a host address and a port, like 'TcpStream.connect(\"127.0.0.1\", 8080)', and may take an AbortSignal", "a connect taking a signal");
   same(message("expr.spawnFunctionShared", ["spawnBlocking", "Rc<i64>"]), "'spawnBlocking' runs this function on another thread, so it must own everything it uses; it holds a 'Rc<i64>', which counts its owners without atomics, so only one thread may use it; use a 'shared' value instead", "a function holding an Rc");
   same(message("expr.jsReadPromise", ["done", "Job"]), "reading property 'done' of 'Job' isn't supported yet: it holds a Promise, which Fish can give JS but not read back", "a Promise property");
@@ -136,6 +136,37 @@ test("type annotation messages choose between whole messages", () => {
   same(message("typefns.notFieldOfMember", ["x", "A", "A | B"]), "'x' isn't a field of 'A', a member of 'A | B'", "a field missing from a union's member");
   same(message("typefns.setKeyCompound", ["Point"]), "a 'Set' holds strings or numbers, or unions of their literals, not 'Point'; a tuple, or a class or an enum with '@derive(Hash, Eq)', is a key when everything in it is, and a float never is", "a set of objects");
   same(message("typefns.mapKey", ["f64"]), "a 'Map' is keyed by strings or numbers, or unions of their literals, not 'f64'", "a float key");
+});
+
+test("statement, destructuring and class messages choose between whole messages", () => {
+  same(message("control.lazyPromiseSpawn", []), "this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await', or wrap the call in 'spawn(...)' for fire-and-forget", "a promise that can be spawned");
+  same(message("control.awaitUsingLeavesHidden", ["break", "r"]), "this 'break' leaves the scope of 'await using r' where another 'r' hides it, so its disposer can't be awaited here; give the inner 'r' another name", "a hidden 'await using'");
+  same(message("control.awaitUsingAfterLabel", ["for", "r", "outer"]), "this 'for' is written straight after a label, where the disposer of 'await using r' can't be awaited before it; put it in a block, as in 'outer: { ... }'", "a labeled loop");
+  same(message("classes.duplicateGetter", ["x"]), "duplicate getter 'x'", "a getter twice");
+  same(message("classes.overrideNoStaticMember", ["make", "Base"]), "'make' can't be marked 'override': 'Base' has no static member 'make' for it to replace", "a static override");
+  same(message("classes.implementsProtected", ["area", "Shape"]), "'area' implements a protected abstract member of 'Shape', so it must be public or protected", "a protected abstract member");
+  same(message("classes.disposerReturnsPromise", ["[Symbol.asyncDispose]", "'async [Symbol.asyncDispose](this: Mut<this>): Promise<void> { ... }'"]), "a '[Symbol.asyncDispose]' method returns 'Promise<void>'; write it as 'async [Symbol.asyncDispose](this: Mut<this>): Promise<void> { ... }'", "an async disposer's shape");
+  same(message("locals.enumOuterName", ["E", "n"]), "the local enum 'E' can't use 'n' from the function around it, which it may outlive; use a constant from the top level", "a local enum");
+  same(message("locals.classBeforeDeclaration", ["C"]), "class 'C' is used before its declaration", "a local class used early");
+  same(message("bodies.macroMemberTopLevel", []), "a macro on a member applies in a top-level class", "a macro on a nested member");
+  same(message("destructuring.objectPattern", ["i64"]), "'{ ... }' destructures an object or an instance, not 'i64'", "braces that aren't arguments stay");
+});
+
+test("generic, registry, operator, union and comptime messages choose between whole messages", () => {
+  same(message("registry.overrideOptionalParam", ["m", "A.m", "1", "y"]), "'m' overrides 'A.m', which takes 1 parameter, so its parameter 'y' must be optional", "one parameter overridden");
+  same(message("registry.overrideOptionalParams", ["m", "A.m", "2", "z"]), "'m' overrides 'A.m', which takes 2 parameters, so its parameter 'z' must be optional", "parameters overridden");
+  same(message("registry.fromNeeded", ["AppError", "DbError"]), "class 'AppError' implements 'From<DbError>', so it needs 'static from(e: DbError): AppError'", "a From's static");
+  same(message("generics.constraint", ["string", "Shape"]), "type 'string' does not satisfy the constraint 'Shape'", "a constraint with no reason");
+  same(message("generics.constraintBecause", ["string", "Shape", "property 'area' is missing"]), "type 'string' does not satisfy the constraint 'Shape': property 'area' is missing", "a constraint with a reason");
+  same(message("generics.neverEndsComptime", ["f"]), "instantiating 'f' never ends: each instance needs another with a different comptime value", "comptime recursion");
+  same(message("generics.expectsTypeArg", ["Box", "1", "2"]), "type 'Box' expects 1 type argument, but got 2", "one type argument");
+  same(message("unions.inNoKeysAn", ["i64"]), "'in' tests an object or a class instance for a key, and an 'i64' has none to test; narrow the value to an object first", "'an' before a vowel");
+  same(message("unions.inNoKeys", ["string"]), "'in' tests an object or a class instance for a key, and a 'string' has none to test; narrow the value to an object first", "'a' before a consonant");
+  same(message("unions.throughUnion", ["mutably borrow", "x", "A | B"]), "can't mutably borrow 'x' through 'A | B'; narrow it to one member first", "an action through a union");
+  same(message("keys.ofType", ["string"]), "a computed key has to be known while compiling, and this is a 'string'; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time", "a computed key's reason");
+  same(message("interfaces.missingStaticNotClass", ["parse", "{ x: i64 }", "Parse"]), "static method 'parse' is missing in type '{ x: i64 }' but required in type 'Parse'; only a class has static methods", "a static method an object lacks");
+  same(message("comptime.needsItself", ["A", ""]), "'A' needs its own value to compute its value", "a const reading itself");
+  same(message("expr.udpGroupAddress", ["i64", "string", "joinMulticast"]), "'joinMulticast' takes a multicast group's address and may take the interface to use, like 'joinMulticast(\"239.1.2.3\")', not 'i64'", "a UDP group's address");
 });
 
 test("every catalog's messages are English's, with the same arguments", () => {

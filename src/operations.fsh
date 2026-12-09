@@ -134,7 +134,7 @@ export class Operations<C extends Context> {
     const number = local !== undefined ? this.ctx.view().numberKeys.get(local) : undefined;
     if (number !== undefined) return number;
     if (leaf.kind === "ident" && local === undefined && isNumeric(t) && this.ctx.tables().topKeys !== undefined) return this.ctx.tables().topKeys!.read(leaf);
-    throw unknownKey(leaf, `this is a '${this.typing().show(t)}'`);
+    throw unknownKey(leaf, "keys.ofType", [this.typing().show(t)]);
   }
 
   /** @throws {CompileError} */

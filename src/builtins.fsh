@@ -753,8 +753,7 @@ export class Builtins<C extends Context> {
     if (callee.name === "swap") {
       const lent = this.ctx.tables().typing.refType(t, false);
       const given = this.ctx.value(e.args[0]!);
-      const message = `'swap' takes another '${this.typing().show(t)}' to exchange values with, not '${this.typing().show(given)}'`;
-      this.ctx.coerce(e.args[0]!, given, lent, message);
+      this.ctx.coerceShown(e.args[0]!, given, lent, t, "expr.swapOther", []);
       return { type: "void", what: "'swap'" };
     }
     for (const a of e.args) {
@@ -1072,8 +1071,7 @@ export class Builtins<C extends Context> {
     if (callee.name === "acquireMany" || callee.name === "addPermits") {
       this.ctx.expect(e.args[0]!, "i64");
       const given = this.ctx.value(e.args[0]!);
-      const message = `'${callee.name}' takes a number of slots as an 'i64', not '${this.typing().show(given)}'`;
-      this.ctx.coerce(e.args[0]!, given, "i64", message);
+      this.ctx.coerceAs(e.args[0]!, given, "i64", "expr.semaphoreSlots", [callee.name]);
       if (callee.name === "addPermits") return { type: "void", what: "'addPermits'" };
     }
     // std's own TLS setup, `startTls(serverName, ca, alpn)` on a stream and `listenTls(cert, key)`
@@ -1129,8 +1127,7 @@ export class Builtins<C extends Context> {
       if (arg.kind === "string" && arg.value !== "read" && arg.value !== "write" && arg.value !== "both") throw catalogued("E0504", "expr.shutdownHalf", [arg.value], arg.start, arg.end);
       this.ctx.expect(arg, "string");
       const given = this.ctx.value(arg);
-      const said = `'shutdown' takes "read", "write" or "both", not '${this.typing().show(given)}'`;
-      this.ctx.coerce(arg, given, "string", said);
+      this.ctx.coerceAs(arg, given, "string", "expr.shutdownHow", []);
     }
     return { type: "void", what: "'shutdown'" };
   }
@@ -1194,13 +1191,12 @@ export class Builtins<C extends Context> {
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'UdpSocket' methods", callee);
     const group = name === "joinMulticast" || name === "leaveMulticast";
     const want: Type = group ? "string" : name === "setMulticastTtl" ? "i64" : "boolean";
-    const usage = group ? `a multicast group's address and may take the interface to use, like '${name}("239.1.2.3")'` : name === "setMulticastTtl" ? "a TTL from 0 to 255 as an 'i64'" : "a 'boolean'";
+    const usage = group ? "expr.udpGroupAddress" : name === "setMulticastTtl" ? "expr.udpTtl" : "expr.udpFlag";
     if (group ? e.args.length < 1 || e.args.length > 2 : e.args.length !== 1) throw catalogued("E0504", group ? "expr.udpGroupArgs" : name === "setMulticastTtl" ? "expr.udpTtlArgs" : "expr.udpFlagArgs", [name], e.start, e.end);
     for (const arg of e.args) {
       this.ctx.expect(arg, want);
       const given = this.ctx.value(arg);
-      const message = `${what} takes ${usage}, not '${this.typing().show(given)}'`;
-      this.ctx.coerce(arg, given, want, message);
+      this.ctx.coerceAs(arg, given, want, usage, [name]);
     }
     const error = this.interop().ioError();
     this.ctx.raise(e, error, what);
@@ -1218,15 +1214,14 @@ export class Builtins<C extends Context> {
     if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'TcpStream' methods", callee);
     const timeout = name === "setReadTimeout" || name === "setWriteTimeout";
     const wants: Type[] = timeout ? ["i64"] : name === "setKeepAlive" ? ["boolean", "i64"] : ["boolean"];
-    const usage = timeout ? "the milliseconds a wait may take as an 'i64', or 0 for no limit" : name === "setKeepAlive" ? "whether to send keepalive probes and may take the milliseconds before the first, like 'setKeepAlive(true, 60000)'" : "whether to send small writes at once, like 'setNoDelay(true)', or nothing for true";
+    const usage = timeout ? "expr.tcpTimeout" : name === "setKeepAlive" ? "expr.tcpKeepAlive" : "expr.tcpNoDelay";
     if (e.args.length > wants.length || (timeout && e.args.length === 0)) throw catalogued("E0504", timeout ? "expr.tcpTimeoutArgs" : name === "setKeepAlive" ? "expr.tcpKeepAliveArgs" : "expr.tcpNoDelayArgs", [name], e.start, e.end);
     for (let i: usize = 0; i < e.args.length; i++) {
       const arg: Ref<Expr> = e.args[i]!;
       const want = wants[i]!;
       this.ctx.expect(arg, want);
       const given = this.ctx.value(arg);
-      const message = `${what} takes ${usage}, not '${this.ctx.typing().show(given)}'`;
-      this.ctx.coerce(arg, given, want, message);
+      this.ctx.coerceAs(arg, given, want, usage, [name]);
     }
     const error = this.interop().ioError();
     this.ctx.raise(e, error, what);
@@ -1274,8 +1269,7 @@ export class Builtins<C extends Context> {
     const given = this.ctx.value(listener);
     const blocker = this.interop().unsent(given);
     if (blocker !== undefined) throw catalogued("E0303", "expr.abortListenerSent", [handler ? "onabort" : "addEventListener", this.ctx.typing().show(blocker)], listener.start, listener.end);
-    const message = `${what} takes a function of no arguments that gives nothing, not '${this.ctx.typing().show(given)}'`;
-    this.ctx.coerce(listener, given, fn, message);
+    this.ctx.coerceAs(listener, given, fn, "expr.abortListenerType", [what]);
     return { type: "void", what };
   }
 
@@ -1284,8 +1278,7 @@ export class Builtins<C extends Context> {
   private reasonArgument(this: Mut<this>, x: Ref<Expr>, what: string): void {
     this.ctx.expect(x, "string");
     const given = this.ctx.value(x);
-    const message = `${what} takes its reason as a 'string', not '${this.ctx.typing().show(given)}'`;
-    this.ctx.coerce(x, given, "string", message);
+    this.ctx.coerceAs(x, given, "string", "expr.abortReason", [what]);
   }
 
   // A literal list lends each signal, as a wait's is, so 'req.signal' stays the request's.
@@ -1318,11 +1311,11 @@ export class Builtins<C extends Context> {
   // system says no. std's own `TcpListener.unix(path)` and `TcpStream.unix(path)` give a socket on a
   // path typed as TCP's, so serve and fetch share their HTTP code.
   /** @throws {CompileError} */
-  // A value read and coerced to `to`.
+  // A value read and coerced to `to`, the catalog's message `key` when it doesn't fit.
   /** @throws {CompileError} */
-  coerceValue(this: Mut<this>, e: Ref<Expr>, to: Type, message: string): void {
+  coerceValue(this: Mut<this>, e: Ref<Expr>, to: Type, key: string): void {
     const given = this.ctx.value(e);
-    this.ctx.coerce(e, given, to, message);
+    this.ctx.coerceAs(e, given, to, key, []);
   }
 
   // An array literal takes a declared element type, each element meeting it.

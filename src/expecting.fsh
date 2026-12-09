@@ -1411,8 +1411,7 @@ export class Expecting<C extends Context> {
       this.ctx.exprsState.once.add(key.id);
       return { id: nextId(this.ctx.tables().ids), kind: "string", value: literalKey(r.value), start: key.start, end: key.end };
     }
-    const message = `a dictionary's keys are strings, not '${this.typing().show(t)}'`;
-    this.ctx.coerce(key, t, "string", message);
+    this.ctx.coerceAs(key, t, "string", "expr.dictionaryKey", []);
     this.ctx.exprsState.once.add(key.id);
     return cloneExpr(key);
   }

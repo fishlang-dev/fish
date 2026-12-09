@@ -1,6 +1,6 @@
 import { separatePrivateNames } from "./classes.fsh";
 import { type Tables } from "./compilation.fsh";
-import { CompileError, named } from "./diag.fsh";
+import { catalogued, CompileError, named } from "./diag.fsh";
 import { stdFor } from "./std.fsh";
 import type { Declarator, Expr, Func as Declared, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { nextId, NodeMap, NodeSet, Rewrites, walk, walkWhile, type Ids, holdsNode } from "./nodes.fsh";
@@ -442,7 +442,7 @@ export const isUsing = (keyword: string): boolean => keyword === "using" || keyw
 // A loop's head ends with each pass and never with a block the program wrote, so a `using`
 // there has no scope to be disposed at the end of.
 export function usingInHead(s: Ref<Extract<Stmt, { kind: "let" }>>): CompileError {
-  return new CompileError("E0411", `'${s.keyword}' can't be declared in a 'for' head; declare it in the loop's body, where it is disposed at the end of each pass`, s.start, s.start + s.keyword.length);
+  return catalogued("E0411", "bodies.usingInForHead", [s.keyword], s.start, s.start + s.keyword.length);
 }
 
 // A pattern of names, holes and renames only, which a loop takes apart part by part.
@@ -687,7 +687,7 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
       if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("'this' parameters", e.params[0]!);
       const own = ownThis(e.body);
       // TypeScript's noImplicitThis refuses it too; as an arrow it would read the `this` around it.
-      if (own !== undefined) throw new CompileError("E0708", "a function expression has a 'this' of its own, which Fish doesn't give it; use an arrow to read the 'this' around it, or pass what it needs as a parameter", own.start, own.end);
+      if (own !== undefined) throw catalogued("E0708", "bodies.functionExpressionThis", [], own.start, own.end);
       const name = e.name;
       const holder = held.get(e.id);
       const recursive = name !== undefined && freeNames(e.params, e.body).has(name);
@@ -779,22 +779,22 @@ export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): S
   let written = given;
   // A macro applies only to a top-level declaration; the top-level ones are expanded already.
   // The first decorator found where no macro reaches, with why.
-  let misplaced: { start: usize; end: usize; message: string }[] = [];
+  let misplaced: { start: usize; end: usize; key: string }[] = [];
   walk({ of: "stmts", node: written }, (n) => {
     if (misplaced.length > 0) return;
     if (n.of === "stmt") {
       const s = n.node;
       if ((s.kind === "function" || s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")) {
         const at = firstSpan(s.decorators);
-        if (at !== undefined) misplaced.push({ start: at.start, end: at.end, message: "a macro applies to a top-level declaration" });
+        if (at !== undefined) misplaced.push({ start: at.start, end: at.end, key: "bodies.macroTopLevel" });
       }
     } else if (n.of === "classMember") {
       const m = n.node;
       // A member's decorator a top-level class's expansion didn't reach is on a class no macro runs on.
-      if (m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0) misplaced.push({ start: m.decorators[0]!.start, end: m.decorators[0]!.end, message: "a macro on a member applies in a top-level class" });
+      if (m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0) misplaced.push({ start: m.decorators[0]!.start, end: m.decorators[0]!.end, key: "bodies.macroMemberTopLevel" });
     }
   });
-  if (misplaced.length > 0) throw new CompileError("E1103", misplaced[0]!.message, misplaced[0]!.start, misplaced[0]!.end);
+  if (misplaced.length > 0) throw catalogued("E1103", misplaced[0]!.key, [], misplaced[0]!.start, misplaced[0]!.end);
   written = lowerOverloads(tables.ids, written);
   localKeys(written);
   tables.routeTable = routeTables(written);

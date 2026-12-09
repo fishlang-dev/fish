@@ -542,16 +542,30 @@ export function inManifest(e: CompileError, file: string, given?: string): Compi
   return e;
 }
 
-// A new package named `name` in `dir`: its manifest, and a greeting entry and a `.gitignore`
-// where there are none, so a directory already holding code keeps it.
+// What a template adds to a new package: its files, the manifest's tables between [package] and
+// [dependencies], and its `.gitignore`.
+export type PackageTemplate = { files: { path: string; text: string }[]; manifest: string; ignore: string };
+
+// A new package named `name` in `dir`: its manifest, and the template's files, or else a greeting
+// entry, and a `.gitignore`, each only where there is none, so a directory already holding code
+// keeps it.
 /** @throws {IoError} */
-export function createPackage(dir: string, name: string): void {
+export function createPackage(dir: string, name: string, template?: PackageTemplate): void {
   mkdirSync(join(dir, "src"), { recursive: true });
-  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n\n[dependencies]\n`);
+  const tables = template !== undefined ? template.manifest : "";
+  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n${tables}\n[dependencies]\n`);
+  if (template !== undefined) {
+    for (const f of template.files) {
+      const at = join(dir, f.path);
+      if (existsSync(at)) continue;
+      mkdirSync(dirname(at), { recursive: true });
+      writeFileSync(at, f.text);
+    }
+  }
   const entry = join(dir, "src", "main.fsh");
   if (!existsSync(entry)) writeFileSync(entry, `function main() {\n  console.log("Hello from ${name}!");\n}\n`);
   const ignore = join(dir, ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "/target\n");
+  if (!existsSync(ignore)) writeFileSync(ignore, template !== undefined ? template.ignore : "/target\n");
 }
 
 // Whether `dir` is missing or holds nothing, so a new package can be made there.

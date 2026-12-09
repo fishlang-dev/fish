@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Declarator, Expr, ObjectProp, Pattern, PatternProp, Span, Stmt, TypeNode } from "./parser.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
@@ -96,7 +96,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
 
   /** @throws {CompileError} */
   private destructureFrom(this: Mut<this>, out: Mut<Destructured>, p: Ref<Pattern>, value: Expr): void {
-    if (p.kind !== "array" && p.kind !== "object") throw new CompileError("E0003", "this can't be a destructuring target; assign to a variable, a field or an element", p.start, p.end);
+    if (p.kind !== "array" && p.kind !== "object") throw catalogued("E0003", "destructuring.notTarget", [], p.start, p.end);
     // A literal is taken part by part, each part typed as its target.
     if (p.kind === "array" && value.kind === "array" && !value.elements.some((x) => x === undefined || x.kind === "spread")) {
       let parts: { writes: Stmt[] | undefined; read: Expr | undefined }[] = [];
@@ -125,7 +125,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const read = i < parts.length && parts[i]!.read !== undefined ? cloneExpr(parts[i]!.read!) : undefined;
         if (i < parts.length && parts[i]!.writes !== undefined) for (const w of parts[i]!.writes!) out.writes.push(cloneStmt(w));
         else if (read !== undefined) this.destructureWrite(out, q, read);
-        else if (q.kind !== "default") throw new CompileError("E0003", `the array on the right has no element at index ${i} for this target`, q.start, q.end);
+        else if (q.kind !== "default") throw catalogued("E0003", "destructuring.noElement", [`${i}`], q.start, q.end);
         else this.destructureWrite(out, q.target, cloneExpr(q.value));
       }
       if (p.rest !== undefined) {
@@ -151,7 +151,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const part = parts.get(typeof prop.key === "string" ? prop.key : "");
         if (part !== undefined) this.destructureWrite(out, prop.value, cloneExpr(part));
         else if (prop.value.kind === "default") this.destructureWrite(out, prop.value.target, cloneExpr(prop.value.value));
-        else throw new CompileError("E0003", `the object on the right has no property '${keyText(prop.key)}' for this target${typeof prop.key === "string" ? didYouMean(prop.key, [...parts.keys()]) : ""}`, prop.start, prop.end);
+        else throw catalogued("E0003", "destructuring.noProperty", [keyText(prop.key), typeof prop.key === "string" ? didYouMean(prop.key, [...parts.keys()]) : ""], prop.start, prop.end);
       }
       return;
     }
@@ -229,7 +229,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const rest = q.rest !== undefined ? this.partShape(leaves, q.rest!) : undefined;
       return objectPattern(nextId(this.host.cx.tables.ids), props, rest, q);
     }
-    throw new CompileError("E0003", "this can't be a destructuring target; assign to a variable, a field or an element", q.start, q.end);
+    throw catalogued("E0003", "destructuring.notTarget", [], q.start, q.end);
   }
 
   // The type a destructured part's fresh variable takes: its target's, as declared.
@@ -354,7 +354,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (this.host.state.walking !== s.id) throw unsupported("destructuring patterns here", pattern);
     // A place is read part by part where it is, so only the parts named move out of it, as in
     // Rust; any other value goes to a variable named for the pattern, as messages show it.
-    if (d.init === undefined) throw new CompileError("E0406", "a destructuring declaration needs its value where it is declared, as TypeScript requires", d.start, d.end);
+    if (d.init === undefined) throw catalogued("E0406", "destructuring.needsValue", [], d.start, d.end);
     const init: Ref<Expr> = d.init!;
     let type = readsPlace(init) && d.type === undefined ? this.exprs().value(init) : undefined;
     // A getter along the path runs each time the path is read, so its result is kept once.
@@ -392,15 +392,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       // of its members', as a member read of it is.
       const members = w?.kind === "union" ? w.members.slice() : [whole];
       if (!members.every((m) => kindOf(this.host.cx.tables.typing, m) === "object" || kindOf(this.host.cx.tables.typing, m) === "class" || (m === whole && kindOf(this.host.cx.tables.typing, m) === "interface"))) {
-        throw new CompileError("E0003", `'{ ... }' destructures an object or an instance, not '${this.host.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
+        throw catalogued("E0003", "destructuring.objectPattern", [this.host.cx.tables.typing.show(destructuring)], pattern.start, pattern.end);
       }
       let taken = new Set<string>();
       for (const p of pattern.props) {
         const key = typeof p.key === "string" ? p.key : this.exprs().knownKey(p.key);
         const found = members.map((m) => this.host.cx.tables.typing.field(m as ClassType | ObjectType, key));
         const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
-        if (method) throw new CompileError("E0003", `'{ ... }' can't take method '${key}' out of '${this.host.cx.tables.typing.show(whole)}'; call it on the value, as in 'x.${key}()'`, p.start, p.end);
-        if (found.some((f) => f === undefined)) throw new CompileError("E0502", `property '${key}' does not exist on type '${this.host.cx.tables.typing.show(whole)}'${didYouMean(key, sharedFields(this.host.cx.tables.typing, members))}`, p.start, p.end);
+        if (method) throw catalogued("E0003", "destructuring.objectPatternMethod", [key, this.host.cx.tables.typing.show(whole)], p.start, p.end);
+        if (found.some((f) => f === undefined)) throw catalogued("E0502", "expr.noProperty", [key, this.host.cx.tables.typing.show(whole), didYouMean(key, sharedFields(this.host.cx.tables.typing, members))], p.start, p.end);
         taken.add(key);
         const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
         const fieldType = this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
@@ -424,7 +424,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     } else if (this.host.cx.tables.typing.isTuple(whole)) {
       const elements = this.host.cx.tables.typing.elementsOf(whole as ObjectType);
       const many = this.host.cx.tables.typing.rec(whole as ObjectType).rest;
-      if (pattern.elements.length > elements.length && many === undefined) throw new CompileError("E0117", `tuple type '${this.host.cx.tables.typing.show(whole)}' of length ${elements.length} has no element at index ${elements.length}`, pattern.start, pattern.end);
+      if (pattern.elements.length > elements.length && many === undefined) throw catalogued("E0117", "expr.tupleIndex", [this.host.cx.tables.typing.show(whole), `${elements.length}`, `${elements.length}`], pattern.start, pattern.end);
       // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
       // part after the names taken from it, as an array pattern's rest is, when they copy.
       const later = (pattern.elements.length as i64) - (elements.length as i64);
@@ -437,7 +437,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         // `.at(i)` on the rest, which an array pattern's default reads too.
         if (i >= elements.length && p.kind === "default") {
           // Read with `.at(i)`, a value that doesn't copy would be copied where `t[i]` moves it.
-          if (!this.host.cx.tables.typing.isCopy(many!)) throw new CompileError("E0117", `a default past a tuple's fixed elements would take a '${this.host.cx.tables.typing.show(many!)}' out of the tuple's rest when it is there, leaving a hole; destructure without the default, or index it and clone`, p.start, p.end);
+          if (!this.host.cx.tables.typing.isCopy(many!)) throw catalogued("E0117", "destructuring.tupleRestDefault", [this.host.cx.tables.typing.show(many!)], p.start, p.end);
           const array: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "...", optional: false, ...at };
           this.host.cx.tables.restStarts.set(cloneExpr(array), elements.length);
           const read: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: array, name: "at", optional: false, ...at }, args: [{ id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i - elements.length), ...at }], typeArgs: [], optional: false, ...at };
@@ -472,7 +472,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     } else if (w?.kind === "array") {
       const element = w.element;
       // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in.
-      if (!this.host.cx.tables.typing.isCopy(element)) throw new CompileError("E0202", `an array pattern reads each element as 'xs[i]', and a '${this.host.cx.tables.typing.show(element)}' would be moved out of the array, leaving a hole; index it and clone, or loop over it`, pattern.start, pattern.end);
+      if (!this.host.cx.tables.typing.isCopy(element)) throw catalogued("E0202", "destructuring.arrayPatternMove", [this.host.cx.tables.typing.show(element)], pattern.start, pattern.end);
       for (let i: usize = 0; i < pattern.elements.length; i++) {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
@@ -491,7 +491,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const slice: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.partFrom(source, indexes, held, at), name: "slice", optional: false, ...at }, args: [{ id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(pattern.elements.length), ...at }], typeArgs: [], optional: false, ...at };
         parts.push([clonePattern(rest), slice, whole]);
       }
-    } else throw new CompileError("E0003", `'[ ... ]' destructures a tuple, like '[i64, string]', or an array, not '${this.host.cx.tables.typing.show(destructuring)}'`, pattern.start, pattern.end);
+    } else throw catalogued("E0003", "destructuring.arrayPattern", [this.host.cx.tables.typing.show(destructuring)], pattern.start, pattern.end);
     let lets: Stmt[] = [];
     while (parts.length > 0) {
       const [target, partInit, partType] = parts.shift()!;
@@ -574,7 +574,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const fixed = this.host.cx.tables.typing.elementsOf(tuple);
     let parts: Type[] = [...fixed];
     if (rest !== undefined) parts.push(rest);
-    if (parts.length === 0) throw new CompileError("E0119", "this tuple is empty, so a 'for...of' over it would never run its body", s.right.start, s.right.end);
+    if (parts.length === 0) throw catalogued("E0119", "destructuring.emptyTupleLoop", [], s.right.start, s.right.end);
     const element = parts.every((p) => this.host.cx.tables.typing.isCopy(p)) ? this.host.cx.tables.typing.unionType(parts) : parts.every((p) => p === parts[0]) ? this.host.cx.tables.typing.refType(parts[0]!, false) : undefined;
     if (element === undefined) throw unsupported("'for...of' loops over a tuple whose elements differ in type and don't all copy", s.right);
     const at = { start: s.right.start, end: s.right.end };
@@ -582,9 +582,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     // pass, so a body giving the variable a new tuple is refused rather than read differently.
     const peeked = this.host.cx.tables.rewrites.getExpr(s.right.id);
     const root: Ref<Expr> = peeked !== undefined ? peeked : s.right;
-    if (root.kind === "ident" && assignsOwn(s.body, root.name)) throw new CompileError("E0203", `cannot give '${root.name}' a new tuple inside a 'for...of' over it, which reads it on each pass; change its elements, or loop over a copy, as in 'const each = ${root.name};'`, at.start, at.end);
+    if (root.kind === "ident" && assignsOwn(s.body, root.name)) throw catalogued("E0203", "destructuring.tupleLoopAssigned", [root.name], at.start, at.end);
     // Each element reads the tuple again, so it has to be a place, not a value made for the loop.
-    if (this.tuplePlace(s.right) === undefined) throw new CompileError("E0212", "a 'for...of' over a tuple reads it once per element, so it needs a name; give the value one first, as in 'const t = ...;'", at.start, at.end);
+    if (this.tuplePlace(s.right) === undefined) throw catalogued("E0212", "destructuring.tupleLoopUnnamed", [], at.start, at.end);
     let chosen: Expr = rest === undefined ? this.tupleMember(s.right, String(fixed.length - 1), at) : { id: nextId(this.host.cx.tables.ids), kind: "index", object: this.tupleMember(s.right, "...", at), index: { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "-", left: this.tupleCounter(at), right: this.tupleInt(fixed.length, at), ...at }, optional: false, ...at };
     for (let i = rest === undefined ? (fixed.length as i64) - 2 : (fixed.length as i64) - 1; i >= 0; i--) {
       const n = i as usize;
@@ -706,7 +706,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const object: Ref<Expr> = init.kind === "index" || init.kind === "member" ? init.object : init;
     const whole = this.exprs().value(object);
     const element = isRefType(this.host.cx.tables.typing, whole) ? this.host.cx.tables.typing.rec(whole).to : whole;
-    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element)) throw new CompileError("E0801", `only tuples, like '[i64, string]', can be destructured so far, not '${this.host.cx.tables.typing.show(element)}'`, d.start, d.end);
+    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element)) throw catalogued("E0801", "destructuring.onlyTuples", [this.host.cx.tables.typing.show(element)], d.start, d.end);
     const type = this.exprs().value(init);
     const name = (d.target as Extract<Pattern, { kind: "ident" }>).name;
     // A `let` part may change, or be pointed elsewhere when it is borrowed, as a `let` loop
@@ -727,17 +727,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const outside = this.host.outsideOf(lId);
     const l = { ...this.host.cx.tables.arenas.localOf(lId) };
     if ((outside !== undefined) && outside !== "this" && this.host.state.outer !== undefined && this.host.outerNarrowed(outside) !== undefined) {
-      throw new CompileError("E0109", `can't give '${l.name}' another member inside a closure while a check outside it narrows it; assign its fields instead`, at.start, at.end);
+      throw catalogued("E0109", "destructuring.narrowedInClosure", [l.name], at.start, at.end);
     }
     const from = this.host.state.facts.findIndex((f) => f.has(bindingKey(l.localId)));
     if (from < 0) return;
     // Inside a larger expression, a condition could still prove the member it had.
     if (at.id !== this.host.state.whole) {
-      throw new CompileError("E0109", `can't give '${l.name}' another member inside a larger expression while a check narrows it; assign it as a statement of its own`, at.start, at.end);
+      throw catalogued("E0109", "destructuring.narrowedInExpression", [l.name], at.start, at.end);
     }
     this.host.state.changed.push(l.localId);
     if (this.host.state.targets.some((t) => t.kind === "loop" && (t.facts! as i64) > from)) {
-      throw new CompileError("E0109", `can't give '${l.name}' another member inside a loop here: a check outside the loop narrowed it; assign its fields instead, or check it inside the loop`, at.start, at.end);
+      throw catalogued("E0109", "destructuring.narrowedInLoop", [l.name], at.start, at.end);
     }
     for (let i = from as usize; i < this.host.state.facts.length; i++) {
       // Facts maps may be shared, so a change makes a new one.

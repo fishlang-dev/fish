@@ -1309,6 +1309,13 @@ interface IntoResponse {
   intoResponse(): Response;
 }
 
+// A value a route's handler takes as a parameter of its type, made from each request, as axum's
+// extractors are. Its fromRequest may be async and may throw; what it throws is answered as what
+// the handler throws is.
+interface FromRequest {
+  static fromRequest(req: Request): this;
+}
+
 // A running server, as serve gives it once it listens. Dropping it leaves the server running.
 class HttpServer {
   port: i64;

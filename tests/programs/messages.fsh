@@ -228,3 +228,68 @@ function main() {
   let q: Pick<P, "z"> = {};
   console.log(q);
 }
+// case: messages_control_var
+// error: error[E0802]: 'var' is not supported; use 'let' or 'const'
+function main() {
+  var x = 1;
+  console.log(x);
+}
+// case: messages_destructuring_no_property
+// error: error[E0003]: the object on the right has no property 'z' for this target
+function main() {
+  let x = 0;
+  let z = 0;
+  ({ x, z } = { x: 1, y: 2 });
+  console.log(x + z);
+}
+// case: messages_classes_one_constructor
+// error: error[E0703]: a class can have only one constructor
+class A {
+  constructor() {}
+  constructor() {}
+}
+function main() {
+  new A();
+}
+// case: messages_enums_duplicate_member
+// error: error[E0707]: duplicate enum member 'A'
+enum E { A, A }
+function main() {
+  console.log(E.A);
+}
+// case: messages_operators_booleans
+// error: error[E0103]: operator '&' can't be applied to booleans; use '&&'
+function main() {
+  const a = true;
+  const b = false;
+  console.log(a & b);
+}
+// case: messages_defaults_after_required
+// error: error[E0408]: a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments
+function f(x: i64 = 1, y: i64): i64 {
+  return x + y;
+}
+function main() {
+  console.log(f(1, 2));
+}
+// case: messages_overloads_return_type
+// error: error[E0410]: an overload signature needs its return type, as in 'function f(x: string): string;'
+function f(x: string);
+function f(x: string): string {
+  return x;
+}
+function main() {
+  console.log(f("a"));
+}
+// case: messages_generics_type_argument_count
+// error: error[E0106]: type 'Box' expects 1 type argument, but got 2
+class Box<T> {
+  value: T;
+  constructor(value: T) {
+    this.value = value;
+  }
+}
+function main() {
+  let b: Box<i64, i64> = new Box(1);
+  console.log(b.value);
+}
