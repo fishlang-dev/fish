@@ -1,5 +1,5 @@
 import type { Tables, Category, Categories, QuoteTree, Quote, Hygiene, Free } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { lexer } from "./lexer.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import { parse, parseExpression, parseType, type Expr, type Span, type Stmt } from "./parser.fsh";
@@ -30,7 +30,7 @@ function usesImportMeta(tree: Ref<QuoteTree>): boolean {
 }
 
 function unparsed(error: Ref<CompileError>, at: Ref<Span>): CompileError {
-  return new CompileError("E1105", `this quote's text doesn't parse: ${error.message}`, at.start, at.end);
+  return catalogued("E1105", "quote.unparsed", [error.message], at.start, at.end);
 }
 
 // The tree a quote's text parses to: a type for `quoteType`, else an expression when the whole
@@ -40,7 +40,7 @@ function unparsed(error: Ref<CompileError>, at: Ref<Span>): CompileError {
 export function quoted(tables: Mut<Tables>, e: Ref<Extract<Expr, { kind: "tagged" }>>, asType: boolean): Quote {
   const made = tables.parsedQuotes.get(e);
   if (made !== undefined) return made;
-  if (e.template.kind !== "template") throw new CompileError("E1105", "a quote is followed by a template literal", e.template.start, e.template.end);
+  if (e.template.kind !== "template") throw catalogued("E1105", "quote.template", [], e.template.start, e.template.end);
   // The text as written, so a string's or a regex's escapes reach the parser as they would.
   let text = "";
   for (let i: usize = 0; i < e.template.raw.length; i++) {
@@ -81,13 +81,13 @@ export function quoted(tables: Mut<Tables>, e: Ref<Extract<Expr, { kind: "tagged
         if (!(error instanceof CompileError)) throw error;
         throw unparsed(error, e);
       }
-      if (stmts.length !== 1) throw new CompileError("E1105", `a quote holds one expression, statement or declaration, not ${stmts.length}`, e.start, e.end);
+      if (stmts.length !== 1) throw catalogued("E1105", "quote.count", [`${stmts.length}`], e.start, e.end);
       tree = { of: "stmt", node: stmts.pop()! };
       category = "AstStmt";
     }
   }
   // A quote is checked where the macro puts it, so whose file `import.meta` would name is open.
-  if (!asType && usesImportMeta(tree)) throw new CompileError("E1105", "'import.meta' in a quote isn't supported yet: whether it names the macro's file or the file using the macro isn't decided", e.start, e.end);
+  if (!asType && usesImportMeta(tree)) throw catalogued("E1105", "quote.importMeta", [], e.start, e.end);
   tables.parsedQuotes.set(cloneExpr(e), { tree, category, holes, asExpressions: new Set<usize>(), names: new Set<usize>(), listed: new Set<usize>(), lists: new Set<usize>() });
   return tables.parsedQuotes.get(e)!;
 }
@@ -173,7 +173,7 @@ export function holesOf(typing: Mut<Typing>, q: Mut<Quote>, types: Ref<Categorie
   let out: Category[] = [];
   for (let i: usize = 0; i < found.length; i++) {
     const c = found[i];
-    if (c === undefined) throw new CompileError("E1105", "a splice in a quote stands for an expression, a statement or a type; splicing a name isn't supported yet", q.holes[i]!.start, q.holes[i]!.end);
+    if (c === undefined) throw catalogued("E1105", "quote.spliceName", [], q.holes[i]!.start, q.holes[i]!.end);
     out.push(c);
   }
   return out;
@@ -181,7 +181,7 @@ export function holesOf(typing: Mut<Typing>, q: Mut<Quote>, types: Ref<Categorie
 
 /** @throws {CompileError} */
 function hole(found: Mut<(Category | undefined)[]>, i: usize, category: Category, at: Ref<Span>): void {
-  if (i >= found.length) throw new CompileError("E1105", `'${SPLICE}${i}' is the name a quote's splices are parsed under, so a quote can't use it`, at.start, at.end);
+  if (i >= found.length) throw catalogued("E1105", "quote.spliceReserved", [`${SPLICE}${i}`], at.start, at.end);
   found[i] = category;
 }
 
@@ -643,7 +643,7 @@ function make<V, K extends Builder<V>>(typing: Mut<Typing>, c: Ref<Building>, b:
     const splice = spliceIn(typing, v, t, members, c.types, c.asExpressions);
     if (splice !== undefined) return b.splice(typing, splice.i, type);
     const member = memberFor(typing, v, members);
-    if (member === undefined) throw new CompileError("E1103", "internal error: a quoted node fits no member of its Ast type", start, end);
+    if (member === undefined) throw catalogued("E1103", "quote.noMember", [], start, end);
     return b.member(make<V, K>(typing, c, b, v, member, start, end), t, member);
   }
   if (v.kind === "none" || t === "null") return b.none();
@@ -656,7 +656,7 @@ function make<V, K extends Builder<V>>(typing: Mut<Typing>, c: Ref<Building>, b:
     if (v.kind === "text") return b.text(v.value);
     if (v.kind === "boolean") return b.boolean(v.value);
     if (v.kind === "float") return b.float(v.value);
-    throw new CompileError("E1103", `internal error: an Ast field of type '${t}' holds a ${v.kind}`, start, end);
+    throw catalogued("E1103", "quote.fieldHolds", [t, v.kind], start, end);
   }
   const r = typing.rec(t);
   if (r.kind === "literal") return b.literal(r.value);
@@ -676,7 +676,7 @@ function make<V, K extends Builder<V>>(typing: Mut<Typing>, c: Ref<Building>, b:
     }
     return b.array(out);
   }
-  if (r.kind !== "object") throw new CompileError("E1103", `internal error: an Ast field of type '${r.kind}'`, start, end);
+  if (r.kind !== "object") throw catalogued("E1103", "quote.fieldType", [r.kind], start, end);
   const fields = objectFields(typing, t);
   let out = new Map<string, V>();
   if (v.kind === "node") makeFields<V, K>(typing, c, b, v.fields, fields, start, end, out);
@@ -725,6 +725,6 @@ function intOf(v: Ref<QuoteValue>): bigint {
 // An integer an Ast holds, as an `i64` until big integers.
 /** @throws {CompileError} */
 function inRange(n: bigint, start: usize, end: usize): bigint {
-  if (n < -(1n << 63n) || n >= 1n << 63n) throw new CompileError("E1105", `an Ast holds an integer as an 'i64', which can't hold ${n}`, start, end);
+  if (n < -(1n << 63n) || n >= 1n << 63n) throw catalogued("E1105", "quote.integerRange", [`${n}`], start, end);
   return n;
 }

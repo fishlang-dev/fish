@@ -1,8 +1,10 @@
 import { catalogued, noted, noteSaid, said } from "../../src/diag.fsh";
 import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
-import { parse } from "../../src/parser.fsh";
+import { parse, type Span } from "../../src/parser.fsh";
 import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
 import { componentOf } from "../../src/component.fsh";
+import { checkQuery, parseSchema } from "../../src/sql.fsh";
+import { testOf } from "../../src/tests.fsh";
 import { editionOf } from "../../src/migrate.fsh";
 import { same } from "./support.fsh";
 
@@ -238,6 +240,55 @@ test("a component's errors are raised by key", () => {
   same(raised, `component.noMain | ${message("component.noMain", [])}`, "main in a component");
 });
 
+test("sql template messages name columns and values by whole messages", () => {
+  same(message("sql.cantCompare", [message("sql.columnText", ["u.name"]), message("sql.typeInteger", [])]), "u.name, text, can't be compared with an integer", "a column compared with a number");
+  same(message("sql.cantBeGiven", [message("sql.columnBlob", ["users.avatar"]), message("sql.typeCondition", [])]), "users.avatar, a blob column, can't be given a condition", "a condition given to a column");
+  same(message("sql.coalesceOneType", [message("sql.typeReal", []), message("sql.typeNull", [])]), "coalesce() takes values of one type, not a real and NULL", "coalesce of two types");
+  same(message("sql.expectedTableNameToken", ["("]), "expected a table's name before '('", "a name expected before a token");
+  same(message("sql.unexpectedValue", []), "unexpected a value; a sql template is one statement", "a value after the statement");
+  same(message("sql.columnTypeSchema", ["schema.sql", "3", "on_off", "BOOLEAN"]), "schema.sql:3: the column 'on_off' is BOOLEAN, which Postgres and SQLite don't give back the same way; a sql template checks INTEGER, REAL, TEXT and BLOB columns and their other names", "a schema's line first");
+});
+
+test("sql template errors are raised by key, a schema's with its file and line", () => {
+  const at: Span = { start: 0, end: 1 };
+  let raised = "";
+  try {
+    parseSchema("create table t (a text);\ncreate table t (b text)", "schema.sql", at);
+  } catch (e) {
+    raised = `${[e.key, ...e.args].join(" ")} | ${e.message}`;
+  }
+  same(raised, "sql.tableTwiceSchema schema.sql 2 t | schema.sql:2: the table 't' is created twice", "a table created twice");
+  try {
+    checkQuery([], ["delete users"], at, []);
+  } catch (e) {
+    raised = `${[e.key, ...e.args].join(" ")} | ${e.message}`;
+  }
+  same(raised, "sql.expectedWordToken FROM users | expected FROM before 'users'", "a word expected before a token");
+});
+
+test("macro, quote and test messages choose between whole messages", () => {
+  same(message("macros.argumentRangeOneIndex", ["m", "0"]), "the macro 'm' takes 0 to 1 argument after what it is applied to, but this gives 0; a macro taking an index applies to a member or a parameter", "a macro taking an index, applied to a declaration");
+  same(message("macros.arguments", ["m", "2", "3"]), "the macro 'm' takes 2 arguments after what it is applied to, but this gives 3", "a macro given too many arguments");
+  same(message("macros.deriveUnknownForm", []), "'derive' knows 'Eq', 'Hash', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; 'this' isn't one it can derive yet", "a derive that isn't a name");
+  same(message("macros.argumentDependsOnExpansionVia", ["made", "helper"]), "this argument uses 'made' through 'helper', which a macro makes or changes; a macro can't depend on an expansion", "an argument using an expansion");
+  same(message("macros.defaultTypeField", []), "'derive(Default)' needs the type of this field written to know its default", "a computed field with no type");
+  same(message("macros.parameterGaveNone", ["m"]), "a macro on a parameter gives the function back, changed as it likes, but 'm' gave none", "a parameter macro giving no function");
+  same(message("quote.unparsed", ["expected an expression"]), "this quote's text doesn't parse: expected an expression", "a quote that doesn't parse");
+  same(message("tests.caseValue", ["2"]), "this case gives 1 value but the test takes 2; give each parameter a value, or a default", "a case with one value");
+  same(message("tests.propertyRecursive", ["Tree"]), "a property's parameter can't be the recursive type 'Tree' yet; properties take numbers, booleans, strings, arrays, tuples, object types, unions of those and of literals, and aliases naming them", "a recursive property parameter");
+  same(message("fuzz.sameName", ["f", "a.fsh"]), "there is already a fuzz target named 'f' in 'a.fsh'; give each fuzz target a name of its own", "two fuzz targets with one name");
+  same(message("benches.async", []), "a benchmark can't be async; its body runs synchronously, many times over", "an async benchmark");
+  same(message("matchers.takesLength", ["toHaveLength"]), "'toHaveLength' takes the length to have", "a matcher's arguments");
+});
+
+test("a test's errors are raised by key", () => {
+  let raised = "";
+  try {
+    testOf(parse("test(1, () => {});\n", { last: 0 })[0]!);
+  } catch (e) {
+    raised = `${e.key} | ${e.message}`;
+  }
+  same(raised, `tests.shape | ${message("tests.shape", [])}`, "a test whose name isn't a string literal");
 test("warning, route and analysis messages choose between whole messages", () => {
   same(message("warnings.unusedParameter", ["x"]), "unused parameter 'x'; if it's intentional, name it '_x'", "an unused parameter");
   same(message("warnings.unreachableAfterJump", ["return"]), "unreachable code after 'return'", "code after a jump");

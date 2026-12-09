@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { nextId, respanExpr, type Ids } from "./nodes.fsh";
 import { parseExpression, type Expr } from "./parser.fsh";
 import { cloneExpr } from "./rebuild.fsh";
@@ -21,7 +21,7 @@ export function expectationCall(ids: Mut<Ids>, e: Ref<Call>, object: Ref<Expr>, 
   if (!MATCHERS.has(matcher)) return undefined;
   let receiver = cloneExpr(object);
   if (object.kind === "member" && object.name === "not" && !object.optional) {
-    if (matcher === "toMatchSnapshot") throw new CompileError("E0504", "'toMatchSnapshot' can't follow '.not': a snapshot is the value as it is", object.start, object.end);
+    if (matcher === "toMatchSnapshot") throw catalogued("E0504", "matchers.snapshotNot", [], object.start, object.end);
     const method: Expr = { id: nextId(ids), kind: "member", object: cloneExpr(object.object), name: "__negated", optional: false, start: object.start, end: object.end };
     receiver = { id: nextId(ids), kind: "call", callee: method, typeArgs: [], args: [], optional: false, start: object.start, end: object.end };
   }
@@ -33,37 +33,37 @@ export function expectationCall(ids: Mut<Ids>, e: Ref<Call>, object: Ref<Expr>, 
 /** @throws {CompileError} */
 function helperCall(ids: Mut<Ids>, e: Ref<Call>, matcher: string, receiver: Expr): Expr {
   const args: Ref<Expr[]> = e.args;
-  for (const a of args) if (a.kind === "spread") throw new CompileError("E0504", `'${matcher}' takes its arguments written out, not spread`, a.start, a.end);
+  for (const a of args) if (a.kind === "spread") throw catalogued("E0504", "matchers.spread", [matcher], a.start, a.end);
   const given = args.length;
   let source = "";
   let passed = false;
   const op = ORDERED.get(matcher);
   if (op !== undefined) {
-    takes(e, matcher, 1, 1, "the value to compare with");
+    takes(e, matcher, 1, 1, "matchers.takesValue");
     const sign = op === "===" ? "" : `${op} `;
     source = `R.__compared(A, (a, b) => a ${op} b, ${SHOW}, "${matcher}(expected)", "${sign}")`;
     passed = true;
   } else if (matcher === "toBeCloseTo") {
-    takes(e, matcher, 1, 2, "the number to be close to and, optionally, how many digits after the point must match");
+    takes(e, matcher, 1, 2, "matchers.takesCloseTo");
     let digits: f64 = 2;
     if (given === 2) {
       const d: Ref<Expr> = args[1]!;
-      if (d.kind !== "int" || d.value > 15n) throw new CompileError("E0504", "'toBeCloseTo' takes its digits as a whole number literal from 0 to 15", d.start, d.end);
+      if (d.kind !== "int" || d.value > 15n) throw catalogued("E0504", "matchers.closeToDigits", [], d.start, d.end);
       digits = Number(String(d.value)) ?? 2;
     }
     // Jest's test: the difference is below half of ten to the minus digits.
     source = `R.__compared(A, (a, b) => Math.abs(b - a) < ${String(Math.pow(10, -digits) / 2)}, ${SHOW}, "toBeCloseTo(expected)", "")`;
     passed = true;
   } else if (matcher === "toContain") {
-    takes(e, matcher, 1, 1, "the element or the text to find");
+    takes(e, matcher, 1, 1, "matchers.takesElement");
     source = `R.__matched(A, (a, b) => a.includes(b), ${SHOW}, "toContain(expected)")`;
     passed = true;
   } else if (matcher === "toHaveLength") {
-    takes(e, matcher, 1, 1, "the length to have");
+    takes(e, matcher, 1, 1, "matchers.takesLength");
     source = `R.__matched(A, (a, b) => (a.length as i64) === (b as i64), ${SHOW}, "toHaveLength(expected)")`;
     passed = true;
   } else if (matcher === "toMatch") {
-    takes(e, matcher, 1, 1, "a regex literal or the text to find");
+    takes(e, matcher, 1, 1, "matchers.takesPattern");
     const pattern = regexText(args[0]!);
     if (pattern !== undefined) source = `R.__satisfied((a) => ${pattern}.test(a), ${SHOW}, "toMatch(expected)", ${JSON.stringify(pattern)})`;
     else {
@@ -71,7 +71,7 @@ function helperCall(ids: Mut<Ids>, e: Ref<Call>, matcher: string, receiver: Expr
       passed = true;
     }
   } else if (matcher === "toThrow") {
-    takes(e, matcher, 0, 1, "nothing, or a string or regex literal the error's message must match");
+    takes(e, matcher, 0, 1, "matchers.takesThrow");
     let caught = "true";
     let shown = "";
     if (given === 1) {
@@ -83,14 +83,14 @@ function helperCall(ids: Mut<Ids>, e: Ref<Call>, matcher: string, receiver: Expr
       } else if (m.kind === "string") {
         caught = `e.message.includes(${JSON.stringify(m.value)})`;
         shown = JSON.stringify(m.value);
-      } else throw new CompileError("E0504", "'toThrow' takes a string or regex literal the error's message must match", m.start, m.end);
+      } else throw catalogued("E0504", "matchers.throwArgument", [], m.start, m.end);
     }
     source = `R.__thrown((f) => { try { f(); return false; } catch (${given === 1 ? "e" : "_e"}) { return ${caught}; } }, ${JSON.stringify(shown)})`;
   } else if (matcher === "toMatchSnapshot") {
-    takes(e, matcher, 0, 0, "nothing");
+    takes(e, matcher, 0, 0, "matchers.takesNothing");
     source = `R.__snapshot(${SHOW})`;
   } else {
-    takes(e, matcher, 0, 0, "nothing");
+    takes(e, matcher, 0, 0, "matchers.takesNothing");
     const test = matcher === "toBeNull" ? "a === null" : matcher === "toBeUndefined" ? "a === undefined" : "a !== undefined";
     const shown = matcher === "toBeNull" ? "null" : matcher === "toBeUndefined" ? "undefined" : "a defined value";
     source = `R.__satisfied((a) => ${test}, ${SHOW}, "${matcher}()", "${shown}")`;
@@ -104,8 +104,8 @@ function helperCall(ids: Mut<Ids>, e: Ref<Call>, matcher: string, receiver: Expr
 }
 
 /** @throws {CompileError} */
-function takes(e: Ref<Call>, matcher: string, least: usize, most: usize, shape: string): void {
-  if (e.args.length < least || e.args.length > most) throw new CompileError("E0504", `'${matcher}' takes ${shape}`, e.start, e.end);
+function takes(e: Ref<Call>, matcher: string, least: usize, most: usize, key: string): void {
+  if (e.args.length < least || e.args.length > most) throw catalogued("E0504", key, [matcher], e.start, e.end);
 }
 
 // A regex literal as written, to be parsed again in the helper's function.

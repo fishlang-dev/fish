@@ -4,7 +4,7 @@ import type { Subprocess } from "bun";
 import { dirname, join, relative } from "node:path";
 import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { aliasedSpecifier, type PathAlias } from "./manifest.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
@@ -29,20 +29,12 @@ type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 // A doc example's `expect` holds the stdout lines it must print, when it names any.
 export type Test = { name: string; module: { file: string; path: string }; index: usize; async: boolean; timeout: usize | undefined; leaks: boolean; expect?: string[] };
 
-const SHAPE = `a test is written as 'test("name", () => { ... })' at the top level of a file, its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
-
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
 // `names` holds every test the statement declares: one, or one per case of a `test.each`.
 type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; leaks: boolean; property: boolean; each: boolean };
 
-const EACH_SHAPE = `a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })' at the top level of a file, its cases an array literal and its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
-
-const PROPERTY_SHAPE = `a property is written as 'property("name", (x: T, ...) => { ... })' at the top level of a file, its name a string literal and each parameter a name with its type written, with '{ timeout: <ms> }' after the body for a limit of its own`;
-
 const HOOKS = ["beforeAll", "beforeEach", "afterEach", "afterAll"];
-
-const HOOK_SHAPE = `a hook is written as 'beforeEach(() => { ... })' at the top level of a test file, its one argument an arrow or a function taking nothing; 'beforeAll', 'afterEach' and 'afterAll' are written the same way`;
 
 // A file's hook: which of `HOOKS` it is, the function it is lifted into, whether it is async, and
 // the group it sits in, as `ungroup` gives it.
@@ -54,7 +46,7 @@ type Hook = { kind: string; symbol: string; async: boolean; group: string };
 export function hookOf(s: Ref<Stmt>): { kind: string; async: boolean } | undefined {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || !HOOKS.includes(s.expr.callee.name)) return undefined;
   const args: Ref<Expr[]> = s.expr.args;
-  if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional || !bare(args[0]!)) throw new CompileError("E1106", HOOK_SHAPE, s.expr.start, s.expr.end);
+  if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional || !bare(args[0]!)) throw catalogued("E1106", "tests.hookShape", [], s.expr.start, s.expr.end);
   const body: Ref<Expr> = args[0]!;
   return { kind: s.expr.callee.name, async: body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false };
 }
@@ -68,14 +60,14 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
   const property = s.expr.callee.name === "property";
   const args: Ref<Expr[]> = s.expr.args;
   const shaped = (args.length === 2 || args.length === 3) && s.expr.typeArgs.length === 0 && !s.expr.optional && args[0]!.kind === "string" && (property ? typedParams(args[1]!) : bare(args[1]!));
-  if (!shaped) throw new CompileError("E1106", property ? PROPERTY_SHAPE : SHAPE, s.expr.start, s.expr.end);
+  if (!shaped) throw catalogued("E1106", property ? "tests.propertyShape" : "tests.shape", [], s.expr.start, s.expr.end);
   let options: Options = { timeout: undefined, leaks: true };
   if (args.length === 3) options = optionsOf(args[2]!);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
   if (name.kind !== "string") return undefined;
   // `--list` and the report give each test one line.
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
   // A property's harness awaits each run, which goes as a task of its own.
   const async = property || (body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false);
   return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout: options.timeout, leaks: options.leaks, property, each: false };
@@ -87,7 +79,7 @@ export function testOf(s: Ref<Stmt>): Found | undefined {
 /** @throws {CompileError} */
 function eachOf(s: Ref<Stmt>): Found | undefined {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "call") return undefined;
-  const refused = new CompileError("E1106", EACH_SHAPE, s.expr.start, s.expr.end);
+  const refused = catalogued("E1106", "tests.eachShape", [], s.expr.start, s.expr.end);
   const inner: Ref<Expr> = s.expr.callee;
   if (inner.kind !== "call" || inner.args.length !== 1 || inner.typeArgs.length > 0 || inner.optional || s.expr.typeArgs.length > 0 || s.expr.optional) throw refused;
   const args: Ref<Expr[]> = s.expr.args;
@@ -99,26 +91,26 @@ function eachOf(s: Ref<Stmt>): Found | undefined {
   if (body.kind !== "arrow" && body.kind !== "function") throw refused;
   if (body.kind === "function" && body.generator) throw refused;
   if (body.typeParams.length > 0) throw refused;
-  for (const p of body.params) if (p.rest) throw new CompileError("E1106", "a parameterized test's parameter can't be a rest parameter; name each value its cases give", p.start, p.end);
+  for (const p of body.params) if (p.rest) throw catalogued("E1106", "tests.restParameter", [], p.start, p.end);
   let options: Options = { timeout: undefined, leaks: true };
   if (args.length === 3) options = optionsOf(args[2]!);
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
   let names: string[] = [];
   for (let k: usize = 0; k < table.elements.length; k++) {
     const row: Ref<Expr | undefined> = table.elements[k];
-    if (row === undefined) throw new CompileError("E1106", "each case of a parameterized test is written out in its table, with no holes", table.start, table.end);
-    if (row.kind === "spread") throw new CompileError("E1106", "each case of a parameterized test is written out in its table, not spread into it", row.start, row.end);
+    if (row === undefined) throw catalogued("E1106", "tests.caseHoles", [], table.start, table.end);
+    if (row.kind === "spread") throw catalogued("E1106", "tests.caseSpread", [], row.start, row.end);
     let given: usize = 1;
     if (row.kind === "array") {
-      for (const e of row.elements) if (e === undefined || e.kind === "spread") throw new CompileError("E1106", "a case's values are written out, with no holes or spreads", row.start, row.end);
+      for (const e of row.elements) if (e === undefined || e.kind === "spread") throw catalogued("E1106", "tests.caseValuesWritten", [], row.start, row.end);
       given = row.elements.length;
     }
     for (let i: usize = given; i < body.params.length; i++) {
-      if (body.params[i]!.default === undefined) throw new CompileError("E1106", `this case gives ${given} value${given === 1 ? "" : "s"} but the test takes ${body.params.length}; give each parameter a value, or a default`, row.start, row.end);
+      if (body.params[i]!.default === undefined) throw given === 1 ? catalogued("E1106", "tests.caseValue", [`${body.params.length}`], row.start, row.end) : catalogued("E1106", "tests.caseValues", [`${given}`, `${body.params.length}`], row.start, row.end);
     }
     const named = caseName(name.value, row, k);
-    if (named === undefined) throw new CompileError("E1106", "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index", row.start, row.end);
-    if (names.includes(named!)) throw new CompileError("E1106", `two cases of this test are both named '${named!}'; put a placeholder such as '%s' or '%#' in the name so each case has a name of its own`, name.start, name.end);
+    if (named === undefined) throw catalogued("E1106", "tests.literalNames", [], row.start, row.end);
+    if (names.includes(named!)) throw catalogued("E1106", "tests.sameCaseName", [named!], name.start, name.end);
     names.push(named!);
   }
   return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout: options.timeout, leaks: options.leaks, property: false, each: true };
@@ -245,7 +237,7 @@ type Options = { timeout: usize | undefined; leaks: boolean };
 // whose end may leave allocations live, tasks running or files open.
 /** @throws {CompileError} */
 function optionsOf(options: Ref<Expr>): Options {
-  const refused = new CompileError("E1106", "a test's options are '{ timeout: <ms>, leaks: false }', either or both: its limit in milliseconds as a whole number above 0, and whether its end is checked for leaks", options.start, options.end);
+  const refused = catalogued("E1106", "tests.options", [], options.start, options.end);
   if (options.kind !== "object" || options.props.length === 0) throw refused;
   let made: Options = { timeout: undefined, leaks: true };
   let seen: string[] = [];
@@ -273,8 +265,6 @@ function bare(e: Ref<Expr>): boolean {
   return false;
 }
 
-const GROUP_SHAPE = `a group is written as 'describe("name", () => { ... })' at the top level of a test file or inside another group, its name a string literal and its body a block that isn't async`;
-
 // Whether a statement is a `describe(...)` group, refused when it is malformed or holds anything
 // but tests, hooks and other groups. Its body runs while the tests are collected, so it has no
 // statements of its own.
@@ -282,15 +272,15 @@ const GROUP_SHAPE = `a group is written as 'describe("name", () => { ... })' at 
 export function groupOf(s: Ref<Stmt>): boolean {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "describe") return false;
   const args: Ref<Expr[]> = s.expr.args;
-  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string" || !bare(args[1]!)) throw new CompileError("E1106", GROUP_SHAPE, s.expr.start, s.expr.end);
+  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string" || !bare(args[1]!)) throw catalogued("E1106", "tests.groupShape", [], s.expr.start, s.expr.end);
   const name: Ref<Expr> = args[0]!;
-  if (name.kind === "string" && /[\n\r]/.test(name.value)) throw new CompileError("E1106", "a group's name is one line, so it can't hold a line break", name.start, name.end);
+  if (name.kind === "string" && /[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.groupNameLine", [], name.start, name.end);
   const body: Ref<Expr> = args[1]!;
   if (body.kind === "function") {
-    if (body.async) throw new CompileError("E1106", GROUP_SHAPE, s.expr.start, s.expr.end);
+    if (body.async) throw catalogued("E1106", "tests.groupShape", [], s.expr.start, s.expr.end);
     groupMembers(body.body);
   } else if (body.kind === "arrow") {
-    if (body.async || !Array.isArray(body.body)) throw new CompileError("E1106", GROUP_SHAPE, s.expr.start, s.expr.end);
+    if (body.async || !Array.isArray(body.body)) throw catalogued("E1106", "tests.groupShape", [], s.expr.start, s.expr.end);
     groupMembers(body.body);
   }
   return true;
@@ -299,7 +289,7 @@ export function groupOf(s: Ref<Stmt>): boolean {
 /** @throws {CompileError} */
 function groupMembers(statements: Ref<Stmt[]>): void {
   for (const t of statements) {
-    if (!groupOf(t) && testOf(t) === undefined && hookOf(t) === undefined) throw new CompileError("E1106", "a group holds only tests, hooks and other groups; set up what its tests share in a 'beforeEach' hook", t.start, t.end);
+    if (!groupOf(t) && testOf(t) === undefined && hookOf(t) === undefined) throw catalogued("E1106", "tests.groupHolds", [], t.start, t.end);
   }
 }
 
@@ -504,7 +494,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       if (found !== undefined) {
         for (const name of found.names) {
           const twin = tests.find((t) => t.name === name);
-          if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
+          if (twin !== undefined) throw catalogued("E1106", "tests.sameName", [name, twin.module.file], found.start, found.end);
           tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout, leaks: found.leaks });
           testGroups.push(group);
           const symbol = testSymbol(name);
@@ -734,8 +724,8 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
   const shrink = `__propShrink${g.k}_${g.n}`;
   g.n++;
   const written = g.src.slice((t.start - g.base) as i64, (t.end - g.base) as i64);
-  const refused = (what: string) => new CompileError("E1106", `a property's parameter can't be ${what} yet; properties take numbers, booleans, strings, arrays, tuples, object types, unions of those and of literals, and aliases naming them`, t.start, t.end);
-  if (depth > 8) throw refused("a type nested this deeply");
+  const refused = (key: string, args: string[]) => catalogued("E1106", `tests.${key}`, args, t.start, t.end);
+  if (depth > 8) throw refused("propertyNested", []);
   let gen = "";
   let shr = "return [];";
   // A number or a boolean is shrunk from a copy, anything else from a borrow.
@@ -765,7 +755,7 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
     let shrinks: string[] = [];
     let i: usize = 0;
     for (const e of t.elements) {
-      if (e.optional || e.rest) throw refused("a tuple with optional or rest elements");
+      if (e.optional || e.rest) throw refused("propertyTuple", []);
       const [eg, es] = generator(g, e.type, depth + 1);
       parts.push(`${eg}(r, size)`);
       shrinks.push(`  for (const x of ${es}(v[${i}])) {\n    let c = v.clone();\n    c[${i}] = x.clone();\n    out.push(c);\n  }`);
@@ -777,7 +767,7 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
     let parts: string[] = [];
     let shrinks: string[] = [];
     for (const m of t.members) {
-      if (m.kind !== "property" || m.type === undefined || m.optional || typeof m.name !== "string") throw refused("an object type with methods, optional or computed members");
+      if (m.kind !== "property" || m.type === undefined || m.optional || typeof m.name !== "string") throw refused("propertyObject", []);
       const [eg, es] = generator(g, m.type!, depth + 1);
       parts.push(`${m.name}: ${eg}(r, size)`);
       shrinks.push(`  for (const x of ${es}(v.${m.name})) {\n    let c = v.clone();\n    c.${m.name} = x.clone();\n    out.push(c);\n  }`);
@@ -799,14 +789,14 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
     gen = `const k = __propPick(r, ${t.types.length});\n${arms.join("\n")}`;
     shr = nullable ? `let out: (${written})[] = [];\n  if (v !== null) out.push(null);\n  return out;` : `let out: (${written})[] = [];\n  return out;`;
   } else if (t.kind === "ref" && t.args.length === 0 && g.aliases.has(t.name)) {
-    if (g.seen.has(t.name)) throw refused(`the recursive type '${t.name}'`);
+    if (g.seen.has(t.name)) throw refused("propertyRecursive", [t.name]);
     g.seen.add(t.name);
     const aliased = g.aliases.get(t.name)!;
     const [eg, es] = generator(g, aliased, depth + 1);
     g.seen.delete(t.name);
     gen = `return ${eg}(r, size);`;
     shr = `return ${es}(v);`;
-  } else throw refused(`a '${written}'`);
+  } else throw refused("propertyType", [written]);
   g.out.push(`function ${name}(r: Mut<PropRandom>, size: i64): ${written} {\n  ${gen}\n}\n`);
   g.out.push(`function ${shrink}(v: ${copied ? written : `Ref<${written}>`}): (${written})[] {\n  ${shr}\n}\n`);
   return [name, shrink];

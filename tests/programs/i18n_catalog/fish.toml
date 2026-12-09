@@ -1,0 +1,6 @@
+[package]
+name = "i18n-catalog"
+version = "0.1.0"
+
+[i18n]
+source = "locales/en.json"
