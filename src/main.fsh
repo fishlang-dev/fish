@@ -37,7 +37,7 @@ import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./f
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import { derivedOf, describe, hostOs, learnRun, profileFor, type Allowed, type SandboxOs } from "./sandbox.fsh";
 import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
-import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
+import { commandNamed, completionScript, flagSuggestion, helpOf, notACommand, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
@@ -3892,7 +3892,7 @@ async function main(): Promise<void> {
       if (!own[0]!.startsWith("-")) name = own[0];
     } else if (own.length > 1) name = own[1]!.startsWith("-") ? "help" : own[1];
     if (name === undefined) console.log(overview());
-    else console.log(helpOf(name!) ?? fail(`fishc help: '${name!}' isn't a command; run 'fishc help' for the list`));
+    else console.log(helpOf(name!) ?? fail(notACommand("fishc help:", name!)));
     process.exit(0);
   }
   // A bare `--lib` builds the default kind, a static library; `--release=size` is a release build
@@ -4016,7 +4016,10 @@ async function main(): Promise<void> {
         },
       });
     } catch (e) {
-      return fail(`fishc: ${(e as { message: string }).message}`);
+      const message = (e as { message: string }).message;
+      const unknown = /^Unknown option '([^']*)'/.exec(message);
+      const near = unknown === null ? undefined : flagSuggestion(unknown[1]!, given.find((a) => !a.startsWith("-")));
+      return fail(near !== undefined ? `fishc: unknown option '${unknown![1]!}'; did you mean '${near}'?` : `fishc: ${message}`);
     }
   })();
   // The options given, as Node's parseArgs keys them: those on the command line and `panic`'s default.
@@ -4830,7 +4833,7 @@ async function main(): Promise<void> {
   }
   if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.files === true || values["fail-on-worse"] === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
     if (command !== undefined && command!.endsWith(".fsh")) fail(`fishc: can't find '${command!}'`);
-    if (command !== undefined && commandNamed(command!) === undefined) fail(`fishc: '${command!}' isn't a command; run 'fishc help' for the list`);
+    if (command !== undefined && commandNamed(command!) === undefined) fail(notACommand("fishc:", command!));
     fail(command === undefined ? overview() : usageOf(command!));
   }
   // A library keeps no frames to name sites with, and its host's exit isn't the library's to report.

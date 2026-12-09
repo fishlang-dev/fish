@@ -1,3 +1,5 @@
+import { nearest } from "./suggest.fsh";
+
 // fishc's version and its commands: what `--version`, `fishc help` and every usage error print.
 // scripts/release.fsh sets VERSION to fish.toml's version when it cuts a release.
 export const VERSION = "0.1.4";
@@ -65,6 +67,22 @@ export const COMMANDS: Command[] = [
 
 export function commandNamed(name: string): Command | undefined {
   return COMMANDS.find((c) => c.name === name);
+}
+
+// What fishc says of a word given as a command that isn't one, after `prefix`, as "fishc:".
+export function notACommand(prefix: string, name: string): string {
+  const near = nearest(name, COMMANDS.map((c) => c.name));
+  return near !== undefined ? `${prefix} '${name}' isn't a command; did you mean '${near}'?` : `${prefix} '${name}' isn't a command; run 'fishc help' for the list`;
+}
+
+// The flag closest to `given`, an option fishc doesn't know, among `command`'s own flags or, with no
+// command or one fishc doesn't have, every command's.
+export function flagSuggestion(given: string, command: string | undefined): string | undefined {
+  const flag = given.split("=")[0]!;
+  if (command !== undefined && commandNamed(command!) !== undefined) return nearest(flag, flagsOf(command!));
+  let all: string[] = [];
+  for (const c of COMMANDS) for (const f of flagsOf(c.name)) if (!all.includes(f)) all.push(f);
+  return nearest(flag, all);
 }
 
 // The usage text a command prints when it is given arguments it doesn't take.

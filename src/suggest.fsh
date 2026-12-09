@@ -6,12 +6,22 @@
 // A candidate shorter than 3 is taken only when it differs by case alone, and one no source can
 // write, a name the compiler made up, never.
 export function suggestion(name: string, candidates: Iterable<string>): string | undefined {
+  return closest(name, candidates, true);
+}
+
+// The candidate closest to `name` by the same limits, for words that aren't identifiers: commands,
+// flags, module names and file names.
+export function nearest(name: string, candidates: Iterable<string>): string | undefined {
+  return closest(name, candidates, false);
+}
+
+function closest(name: string, candidates: Iterable<string>, identifiers: boolean): string | undefined {
   if (name.length < 2) return undefined;
   const lengthSlack = Math.max(2, Math.floor((name.length as f64) * 0.34));
   let best = Math.floor((name.length as f64) * 0.4) + 1;
   let found: string | undefined = undefined;
   for (const candidate of candidates) {
-    if (candidate === name || !WRITABLE.test(candidate) || Math.abs((candidate.length as f64) - (name.length as f64)) > lengthSlack) continue;
+    if (candidate === name || (identifiers && !WRITABLE.test(candidate)) || Math.abs((candidate.length as f64) - (name.length as f64)) > lengthSlack) continue;
     if (candidate.length < 3 && candidate.toLowerCase() !== name.toLowerCase()) continue;
     const distance = distanceWithin(name, candidate, best - 0.1);
     if (distance === undefined) continue;
