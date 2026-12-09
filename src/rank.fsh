@@ -20,11 +20,11 @@ export type Unit = { lines: usize; waits: Set<string>; rules: [string, string][]
 export type Plan = Map<string, { item: string; done: boolean }>;
 
 /** @throws {Error | IoError} */
-export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan): Ranking {
+export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: string[] = []): Ranking {
   let repos: Repo[] = [];
   let all: FileScan[] = [];
   for (const dir of dirs) {
-    let scans = scanFiles(dir);
+    let scans = scanFiles(dir, false, exclude.clone());
     let read: { files: usize; lines: usize } = { files: 0, lines: 0 };
     let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
     for (const f of scans) {

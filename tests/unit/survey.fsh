@@ -414,6 +414,35 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
   done(dir);
 });
 
+test("--exclude leaves out a directory, every one a ** glob names, and a file", () => {
+  const dir = project([["src/a.ts", "var a = 1;\n"], ["src/a.test.ts", "var t = 1;\n"], ["dist/b.ts", "var b = 1;\n"], ["packages/p/generated/c.ts", "var c = 1;\n"], ["packages/p/d.ts", "var d = 1;\n"]]);
+  const names = (exclude: string[]): string[] => sorted(scanFiles(dir, false, exclude).map((f) => f.file));
+  list(names([]), ["dist/b.ts", "packages/p/d.ts", "packages/p/generated/c.ts", "src/a.test.ts", "src/a.ts"], "nothing excluded");
+  list(names(["dist", "**/generated/", "**/*.test.ts"]), ["packages/p/d.ts", "src/a.ts"], "excluded");
+  assert(survey(dir, ["dist", "packages"]).files === 2, "the report counts what is left");
+  assert(readiness(dir, ["src"]).length === 3, "--files lists what is left");
+  const ranked = rank([dir], undefined, undefined, ["src", "dist"]);
+  assert(ranked.repos[0]!.files === 2, `the ranking reads ${ranked.repos[0]!.files} files`);
+  const run = cli(["survey", dir, "--exclude", "dist", "--exclude", "packages", "--json"]);
+  try {
+    assert(JSON.parse<Report>(run.out).files === 2, run.out);
+  } catch (e) {
+    assert(false, `${e.message}\n${run.out}${run.err}`);
+  }
+  done(dir);
+});
+
+test("fishc survey refuses an --exclude reaching outside, and says when it leaves nothing", () => {
+  const dir = project([["src/a.ts", "var a = 1;\n"]]);
+  for (const g of ["../x", "/abs", ""]) {
+    const run = cli(["survey", dir, "--exclude", g]);
+    assert(run.code === 2 && run.err.includes("reaches outside the project"), `${g}: ${run.code} ${run.err}`);
+  }
+  const none = cli(["survey", dir, "--exclude", "src"]);
+  assert(none.code === 2 && none.err.includes("and what --exclude leaves out"), none.err);
+  done(dir);
+});
+
 function big(): string {
   return "const xs = new WeakMap();\n".repeat(10);
 }

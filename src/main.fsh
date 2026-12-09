@@ -3522,7 +3522,7 @@ function unusedIn(dir: string, json: boolean): i64 {
 
 // A directory `fishc survey` can read, holding TypeScript.
 /** @throws {IoError} */
-function checkProject(dir: string, fish: boolean = false) {
+function checkProject(dir: string, fish: boolean = false, exclude: string[] = []) {
   if (!existsSync(dir)) fail(`fishc survey: '${dir}' doesn't exist`);
   if (!statSync(dir).isDirectory()) fail(`fishc survey: '${dir}' is a file; give the directory of a TypeScript project`);
   try {
@@ -3530,7 +3530,8 @@ function checkProject(dir: string, fish: boolean = false) {
   } catch (e) {
     fail(`fishc survey: '${dir}' can't be read: ${(e as { message: string }).message}`);
   }
-  if (sources(dir, fish).length === 0) fail(`fishc survey: '${dir}' holds no TypeScript ${fish ? "or Fish " : ""}files (.ts, .tsx or .mts${fish ? ", or .fsh" : ""}, outside node_modules)`);
+  const excluding = exclude.length > 0;
+  if (sources(dir, fish, exclude).length === 0) fail(`fishc survey: '${dir}' holds no TypeScript ${fish ? "or Fish " : ""}files (.ts, .tsx or .mts${fish ? ", or .fsh" : ""}, outside node_modules${excluding ? " and what --exclude leaves out" : ""})`);
 }
 
 // The first exercise in `dir`, from `from` on, that doesn't compile, and its error as fishc check
@@ -4281,7 +4282,9 @@ async function main(): Promise<void> {
     if (values.files === true && (values.rank === true || values.compare !== undefined)) fail("fishc survey: --files lists one project's files by readiness; leave out --rank and --compare");
     if (values["fail-on-worse"] === true && values.compare === undefined) fail("fishc survey: --fail-on-worse gates on a comparison; give the baseline with --compare <old.json>");
     if (values.files === true && format === "md") fail("fishc survey: --files prints as text or json, not md");
-    for (const dir of dirs) checkProject(dir);
+    const exclude: string[] = values.exclude === undefined ? [] : [...values.exclude];
+    for (const g of exclude) if (g === "" || g.startsWith("/") || g.split("/").includes("..")) fail(`fishc survey: '--exclude ${g}' reaches outside the project; a glob is relative to the directory surveyed, with no '..'`);
+    for (const dir of dirs) checkProject(dir, false, exclude.clone());
     if (values.self !== undefined) checkProject(values.self, true);
     // A directory given twice, or inside another given, would count its files twice.
     const real = dirs.map((d) => realpathSync(d));
@@ -4295,10 +4298,10 @@ async function main(): Promise<void> {
         fail(`fishc survey: the plan '${values.plan ?? ""}' can't be read: ${(e as { message: string }).message}`);
       }
       const planned = plan !== undefined;
-      const ranking = rank(dirs, values.self, plan);
+      const ranking = rank(dirs, values.self, plan, exclude);
       console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
     } else if (values.files === true) {
-      const files = readiness(file!);
+      const files = readiness(file!, exclude);
       console.log(format === "json" ? indented(JSON.stringify({ files })) : formatReadiness(files));
     } else if (values.compare !== undefined) {
       let then: SurveyReport | undefined = undefined;
@@ -4311,7 +4314,7 @@ async function main(): Promise<void> {
       } catch (e) {
         fail(`fishc survey: the baseline '${values.compare}' can't be compared: ${(e as { message: string }).message}`);
       }
-      const c = compare(then!, survey(file!));
+      const c = compare(then!, survey(file!, exclude));
       console.log(format === "json" ? indented(JSON.stringify(c)) : format === "md" ? formatComparisonMarkdown(c) : formatComparison(c));
       if (values["fail-on-worse"] === true) {
         const why = worse(c);
@@ -4319,7 +4322,7 @@ async function main(): Promise<void> {
         if (why.length > 0) process.exit(1);
       }
     } else {
-      const report = survey(file!);
+      const report = survey(file!, exclude);
       console.log(format === "json" ? indented(JSON.stringify(report)) : format === "md" ? formatReportMarkdown(report) : formatReport(report));
     }
     process.exit(0);

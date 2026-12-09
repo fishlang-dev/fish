@@ -198,4 +198,5 @@ function main() {
 - The [language reference](reference/README.md) shows each feature as a test program and the
   output it is checked against.
 - `fishc survey <dir>` reads a TypeScript project and says how much of it ports as it is, and
-  what each remaining construct needs.
+  what each remaining construct needs; `--exclude <glob>` leaves generated, vendored or test
+  folders out.
