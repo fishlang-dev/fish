@@ -160,8 +160,8 @@ test("an openapi document puts a mounted router's routes under its prefixes, a r
   api.route("/users", users);
   let app = new Router();
   app.route("/api", api);
-  app.all("/ping", async (_req) => new Response("pong"));
   app.get("/ping", async (_req): Promise<boolean> => true);
+  app.all("/ping", async (_req) => new Response("pong"));
   app.route("PURGE", "/cache", async (_req) => new Response("gone"));
   const computed = "/computed";
   app.get(computed, async (_req) => new Response("x"));
@@ -174,8 +174,8 @@ test("an openapi document puts a mounted router's routes under its prefixes, a r
 `;
   const made = documented(src);
   const id = `"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]`;
-  const every = ["get", "post", "put", "patch", "delete"].map((m) => `"${m}":{${UNTYPED}}`).join(",");
-  same(made.document, document(`"/api/users":{"get":{${UNTYPED}}},"/api/users/{id}":{"get":{${id},"responses":{${ok(`{"type":"boolean"}`)}}}},"/ping":{${every}}`), "the document");
+  const every = ["post", "put", "patch", "delete"].map((m) => `"${m}":{${UNTYPED}}`).join(",");
+  same(made.document, document(`"/api/users":{"get":{${UNTYPED}}},"/api/users/{id}":{"get":{${id},"responses":{${ok(`{"type":"boolean"}`)}}}},"/ping":{"get":{"responses":{${ok(`{"type":"boolean"}`)}}},${every}}`), "the document");
   same(made.left.join("\n"), `app.route("PURGE", "/cache", async (_req) => new Response("gone")): OpenAPI has no operation for the method 'PURGE'
 app.get(computed, async (_req) => new Response("x")): its path isn't written as a string
 other.get("/x", async (_req) => new Response("x")): its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable`, "the routes left out");
