@@ -23,7 +23,8 @@
   ],
   "activationEvents": [
     "onDebugResolve:fsh",
-    "onDebugInitialConfigurations"
+    "onDebugInitialConfigurations",
+    "workspaceContains:**/fish.toml"
   ],
   "main": "./extension.js",
   "contributes": {

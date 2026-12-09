@@ -142,7 +142,7 @@ function activate(context) {
     'fsh',
     'Fish Lang',
     { command: fishc(), args: ['lsp'] },
-    { documentSelector: [{ language: 'fsh' }], initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
+    { documentSelector: [{ language: 'fsh' }, { scheme: 'file', pattern: '**/fish.toml' }], initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
   );
   return client.start();
 }
