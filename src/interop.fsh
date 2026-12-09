@@ -1658,6 +1658,43 @@ export class Interop<C extends Context> {
     throw catalogued("E0507", "expr.noOverload", [writtenAs(impl.name), args.join(", "), shown.join(", ")], e.start, e.end);
   }
 
+  // The overload a call of an interface's method declared with several signatures takes, named
+  // `<name> overload <n>` once lowered: the first whose parameters its arguments pass for, as
+  // TypeScript picks one, or nothing when the method has one signature.
+  /** @throws {CompileError} */
+  interfaceOverload(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: Type): string | undefined {
+    const r = recOf(this.typing(), receiver);
+    const t = r === undefined ? undefined : r.kind === "dyn" ? r.of : r.kind === "param" ? r.bound : r.kind === "interface" ? receiver : undefined;
+    const trait = recOf(this.typing(), t);
+    if (trait === undefined || trait.kind !== "interface" || trait.methods.some((m) => m.name === callee.name)) return undefined;
+    let signatures: Method[] = [];
+    let next = trait.methods.find((m) => m.name === `${callee.name} overload 1`);
+    while (next !== undefined) {
+      signatures.push({ ...next });
+      const name = `${callee.name} overload ${signatures.length + 1}`;
+      next = trait.methods.find((m) => m.name === name);
+    }
+    if (signatures.length === 0) return undefined;
+    let given: (Type | undefined)[] = [];
+    for (const a of e.args) given.push(a.kind === "arrow" ? undefined : this.tried(a));
+    for (let k: usize = 0; k < signatures.length; k++) {
+      const m: Ref<Method> = signatures[k]!;
+      if (m.params.length !== e.args.length) continue;
+      let fits = true;
+      if (m.generic === undefined) for (let i: usize = 0; i < e.args.length; i++) if (fits && (e.args[i]!.kind === "spread" || !this.passes(e.args[i]!, given[i], m.params[i]!))) fits = false;
+      if (fits) return `${callee.name} overload ${k + 1}`;
+    }
+    let shown: string[] = [];
+    for (const m of signatures) {
+      let parts: string[] = [];
+      for (const p of m.params) parts.push(this.typing().show(p));
+      shown.push(`(${parts.join(", ")}): ${this.typing().show(m.returns)}`);
+    }
+    let args: string[] = [];
+    for (let i: usize = 0; i < given.length; i++) args.push(e.args[i]!.kind === "spread" ? "a spread" : given[i] === undefined ? "a function" : this.typing().show(given[i]!));
+    throw catalogued("E0507", "expr.noOverload", [callee.name, args.join(", "), shown.join(", ")], e.start, e.end);
+  }
+
   // Whether an overload's parameters take a call's arguments.
   /** @throws {CompileError} */
   private overloadFits(this: Mut<this>, e: Ref<Call>, id: BodyId, given: Ref<(Type | undefined)[]>): boolean {
@@ -1672,8 +1709,7 @@ export class Interop<C extends Context> {
     if (types === undefined) return true;
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i < types.length - 1 ? i : types.length - 1;
-      const p = i < params.length - 1 ? i : params.length - 1;
-      if (!this.passes(e.args[i]!, given[i], types[t]!, params[p]!)) return false;
+      if (!this.passes(e.args[i]!, given[i], types[t]!)) return false;
     }
     return true;
   }
@@ -1752,12 +1788,12 @@ export class Interop<C extends Context> {
   // Whether an argument passes for a parameter, as choosing an overload asks before the call
   // checks it against the one chosen.
   /** @throws {CompileError} */
-  private passes(this: Mut<this>, a: Ref<Expr>, given: Type | undefined, to: Type, p: Ref<Param>): boolean {
+  private passes(this: Mut<this>, a: Ref<Expr>, given: Type | undefined, to: Type): boolean {
     if (a.kind === "arrow") return this.arrowPasses(a, to);
     if (given === undefined) return true;
     if (this.ctx.tables().typing.fits(given, to)) return true;
-    if (isRefType(this.typing(), to)) return this.passes(a, isRefType(this.typing(), given) ? this.typing().rec(given).to : given, this.typing().rec(to).to, p);
-    if (isRefType(this.typing(), given)) return this.passes(a, this.typing().rec(given).to, to, p);
+    if (isRefType(this.typing(), to)) return this.passes(a, isRefType(this.typing(), given) ? this.typing().rec(given).to : given, this.typing().rec(to).to);
+    if (isRefType(this.typing(), given)) return this.passes(a, this.typing().rec(given).to, to);
     const n = numberLiteral(a);
     if (typeof to === "string") {
       if (n === undefined || !isNumeric(to)) return false;
@@ -1767,11 +1803,11 @@ export class Interop<C extends Context> {
     const r = this.typing().rec(to);
     if (r.kind === "union") {
       const members = r.members.slice();
-      for (const m of members) if (this.passes(a, given, m, p)) return true;
+      for (const m of members) if (this.passes(a, given, m)) return true;
       return false;
     }
     if (isInterface(this.typing(), to)) return unsatisfied(given, to, this.ctx.members(), { start: a.start, end: a.end }) === undefined;
-    if (r.kind === "object" && a.kind === "object") return this.objectPasses(a, given, r.fields.slice(), p);
+    if (r.kind === "object" && a.kind === "object") return this.objectPasses(a, given, r.fields.slice());
     if (r.kind === "literal") {
       if (a.kind === "string") return a.value === r.value;
       if (a.kind === "bool") return a.value === r.value;
@@ -1783,7 +1819,7 @@ export class Interop<C extends Context> {
   // An object literal passes field by field, as TypeScript reads one, so `{ withFileTypes: true }`
   // takes the overload wanting `true` where its type alone, widened to boolean, takes none.
   /** @throws {CompileError} */
-  private objectPasses(this: Mut<this>, a: Ref<Extract<Expr, { kind: "object" }>>, given: Type, fields: Ref<Field[]>, p: Ref<Param>): boolean {
+  private objectPasses(this: Mut<this>, a: Ref<Extract<Expr, { kind: "object" }>>, given: Type, fields: Ref<Field[]>): boolean {
     const r = recOf(this.typing(), given);
     if (r === undefined || r.kind !== "object") return false;
     for (const prop of a.props) if (prop.kind !== "property") return false;
@@ -1794,7 +1830,7 @@ export class Interop<C extends Context> {
         if (f.optional === undefined) return false;
         continue;
       }
-      if (!this.passes(prop.value, held.type, f.type, p)) return false;
+      if (!this.passes(prop.value, held.type, f.type)) return false;
     }
     return true;
   }

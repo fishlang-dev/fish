@@ -238,7 +238,7 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
     if (m.omittable === true && access !== "public") return `method '${m.name}' is ${access === undefined ? "public" : access} in type '${members.typingView().show(type)}', where '${members.typingView().rec(trait).name}' declares it public`;
     // An object's fields hold values, and a callable held in one isn't a method yet.
     if (t?.kind === "object") return missing(members.typing(), type, trait, "interfaces.missingMethodObject", m.name);
-    if (method === undefined || access !== "public") return missing(members.typing(), type, trait, "interfaces.missingMethod", m.name);
+    if (method === undefined || access !== "public") return missing(members.typing(), type, trait, m.name.includes(" overload ") ? "interfaces.missingOverload" : "interfaces.missingMethod", m.name);
     if (members.arenas().bodyOf(method).throws !== undefined && m.throws === undefined) return `method '${m.name}' can throw, and an interface's methods can't declare errors yet`;
     // A generic method stands in for one with as many type parameters, compared with them
     // standing for the interface's.
@@ -328,7 +328,10 @@ function returnsFit(members: Mut<Members>, at: Span, actual: Type, expected: Typ
 }
 
 // The catalog's message `key`: the member `name` of `trait` is missing in `type`.
+// An overload, named `<name> overload <n>`, is named as written with its place.
 function missing(typing: Mut<Typing>, type: Type, trait: InterfaceType, key: string, name: string): string {
+  const at = name.indexOf(" overload ");
+  if (at >= 0) return message(key, [name.slice(0, at), typing.show(type), typing.rec(trait).name, name.slice(at + 10)]);
   return message(key, [name, typing.show(type), typing.rec(trait).name]);
 }
 

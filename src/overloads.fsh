@@ -1,8 +1,8 @@
 import assert from "node:assert";
 import { catalogued, CompileError } from "./diag.fsh";
 import { dup, nextId, renumberParam, renumberTypeNode, Rewrites, walkWhile, type Ids } from "./nodes.fsh";
-import type { ClassMember, ClassNode, Expr, Func, Param, Span, Stmt, TypeNode } from "./parser.fsh";
-import { cloneClassMember, cloneClassNode, cloneFunc, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
+import type { ClassMember, ClassNode, Expr, Func, Param, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
+import { cloneClassMember, cloneClassNode, cloneFunc, cloneParam, cloneTypeMember, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
 
 // Overload signatures are the bodyless declarations of a name right before its implementation.
@@ -91,6 +91,7 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
   }
   holdsClasses(ids, rewrites, out);
   holdsNested(ids, rewrites, out);
+  holdsInterfaces(rewrites, out);
   rebuiltStmts(out, rewrites);
   return out;
 }
@@ -311,6 +312,34 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
     i = j;
   }
   return out;
+}
+
+// An interface's method declared with several signatures has each named apart as a class's
+// overloads are, `<name> overload <n>` in the order declared, so a class satisfies them with its
+// matching overloads by name and a call takes the first its arguments pass for.
+function holdsInterfaces(rewrites: Mut<Rewrites>, program: Ref<Stmt[]>) {
+  walkWhile({ of: "stmts", node: program }, (item) => {
+    if (item.of === "stmt" && item.node.kind === "interface" && item.node.js === undefined) nameSignatures(rewrites, item.node.members);
+    return true;
+  });
+}
+
+function nameSignatures(rewrites: Mut<Rewrites>, members: Ref<TypeMember[]>) {
+  let counts = new Map<string, usize>();
+  for (const m of members) {
+    if (m.kind === "method" && m.static !== true && typeof m.name === "string") counts.set(m.name, (counts.get(m.name) ?? 0) + 1);
+  }
+  let seen = new Map<string, usize>();
+  for (const m of members) {
+    if (m.kind !== "method" || m.static === true || typeof m.name !== "string") continue;
+    const name = m.name;
+    if (counts.get(name)! < 2) continue;
+    const n = (seen.get(name) ?? 0) + 1;
+    seen.set(name, n);
+    let named = cloneTypeMember(m);
+    if (named.kind === "method") named.name = `${name} overload ${n}`;
+    rewrites.replaceTypeMember(m, named);
+  }
 }
 
 // A signature's parameters as its function's: a destructured one named, since it is only passed on.
