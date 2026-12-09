@@ -1301,7 +1301,7 @@ export class Calls<C extends Context> {
       for (let i: usize = 0; i < specs.length; i++) {
         const a: Ref<Expr> = args[from + 1 + i]!;
         if (specs[i] !== "j" || a.kind === "string") continue;
-        const t = this.ctx.read(a);
+        const t = this.printedType(a);
         this.interop().jsonable(t, { start: a.start, end: a.end }, "written as");
       }
       return;
@@ -1309,9 +1309,16 @@ export class Calls<C extends Context> {
     for (let i = from + 1; i < args.length; i++) {
       const a: Ref<Expr> = args[i]!;
       if (a.kind === "string") continue;
-      const t = this.ctx.read(a);
+      const t = this.printedType(a);
       if (this.interop().writable(t)) this.ctx.tables().jsonArgs.addId(a.id);
     }
+  }
+
+  // The type `shown` read for a printed argument. Reading it again would check it a second time,
+  // without the expected types its first check had.
+  private printedType(this: Mut<this>, a: Ref<Expr>): Type {
+    const t = this.ctx.held().types.get(a)!;
+    return isRefType(this.typing(), t) ? this.typing().rec(t as RefType).to : t;
   }
 
   // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's

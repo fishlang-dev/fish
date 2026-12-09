@@ -1207,7 +1207,7 @@ export function expressionForm(kind: string): string {
 
 // The name a place written in JS has, as a message shows it.
 export function placeName(e: Ref<Expr>): string {
-  return e.kind === "member" ? e.name : "undefined";
+  return e.kind === "member" || e.kind === "ident" ? e.name : "undefined";
 }
 
 // The type parameter a parameter's type names, written bare.

@@ -992,8 +992,9 @@ export class Builtins<C extends Context> {
     // `update`'s gets the value to change, once, `getOrInsertComputed`'s the missing key, borrowed
     // or copied, and gives the value to insert, and `forEach`'s each value and its key in turn.
     const computed = name === "getOrInsertComputed";
-    const callback: Ref<Expr> = e.args[name === "forEach" ? 0 : 1]!;
-    this.interop().namedFunction(callback);
+    const given: Ref<Expr> = e.args[name === "forEach" ? 0 : 1]!;
+    const made = this.interop().namedFunction(given);
+    const callback: Ref<Expr> = made !== undefined ? made : given;
     if (callback.kind !== "arrow") throw new CompileError("E0506", `'${name}' takes an arrow function written in place, or a function by name`, callback.start, callback.end);
     // A Set's forEach passes each member twice, as JavaScript's does.
     const key = this.typing().rec(t).key;
