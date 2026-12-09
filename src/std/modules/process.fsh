@@ -146,6 +146,12 @@ function listened(n: i64): i64 {
   return before;
 }
 
+// Node's process.nextTick: callback runs once the code that queued it is done, before any
+// microtask queued meanwhile and before timers, on the timer task as setTimeout's do.
+export function nextTick(callback: () => void): void {
+  __nextTick(callback);
+}
+
 // Node's process.on: listener runs on every delivery of the signal from now on, which no longer
 // ends the program. It doesn't keep the program running. The listener is optional only so that
 // an arrow written for it is stored, owning what it captures; none listens for nothing.

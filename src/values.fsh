@@ -632,7 +632,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.tables().syncFileCalls.setId(e.id, name);
       return { type: returns, what: `'${name}'` };
     }
-    // The std's timers: `timerSet(callback, ms, repeat, loop)` hands a callable to the runtime,
+    // The std's timers: `timerSet(callback, ms, kind, loop)` hands a callable to the runtime,
     // starting the timer task `loop` once; `timerNext()` waits for the next one due, and
     // `timerClear(id)` drops one.
     if (callee.kind === "ident" && (inStd || this.ctx.view().timerSets.has(e)) && (callee.name === "timerSet" || callee.name === "timerNext" || callee.name === "timerClear")) {
@@ -647,7 +647,7 @@ export class Expressions<C extends Context> implements Union<C> {
       this.builtins().coerceValue(e.args[0]!, callback, "a timer runs an async function");
       const delay = this.value(e.args[1]!);
       this.coerce(e.args[1]!, delay, "i64", `a delay is milliseconds as an 'i64', not '${this.typing().show(delay)}'`);
-      this.builtins().coerceValue(e.args[2]!, "boolean", "whether it repeats is a 'boolean'");
+      this.builtins().coerceValue(e.args[2]!, "i64", "a timer's kind is an 'i64'");
       this.value(e.args[3]!);
       return { type: "i64", what: "'timerSet'" };
     }

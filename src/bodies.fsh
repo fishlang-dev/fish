@@ -604,8 +604,8 @@ export function timersRunAsync(ids: Mut<Ids>, written: Mut<Stmt[]>, timerMains: 
 }
 
 // A span's batch is sent by a timer std sets, so what begins one counts as setting a timer: the
-// std:trace module's code calls it.
-export const TIMER_GLOBALS = new Set(["setTimeout", "setInterval", "__traceBegin"]);
+// std:trace module's code calls it. `process.nextTick` is std:process's, named so once linked.
+export const TIMER_GLOBALS = new Set(["setTimeout", "setInterval", "setImmediate", "queueMicrotask", "process:nextTick", "__traceBegin"]);
 
 // Every name the body of a function declares anywhere, as a variable, a function, a class or a
 // parameter, and the type parameters it is generic over.
