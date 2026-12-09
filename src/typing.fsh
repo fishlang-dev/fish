@@ -108,6 +108,13 @@ export function copyField(f: Ref<Field>): Field {
 export type ObjectRecord = { kind: "object"; fields: Field[]; tuple?: true; match?: true; required?: usize; rest?: Type; shape?: ObjectType };
 export type ObjectType = Brand<usize, "object">;
 
+// What a class's `@json` attributes say of its own field `name`, if anything.
+export function jsonAttributes(r: Ref<ClassRecord>, name: string): JsonAttributes | undefined {
+  if (r.json === undefined) return undefined;
+  for (const a of r.json) if (a.field === name) return { ...a };
+  return undefined;
+}
+
 // A class is nominal: one per declaration, so `===` is identity. Its own fields are in
 // declaration order, filled in once resolved, and follow the base it embeds in memory.
 // An instance of a generic class also records the class it came from and its type arguments.
@@ -115,7 +122,10 @@ export type ObjectType = Brand<usize, "object">;
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
-export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true };
+// `json`: what `@json.rename`, `@json.skip` and `@json.default` say of its own fields.
+export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; json?: JsonAttributes[] };
+// A field's JSON key when renamed, whether JSON leaves it out, and the JSON text a missing one reads as.
+export type JsonAttributes = { field: string; key?: string; skip?: true; fallback?: string };
 export type ClassType = Brand<usize, "class">;
 
 // An interface is a trait: fields and method signatures that any value with those members
@@ -2236,7 +2246,7 @@ export class Typing {
         case "class": {
           if (!json(t as ClassType)) return t;
           const base: Type[] = r.base !== undefined ? [r.base] : [];
-          parts = [...base, ...r.fields.filter((f) => !f.name.startsWith("#")).map((f) => f.type)];
+          parts = [...base, ...r.fields.filter((f) => !f.name.startsWith("#") && jsonAttributes(r, f.name)?.skip !== true).map((f) => f.type)];
           break;
         }
         case "variant": {

@@ -849,3 +849,67 @@ function main() {
     console.log(e.message);
   }
 }
+// case: json_field_attributes
+// expect: {"user_id":7,"name":"ann","age":30,"roles":["admin"]}
+// expect: 9 bo true 18 1 guest off
+@derive(Json)
+class User {
+  @json.rename("user_id") id: i64 = 0;
+  name: string = "";
+  @json.skip cache: string | null = null;
+  @json.default(18) age: i64 = 0;
+  @json.default(["guest"]) roles: string[] = [];
+  @json.skip
+  @json.default("off")
+  mode: string = "on";
+}
+function main(): void throws JsonError {
+  let u = new User();
+  u.id = 7;
+  u.name = "ann";
+  u.cache = "x";
+  u.age = 30;
+  u.roles = ["admin"];
+  console.log(JSON.stringify(u));
+  const back = JSON.parse<User>(`{"user_id":9,"name":"bo","cache":"ignored","mode":"read"}`);
+  console.log(back.id, back.name, back.cache === null, back.age, back.roles.length, back.roles[0], back.mode);
+}
+// case: json_rename_missing
+// expect: missing field 'user_id' at $
+@derive(Json)
+class P { @json.rename("user_id") id: i64 = 0; }
+function main() {
+  try {
+    const p = JSON.parse<P>(`{"id":1}`);
+    console.log(p.id);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_skip_needs_default
+// error: 'n' is left out of JSON by '@json.skip', so reading one needs a value for it
+@derive(Json)
+class P { @json.skip n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_wrong_type
+// error: '@json.default("x")' doesn't fit the field 'n: i64'
+@derive(Json)
+class P { @json.default("x") n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_not_constant
+// error: '@json.default' takes a constant: a number, string, boolean or null, or an array of them
+@derive(Json)
+class P { @json.default(Date.now()) n: f64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_attribute_without_derive
+// error: '@json.rename' applies to a field of a class with '@derive(Json)'
+class P { @json.rename("m") n: i64 = 0; }
+function main() {
+  console.log(new P().n);
+}

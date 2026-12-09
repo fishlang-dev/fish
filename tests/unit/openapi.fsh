@@ -151,6 +151,19 @@ class Tag {
   same(made.document, document(`"/tree":{"get":{"responses":{${ok(`{"$ref":"#/components/schemas/Tree"}`)}}}},"/tags/{tag}":{"get":{${named},"responses":{${ok(`{"$ref":"#/components/schemas/Tag"}`)}}}}`, `"Tag":${tag},"Tree":${tree}`), "the document");
 }, { timeout: 60_000 });
 
+test("an openapi schema describes a class's fields as its JSON attributes write them: renamed, skipped and defaulted", () => {
+  const made = documented(program(`@derive(Json)
+class Account {
+  @json.rename("user_id") id: i64 = 0;
+  @json.skip note: string | null = null;
+  @json.default(1) age: i64 = 0;
+}
+`, `  app.get("/me", async (_req): Promise<Account> => new Account());
+`));
+  const account = `{"type":"object","properties":{"age":{"type":"integer"},"user_id":{"type":"integer"}},"required":["user_id"]}`;
+  same(made.document, document(`"/me":{"get":{"responses":{${ok(`{"$ref":"#/components/schemas/Account"}`)}}}}`, `"Account":${account}`), "the document");
+}, { timeout: 60_000 });
+
 test("an openapi document puts a mounted router's routes under its prefixes, a route for every method under each, and leaves out what it can't place", () => {
   const src = `async function main(): Promise<void> {
   let users = new Router();
