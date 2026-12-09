@@ -13,7 +13,8 @@ import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
+import { localDependency, rustDependencyLine, updateLock, type Package as FishPackage } from "./dependencies.fsh";
+import { validCrate } from "./rust.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
@@ -4631,6 +4632,7 @@ async function main(): Promise<void> {
           path: { type: "string" },
           git: { type: "string" },
           rev: { type: "string" },
+          rust: { type: "boolean" },
           "dry-run": { type: "boolean" },
           dialect: { type: "string" },
           since: { type: "string" },
@@ -5366,8 +5368,9 @@ async function main(): Promise<void> {
     const usage = usageOf(command!);
     // --path and --git add a local or git package, named by its own fish.toml when no name is given.
     const local = command === "add" && (values.path !== undefined || values.git !== undefined);
-    const localFlags = ["path", "git", "rev"];
+    const localFlags = ["path", "git", "rev", "rust"];
     if (positionals.length > 2 || (command === "add" && file === undefined && !local) || flags.some((k) => k !== "panic" && !(command === "add" && localFlags.includes(k)) && !(command === "update" && k === "dry-run"))) fail(usage);
+    if (values.rust === true && (values.path !== undefined || values.git !== undefined || values.rev !== undefined)) fail(`fishc add: '--rust' adds a crate from crates.io; write one from a path or git into [rust-dependencies] by hand`);
     if (values.rev !== undefined && values.git === undefined) fail(`fishc add: '--rev' pins a git dependency; give it with '--git <url>'`);
     if (values.path !== undefined && values.git !== undefined) fail(`fishc add: a dependency comes from one place; give '--path' or '--git', not both`);
     if (local && file !== undefined && file!.includes("@")) fail(`fishc add: a version range picks from the registry; a dependency from '--path' or '--git' takes none`);
@@ -5380,7 +5383,19 @@ async function main(): Promise<void> {
       if (bare && command === "add") fail(`fishc add: the workspace's root holds no package; add to a member with -p <name>`);
       if (bare && around!.members.length === 0) fail(`fishc update: the workspace has no members`);
       const manifest = loadManifest(bare ? join(around!.members[0]!.dir, MANIFEST) : found);
-      if (local) {
+      if (values.rust === true) {
+        const at = file!.indexOf("@");
+        const crate = at >= 0 ? file!.slice(0, at) : file!;
+        const req = at >= 0 ? file!.slice(at + 1) : undefined;
+        if (!validCrate(crate)) fail(`fishc add: '${crate}' isn't a crate name: a letter or '_', then letters, digits, '_' and '-', at most 64 in all`);
+        if (manifest.rustDependencies !== undefined && manifest.rustDependencies!.some((d) => d.name === crate)) fail(`fishc add: '${crate}' is already a Rust dependency in ${MANIFEST}`);
+        const added = rustDependencyLine(crate, req);
+        const edited = withDependency(readFileSync(found, "utf8"), added.line, "rust-dependencies");
+        const read = readManifest(edited, manifest.dir).rustDependencies;
+        if (read === undefined || !read!.some((d) => d.name === crate)) fail(`fishc add: couldn't add '${crate}' to ${MANIFEST}; add it by hand`);
+        writeFileSync(found, edited);
+        console.log(`added ${crate} ${added.written}`);
+      } else if (local) {
         if (file !== undefined && !validName(file!)) fail(`fishc add: '${file!}' isn't a package name: ${NAME_RULE}`);
         const added = localDependency(manifest.dir, file, values.path, values.git, values.rev);
         if (manifest.dependencies.some((d) => d.name === added.name)) fail(`fishc add: '${added.name}' is already a dependency in ${MANIFEST}`);

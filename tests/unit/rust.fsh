@@ -5,10 +5,13 @@
 // The shim's name checks run in process through the compiler's rust module; a name it refuses
 // panics, so that check runs in a child process `again` starts on the same test.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { argv } from "node:process";
+import { cargoRange, crateIndexPath, newestCrate } from "../../src/dependencies.fsh";
+import { withDependency } from "../../src/manifest.fsh";
 import { rustSymbol, trusted } from "../../src/rust.fsh";
+import { formatVersion } from "../../src/semver.fsh";
 import { manifest as cargoToml } from "../../src/rustshim.fsh";
 import type { RustCrate } from "../../src/modules.fsh";
 import { fishcPath, ran, removed, root as repo, same, scratch, text, type Ran } from "./support.fsh";
@@ -1251,4 +1254,68 @@ test("a renamed crate is listed under its alias with Cargo's package key", () =>
   const crates: RustCrate[] = [{ dependency: { name: "json", package: "serde_json", version: "1", start: 0, end: 0 }, dir: "/p" }];
   const toml = cargoToml(crates);
   assert(toml.includes(`\n"json" = { package = "serde_json", version = "1" }\n`), toml);
+});
+
+test("a crate's file in the sparse index is where Cargo puts it", () => {
+  same(crateIndexPath("a"), "1/a", "one letter");
+  same(crateIndexPath("cc"), "2/cc", "two letters");
+  same(crateIndexPath("Syn"), "3/s/syn", "three letters, lowercased");
+  same(crateIndexPath("serde_json"), "se/rd/serde_json", "longer");
+});
+
+test("a Cargo requirement reads as the range Cargo means, and anything else is refused", () => {
+  const index = [`{"name":"x","vers":"0.9.0","yanked":false}`, `{"name":"x","vers":"1.0.3","yanked":false}`, `{"name":"x","vers":"1.2.0","yanked":false}`, `{"name":"x","vers":"1.3.0","yanked":true}`, `{"name":"x","vers":"2.0.0-rc.1","yanked":false}`].join("\n");
+  const newest = (req: string | undefined): string => {
+    const range = req !== undefined ? cargoRange(req) : undefined;
+    assert(req === undefined || range !== undefined, `'${req ?? ""}' isn't read as a requirement`);
+    const v = newestCrate(index, range);
+    return v !== undefined ? formatVersion(v!) : "none";
+  };
+  same(newest(undefined), "1.2.0", "the newest release, not the yanked one or the pre-release");
+  same(newest("1.0"), "1.2.0", "a bare version is a caret one");
+  same(newest("=1.0.3"), "1.0.3", "an exact one");
+  same(newest(">= 0.9, < 1.1"), "1.0.3", "comparators separated by commas");
+  same(newest("~0.9"), "0.9.0", "a tilde one");
+  same(newest("3"), "none", "nothing fits");
+  same(formatVersion(newestCrate(`{"vers":"0.1.0-alpha","yanked":false}`, undefined)!), "0.1.0-alpha", "a pre-release when there is nothing else");
+  for (const bad of ["", "1.0 2.0", "1.0 || 2.0", "one", "1.0\"", "1.0,"]) assert(cargoRange(bad) === undefined, `'${bad}' was read as a requirement`);
+});
+
+test("a Rust dependency goes in [rust-dependencies], made when there is none", () => {
+  same(withDependency(`[package]\nname = "app"\n`, `serde = "1.0.200"`, "rust-dependencies"), `[package]\nname = "app"\n\n[rust-dependencies]\nserde = "1.0.200"\n`, "a new table");
+  same(withDependency(`[rust-dependencies] # crates\nlibc = "0.2"\n\n[dependencies]\n`, `serde = "1"`, "rust-dependencies"), `[rust-dependencies] # crates\nlibc = "0.2"\nserde = "1"\n\n[dependencies]\n`, "after the last entry");
+});
+
+test("fishc add --rust writes the crate's newest version, or the requirement given, into fish.toml", () => {
+  const root = scratch("fish-add-rust-");
+  const index = join(root, "index");
+  write(join(index, "se", "rd", "serde"), [`{"name":"serde","vers":"1.0.199","yanked":false}`, `{"name":"serde","vers":"1.0.200","yanked":false}`, `{"name":"serde","vers":"1.0.201","yanked":true}`].join("\n") + "\n");
+  write(join(index, "3", "l", "log"), `{"name":"log","vers":"0.4.22","yanked":false}\n`);
+  const dir = join(root, "app");
+  write(join(dir, "fish.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n`);
+  const add = (args: string[]): Ran => {
+    const run = spawnSync("env", [`FISH_CRATES_INDEX=file://${index}`, fishcPath(), "add", "--rust", ...args], { cwd: dir });
+    return { code: run.status ?? -1, out: text(run.stdout), err: text(run.stderr) };
+  };
+  const toml = (): string => {
+    try {
+      return readFileSync(join(dir, "fish.toml"), "utf8");
+    } catch (e) {
+      assert(false, `can't read fish.toml: ${e.message}`);
+      return "";
+    }
+  };
+  ran(add(["serde"]), 0, "added serde 1.0.200\n", "", "the newest version");
+  ran(add(["log@0.4"]), 0, "added log 0.4\n", "", "a requirement given");
+  same(toml(), `[package]\nname = "app"\nversion = "0.1.0"\n\n[rust-dependencies]\nserde = "1.0.200"\nlog = "0.4"\n`, "fish.toml");
+  has(add(["serde"]).err, "fishc add: 'serde' is already a Rust dependency in fish.toml", "added again");
+  has(add(["nope"]).err, "fishc add: no crate 'nope' on crates.io", "no such crate");
+  has(add(["libc@^9"]).err, "fishc add: no crate 'libc' on crates.io", "no such crate with a requirement");
+  write(join(index, "li", "bc", "libc"), `{"name":"libc","vers":"0.2.150","yanked":false}\n`);
+  has(add(["libc@^9"]).err, "fishc add: no version of 'libc' on crates.io fits '^9'", "nothing fits");
+  has(add(["libc@one"]).err, "fishc add: 'one' isn't a version requirement", "not a requirement");
+  has(add(["9lives"]).err, "fishc add: '9lives' isn't a crate name", "not a crate name");
+  has(add(["libc", "--path", "../x"]).err, "fishc add: '--rust' adds a crate from crates.io", "with --path");
+  same(toml(), `[package]\nname = "app"\nversion = "0.1.0"\n\n[rust-dependencies]\nserde = "1.0.200"\nlog = "0.4"\n`, "fish.toml after the refusals");
+  removed(root);
 });
