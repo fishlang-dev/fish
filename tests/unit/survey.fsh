@@ -1024,7 +1024,7 @@ test("node:fs members the std module answers are portable; others are Node built
   const dir = project([
     ["a.ts", 'import { readFileSync, statSync, rmSync, mkdirSync, renameSync, copyFileSync, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, constants, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync } from "node:fs";\n'],
     ["c.ts", 'import { access, utimes, lutimes, chmod, symlink, link, readlink, realpath, constants, open } from "fs/promises";\n'],
-    ["b.ts", 'import { appendFileSync } from "fs";\n'],
+    ["b.ts", 'import { watchFile } from "fs";\n'],
   ]);
   same(features(dir), '[[],["Node built-ins"],[]]', "the features");
   done(dir);
