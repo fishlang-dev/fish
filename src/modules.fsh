@@ -1607,6 +1607,13 @@ class Spaces implements Scoping {
       if (target.kind === "member" || target.kind === "index") {
         const named: Ref<Expr> = target.object;
         if (named.kind === "ident" && this.valued.get(named.name) === "table" && !hidden.has(named.name)) return this.fail(new CompileError("E0908", `setting '${named.name}' isn't supported yet; set it through the module, as in 'process.env.NAME = value'`, n.start, n.end));
+        // `process.exitCode = v`: a value member with a setter, written through it.
+        if (target.kind === "member" && named.kind === "ident" && !hidden.has(named.name) && this.exportsHave(named.name, `__${target.name}Set`)) {
+          const setter = { from: this.spaces.get(named.name)!.from, owner: named.name };
+          if (n.op !== "=") return this.fail(new CompileError("E0908", `'${n.op}' on '${named.name}.${target.name}' isn't supported yet; set it with '='`, n.start, n.end));
+          scopedWalk(this, { of: "expr", node: n.value }, hidden);
+          return this.tableCall(n, setter, `__${target.name}Set`, [cloneExpr(n.value)]);
+        }
         const t = this.table(named, hidden);
         if (t !== undefined) {
           if (n.op !== "=" || !this.exportsHave(t.owner, "__envSet")) return this.fail(new CompileError("E0908", `'${n.op}' on '${t.owner}.${t.name}' isn't supported yet; set it with '='`, n.start, n.end));

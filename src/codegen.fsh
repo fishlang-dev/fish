@@ -1964,10 +1964,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.driver(part);
     }
     // The runtime keeps the program's arguments for `process.argv`.
-    // A `main` giving an i32 gives the process's exit code.
+    // A `main` giving an i32 gives the process's exit code; otherwise it is `process.exitCode`'s.
     const coded = this.inst(this.main).returns === "i32";
     if (this.inst(this.main).throws === undefined) {
-      const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  ret i32 0"];
+      const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  %code = call i32 @fsh_rt_exit_code()", "  ret i32 %code"];
       return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", ...call, "}"];
     }
     this.current = this.main;
@@ -1984,7 +1984,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const code = this.temp();
       this.emit(`${code} = extractvalue ${type} ${result}, 1`);
       this.emit(`ret i32 ${code}`);
-    } else this.emit("ret i32 0");
+    } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${error} = extractvalue ${type} ${result}, 2`);
     // Output printed before the error stays ahead of it, as a panic's does.
@@ -1996,6 +1996,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.statements().dispose(error, part2);
     this.emit("ret i32 1");
     return [this.mainHead(), "entry:", ...this.allocas, ...this.body, "}"];
+  }
+
+  // A `main` giving nothing ends with the code `process.exitCode` set, 0 when unset.
+  exitWithCode(this: Mut<this>): void {
+    const code = this.temp();
+    this.emit(`${code} = call i32 @fsh_rt_exit_code()`);
+    this.emit(`ret i32 ${code}`);
   }
 
   // An async `main`, run by the runtime as its first task; an error it gives is reported as a
@@ -2020,7 +2027,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.emit(`${given} = load ${type}, ptr ${out}`);
       this.emit(`${code} = extractvalue ${type} ${given}, 1`);
       this.emit(`ret i32 ${code}`);
-    } else this.emit("ret i32 0");
+    } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${result} = load ${type}, ptr ${out}`);
     if (this.tables.typing.rec(future).throws !== undefined) {
