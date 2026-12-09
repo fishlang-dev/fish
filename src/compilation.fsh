@@ -166,8 +166,8 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
 // under `path`. `method` is in upper case, `ALL` for every method; `router` and `child` are the
 // locals holding the routers; `body` and `response` are what a handler that says its types reads
 // the request's body as and answers with. What a call doesn't write as a string, or holds in
-// something other than a local, is left out.
-export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type };
+// something other than a local, is left out. A `version` mount is an API version, `path` its name.
+export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; version?: true };
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
 // the call adding it and the router's name.

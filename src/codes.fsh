@@ -744,6 +744,7 @@ function main() {
 }`,
     },
   },
+  E0515: { title: "an API version whose response changed with no converter" },
 
   E0601: {
     title: "a path that ends without giving a value",

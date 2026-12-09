@@ -14,6 +14,8 @@ import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body } from "./arenas.fsh";
+import type { Route } from "./compilation.fsh";
+import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
 import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type HandlerRole, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
@@ -721,13 +723,15 @@ export class Interop<C extends Context> {
     if (callee.kind !== "member" || e.start >= STD_BASE) return undefined;
     const added = ROUTE_METHODS.includes(callee.name) && e.args.length === 2;
     const mounted = callee.name === "route" && e.args.length === 2;
-    if (!added && !mounted && (callee.name !== "route" || e.args.length !== 3)) return undefined;
+    const versioned = callee.name === "version" && (e.args.length === 2 || e.args.length === 3);
+    if (!added && !mounted && !versioned && (callee.name !== "route" || e.args.length !== 3)) return undefined;
     const method = this.ctx.view().arenas.bodyOf(found);
     const owner = method.start >= STD_BASE ? method.owner : undefined;
     if (owner === undefined) return undefined;
     const named = this.typing().rec(owner).name;
     const state = routerState(this.typing(), owner);
     if (named !== "Router" && state === undefined) return undefined;
+    if (versioned) return named === "Router" ? this.versionArgs(e) : undefined;
     const skip: usize = state === undefined ? 1 : 2;
     // Each call is recorded once, as written: checked again, its handler is the one made here.
     const record = !this.ctx.view().routes.has(e);
@@ -829,6 +833,137 @@ export class Interop<C extends Context> {
     for (let i: usize = 0; i + 1 < e.args.length; i++) args.push(cloneExpr(e.args[i]!));
     args.push(wrapped);
     return args;
+  }
+
+  // `api.version(name, router, converters?)`, recorded as a mount under `/<name>` and checked
+  // against the version added to `api` before it: each route both define for a method and path
+  // must answer a type fitting the older one's, or one of `converters`, top-level functions named
+  // in an array, must take the newer type and give the older. The converters become std's
+  // converted routes, each an async closure reading the newer handler's JSON, converting it and
+  // writing it back; a non-2xx response passes as it is.
+  /** @throws {CompileError} */
+  private versionArgs(this: Mut<this>, e: Ref<Call>): Expr[] | undefined {
+    if (this.ctx.view().routes.has(e) || e.callee.kind !== "member") return undefined;
+    const api = e.callee.object.kind === "ident" ? this.ctx.lookup(e.callee.object.name, undefined) : undefined;
+    const first: Ref<Expr> = e.args[0]!;
+    const given: Ref<Expr> = e.args[1]!;
+    const child = given.kind === "ident" ? this.ctx.lookup(given.name, undefined) : undefined;
+    const name = first.kind === "string" ? first.value : undefined;
+    let versions: Route[] = [];
+    for (const [_node, r] of [...this.ctx.view().routes]) if (r.version === true && api !== undefined && r.router === api) versions.push({ ...r });
+    this.ctx.tables().routes.set(cloneExpr(e), { mount: true, path: name, router: api, child, version: true });
+    let converters: { name: string; from: Type; to: Type }[] = [];
+    if (e.args.length === 3) converters = this.converters(e.args[2]!);
+    if (api === undefined || child === undefined) {
+      if (e.args.length === 3) throw catalogued("E0515", "expr.versionUnchecked", [], e.start, e.end);
+      return undefined;
+    }
+    let converted: string[] = [];
+    let slots: Map<string, Type> = new Map<string, Type>();
+    let used: Map<string, string> = new Map<string, string>();
+    if (versions.length > 0) {
+      const older = this.versionRoutes(versions, versions.length - 1);
+      const newer = this.routesOf(child!);
+      for (const r of newer) {
+        if (r.route.response === undefined) continue;
+        const o = older.find((x) => x.route.method === r.route.method && x.route.path === r.route.path);
+        if (o === undefined || o.route.response === undefined) continue;
+        const now = r.route.response!;
+        const was = o.route.response!;
+        if (this.ctx.tables().typing.fits(now, was)) continue;
+        let c: { name: string; from: Type; to: Type } | undefined = undefined;
+        for (const x of converters) if (c === undefined && x.from === now && this.ctx.tables().typing.fits(x.to, was)) c = { name: x.name, from: x.from, to: x.to };
+        if (c === undefined) {
+          const prior = versions[versions.length - 1]!.path ?? "the older version";
+          throw catalogued("E0515", "expr.versionChanged", [`${r.route.method!} ${r.route.path!}`, prior, this.changed(now, was), this.typing().show(now), this.typing().show(was)], r.start, r.end);
+        }
+        const i = converted.length;
+        slots.set(`fsh_from${i}`, now);
+        slots.set(`fsh_to${i}`, c!.to);
+        used.set(`fsh_conv${i}`, c!.name);
+        converted.push(`{ method: ${JSON.stringify(r.route.method!)}, path: ${JSON.stringify(r.route.path!)}, convert: async (fsh_res: fsh_response) => { if (fsh_res.status < 200 || fsh_res.status > 299) return fsh_res; let fsh_newer: fsh_from${i}; try { fsh_newer = await fsh_res.json<fsh_from${i}>(); } catch (fsh_e) { return fsh_text(fsh_e.message); } const fsh_older: fsh_to${i} = fsh_conv${i}(fsh_newer); return fsh_json(fsh_older); } }`);
+      }
+    }
+    let args: Expr[] = [cloneExpr(first), cloneExpr(given)];
+    if (converted.length === 0) return e.args.length === 3 ? args : undefined;
+    const third: Ref<Expr> = e.args[2]!;
+    const at: Span = { start: third.start, end: third.end };
+    const tb = this.ctx.tables();
+    const parsed = respanExpr(parseExpression(`[${converted.join(", ")}]`, tb.ids), at);
+    const response = this.ctx.view().arenas.classOf(this.ctx.classes().get("Response")!).type;
+    let types: TypeNode[] = [];
+    let names: Expr[] = [];
+    let patterns: Pattern[] = [];
+    let arrows: usize[] = [];
+    walk({ of: "expr", node: parsed }, (n) => {
+      if (n.of === "typeNode" && n.node.kind === "ref" && n.node.name.startsWith("fsh_")) types.push(cloneTypeNode(n.node));
+      else if (n.of === "expr" && n.node.kind === "ident" && n.node.name.startsWith("fsh_")) names.push(cloneExpr(n.node));
+      else if (n.of === "pattern" && n.node.kind === "ident" && n.node.name.startsWith("fsh_")) patterns.push(clonePattern(n.node));
+      else if (n.of === "expr" && n.node.kind === "arrow") arrows.push(n.node.id);
+    });
+    let rewrites = new Rewrites();
+    for (const t of types) if (t.kind === "ref") this.ctx.tables().presetTypes.set(cloneTypeNode(t), t.name === "fsh_response" ? response : slots.get(t.name)!);
+    for (const x of names) if (x.kind === "ident") rewrites.replace(x, { ...x, name: used.get(x.name) ?? `router ${x.name.slice(4)}` });
+    for (const p of patterns) if (p.kind === "ident") rewrites.replacePattern(p, { ...p, name: `router ${p.name.slice(4)}` });
+    for (const id of arrows) this.ctx.tables().madeArrows.addId(id);
+    args.push(rebuiltExpr(parsed, rewrites));
+    return args;
+  }
+
+  // The converter functions an API version names, in an array: each a top-level function of one
+  // parameter, both types written.
+  /** @throws {CompileError} */
+  private converters(this: Mut<this>, given: Ref<Expr>): { name: string; from: Type; to: Type }[] {
+    if (given.kind !== "array") throw catalogued("E0515", "expr.versionConverters", [], given.start, given.end);
+    let out: { name: string; from: Type; to: Type }[] = [];
+    for (const x of given.elements) {
+      if (x === null) throw catalogued("E0515", "expr.versionConverter", [], given.start, given.end);
+      const id = x.kind === "ident" && this.ctx.lookup(x.name, undefined) === undefined ? this.ctx.byName().get(x.name) : undefined;
+      const f = id === undefined ? undefined : this.ctx.view().arenas.bodyOf(id);
+      if (x.kind !== "ident" || f === undefined || genericIn(f!) || f!.params.length !== 1 || f!.params[0]!.type === undefined || f!.returnType === undefined) throw catalogued("E0515", "expr.versionConverter", [], x.start, x.end);
+      const from = this.ctx.resolveType(cloneTypeNode(f!.params[0]!.type!));
+      const to = this.ctx.resolveType(cloneTypeNode(f!.returnType!));
+      out.push({ name: x.name, from, to });
+    }
+    return out;
+  }
+
+  // The routes added to the router held in `router`, the first for each method and path, with
+  // the spans of their handlers; routes for every method are left out.
+  private routesOf(this: Mut<this>, router: LocalId): { route: Route; start: usize; end: usize }[] {
+    let out: { route: Route; start: usize; end: usize }[] = [];
+    for (const [node, r] of [...this.ctx.view().routes]) {
+      if (r.mount || r.router !== router || r.method === undefined || r.method === "ALL" || r.path === undefined) continue;
+      if (out.some((x) => x.route.method === r.method && x.route.path === r.path)) continue;
+      const handler: Ref<Expr> = node.kind === "call" && node.args.length > 0 ? node.args[node.args.length - 1]! : node;
+      out.push({ route: { ...r }, start: handler.start, end: handler.end });
+    }
+    return out;
+  }
+
+  // The routes the k-th version's prefix serves: its own, then the version before it's that it
+  // doesn't redefine.
+  private versionRoutes(this: Mut<this>, versions: Ref<Route[]>, k: usize): { route: Route; start: usize; end: usize }[] {
+    const v: Ref<Route> = versions[k]!;
+    let out: { route: Route; start: usize; end: usize }[] = [];
+    if (v.child !== undefined) out = this.routesOf(v.child!);
+    if (k === 0) return out;
+    for (const r of this.versionRoutes(versions, k - 1)) if (!out.some((x) => x.route.method === r.route.method && x.route.path === r.route.path)) out.push({ route: { ...r.route }, start: r.start, end: r.end });
+    return out;
+  }
+
+  // What changed between an older response type and a newer one that doesn't fit it: the first
+  // field of the older one the newer drops or retypes.
+  private changed(this: Mut<this>, now: Type, was: Type): string {
+    const shape = kindOf(this.typing(), was);
+    if (typeof now === "string" || typeof was === "string" || (shape !== "object" && shape !== "class")) return "its type changed";
+    const fresh = this.typing().fieldsOf(now);
+    for (const f of this.typing().fieldsOf(was)) {
+      const g = fresh.find((x) => x.name === f.name);
+      if (g === undefined) return `the field '${f.name}' is removed`;
+      if (!this.ctx.tables().typing.fits(g!.type, f.type)) return `the field '${f.name}' is now '${this.typing().show(g!.type)}', not '${this.typing().show(f.type)}'`;
+    }
+    return "its type changed";
   }
 
   // A handler arrow reading `.params` of its request, added at a path written as a literal, made
