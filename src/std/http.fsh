@@ -1379,7 +1379,9 @@ function __sseLine(value: string): string {
 }
 
 type ServeInfo = { hostname: string; port: i64 };
-// Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none.
+// Body sizes are in bytes and timeouts in milliseconds; a timeout of 0 is none. maxHeaderSize
+// caps an HTTP/1 request's head, and its trailers, answering one past it with 431; writeTimeout
+// is how long a client may take to read what one write sends, past which its connection closes.
 // unix is a socket path to serve on in place of a port, removed when serve stops. tls has the
 // server speak HTTPS with a PEM certificate chain and its private key; listener serves on a TLS
 // listener from tls.listen in place of all three, so a clone of it can reload the certificate
@@ -1398,12 +1400,12 @@ type ServeInfo = { hostname: string; port: i64 };
 // runs once per address, and stopping stops them all. serverTiming: false leaves out the
 // Server-Timing header res.timing adds, which tells clients how the server spends its time; it
 // is on unless NODE_ENV is production, as Express treats that variable.
-type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; headerTimeout?: i64; idleTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean };
+type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; maxHeaderSize?: i64; headerTimeout?: i64; idleTimeout?: i64; writeTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean };
 type ServeHandler = (req: Request) => Promise<Response>;
 // What serve's options settle for each connection, under a name no program can write.
 // peer is the connection's peer address, set as each connection starts. A request budget's
 // limits, and maxConnections, are 0 for none.
-type __serveLimits = { maxBodySize: i64; headerTimeout: i64; idleTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64; serverTiming: boolean };
+type __serveLimits = { maxBodySize: i64; maxHeaderSize: i64; headerTimeout: i64; idleTimeout: i64; writeTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64; serverTiming: boolean };
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -1502,11 +1504,16 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   }
   const most = options.maxConnections;
   if (most !== null && most <= 0) throw new IoError("serve's maxConnections is " + String(most) + ", but it must be positive; give it in connections");
-  // A 128 MiB body limit, a 10 second idle timeout, and a minute for a request's head.
+  const headMost = options.maxHeaderSize;
+  if (headMost !== null && headMost <= 0) throw new IoError("serve's maxHeaderSize is " + String(headMost) + ", but it must be positive; give it in bytes");
+  // A 128 MiB body limit, 16 KiB for a request's head as Node allows, a 10 second idle timeout, a
+  // minute for a request's head, and 30 seconds for each write.
   const limits: __serveLimits = {
     maxBodySize: Http1.option(options.maxBodySize, 134217728, "maxBodySize", "bytes"),
+    maxHeaderSize: headMost ?? 16384,
     headerTimeout: Http1.option(options.headerTimeout, 60000, "headerTimeout", "milliseconds, or 0 for no timeout"),
     idleTimeout: Http1.option(options.idleTimeout, 10000, "idleTimeout", "milliseconds, or 0 for no timeout"),
+    writeTimeout: Http1.option(options.writeTimeout, 30000, "writeTimeout", "milliseconds, or 0 for no timeout"),
     secure: options.tls !== null || ready !== null,
     trace: options.trace !== false,
     trustProxy: __ipRanges(options.trustProxy),
@@ -1639,7 +1646,7 @@ async function __serveAccept(listener: TlsListener, boxed: ServeHandler, host: s
       try {
         const conn = await open.accept(stop.clone());
         if (limits.maxConnections > 0 && live.count.load() >= limits.maxConnections) {
-          spawn(Http1.shed(conn));
+          spawn(Http1.shed(conn, limits.writeTimeout));
           continue;
         }
         live.count.add(1);
@@ -1826,12 +1833,11 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const idleBy = Http1.after(limits.idleTimeout);
       let end = Http1.headEnd(buffer, 0);
       while (end < 0) {
-        // A head may take 16 KiB.
-        if ((buffer.length as i64) > 16384) { await Http1.refuse(conn, 431); return; }
+        if ((buffer.length as i64) > limits.maxHeaderSize) { await Http1.refuse(conn, 431, limits.writeTimeout); return; }
         const started = buffer.length > 0;
         const got = await Http1.readBy(conn, stop, started ? headBy : Http1.sooner(headBy, idleBy));
         if (got === null) {
-          if (started) await Http1.refuse(conn, 408);
+          if (started) await Http1.refuse(conn, 408, limits.writeTimeout);
           return;
         }
         if (got.length === 0) return;
@@ -1840,34 +1846,34 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         buffer = Http1.skipBlank(buffer);
         end = Http1.headEnd(buffer, from < 0 ? 0 : from);
       }
-      if (end > 16384) { await Http1.refuse(conn, 431); return; }
+      if (end > limits.maxHeaderSize) { await Http1.refuse(conn, 431, limits.writeTimeout); return; }
       const head = Http1.parseHead(new TextDecoder().decode(Http1.take(buffer, 0, end)));
-      if (head === null) { await Http1.refuse(conn, 400); return; }
+      if (head === null) { await Http1.refuse(conn, 400, limits.writeTimeout); return; }
       buffer = Http1.take(buffer, end + 4, buffer.length as i64);
       const coding = head.headers.get("transfer-encoding");
       const refusal = coding === null ? 0 : Http1.codingRefusal(coding, head);
-      if (refusal > 0) { await Http1.refuse(conn, refusal); return; }
+      if (refusal > 0) { await Http1.refuse(conn, refusal, limits.writeTimeout); return; }
       const length = coding === null ? Http1.contentLength(head.headers) : 0;
-      if (length < 0) { await Http1.refuse(conn, 400); return; }
-      if (length > limits.maxBodySize) { await Http1.refuse(conn, 413); return; }
+      if (length < 0) { await Http1.refuse(conn, 400, limits.writeTimeout); return; }
+      if (length > limits.maxBodySize) { await Http1.refuse(conn, 413, limits.writeTimeout); return; }
       // The Host header names the server and nothing else, and HTTP/1.1 requires one.
       let authority = host;
       const named = head.headers.get("host");
       if (named !== null) authority = named;
-      if ((named === null && head.version === "HTTP/1.1") || !Http1.isHost(authority)) { await Http1.refuse(conn, 400); return; }
+      if ((named === null && head.version === "HTTP/1.1") || !Http1.isHost(authority)) { await Http1.refuse(conn, 400, limits.writeTimeout); return; }
       const expect = head.headers.get("expect");
       if ((length > 0 || coding !== null) && head.version === "HTTP/1.1" && expect !== null && expect.toLowerCase() === "100-continue") {
-        await conn.write(new TextEncoder().encode("HTTP/1.1 100 Continue\r\n\r\n"), AbortSignal.timeout(30000));
+        await Http1.writeWithin(conn, new TextEncoder().encode("HTTP/1.1 100 Continue\r\n\r\n"), limits.writeTimeout);
       }
       let body: u8[] = [];
       if (coding !== null) {
         const read = await Http1.unchunk(conn, buffer, body, stop, limits);
-        if (read > 0) await Http1.refuse(conn, read);
+        if (read > 0) await Http1.refuse(conn, read, limits.writeTimeout);
         if (read !== 0) return;
       } else {
         while ((buffer.length as i64) < length) {
           const got = await Http1.readBy(conn, stop, Http1.after(limits.idleTimeout));
-          if (got === null) { await Http1.refuse(conn, 408); return; }
+          if (got === null) { await Http1.refuse(conn, 408, limits.writeTimeout); return; }
           if (got.length === 0) return;
           Http1.append(buffer, got);
         }
@@ -1919,7 +1925,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;
-        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version);
+        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version, limits.writeTimeout);
         return;
       }
       const spent = Http1.budgetSpent(budget);
@@ -1941,11 +1947,11 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         const early = await watching;
         // RFC 6455 upgrades HTTP/1.1 and later only.
         if (version !== "HTTP/1.1") {
-          await Http1.refuse(conn, 400);
+          await Http1.refuse(conn, 400, limits.writeTimeout);
           return;
         }
         Http1.append(buffer, early);
-        const sent = await Http1.put(conn, Http1.headText(res, "connection: Upgrade\r\n", false, "HTTP/1.1"), stop);
+        const sent = await Http1.put(conn, Http1.headText(res, "connection: Upgrade\r\n", false, "HTTP/1.1"), stop, limits.writeTimeout);
         if (sent) await upgrade(conn.clone(), buffer, stop.clone());
         return;
       }
@@ -1955,7 +1961,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const byteStream = res.__byteStream();
       if (byteStream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
         let chunks = byteStream.__values();
-        const open = await Http1.streamBytes(conn, res, chunks, method === "HEAD", close, version, signal, stop);
+        const open = await Http1.streamBytes(conn, res, chunks, method === "HEAD", close, version, signal, stop, limits.writeTimeout);
         done.abort();
         const early = await watching;
         if (!open) return;
@@ -1965,7 +1971,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const stream = res.__stream();
       if (stream !== null && Http1.sendable(res) && res.status !== 204 && res.status !== 304) {
         let pieces = stream;
-        const open = await Http1.stream(conn, res, pieces, method === "HEAD", close, version, signal, stop);
+        const open = await Http1.stream(conn, res, pieces, method === "HEAD", close, version, signal, stop, limits.writeTimeout);
         // The watcher holds the connection too, so it is stopped however the stream ended.
         done.abort();
         const early = await watching;
@@ -1978,8 +1984,8 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       Http1.append(buffer, early);
       // A response that can't be sent as it stands, like a header value holding a line break,
       // goes out as a 500 instead.
-      if (Http1.sendable(res)) await Http1.send(conn, res, method === "HEAD", close, version);
-      else await Http1.send(conn, new Response("Internal Server Error\n", { status: 500 }), false, close, version);
+      if (Http1.sendable(res)) await Http1.send(conn, res, method === "HEAD", close, version, limits.writeTimeout);
+      else await Http1.send(conn, new Response("Internal Server Error\n", { status: 500 }), false, close, version, limits.writeTimeout);
       if (close) return;
     }
   } catch (e) {
@@ -3681,38 +3687,44 @@ class Http1 {
   // Answers a connection past serve's maxConnections with a 503, once its request has arrived or a
   // second has passed: closing on a request not yet read would reset the connection, and the
   // client could lose the answer.
-  static async shed(conn: TcpStream): Promise<void> {
+  static async shed(conn: TcpStream, wait: i64): Promise<void> {
     try {
       await conn.read(16384, AbortSignal.timeout(1000));
     } catch (e) {}
     try {
       let res = new Response("Service Unavailable\n", { status: 503 });
       res.headers.set("retry-after", "1");
-      await Http1.send(conn, res, false, true, "HTTP/1.1");
+      await Http1.send(conn, res, false, true, "HTTP/1.1", wait);
     } catch (e) {}
   }
 
   // Answers a request the server won't serve, and ends the connection.
-  static async refuse(conn: Ref<TcpStream>, status: i64): Promise<void> throws IoError | AbortError {
+  static async refuse(conn: Ref<TcpStream>, status: i64, wait: i64): Promise<void> throws IoError | AbortError {
     const res = new Response(Http1.reasonPhrase(status) + "\n", { status: status });
-    await Http1.send(conn, res, false, true, "HTTP/1.1");
+    await Http1.send(conn, res, false, true, "HTTP/1.1", wait);
+  }
+
+  // Writes bytes, giving up once the client has taken wait milliseconds to read them; 0 waits on.
+  static async writeWithin(conn: Ref<TcpStream>, bytes: u8[], wait: i64): Promise<void> throws IoError | AbortError {
+    if (wait > 0) await conn.write(bytes, AbortSignal.timeout(wait));
+    else await conn.write(bytes);
   }
 
   // Writes a response. A small body goes out in one write with its head, since a second small
   // write can wait on the client's delayed ACK; a large one is written as it is, not copied.
-  static async send(conn: Ref<TcpStream>, res: Response, head: boolean, close: boolean, version: string): Promise<void> throws IoError | AbortError {
+  static async send(conn: Ref<TcpStream>, res: Response, head: boolean, close: boolean, version: string, wait: i64): Promise<void> throws IoError | AbortError {
     let out = new TextEncoder().encode(Http1.responseText(res, head, close, version));
     const sends = !head && res.status !== 204 && res.status !== 304;
     const body = res.__bytes();
     if (!sends || body.length <= 16384) {
       if (sends) for (const b of body) out.push(b);
-      await conn.write(out, AbortSignal.timeout(30000));
+      await Http1.writeWithin(conn, out, wait);
       return;
     }
-    await conn.write(out, AbortSignal.timeout(30000));
+    await Http1.writeWithin(conn, out, wait);
     // ponytail: the body is private to the response now, so a large one is copied once to write
     // it; handing the bytes over would need the response by value here.
-    await conn.write(body.clone(), AbortSignal.timeout(30000));
+    await Http1.writeWithin(conn, body.clone(), wait);
   }
 
   // Where a request's head ends: the index of its blank line's CR LF CR LF, or -1. The search
@@ -3934,8 +3946,8 @@ class Http1 {
         buffer.splice(0, at);
         at = 0;
       }
-      // A size line may take 1 KiB, and the trailers 16 KiB in all.
-      const most: i64 = trailers < 0 ? 1024 : 16384 - trailers;
+      // A size line may take 1 KiB, and the trailers maxHeaderSize in all.
+      const most: i64 = trailers < 0 ? 1024 : limits.maxHeaderSize - trailers;
       let line = Http1.lineEnd(buffer, at);
       while (line < 0) {
         if ((buffer.length as i64) - at > most) return trailers < 0 ? 400 : 431;
@@ -4117,10 +4129,10 @@ class Http1 {
   // client's end of the stream ends it there with nothing more
   // written, as does a write that fails or times out: a half-closed client and one that has gone
   // look the same. Whether the connection may serve another request.
-  static async stream(conn: Ref<TcpStream>, res: Ref<Response>, pieces: Mut<Dyn<AsyncGenerator<string>>>, head: boolean, close: boolean, version: string, client: Ref<AbortSignal>, stop: Ref<AbortSignal>): Promise<boolean> {
+  static async stream(conn: Ref<TcpStream>, res: Ref<Response>, pieces: Mut<Dyn<AsyncGenerator<string>>>, head: boolean, close: boolean, version: string, client: Ref<AbortSignal>, stop: Ref<AbortSignal>, wait: i64): Promise<boolean> {
     const chunked = version === "HTTP/1.1";
     const framing = chunked ? "transfer-encoding: chunked\r\n" : "";
-    const started = await Http1.put(conn, Http1.headText(res, framing, close || !chunked, version), stop);
+    const started = await Http1.put(conn, Http1.headText(res, framing, close || !chunked, version), stop, wait);
     if (!started) return false;
     if (head) return chunked && !close;
     while (!stop.aborted) {
@@ -4130,19 +4142,19 @@ class Http1 {
       if (piece.length === 0) continue;
       const size = new TextEncoder().encode(piece).length as i64;
       const framed = chunked ? Http1.hexOf(size) + "\r\n" + piece + "\r\n" : piece;
-      const sent = await Http1.put(conn, framed, stop);
+      const sent = await Http1.put(conn, framed, stop, wait);
       if (!sent) return false;
     }
     if (!chunked) return false;
-    const sent = await Http1.put(conn, "0\r\n\r\n", stop);
+    const sent = await Http1.put(conn, "0\r\n\r\n", stop, wait);
     return sent && !close && !stop.aborted;
   }
 
   // stream's twin for a body given as a stream of bytes, its chunks framed as they come.
-  static async streamBytes(conn: Ref<TcpStream>, res: Ref<Response>, chunks: Mut<Dyn<AsyncGenerator<u8[]>>>, head: boolean, close: boolean, version: string, client: Ref<AbortSignal>, stop: Ref<AbortSignal>): Promise<boolean> {
+  static async streamBytes(conn: Ref<TcpStream>, res: Ref<Response>, chunks: Mut<Dyn<AsyncGenerator<u8[]>>>, head: boolean, close: boolean, version: string, client: Ref<AbortSignal>, stop: Ref<AbortSignal>, wait: i64): Promise<boolean> {
     const chunked = version === "HTTP/1.1";
     const framing = chunked ? "transfer-encoding: chunked\r\n" : "";
-    const started = await Http1.put(conn, Http1.headText(res, framing, close || !chunked, version), stop);
+    const started = await Http1.put(conn, Http1.headText(res, framing, close || !chunked, version), stop, wait);
     if (!started) return false;
     if (head) return chunked && !close;
     while (!stop.aborted) {
@@ -4156,22 +4168,23 @@ class Http1 {
         framed.push(13);
         framed.push(10);
       }
-      const sent = await Http1.putBytes(conn, framed, stop);
+      const sent = await Http1.putBytes(conn, framed, stop, wait);
       if (!sent) return false;
     }
     if (!chunked) return false;
-    const sent = await Http1.put(conn, "0\r\n\r\n", stop);
+    const sent = await Http1.put(conn, "0\r\n\r\n", stop, wait);
     return sent && !close && !stop.aborted;
   }
 
-  // Whether text was written within 30 seconds, and within a second of the server stopping.
-  static async put(conn: Ref<TcpStream>, text: string, stop: Ref<AbortSignal>): Promise<boolean> {
-    return await Http1.putBytes(conn, new TextEncoder().encode(text), stop);
+  // Whether text was written within wait milliseconds, or at all when wait is 0, and within a
+  // second of the server stopping.
+  static async put(conn: Ref<TcpStream>, text: string, stop: Ref<AbortSignal>, wait: i64): Promise<boolean> {
+    return await Http1.putBytes(conn, new TextEncoder().encode(text), stop, wait);
   }
 
-  static async putBytes(conn: Ref<TcpStream>, bytes: u8[], stop: Ref<AbortSignal>): Promise<boolean> {
-    const sent = await Promise.race([Http1.written(conn, bytes), Http1.late(30000), Http1.graced(stop)]);
-    return sent;
+  static async putBytes(conn: Ref<TcpStream>, bytes: u8[], stop: Ref<AbortSignal>, wait: i64): Promise<boolean> {
+    if (wait === 0) return await Promise.race([Http1.written(conn, bytes), Http1.graced(stop)]);
+    return await Promise.race([Http1.written(conn, bytes), Http1.late(wait), Http1.graced(stop)]);
   }
 
   static async written(conn: Ref<TcpStream>, bytes: u8[]): Promise<boolean> {
