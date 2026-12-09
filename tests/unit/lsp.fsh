@@ -420,7 +420,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -1153,3 +1153,49 @@ test("fishc lsp --log refuses a log it can't open", () => {
   assert(text(ran.stderr).includes("fishc can't write the log"), text(ran.stderr));
   removed(dir);
 });
+
+// The semantic tokens `wants` gives, each a name found by the text before it and `by` past it, its
+// length, type and modifiers' bits, encoded as LSP encodes them, relative to the token before.
+function tokens(src: string, wants: [string, usize, usize, usize, usize][]): string {
+  let out: string[] = [];
+  let line: usize = 0;
+  let character: usize = 0;
+  for (const [needle, by, length, kind, bits] of wants) {
+    const found = src.indexOf(needle);
+    assert(found >= 0, `no '${needle}' in the source`);
+    const lines = src.slice(0, found + (by as i64)).split("\n");
+    const l = (lines.length - 1) as usize;
+    const c = lines[lines.length - 1]!.length;
+    out.push(`${l - line},${l === line ? c - character : c},${length},${kind},${bits}`);
+    line = l;
+    character = c;
+  }
+  return `[${out.join(",")}]`;
+}
+
+test("semantic tokens mark constant and mutable bindings, parameters and Mut borrows", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "type P = { x: i64 };\nfunction poke(m: Mut<P>, by: i64): i64 {\n  m.x = m.x + by;\n  return m.x;\n}\nfunction main() {\n  const fixed = 1;\n  let p: P = { x: 0 };\n  let total = poke(p, fixed);\n  total = total + 1;\n  print(total);\n}\n";
+  file(dir, "tokens.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "tokens.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const id = await s.request("textDocument/semanticTokens/full", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}}");
+const answered = await s.next(answering(id));
+facts.set("tokens", canon(at(at(answered, "result"), "data")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const want = tokens(src, [
+    ["poke(m", 5, 1, 1, 11], ["by: i64)", 0, 2, 1, 3],
+    ["m.x = m", 0, 1, 1, 10], ["m.x = m", 6, 1, 1, 10], ["by;", 0, 2, 1, 2],
+    ["return m", 7, 1, 1, 10],
+    ["fixed = 1", 0, 5, 0, 3],
+    ["p: P =", 0, 1, 0, 5],
+    ["total = poke", 0, 5, 0, 5], ["p, fixed", 0, 1, 0, 4], ["fixed)", 0, 5, 0, 2],
+    ["total = total", 0, 5, 0, 4], ["total = total", 8, 5, 0, 4],
+    ["total);", 0, 5, 0, 4],
+  ]);
+  same(fact(r, "tokens"), want, "the tokens");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });

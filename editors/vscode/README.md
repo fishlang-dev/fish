@@ -8,6 +8,9 @@ Support for Fish Lang (`.fsh`) files:
 - **The fishc language server** (`fishc lsp`): errors and warnings as you type, hints on calls
   that can throw, hover types, go to definition, find all references, member completion after
   `.`, a string's, an array's, a Map's and a Set's built-in members included, and formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off).
+- **Semantic highlighting**: each binding marked as a variable or a parameter, with the `readonly`
+  modifier on one that can't be assigned again, `mutable` on one that can, and `mutableBorrow` on
+  one holding a `Mut` borrow, for a theme's `semanticTokenColors` to style.
 - **Code lenses**: **Run** above `main` and **Run test** above each `test(...)`, run as fishc tasks.
   A test runs as `fishc test <name>` in its package, which also runs any test whose name contains
   that name.

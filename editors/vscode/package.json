@@ -136,6 +136,16 @@
         }
       }
     ],
+    "semanticTokenModifiers": [
+      {
+        "id": "mutable",
+        "description": "A binding that can be assigned again"
+      },
+      {
+        "id": "mutableBorrow",
+        "description": "A binding holding a Mut borrow"
+      }
+    ],
     "configurationDefaults": {
       "[fsh]": {
         "editor.defaultFormatter": "fishlang.fish-lang",
