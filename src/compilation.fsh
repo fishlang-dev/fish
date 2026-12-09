@@ -103,8 +103,9 @@ export type OwnershipLint = { clones: Map<usize, CloneSite>; loops: Map<usize, C
 export type BuildFlag = { name: string; value: string | null };
 // `triple` is the one `--target` gave, or empty for the host. `dev` is `fishc dev`'s build of a
 // program's handlers, whose serve answers through the host that loads them. `overflowChecks` keeps
-// a release build's arithmetic overflow panics, as `--overflow-checks` asks.
-export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean };
+// a release build's arithmetic overflow panics, as `--overflow-checks` asks. `fuzzRoutes` is
+// `fishc fuzz routes`'s build, whose serve fuzzes its handler in place of listening.
+export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean; fuzzRoutes?: boolean };
 
 // The build `given` describes, made a release one or not, and for `triple` when one is given.
 export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | undefined, release: boolean, dev?: boolean): BuildInfo {
@@ -112,7 +113,8 @@ export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | und
   if (given !== undefined) for (const f of given.flags) flags.push({ name: f.name, value: f.value });
   const handlers = dev ?? (given !== undefined && given.dev === true);
   const checks = given !== undefined && given.overflowChecks === true;
-  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks };
+  const fuzzing = given !== undefined && given.fuzzRoutes === true;
+  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks, fuzzRoutes: fuzzing };
 }
 
 export function newSession(): Session {
