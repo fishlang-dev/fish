@@ -248,12 +248,12 @@ test("a dependency is given by dotted keys or a [dependencies.x] header, in one 
 test("description, license, repository and authors describe the package, each checked where it is written", () => {
   const pkg = `[package]\nname = "a"\nversion = "1.0.0"\n`;
   const m = manifest(pkg + `description = "Parses things"\nlicense = "Apache-2.0 OR MIT"\nrepository = "https://github.com/o/a"\nauthors = ["Ada <ada@example.com>", "Grace"]\n`);
-  is(`${m.description ?? "-"}|${m.license ?? "-"}|${m.repository ?? "-"}|${(m.authors ?? []).join(",")}`, "Parses things|Apache-2.0 OR MIT|https://github.com/o/a|Ada <ada@example.com>,Grace", "the metadata");
+  is(`${m.description ?? "-"}|${m.license ?? "-"}|${m.repository ?? "-"}|${m.authors !== undefined ? m.authors.join(",") : "-"}`, "Parses things|Apache-2.0 OR MIT|https://github.com/o/a|Ada <ada@example.com>,Grace", "the metadata");
   const none = manifest(pkg);
   is(none.description === undefined && none.license === undefined && none.repository === undefined && none.authors === undefined ? "none" : "some", "none", "no metadata");
   is(refused(pkg + `description = " "\n`), "fish.toml:4:15: error[E0905]: the description is empty; say in a sentence what the package does", "an empty description");
   is(refused(pkg + `license = "MIT AND"\n`), `fish.toml:4:11: error[E0905]: 'MIT AND' isn't an SPDX license expression, such as "MIT", "Apache-2.0 OR MIT" or "GPL-2.0-or-later WITH Classpath-exception-2.0"`, "a dangling operator");
-  is(refused(pkg + `repository = "github.com/o/a"\n`), `fish.toml:4:14: error[E0905]: 'github.com/o/a' isn't a URL; name the repository as in repository = "https://github.com/o/a"`, "a URL with no scheme");
+  is(refused(pkg + `repository = "github.com/o/a"\n`), `fish.toml:4:14: error[E0905]: 'github.com/o/a' isn't a URL; name the repository as in repository = "https://github.com/owner/name"`, "a URL with no scheme");
   is(refused(pkg + `authors = "Ada"\n`), `fish.toml:4:11: error[E0905]: 'authors' is a list of names, each with an optional email, as in authors = ["Ada Lovelace <ada@example.com>"]`, "authors not a list");
   has(refused(pkg + `authors = ["Ada", 1]\n`), "fish.toml:4:19: error[E0905]: 'authors' is a list of names", "an author not a string");
   is(refused(pkg + `license = 1\n`), `fish.toml:4:11: error[E0905]: 'license' is a string, as in license = "..."`, "a number license");
@@ -354,8 +354,8 @@ test("a dependency can come from the workspace, alone or with capabilities, and 
 
 test("[fmt] width is a whole number of columns, at least 1", () => {
   const head = `[package]\nname = "a"\nversion = "1.0.0"\n[fmt]\n`;
-  is(`${manifest(head + "width = 100\n").fmtWidth}`, "100", "width = 100");
-  is(`${manifest(head).fmtWidth}`, "undefined", "no width");
+  is(`${manifest(head + "width = 100\n").fmtWidth!}`, "100", "width = 100");
+  is(manifest(head).fmtWidth === undefined ? "undefined" : "some", "undefined", "no width");
   const form = "error[E0905]: [fmt] width is a whole number of columns, as in width = 100";
   is(refused(head + `width = "100"\n`), `fish.toml:5:9: ${form}`, "a string");
   is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");

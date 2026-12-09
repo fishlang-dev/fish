@@ -361,3 +361,19 @@ function main(): void {
   if (isText(v)) console.log(v.length);
 }
 // expect: 4
+// case: predicates_filter_returned_wider
+function isText(x: string | i64 | null): x is string {
+  return typeof x === "string";
+}
+function texts(values: (string | i64 | null)[]): (string | i64 | null)[] {
+  return values.filter((x) => isText(x));
+}
+function main(): void {
+  const kept = texts(["a", 1, null, "b"]);
+  console.log(kept.length);
+  const all: (string | i64)[] = ["c", 2];
+  const wide: (string | i64)[] = all.filter((x): x is string => typeof x === "string");
+  console.log(wide.length);
+}
+// expect: 2
+// expect: 1

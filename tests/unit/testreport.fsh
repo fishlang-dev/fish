@@ -4,11 +4,11 @@ import { same } from "./support.fsh";
 
 function records(): TestRecord[] {
   return [
-    { file: "src/a.fsh", name: "adds", status: "passed", ms: 12 },
-    { file: "src/b.fsh", name: "fails <badly>", status: "failed", ms: 3, output: "panicked at \x1b[31msrc/b.fsh\x1b[0m:2:3:\nassertion failed & more\n" },
+    { file: "src/a.fsh", name: "adds", status: "passed", ms: 12.0 },
+    { file: "src/b.fsh", name: "fails <badly>", status: "failed", ms: 3.0, output: "panicked at \x1b[31msrc/b.fsh\x1b[0m:2:3:\nassertion failed & more\n" },
     { file: "src/a.fsh", name: "waits", status: "skipped", reason: "no tool on PATH" },
     { file: "src/a.fsh", name: "later", status: "todo" },
-    { file: "src/b.fsh", name: "sometimes", status: "flaky", ms: 5, output: "boom\n", reason: "failed 1 of 3 runs" },
+    { file: "src/b.fsh", name: "sometimes", status: "flaky", ms: 5.0, output: "boom\n", reason: "failed 1 of 3 runs" },
   ];
 }
 
@@ -51,7 +51,7 @@ test("the JSON report counts each status and keeps only the fields a test has", 
 });
 
 test("a seed is part of a JUnit test's name and a JSON string, and an empty run is still a document", () => {
-  const seeded: TestRecord[] = [{ file: "src/a.fsh", name: "races", status: "passed", ms: 1, seed: (1844674407370955161 as u64) * (10 as u64) + (5 as u64) }];
+  const seeded: TestRecord[] = [{ file: "src/a.fsh", name: "races", status: "passed", ms: 1.0, seed: (1844674407370955161 as u64) * (10 as u64) + (5 as u64) }];
   assert(testReport("junit", seeded, 1).includes('<testcase name="races (seed 18446744073709551615)"'), "the seeded name");
   assert(testReport("json", seeded, 1).includes('"seed":"18446744073709551615"'), "the seed as a string");
   same(testReport("junit", [], 0), '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="fishc test" tests="0" failures="0" errors="0" skipped="0" time="0.000">\n</testsuites>\n', "an empty JUnit report");

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { explainRule, LINT_RULES } from "../../src/lintrules.fsh";
 import { REJECTS } from "../../src/migrate.fsh";
 import { RULES } from "../../src/suppress.fsh";
-import { fishc, ran, read, same, type Ran } from "./support.fsh";
+import { fishc, ran, read, same, text, type Ran } from "./support.fsh";
 
 // A fresh directory for one test, by its real path.
 function fresh(): string {
@@ -437,9 +437,9 @@ test("--fix --diff writes nothing, prints the fixes as a unified diff git applie
   const patch = '--- a/src/main.fsh\n+++ b/src/main.fsh\n@@ -1,4 +1,4 @@\n-var total = 0;\n+const total = 0;\n const name = "a";\n const same = name == "b";\n const loose = a == b;\n';
   ran(lint(pkg, ["--fix", "--diff", "--rule", "A1"]), 1, patch, "0 to change in 0 files\n", "lint --fix --diff");
   same(read(join(pkg, "src/main.fsh")), ported(), "the file");
-  writeFileSync(join(pkg, "p.diff"), patch);
+  dir(top, "diff", [["p.diff", patch]]);
   const applied = spawnSync("git", ["apply", "p.diff"], { cwd: pkg });
-  assert(applied.status === 0, `git apply: ${applied.stderr}`);
+  assert(applied.status === 0, `git apply: ${text(applied.stderr)}`);
   same(read(join(pkg, "src/main.fsh")).split("\n")[0]!, "const total = 0;", "the first line once the diff is applied");
   ran(lint(pkg, ["--fix", "--diff", "--rule", "A1"]), 0, "", "0 to change in 0 files\n", "lint --fix --diff with nothing to fix");
   done(top);
@@ -451,9 +451,9 @@ test("--fix --diff shows a .ts file's move to its .fsh name as a rename git appl
   const patch = "diff --git a/util.ts b/util.fsh\nrename from util.ts\nrename to util.fsh\n--- a/util.ts\n+++ b/util.fsh\n@@ -1 +1 @@\n-var n = 1;\n+const n = 1;\n";
   ran(lint(at, ["util.ts", "--fix", "--diff"]), 1, patch, "0 to change in 0 files\n", "lint util.ts --fix --diff");
   assert(existsSync(join(at, "util.ts")) && !existsSync(join(at, "util.fsh")), "the file moved");
-  writeFileSync(join(at, "p.diff"), patch);
+  dir(top, "diff-rename", [["p.diff", patch]]);
   const applied = spawnSync("git", ["apply", "p.diff"], { cwd: at });
-  assert(applied.status === 0, `git apply: ${applied.stderr}`);
+  assert(applied.status === 0, `git apply: ${text(applied.stderr)}`);
   assert(!existsSync(join(at, "util.ts")), "util.ts is still there once the diff is applied");
   same(read(join(at, "util.fsh")), "const n = 1;\n", "util.fsh once the diff is applied");
   done(top);
@@ -586,7 +586,7 @@ test("--list names every rule with its kind and title, and --explain gives one r
   assert(unknown.code === 2, `--explain R9: exit code ${unknown.code}`);
   assert(unknown.err.startsWith("fishc lint: 'R9' isn't a rule; the rules are A1, A2,"), `--explain R9: stderr ${unknown.err}`);
   for (const args of [["--list", "src"], ["--list", "--json"], ["--list", "--explain", "A1"], ["--explain", "A1", "--fix"]]) {
-    ran(lint(top, args), 2, "", usage(), args.join(" "));
+    ran(lint(top, args.clone()), 2, "", usage(), args.join(" "));
   }
   done(top);
 });
