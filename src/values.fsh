@@ -361,6 +361,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     if (callee.kind === "member" && receiver !== undefined && isArray(this.typing(), receiver)) return this.library().arrayCall(e, callee, receiver);
     const recv = recOf(this.typing(), receiver);
+    if (callee.kind === "member" && callee.name === "at" && recv?.kind === "union" && !this.receivers().linked(callee) && this.library().jsonValue(receiver!)) return this.library().jsonAt(e, callee);
     if (callee.kind === "member" && recv?.kind === "map" && recv.dict === true && callee.name !== "clone" && !this.ctx.view().dictCalls.has(e)) {
       throw new CompileError("E0502", `a dictionary has no methods, as a plain object has none; its keys are read as properties, like '${this.receivers().placeText(callee.object)}[k]'`, callee.start, callee.end);
     }

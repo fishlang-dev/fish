@@ -913,3 +913,56 @@ class P { @json.rename("m") n: i64 = 0; }
 function main() {
   console.log(new P().n);
 }
+// case: json_path_reads
+// expect: "ann" 3 null null
+// expect: "x" true null
+// expect: {"name":"x"} 2
+// expect: "ann" 2
+function name(v: Ref<Json>): Json {
+  return v.user.name;
+}
+function main() {
+  try {
+    const v = JSON.parse("{\"user\": {\"name\": \"ann\", \"age\": 3}, \"items\": [{\"name\": \"x\"}], \"a/b\": 1, \"m~n\": 2}");
+    console.log(JSON.stringify(name(v)), JSON.stringify(v.user.age), JSON.stringify(v.user.missing.deeper), JSON.stringify(v.items.name));
+    console.log(JSON.stringify(v.at("/items/0/name")), JSON.stringify(v.at("/a~1b") === 1), JSON.stringify(v.at("/items/1")));
+    const first = v.at("/items/0");
+    console.log(JSON.stringify(first), JSON.stringify(v.at("/m~0n")));
+    const user = v.user;
+    console.log(JSON.stringify(user.name), JSON.stringify(user.at("/age") === 3 ? 2 : 0));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_edges
+// expect: null null null null null
+// expect: {"xs":[10,20]}
+function main() {
+  try {
+    const v = JSON.parse("{\"xs\": [10, 20]}");
+    console.log(JSON.stringify(v.at("/xs/01")), JSON.stringify(v.at("/xs/-")), JSON.stringify(v.at("/xs/-1")), JSON.stringify(v.at("/xs/2")), JSON.stringify(v.at("/xs/0/deeper")));
+    console.log(JSON.stringify(v.at("")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_without_slash
+// error: a JSON Pointer is empty or starts with '/', like '/items'
+function main() {
+  try {
+    const v = JSON.parse("{}");
+    console.log(JSON.stringify(v.at("items")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_path_write
+// error: a 'Json' value's properties are read, not written
+function main() {
+  try {
+    let v = JSON.parse("{}");
+    v.a = 1;
+  } catch (e) {
+    console.log(e.message);
+  }
+}
