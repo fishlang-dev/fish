@@ -5343,8 +5343,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     } finally {
       this.cx.resolverState.sight = outerSight;
     }
-    const sup = [...this.cx.tables.arenas.instanceOf(innerId).types.keys()].find((u) => u.kind === "super");
-    if (sup !== undefined) throw unsupported("'super' in closures", sup);
     // Copies of the locals, which are only read here.
     const captured = [...this.cx.tables.arenas.instanceOf(innerId).captures!].map(([alias, from]): [Local, Local | "this"] => [{ ...this.cx.localOf(alias) }, from === "this" ? from : { ...this.cx.localOf(from) }]);
     const moved = [...this.cx.tables.arenas.instanceOf(innerId).moved!].map((id): Local => ({ ...this.cx.localOf(id) }));
