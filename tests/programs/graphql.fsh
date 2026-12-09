@@ -482,3 +482,50 @@ async function main(): Promise<void> throws JsonError {
   const full = JSON.stringify(await schema.execute(INTROSPECTION));
   console.log(full.length > 1000, full.includes("\"errors\""));
 }
+// case: graphql_add_type
+// expect: {"errors":[{"message":"Unknown type \"User\".","locations":[{"line":1,"column":33}]}]}
+// expect: "type Query {\n  node(id: ID!): Node\n}\n\ninterface Node {\n  id: ID!\n}\n\ntype User implements Node {\n  id: ID!\n  name: String!\n}\n"
+// expect: {"data":{"node":{"id":"1","__typename":"User","name":"ann"},"none":null}}
+// expect: {"data":{"__type":{"possibleTypes":[{"name":"User"}]}}}
+// A class only an interface field gives is unknown to the schema until addType adds it.
+import { objectType, interfaceType, Schema, type ID } from "std:graphql";
+
+@interfaceType
+interface Node {
+  id: ID;
+}
+
+@objectType
+class User implements Node {
+  id: ID;
+  name: string;
+  constructor(id: ID, name: string) {
+    this.id = id;
+    this.name = name;
+  }
+}
+
+@objectType
+class Query {
+  node(id: ID): Dyn<Node> | null {
+    if (id === "1") return new User("1", "ann");
+    return null;
+  }
+}
+
+async function show(schema: Ref<Schema>, source: string) {
+  const r = await schema.execute(source);
+  console.log(JSON.stringify(r));
+}
+
+const NODE = "{ node(id: \"1\") { id __typename ... on User { name } } none: node(id: \"2\") { id } }";
+
+async function main() {
+  const before = new Schema(new Query());
+  await show(before, NODE);
+  let schema = new Schema(new Query());
+  schema.addType<User>();
+  console.log(JSON.stringify(schema.sdl()));
+  await show(schema, NODE);
+  await show(schema, "{ __type(name: \"Node\") { possibleTypes { name } } }");
+}

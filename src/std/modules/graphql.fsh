@@ -173,6 +173,12 @@ export interface GqlObject {
   __gqlResolve(this: Ref<this>, f: Ref<GqlField>): Promise<GqlOut>;
 }
 
+// What @objectType and @inputType give a class: its type, and every type it reaches, registered
+// into a schema's types. Schema.addType takes a class by it.
+export interface GqlRegistered {
+  static __gqlRegister(reg: Mut<GqlTypes>): void;
+}
+
 // A field as a request asks for it: its name and its arguments, coerced to their types.
 export class GqlField {
   name: string;
@@ -971,6 +977,17 @@ export class Schema {
     types.root = queryType.clone();
     gqlIntrospectionTypes(types);
     this.#state = shared(new GqlState(query, roots, types, queryType, mutationType));
+  }
+
+  // Adds an object type the roots don't reach, as graphql-js's 'types' option does: a class that
+  // only an interface field gives, so a request may spread a fragment on it and get it back.
+  addType<T extends GqlRegistered>(this: Mut<this>) {
+    const st = this.#state.clone();
+    let types = st.types.clone();
+    T.__gqlRegister(types);
+    let roots: Dyn<GqlObject>[] = [];
+    for (const m of st.mutation) roots.push(m.clone());
+    this.#state = shared(new GqlState(st.query.clone(), roots, types, st.queryType.clone(), st.mutationType.clone()));
   }
 
   // The schema in GraphQL's schema definition language.
