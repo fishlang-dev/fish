@@ -545,7 +545,7 @@ function main() {
 }
 // case: regex_escape
 // expect: \x66oo\.bar \(1\+1\) \x61\x20b\x2cc\x2dd \/path
-// expect: \t\n é\x20 　x
+// expect: \t\n é\x20 \u3000x
 // expect: \x31\.5 \^\$\\\.\*\+\?\(\)\[\]\{\}\| \x3d\x3c\x3e\x23\x26\x21\x25
 // expect: \x31\+1 true false
 // expect: true false

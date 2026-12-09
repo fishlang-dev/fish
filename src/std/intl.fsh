@@ -73,7 +73,9 @@ namespace Intl {
     #minFrac: i64;
     #maxFrac: i64;
 
-    constructor(locales?: string | string[], options: NumberFormatOptions = {}) {
+    // std isn't lowered as a program is, so its constructor takes no default parameter values.
+    constructor(locales?: string | string[], written?: NumberFormatOptions) {
+      const options: NumberFormatOptions = written ?? {};
       if (typeof locales === "string") english(locales);
       else if (locales !== undefined && locales.length > 0) english(locales[0]!);
       const style = options.style ?? "decimal";
