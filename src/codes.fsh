@@ -721,6 +721,29 @@ async function main(): Promise<void> {
   },
   E0512: { title: "a router client of something that isn't a router in sight" },
   E0513: { title: "a route that never runs, or whose requests only the order of routes decides" },
+  E0514: {
+    title: "request data reaching the text of an SQL query, a shell command or raw HTML",
+    long: {
+      text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of std:sqlite's and std:postgres's queries, the command 'execSync' gives a shell, or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
+
+TypeScript checks no such thing; injection there is found by review, linters or at run time.
+
+To fix it, pass the value as a bound parameter ('?' or '$1', with the value in the parameters), run a program with 'execFileSync(file, args)', which passes each argument without a shell, or escape text for HTML with std:xml's 'escapeXml' or by writing it in JSX. For a value the program has checked itself, as against an allowlist or a pattern, 'trusted(value, reason)' gives it back marked as safe.`,
+      example: `function page(req: Ref<Request>): Html {
+  return Html.raw("<p>" + req.path + "</p>");
+}
+function main() {
+  console.log(page(new Request("http://localhost/hi")).toString());
+}`,
+      fixed: `import { escapeXml } from "std:xml";
+function page(req: Ref<Request>): Html {
+  return Html.raw("<p>" + escapeXml(req.path) + "</p>");
+}
+function main() {
+  console.log(page(new Request("http://localhost/hi")).toString());
+}`,
+    },
+  },
 
   E0601: {
     title: "a path that ends without giving a value",
