@@ -189,6 +189,28 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`store i64 ${more}, ptr ${lengthAt}`);
   }
 
+  // A callback's type predicate keeps some of a union's members, and a wrong answer would have
+  // the result read a member's payload as another's, so the element's member is checked against
+  // what is kept in every build, as a type predicate's argument is.
+  private keptCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, method: string, v: string, element: Type, kept: Type): void {
+    let conversions = new Conversions(this.host);
+    const keeps = conversions.isUnion(kept) ? conversions.membersOf(kept) : [kept];
+    const lost = conversions.membersOf(element).filter((m) => !keeps.includes(m));
+    if (lost.length === 0) return;
+    const bad = conversions.holds(v, element as UnionType, lost);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const panicPlace = this.host.where({ start: e.start, end: e.end });
+    // `find` keeps what the predicate names, or null.
+    const named = method === "filter" ? kept : this.host.tables.typing.unionType(keeps.filter((m) => m !== "null"));
+    const shown = this.host.tables.typing.show(named);
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate given to '${method}' said an element is a '${shown}', but it isn't\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+
   // `map`, `filter`, `find`, `some`, `every` and `reduce`: a loop calling the callback with each
   // element, a copy when it copies and otherwise a pointer to it, and its index. The array is
   // only read, so its length and data are read once. `some`, `every` and `find` stop at the
@@ -344,12 +366,16 @@ export class Arrays<H extends CodegenHost> {
       this.host.startBlock(hit);
       if (method === "filter") {
         const load3 = load(this.host, slot);
+        const kept = this.host.tables.typing.rec(result as ArrayType).element;
+        this.keptCheck(e, written, load3, element, kept);
         const copied3 = this.host.copied(load3, element);
-        this.appended(out, element, copied3);
+        const converted3 = this.host.convert(copied3, element, kept);
+        this.appended(out, kept, converted3);
         this.host.emit(`br label %${next}`);
       } else {
         if (method === "find") {
           const load4 = load(this.host, slot);
+          this.keptCheck(e, written, load4, element, result);
           const copied4 = this.host.copied(load4, element);
           const line9 = `store ${this.host.llvm(result)} ${this.host.convert(copied4, element, result)}, ptr ${out}`;
           this.host.emit(line9);

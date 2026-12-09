@@ -216,3 +216,85 @@ function main() {
   console.log(go({ kind: "export", body: { kind: "function", macro: true, body: [1] } }))
 }
 // expect: 2
+// case: predicates_filter_arrow
+function main(): void {
+  const names: (string | null)[] = ["ada", null, "grace", null];
+  const present = names.filter((x): x is string => x !== null);
+  const upper: string[] = present.map((x) => x.toUpperCase());
+  console.log(upper.join(","));
+  console.log(present.length);
+}
+// expect: ADA,GRACE
+// expect: 2
+// case: predicates_filter_named
+function isCount(x: i64 | string | null): x is i64 {
+  return typeof x === "number";
+}
+function main(): void {
+  const mixed: (i64 | string | null)[] = [3, "four", null, 5];
+  const counts: i64[] = mixed.filter(isCount);
+  let total = 0;
+  for (const n of counts) total += n;
+  console.log(total);
+}
+// expect: 8
+// case: predicates_filter_keeps_a_union
+function main(): void {
+  const mixed: (i64 | string | boolean)[] = [1, "two", true, 3];
+  const kept: (i64 | string)[] = mixed.filter((x): x is i64 | string => typeof x !== "boolean");
+  console.log(kept.length);
+}
+// expect: 3
+// case: predicates_find_arrow
+function main(): void {
+  const values: (string | i64)[] = [4, "fin", 9];
+  const found = values.find((x): x is string => typeof x === "string");
+  if (found !== null) console.log(found.length);
+  const last = values.findLast((x): x is i64 => typeof x === "number");
+  if (last !== null) console.log(last + 1);
+}
+// expect: 3
+// expect: 10
+// case: predicates_every_and_some_take_predicates
+function main(): void {
+  const values: (string | null)[] = ["a", "b"];
+  console.log(values.every((x): x is string => x !== null));
+  console.log(values.some((x): x is null => x === null));
+}
+// expect: true
+// expect: false
+// case: predicates_callback_unassignable
+function main(): void {
+  const values: (string | null)[] = ["a"];
+  const bad = values.filter((x): x is i64 => true);
+  console.log(bad.length);
+}
+// error: a type predicate's type must be assignable to its parameter's type, and 'i64' isn't a 'null | string'
+// case: predicates_callback_not_a_parameter
+function main(): void {
+  const values: (string | null)[] = ["a"];
+  const bad = values.filter((x): y is string => true);
+  console.log(bad.length);
+}
+// error: a type predicate names one of the function's parameters, and 'y' isn't one
+// case: predicates_filter_lying
+function main(): void {
+  const values: (string | null)[] = ["a", null];
+  const kept = values.filter((x): x is string => true);
+  console.log(kept.length);
+}
+// panic: the type predicate given to 'filter' said an element is a 'string', but it isn't
+// case: predicates_find_lying
+function main(): void {
+  const values: (string | i64)[] = [7];
+  const found = values.find((x): x is string => true);
+  console.log(found === null);
+}
+// panic: the type predicate given to 'find' said an element is a 'string', but it isn't
+// case: predicates_stored_arrow_narrows
+function main(): void {
+  const isText = (x: string | i64): x is string => typeof x === "string";
+  const v: string | i64 = "dune";
+  if (isText(v)) console.log(v.length);
+}
+// expect: 4
