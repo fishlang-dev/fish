@@ -15,6 +15,7 @@ import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, formatError, Lines, NOTE, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
+import { suggestion } from "./suggest.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
 import { compiledOf } from "./emit.fsh";
@@ -35,7 +36,9 @@ type Position = { line: usize; character: usize };
 type Range = { start: Position; end: Position };
 type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
-type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; relatedInformation?: Related[] };
+// A diagnostic's quick fix, carried as its `data`: one edit of the document it is published for.
+type Quick = { title: string; edit: { range: Range; newText: string } };
+type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; relatedInformation?: Related[]; data?: Quick };
 type Hint = { position: Position; label: string; paddingLeft: boolean; tooltip?: string };
 
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
@@ -112,7 +115,11 @@ export function diagnose(session: Session, path: string, text: string, open: Map
     let warnings: Diagnostic[] = [];
     for (const w of made.checked.warnings) {
       const at = located(lines, path, text, made.loaded.sources, w.start, w.end);
-      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
+      if (at === undefined || at.uri !== uri) continue;
+      let d: Diagnostic = { range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: shown(w.message, w.names) };
+      const fix = quickFix(lines, text, d);
+      if (fix !== undefined) d.data = fix;
+      warnings.push(d);
     }
     return { diagnostics: warnings, kept: made };
   } catch (e) {
@@ -134,11 +141,38 @@ function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text:
     const there = located(lines, path, text, e.sources, e.note.start, e.note.end);
     if (there !== undefined) related.push({ location: there, message: shown(e.note.message, e.names) });
   }
-  if (at !== undefined && at.uri === uri) return withRelated({ range: at.range, severity: 1, code: e.code, source: "fish", message: shown(e.message, e.names) }, related);
+  if (at !== undefined && at.uri === uri) {
+    let d: Diagnostic = { range: at.range, severity: 1, code: e.code, source: "fish", message: shown(e.message, e.names) };
+    const fix = quickFix(lines, text, d);
+    if (fix !== undefined) d.data = fix;
+    return withRelated(d, related);
+  }
   const elsewhere = sourceOf(text, path, e.start, e.sources);
   const { line, col } = lines.locate(elsewhere.file, elsewhere.src, Math.min(elsewhere.offset, elsewhere.src.length));
   if (at !== undefined) related.unshift({ location: at, message: shown(e.message, e.names) });
   return withRelated({ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, severity: 1, code: e.code, source: "fish", message: `${elsewhere.file}:${line}:${col}: ${shown(e.message, e.names)}` }, related);
+}
+
+// The quick fix of a diagnostic of the document `text`: an unused name renamed to start with `_`,
+// or a misspelled name replaced by the one its message suggests. The range of a misspelled member
+// or import spans more than the name, so the name it ends with is replaced, and only when it is the
+// one the suggestion is near.
+function quickFix(lines: Mut<Lines>, text: string, d: Ref<Diagnostic>): Quick | undefined {
+  const start = offsetOf(text, d.range.start);
+  const end = offsetOf(text, d.range.end);
+  const said = text.slice(start as i64, end as i64);
+  if (d.code === "W0001") {
+    const range = { start: position(lines, "", text, start), end: position(lines, "", text, end) };
+    return { title: `Rename to '_${said}'`, edit: { range, newText: "_" + said } };
+  }
+  const meant = /; did you mean '([^']+)'\?$/.exec(d.message);
+  const name = /#?[\w$]+$/.exec(said);
+  if (meant === null || name === null) return undefined;
+  const near = meant[1]!;
+  if (suggestion(name[0]!, [near]) !== near) return undefined;
+  const from = end - name[0]!.length;
+  const range = { start: position(lines, "", text, from), end: position(lines, "", text, end) };
+  return { title: `Change to '${near}'`, edit: { range, newText: near } };
 }
 
 // A diagnostic with its related places, when it has any.
@@ -533,11 +567,15 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
+  codeActionProvider: { codeActionKinds: ["quickfix"] },
 };
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
 // the open documents leaves one alone while they read the same, whether or not its check is held.
 type Settled = { text: string; contents: Map<string, string | undefined> };
+
+// The diagnostics a document's last check published, and the text it checked.
+type Published = { text: string; diagnostics: Diagnostic[] };
 
 // A document checked cleanly: which one, the text it was checked with, the check itself, which the
 // next check of the same document starts from, and the index hover, definition and references read
@@ -557,6 +595,8 @@ class Server {
   held: Held[];
   settled: Map<string, Settled>;
   completed: Completed[];
+  // The diagnostics last published for each open document, with the text they were found in.
+  published: Map<string, Published>;
   changed: boolean;
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
   // for them again when either is turned on or off.
@@ -572,6 +612,7 @@ class Server {
     this.held = [];
     this.settled = new Map<string, Settled>();
     this.completed = [];
+    this.published = new Map<string, Published>();
     this.changed = false;
     this.inlayHints = true;
     this.codeLens = true;
@@ -644,7 +685,8 @@ class Server {
       this.settled.delete(uri);
       let kept = this.taken(uri);
       const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
-      notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
+      notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics.clone() }));
+      this.published.set(uri, { text: now, diagnostics: found.diagnostics });
       if (found.kept !== undefined) {
         this.settled.set(uri, { text: now, contents: found.kept!.contents.clone() });
         this.held.push({ uri, text: now, kept: found.kept!, index: [] });
@@ -683,6 +725,7 @@ class Server {
       this.documents.delete(uri);
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
+      this.published.delete(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.
@@ -791,6 +834,26 @@ class Server {
     }
   }
 
+  // The quick fixes of the diagnostics published for the document at `uri` that touch the request's
+  // range, checking the document first when it changed since they were.
+  actions(this: Mut<this>, params: Ref<Params>): string {
+    const uri = params.textDocument?.uri ?? "";
+    const range: Ref<Range | undefined> = params.range;
+    const text = this.documents.get(uri);
+    if (range === undefined || text === undefined) return "[]";
+    const now = text!;
+    if (this.published.get(uri)?.text !== now) this.check(uri, false);
+    const last = this.published.get(uri);
+    if (last === undefined || last!.text !== now) return "[]";
+    let out: string[] = [];
+    for (const d of last!.diagnostics) {
+      if (d.data === undefined || !before(range.start, d.range.end) || !before(d.range.start, range.end)) continue;
+      const fix: Ref<Quick> = d.data!;
+      out.push(`{"title":${JSON.stringify(fix.title)},"kind":"quickfix","isPreferred":true,"diagnostics":[${JSON.stringify(d)}],"edit":{"changes":{${JSON.stringify(uri)}:[${JSON.stringify(fix.edit)}]}}}`);
+    }
+    return "[" + out.join(",") + "]";
+  }
+
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
@@ -801,6 +864,7 @@ class Server {
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/codeAction") return { result: this.actions(params) };
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "initialize") {
       // Configured before refreshing is known, since nothing may be asked of the client before

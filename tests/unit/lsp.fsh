@@ -420,7 +420,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix"]},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -538,6 +538,46 @@ const code = await finish(s);
 facts.set("exit", code);`);
   same(fact(r, "message"), "cannot find name 'cont'; did you mean 'count'?", "the message");
   same(fact(r, "start"), `{"character":8,"line":2}`, "where it starts");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
+test("quick fixes rename an unused variable to start with '_' and replace a misspelled name", () => {
+  const dir = scratch("fishc-lsp-");
+  const unused = "function main() {\n  const unused = 1;\n  print(2);\n}\n";
+  const misspelled = "function main() {\n  const count = 1;\n  print(cont);\n}\n";
+  file(dir, "fixes.fsh", unused);
+  const r = run(dir, `const uri = uriOf(join(dir, "fixes.fsh"));
+function fixesAt(uri: string, line: i64): string {
+  return "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":" + String(line) + ",\\"character\\":0},\\"end\\":{\\"line\\":" + String(line) + ",\\"character\\":0}},\\"context\\":{\\"diagnostics\\":[]}}";
+}
+// A fix's title and its one edit.
+function fixed(uri: string, v: Ref<Json>): string {
+  let out: string[] = [];
+  for (const a of items(v)) {
+    const edits = at(at(at(a, "edit"), "changes"), uri);
+    out.push(shown(at(a, "title")) + " " + shown(at(a, "kind")) + " " + canon(item(edits, 0)));
+  }
+  return out.join(" | ");
+}
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(unused)});
+await s.next(published(uri));
+const rename = await s.request("textDocument/codeAction", fixesAt(uri, 1));
+const renamed = await s.next(answering(rename));
+facts.set("rename", fixed(uri, at(renamed, "result")));
+const elsewhere = await s.request("textDocument/codeAction", fixesAt(uri, 2));
+const none = await s.next(answering(elsewhere));
+facts.set("elsewhere", canon(at(none, "result")));
+await changed(s, uri, 2, ${JSON.stringify(misspelled)});
+const replace = await s.request("textDocument/codeAction", fixesAt(uri, 2));
+const replaced = await s.next(answering(replace));
+facts.set("replace", fixed(uri, at(replaced, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "rename"), `Rename to '_unused' quickfix {"newText":"_unused","range":{"end":{"character":14,"line":1},"start":{"character":8,"line":1}}}`, "the rename");
+  same(fact(r, "elsewhere"), "[]", "the fixes on a line without a diagnostic");
+  same(fact(r, "replace"), `Change to 'count' quickfix {"newText":"count","range":{"end":{"character":12,"line":2},"start":{"character":8,"line":2}}}`, "the replacement");
   exited(r, 0);
   removed(dir);
 }, { timeout: 20_000 });
