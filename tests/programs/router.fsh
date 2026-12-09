@@ -824,7 +824,7 @@ async function main(): Promise<void> {
   app.post("/users", async (_req, body) => new Response("x"));
 }
 // case: router_typed_three_parameters
-// error: a route's handler can't be given a 'i64': it isn't the request, the router's state, a field of the state by its type, or a class implementing FromRequest, and the body, read as JSON, is already the 'NewUser'
+// error: a route's handler can't be given a 'i64': it isn't the request, the router's state, a field of the state by its type, or a class implementing FromRequest, and the body, read as JSON, is already the '{ name: string }'
 type NewUser = { name: string };
 async function main(): Promise<void> {
   let app = new Router();
@@ -1355,7 +1355,7 @@ async function main(): Promise<void> {
   await show(api, "/v1/users/8");
 }
 // case: router_version_removed
-// error: the route for 'GET /users' answers a 'UserV2', which doesn't fit the 'UserV1' the version 'v1' answers: the field 'name' is removed; pass a converter
+// error: the route for 'GET /users' answers a '{ fullName: string; id: i64 }', which doesn't fit the '{ id: i64; name: string }' the version 'v1' answers: the field 'name' is removed; pass a converter
 type UserV1 = { id: i64; name: string };
 type UserV2 = { fullName: string; id: i64 };
 async function main(): Promise<void> {
