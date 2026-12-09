@@ -574,7 +574,6 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   for (const st of program) if (declaresBun(st)) s.ownBun = true;
   visit({ of: "stmts", node: program }, s, false);
   for (const st of program) importUses(s, st);
-  visit({ of: "stmts", node: program }, s, 0, false);
   let late: Hit[] = [];
   for (const loop of s.loops) if (loop.array || (loop.name !== undefined && s.arrays.has(loop.name))) late.push({ id: "forAwaitArrays", at: loop.at, module: undefined });
   for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
