@@ -3,6 +3,7 @@ import { isToken, type Comment, type Token } from "./lexer.fsh";
 import type { Edition } from "./manifest.fsh";
 import { forEachChild, nodeIdOf, reborrowNode, type AnyNode, type Ids } from "./nodes.fsh";
 import { parseWithComments, type Expr, type Specifier, type Stmt, type TypeNode } from "./parser.fsh";
+import { message } from "./messages.fsh";
 
 // Migrating TypeScript into Fish: the edition a file is in, and the rules that find what a
 // TS-compat file has to change before it compiles as native Fish.
@@ -50,7 +51,8 @@ export function refuseCompat(src: string, packaged: Edition | undefined) {
 // carries the edits that fix it, applied together or not at all, and says what they change.
 export type Action = "auto" | "guided" | "reject";
 export type Edit = { start: usize; end: usize; text: string };
-export type Hit = { rule: string; action: Action; start: usize; end: usize; edits?: Edit[]; message?: string };
+// A hit's message is the catalog's `key` with `args`; a reject rule's hit has none, and says its rule's.
+export type Hit = { rule: string; action: Action; start: usize; end: usize; edits?: Edit[]; message?: string; key?: string; args?: string[] };
 
 // Every rule's id, as `fishc lint --rule` takes it: the migration rules, then the ownership rules
 // `src/needless.fsh` applies to native files.
@@ -58,16 +60,6 @@ export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10
 
 // The comment the lint leaves after each ownership type it inserts, for a person to confirm.
 export const MARKER = "/* fish: review */";
-
-// What each reject rule asks for instead, as `fishc lint` says it.
-export const REJECTS: Record<string, string> = {
-  R1: "eval and new Function run code made while the program runs, and a native binary has no compiler for it; write the code itself, or choose among functions with a Map or a switch",
-  R2: "prototype edits and Object.defineProperty change a type after it is declared, and Fish types have fixed layouts; declare the field or method on the class, or wrap the value",
-  R3: "delete removes a field, and Fish objects have fixed layouts; make the field an Option and set it to null, or keep the entries in a dictionary, '{ [k: string]: T }', or a Map",
-  R5: "the arguments object isn't in Fish; take the arguments as a rest parameter, as in '...args: T[]'",
-  R6: "Symbol is runtime reflection, which Fish doesn't have beyond a '[Symbol.iterator]' method and a class's '[Symbol.dispose]' and '[Symbol.asyncDispose]' methods; use a string or an enum for a key, and an interface for a protocol",
-  R7: "declaration merging and module augmentation reopen a type after it is declared, and Fish types are closed; give everything in one declaration, or a new name",
-};
 
 const OWN_MEMBERS = new Set(["field", "method", "get", "set"]);
 const MERGING = new Set(["function", "class", "interface", "namespace", "enum"]);
@@ -163,9 +155,11 @@ function hitsIn(f: Ref<File>, parsed: Ref<Parsed>, src: string, answers: Ref<Map
   for (let i: usize = 0; i < hits.length; i++) {
     const edits: Ref<Edit[] | undefined> = hits[i]!.edits;
     if (edits === undefined || !edits.some((e) => parsed.comments.some((c) => c.start >= e.start && c.end <= e.end))) continue;
-    const message = hits[i]!.message;
+    const said = hits[i]!.message ?? "";
     hits[i]!.edits = undefined;
-    hits[i]!.message = `a comment sits where this change would go, so it can't be made automatically; make it by hand: ${message === undefined ? "" : message}`;
+    hits[i]!.key = "migrate.commentInTheWay";
+    hits[i]!.args = [said];
+    hits[i]!.message = message("migrate.commentInTheWay", [said]);
   }
   return hits;
 }
@@ -1094,9 +1088,14 @@ function annotation(f: Ref<File>, from: usize, type: usize): { colon: usize; typ
 
 const text = (f: Ref<File>, s: Ref<Span>) => f.src.slice(s.start as i64, s.end as i64);
 
-function autoHit(rule: string, start: usize, end: usize, message: string, edits: Edit[] | undefined): Hit {
-  if (edits === undefined) return { rule, action: "auto", start, end, message };
-  return { rule, action: "auto", start, end, message, edits };
+function autoHit(rule: string, start: usize, end: usize, key: string, args: string[], edits: Edit[] | undefined): Hit {
+  return saying(rule, "auto", start, end, key, args, edits);
+}
+
+// A hit whose message is the catalog's `key` with `args`.
+function saying(rule: string, action: Action, start: usize, end: usize, key: string, args: string[], edits?: Edit[]): Hit {
+  if (edits === undefined) return { rule, action, start, end, message: message(key, args), key, args };
+  return { rule, action, start, end, message: message(key, args), key, args, edits };
 }
 
 // The auto rules' hits, each with its edits when the fix is certain from the source alone.
@@ -1119,13 +1118,13 @@ function autoFixes(f: Ref<File>, answers: Ref<Map<string, string>>): Hit[] {
       while (i < f.tokens.length && !isToken(f.tokens[i]!, x.op) && f.tokens[i]!.start < f.items[right]!.start) i++;
       if (l !== undefined && l === r && i < f.tokens.length && isToken(f.tokens[i]!, x.op)) {
         const at = f.tokens[i]!.end;
-        hits.push(autoHit("A3", x.start, x.end, `'${x.op}' becomes '${x.op}=', as both sides are ${l === "boolean" ? "booleans" : `${l}s`}`, [{ start: at, end: at, text: "=" }]));
-      } else hits.push({ rule: "A3", action: "guided", start: x.start, end: x.end, message: `'${x.op}' converts between types, which Fish doesn't; compare with '${x.op}=' once both sides have the same type` });
+        hits.push(autoHit("A3", x.start, x.end, l === "boolean" ? "migrate.strictBooleans" : l === "string" ? "migrate.strictStrings" : "migrate.strictNumbers", [x.op], [{ start: at, end: at, text: "=" }]));
+      } else hits.push(saying("A3", "guided", x.start, x.end, "migrate.looseEquality", [x.op]));
     }
-    if (jsonCast(f, n)) hits.push(autoHit("A8", x.start, x.end, "'JSON.parse(s) as T' becomes 'JSON.parse<T>(s)', which checks the value as it parses it", jsonEdits(f, n)));
+    if (jsonCast(f, n)) hits.push(autoHit("A8", x.start, x.end, "migrate.jsonParseAs", [], jsonEdits(f, n)));
     if (x.kind === "function" && !x.macro && x.hasBody) {
       const edits = arrowEdits(f, n);
-      if (edits !== undefined) hits.push(autoHit("A9", x.start, edits[0]!.end, "the function expression becomes an arrow function, as it doesn't use its own 'this'", edits));
+      if (edits !== undefined) hits.push(autoHit("A9", x.start, edits[0]!.end, "migrate.arrowFunction", [], edits));
     }
     const module = x.module;
     if ((x.kind === "import" || x.kind === "exportAll" || x.kind === "exportNamed") && module !== undefined && /^\.\.?\/.*\.ts$/.test(module) && !module.endsWith(".d.ts") && !x.attributes) {
@@ -1178,8 +1177,8 @@ function importHit(f: Ref<File>, n: usize, module: string, target: string | unde
   if (target === undefined || target === "keep" || literal === undefined) return undefined;
   const t: Ref<Token> = f.tokens[literal]!;
   if (t.kind !== "string" || t.start < f.items[n]!.start || f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) !== module) return undefined;
-  if (target === "rename") return autoHit("A10", t.start, t.end, `'${module}' becomes '${fshName}', the file's Fish name`, [{ start: t.end - 4, end: t.end - 1, text: ".fsh" }]);
-  return { rule: "A10", action: "guided", start: t.start, end: t.end, message: `both '${module}' and '${fshName}' are there, so which this imports is yours to choose` };
+  if (target === "rename") return autoHit("A10", t.start, t.end, "migrate.importRenamed", [module, fshName], [{ start: t.end - 4, end: t.end - 1, text: ".fsh" }]);
+  return saying("A10", "guided", t.start, t.end, "migrate.importAmbiguous", [module, fshName]);
 }
 
 // A2 on an optional parameter or property: the `?` goes, and the type becomes an Option unless it
@@ -1199,7 +1198,7 @@ function optionalHit(f: Ref<File>, start: usize, type: usize | undefined): Hit |
     edits.push({ start: written.type.start, end: written.type.start, text: "Option<" });
     edits.push({ start: written.type.end, end: written.type.end, text: ">" });
   }
-  return autoHit("A2", q.start, written.type.end, wrapped ? "the '?' goes, as the type's Option says it may be absent" : `the optional '?: ${shown}' becomes ': Option<${shown}>'`, edits);
+  return autoHit("A2", q.start, written.type.end, wrapped ? "migrate.optionalWrapped" : "migrate.optionalBecomesOption", wrapped ? [] : [shown], edits);
 }
 
 // A1: a `var` becomes `const` when nothing assigns it again, else `let`, but only where `var`'s
@@ -1211,10 +1210,10 @@ function varHit(f: Ref<File>, n: usize, assigned: Ref<Set<string>>): Hit {
   const why = varScoping(f, n, new Set([...names]));
   const start = x.start;
   const end = x.start + 3;
-  if (why !== undefined) return { rule: "A1", action: "guided", start, end, message: `'var' belongs to the whole function, and here that matters: ${why}; rename or move it, then use 'let' or 'const'` };
+  if (why !== undefined) return saying("A1", "guided", start, end, `migrate.varScoped${why}`, []);
   const reassigned = x.declarations.some((d) => f.items[d]!.init === undefined) || names.some((name) => assigned.has(name));
   const keyword = reassigned ? "let" : "const";
-  return { rule: "A1", action: "auto", start, end, message: `'var' becomes '${keyword}', as ${reassigned ? "it is assigned after its declaration" : "nothing assigns it again"}`, edits: [{ start, end, text: keyword }] };
+  return saying("A1", "auto", start, end, reassigned ? "migrate.varBecomesLet" : "migrate.varBecomesConst", [], [{ start, end, text: keyword }]);
 }
 
 // The nodes holding `n`, innermost first.
@@ -1246,9 +1245,10 @@ function between(f: Ref<File>, x: usize, fn: usize | undefined): usize[] {
   return found;
 }
 
-// Why a `var` can't simply become block scoped, or undefined when it can: declared again in its
-// function, used outside its block or before its declaration, or in a loop, where a `let` is a
-// new variable each turn, with a value that carries over or a closure capturing it.
+// Why a `var` can't simply become block scoped, as the suffix of a `migrate.varScoped` key, or
+// undefined when it can: declared again in its function, used outside its block or before its
+// declaration, or in a loop, where a `let` is a new variable each turn, with a value that carries
+// over or a closure capturing it.
 function varScoping(f: Ref<File>, n: usize, names: Ref<Set<string>>): string | undefined {
   const x: Ref<Item> = f.items[n]!;
   const chain = ancestors(f, n);
@@ -1266,24 +1266,24 @@ function varScoping(f: Ref<File>, n: usize, names: Ref<Set<string>>): string | u
     if (inside(f, f.lets.get(name), scope).some((y) => y !== n && y !== fn && functionOf(f, y) === fn)) declaredAgain = true;
   }
   const params: usize[] = fn !== undefined ? [...f.items[fn]!.params] : [];
-  if (declaredAgain || params.some((p) => bindsAny(f, f.items[p]!.pattern, names))) return "it is declared again in the same function";
+  if (declaredAgain || params.some((p) => bindsAny(f, f.items[p]!.pattern, names))) return "DeclaredAgain";
   const targets: usize[] = x.declarations.map((d) => f.items[d]!.target!);
   let uses: usize[] = [];
   for (const name of names) for (const u of inside(f, f.idents.get(name), scope)) if (!targets.some((t) => within(spanOf(f, u), spanOf(f, t)))) uses.push(u);
-  if (uses.some((u) => !within(spanOf(f, u), region))) return "it is used outside the block it is declared in";
-  if (uses.some((u) => f.items[u]!.start < x.start)) return "it is used before its declaration";
+  if (uses.some((u) => !within(spanOf(f, u), region))) return "UsedOutside";
+  if (uses.some((u) => f.items[u]!.start < x.start)) return "UsedBefore";
   // A function declared in the scope runs wherever it is called, even before the declaration.
   for (const use of uses) {
     for (const g of between(f, use, fn)) {
       const gname = f.items[g]!.name;
-      if (f.items[g]!.kind === "function" && f.items[g]!.macro && gname !== undefined && inside(f, f.calls.get(gname), scope).some((c) => f.items[c]!.start < x.start)) return "a function using it is called before its declaration";
+      if (f.items[g]!.kind === "function" && f.items[g]!.macro && gname !== undefined && inside(f, f.calls.get(gname), scope).some((c) => f.items[c]!.start < x.start)) return "CalledBefore";
     }
   }
   const stop: i64 = fn !== undefined ? chain.indexOf(fn) : (chain.length as i64);
   const loops = chain.slice(0, stop).filter((l) => LOOPS.has(f.items[l]!.kind));
   if (loops.length === 0) return undefined;
-  if (x.declarations.some((d) => f.items[d]!.init === undefined || bindsAny(f, f.items[d]!.init, names))) return "its value carries from one turn of the loop to the next";
-  if (uses.some((u) => between(f, u, fn).some((g) => loops.some((l) => within(spanOf(f, g), spanOf(f, l)))))) return "a closure in the loop captures it";
+  if (x.declarations.some((d) => f.items[d]!.init === undefined || bindsAny(f, f.items[d]!.init, names))) return "CarriedAcrossTurns";
+  if (uses.some((u) => between(f, u, fn).some((g) => loops.some((l) => within(spanOf(f, g), spanOf(f, l)))))) return "CapturedInLoop";
   return undefined;
 }
 
@@ -1336,7 +1336,7 @@ function optionHit(f: Ref<File>, n: usize): Hit | undefined {
   }
   edits.push({ start: last, end: whole.end, text: ">" });
   const option = `Option<${kept.map((s) => text(f, s)).join(" | ")}>`;
-  return { rule: "A2", action: "auto", start: whole.start, end: whole.end, message: `'${text(f, whole)}' becomes '${option}'`, edits };
+  return saying("A2", "auto", whole.start, whole.end, "migrate.becomesOption", [text(f, whole), option], edits);
 }
 
 
@@ -1652,8 +1652,7 @@ function ownership(f: Ref<File>, n: usize, declared: Ref<Map<string, boolean>>, 
     const rule = mut ? "A6" : "A5";
     const wrapper = mut ? "Mut" : "Ref";
     const shown = text(f, written.type);
-    const message = `'${name}' is ${mut ? "changed" : "only read"} here, so it is borrowed as '${wrapper}<${shown}>'; the marker asks you to confirm it`;
-    hits.push({ rule, action: "auto", start: written.type.start, end: written.type.end, message, edits: [{ start: written.type.start, end: written.type.start, text: `${wrapper}<` }, { start: written.type.end, end: written.type.end, text: `> ${MARKER}` }] });
+    hits.push(saying(rule, "auto", written.type.start, written.type.end, mut ? "migrate.borrowedMut" : "migrate.borrowedRef", [name, shown], [{ start: written.type.start, end: written.type.start, text: `${wrapper}<` }, { start: written.type.end, end: written.type.end, text: `> ${MARKER}` }]));
   }
   return hits;
 }
@@ -1680,7 +1679,7 @@ function receiver(f: Ref<File>, n: usize): Hit | undefined {
     returned = true;
     edits.push({ start: f.items[returnType]!.start, end: f.items[returnType]!.end, text: "Mut<this>" });
   }
-  return { rule: "A7", action: "auto", start: x.start, end: open, message: `the method changes its object's fields, so it takes 'this: Mut<this>'${returned ? " and returns 'Mut<this>'" : ""}; the marker asks you to confirm it`, edits };
+  return saying("A7", "auto", x.start, open, returned ? "migrate.mutThisReturned" : "migrate.mutThis", [], edits);
 }
 
 // A4: a top-level `let` holding an integer, bound nowhere else and not exported, that is updated
@@ -1723,7 +1722,7 @@ function counters(f: Ref<File>): Hit[] {
     edits.push({ start: x.start, end: x.start + 3, text: "const" });
     if (written !== undefined) edits.push({ start: f.tokens[written.colon]!.start, end: written.type.end, text: "" });
     edits.push({ start: f.items[init]!.start, end: f.items[init]!.end, text: `new Atomic(${shown})` });
-    hits.push({ rule: "A4", action: "auto", start: x.start, end: f.items[init]!.end, message: `the top-level counter becomes 'const ${name} = new Atomic(${shown})', updated with 'add' and 'sub' and read with 'load()'`, edits });
+    hits.push(saying("A4", "auto", x.start, f.items[init]!.end, "migrate.counterAtomic", [name, shown], edits));
   }
   return hits;
 }
@@ -1763,32 +1762,13 @@ function markers(src: string, comments: Ref<Comment[]>): Hit[] {
     if (c.text !== MARKER) continue;
     const before = src.slice(0, c.start as i64);
     const rule = before.lastIndexOf("Mut<") > before.lastIndexOf("Ref<") ? "A6" : "A5";
-    hits.push({ rule, action: "guided", start: c.start, end: c.end, message: "an ownership type the lint inserted: check it, then remove the marker" });
+    hits.push(saying(rule, "guided", c.start, c.end, "migrate.marker", []));
   }
   return hits;
 }
 
-// What each guided rule suggests, as the hit's message says it.
-const GUIDES: Record<string, string> = {
-  G1: "'any' turns type checking off, which Fish doesn't do; choose a concrete type, a union, 'unknown' narrowed with 'typeof' or 'instanceof' before use, or the dynamic 'Json' value",
-  G2: "the promise this call gives is dropped, and a Fish future runs only when it is awaited; add 'await', or wrap the call in 'spawn()' to run it on its own",
-  G3: "this 'number' counts or indexes, and a Fish 'number' is a float; make it 'i64', or 'usize' for an index",
-  G4: "this class extends one that is also used as a type, so a subclass stands in for its base, which Fish's embedded bases don't allow; extract an interface for what they share, and hold the base as a field",
-  G5: "'instanceof' tests a class that others extend, and Fish has no subclass checks at run time; 'match' on an interface or an enum instead",
-  G6: "indexing with a string key, or testing one with 'in' that isn't written as a literal, reads the object as a dictionary, which a Fish object isn't; declare it as one, '{ [k: string]: T }' or 'Record<string, T>', or use a 'Map<string, T>'",
-  G7: "top-level code runs when the module loads, which Fish doesn't do; move it into 'main()', or into a 'Lazy<T>' for a value made once",
-  G8: "parsing gives an 'Option' in Fish rather than NaN; 'match' on the parsed 'Option' instead of checking 'isNaN'",
-  G9: "'.call', '.apply' and '.bind' choose a function's 'this' at run time; pass the receiver as an argument, or use a closure",
-  G10: "'forEach' doesn't wait for an async callback; use 'for...of' with 'await', or spawn a task for each",
-  G11: "hold one value, changed through one while the other is still used, which Fish's ownership refuses; share it as 'shared<T>', give one its own '.clone()', or restructure so one name is used at a time",
-  G12: "Fish disposes through a class's own methods alone: '[Symbol.dispose]()', which it runs when an instance is dropped, and 'async [Symbol.asyncDispose]()', which an 'await using' declaration awaits; 'DisposableStack', a call of either by hand, and either member on an object literal or an interface aren't in Fish yet, so give a class the method and let its instance go out of scope",
-};
-
-const guideText = (rule: string): string => {
-  const text = GUIDES[rule];
-  return text === undefined ? "" : text;
-};
-const guide = (rule: string, start: usize, end: usize): Hit => ({ rule, action: "guided", start, end, message: guideText(rule) });
+// A guided rule's hit, saying what the rule suggests.
+const guide = (rule: string, start: usize, end: usize): Hit => saying(rule, "guided", start, end, `migrate.guide${rule}`, []);
 
 // A call that parses a number: `parseInt`, `parseFloat` or `Number`, bare or on `Number`.
 function parsing(f: Ref<File>, e: usize | undefined): boolean {
@@ -2209,7 +2189,7 @@ function aliasHit(f: Ref<File>, cache: Mut<AliasCache>, alias: string, value: st
   if (alias === value || !valued(f, cache, value)) return undefined;
   const fn = functionOf(f, node);
   const scope: Span = fn !== undefined ? spanOf(f, fn) : { start: 0, end: f.src.length > 0 ? f.src.length : BEYOND };
-  if (changedThenUsed(f, cache, alias, value, at, scope) || changedThenUsed(f, cache, value, alias, at, scope)) return { rule: "G11", action: "guided", start: at.start, end: at.end, message: `'${alias}' and '${value}' ${guideText("G11")}` };
+  if (changedThenUsed(f, cache, alias, value, at, scope) || changedThenUsed(f, cache, value, alias, at, scope)) return saying("G11", "guided", at.start, at.end, "migrate.guideG11Names", [alias, value]);
   return undefined;
 }
 

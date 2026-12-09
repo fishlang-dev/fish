@@ -11,7 +11,7 @@ import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUs
 import { expanded, sourced } from "./analysis.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
+import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
@@ -46,7 +46,7 @@ import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { Index } from "./navigate.fsh";
 import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
-import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
+import { directive, fix, migrations, RULES, type Hit, type Imported } from "./migrate.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
@@ -2287,11 +2287,15 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
         found = migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule));
       }
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
-      if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
+      if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, key: "migrate.fileRenamed", args: [basename(at, ".ts")] });
       for (const hit of found) {
-        const message = hit.message ?? REJECTS[hit.rule]!;
+        // A reject rule's hit says what its rule asks for instead.
+        let args: string[] = [];
+        if (hit.args !== undefined) args = [...hit.args!];
+        const raised = catalogued("E0802", hit.key ?? `migrate.reject${hit.rule}`, args, hit.start, hit.end);
+        const message = raised.message;
         if (!json) {
-          console.log(formatError(new CompileError("E0802", message, hit.start, hit.end), shown, src, `${hit.action} ${hit.rule}`));
+          console.log(formatError(raised, shown, src, `${hit.action} ${hit.rule}`));
           continue;
         }
         const from = locate(src, hit.start);

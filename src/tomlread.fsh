@@ -302,7 +302,7 @@ export function tomlConstant(ids: Mut<Ids>, e: Ref<Call>, shape: Ref<Shape>, tex
 export function readTextNow(reads: Ref<Reads | undefined>, written: string, at: Ref<Expr>): string {
   if (reads === undefined) throw catalogued("E1101", "tomlread.noReads", [written], at.start, at.end);
   const found = readable(reads!, written);
-  if ("why" in found) throw new CompileError("E1101", found.why, at.start, at.end);
+  if ("why" in found) throw catalogued("E1101", found.key, found.args, at.start, at.end);
   try {
     return readFileSync(found.path, "utf8");
   } catch (_e) {

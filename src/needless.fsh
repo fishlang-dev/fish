@@ -4,6 +4,7 @@
 // checks with its edit made.
 import { resolve } from "node:path";
 import { CompileError } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { Queries } from "./queries.fsh";
 import type { CloneSite, OwnershipLint } from "./compilation.fsh";
@@ -30,15 +31,15 @@ export function needless(path: string, manifest: string | undefined, src: string
   // Only this file's sites: the program's other files, and std, start past its text.
   for (const [start, site] of lint.clones) {
     if (lint.needed.has(start) || site.end > src.length || !CLONE.test(src.slice(site.cut as i64, site.end as i64)) || !wanted("O1")) continue;
-    found.push({ rule: "O1", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: `'${site.name}' isn't needed after this, or the copy is only read, so the clone is needless; use '${site.name}' itself, as 'fishc lint --fix' does` });
+    found.push({ rule: "O1", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: message("needless.clone", [site.name]), key: "needless.clone", args: [site.name] });
   }
   for (const [start, end] of lint.params) {
     if (lint.needed.has(start) || end > src.length || src.slice(start as i64, (start + 3) as i64) !== "Mut" || !wanted("O2")) continue;
-    found.push({ rule: "O2", action: "auto", start, end, edits: [{ start, end: start + 3, text: "Ref" }], message: "nothing changes through this parameter, so it needn't be a mutable borrow; take it as a 'Ref', as 'fishc lint --fix' does" });
+    found.push({ rule: "O2", action: "auto", start, end, edits: [{ start, end: start + 3, text: "Ref" }], message: message("needless.mutParameter", []), key: "needless.mutParameter", args: [] });
   }
   for (const [start, site] of lint.loops) {
     if (site.end > src.length || !CLONE.test(src.slice(site.cut as i64, site.end as i64)) || !wanted("O3")) continue;
-    found.push({ rule: "O3", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: `the loop only reads '${site.name}', so it needn't loop over a clone; loop over '${site.name}' itself, as 'fishc lint --fix' does` });
+    found.push({ rule: "O3", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: message("needless.loopClone", [site.name]), key: "needless.loopClone", args: [site.name] });
   }
   return confirmed(entry, manifest, src, found);
 }

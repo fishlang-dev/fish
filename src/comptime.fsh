@@ -554,7 +554,7 @@ class Interpreter<H extends ComptimeHost> {
     const reads = readsFor(this.host.tables, at.start);
     if (reads === undefined) throw stopped("comptime.readsNone", [name, written], span(at));
     const found = readable(reads!, written);
-    if ("why" in found) throw new Stop(found.why, span(at), false);
+    if ("why" in found) throw stopped(found.key, found.args, span(at));
     try {
       if (name === "readText") return readFileSync(found.path, "utf8");
       let items: Value[] = [];
@@ -624,14 +624,14 @@ class Interpreter<H extends ComptimeHost> {
 
   // Code that reaches outside the program, or waits, which comptime never runs.
   /** @throws {Stop} */
-  private refuse<S extends Span>(this: Mut<this>, what: string, at: Ref<S>): never {
-    throw stopped("comptime.refused", [what], span(at));
+  private refuse<S extends Span>(this: Mut<this>, key: string, at: Ref<S>, args: string[] = []): never {
+    throw stopped(key, args, span(at));
   }
 
   // A source of randomness, whose one value comptime would bake into every run.
   /** @throws {Stop} */
-  private random<S extends Span>(this: Mut<this>, what: string, at: Ref<S>): never {
-    throw stopped("comptime.random", [what], span(at));
+  private random<S extends Span>(this: Mut<this>, key: string, at: Ref<S>, args: string[] = []): never {
+    throw stopped(key, args, span(at));
   }
 
   // Pure code the interpreter doesn't run yet.
@@ -808,10 +808,10 @@ class Interpreter<H extends ComptimeHost> {
       const foreign = body.foreign === true;
       const rust = body.rust !== undefined;
       const js = body.js !== undefined ? body.js.module : undefined;
-      if (crypto) this.random(`'crypto.${name}'`, at);
-      if (isAsync) this.refuse("an async function", at);
-      if (foreign) this.refuse(`the ${rust ? "Rust" : "C"} function '${name}'`, at);
-      if (js !== undefined) this.refuse(`'${name}' from the package '${js}'`, at);
+      if (crypto) this.random("comptime.randomCrypto", at, [name]);
+      if (isAsync) this.refuse("comptime.refusedAsync", at);
+      if (foreign) this.refuse(rust ? "comptime.refusedRust" : "comptime.refusedC", at, [name]);
+      if (js !== undefined) this.refuse("comptime.refusedPackage", at, [name, js]);
       if (!this.host.ensureChecked(callee)) throw stopped("comptime.stillChecking", [name], span(at));
       let frame: Frame = { instance: callee, locals: new Map<LocalId, Value>(), temps: new Map<usize, Value>(), self, generator, yields: [] };
       let given = args;
@@ -892,7 +892,7 @@ class Interpreter<H extends ComptimeHost> {
         this.statements(f, s.body);
         return;
       case "unsafe":
-        return this.refuse("'unsafe' code", s);
+        return this.refuse("comptime.refusedUnsafe", s);
       case "while":
         while (this.valueOf(f, s.cond) === true) if (!this.loopBody(f, s, s.body)) break;
         return;
@@ -1297,7 +1297,7 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (kind !== "class") {
       const shown = this.host.tables.typing.show(type);
-      return this.refuse(`'new ${shown}'`, e);
+      return this.refuse("comptime.refusedNew", e, [shown]);
     }
     const ctor = this.calledAt(f, e)!;
     const classType = type as ClassType;
@@ -1373,7 +1373,7 @@ class Interpreter<H extends ComptimeHost> {
       this.printed.push(line);
       return undefined;
     }
-    if (this.host.tables.clocks.get(e) === "Math.random") this.random("'Math.random'", e);
+    if (this.host.tables.clocks.get(e) === "Math.random") this.random("comptime.randomMath", e);
     // A data-carrying enum's member, as `Shape.Circle(2)`.
     const r = typeof type === "string" ? undefined : this.host.tables.typing.rec(type);
     if (r?.kind === "variant" && callee.kind === "member" && enumName(callee.object)) {
@@ -1437,7 +1437,7 @@ class Interpreter<H extends ComptimeHost> {
       return text;
     }
     // A static call on something that isn't a value, like `TcpListener.bind`, is std's own.
-    if (callee.kind === "member" && !this.inst(f).types.has(callee.object)) return this.refuse(`'${callee.name}'`, e);
+    if (callee.kind === "member" && !this.inst(f).types.has(callee.object)) return this.refuse("comptime.refusedNamed", e, [callee.name]);
     if (callee.kind === "member") {
       const self = this.receiver(f, callee.object);
       if (isShort(self)) return short();
@@ -1471,8 +1471,8 @@ class Interpreter<H extends ComptimeHost> {
       return this.unsupported("comptime.unsupportedCalling", e, [callee.name]);
     }
     const timer = this.host.tables.timerNames.get(e);
-    const called = timer !== undefined ? timer : callee.kind === "ident" ? callee.name : "this call";
-    return this.refuse(`'${called}'`, e);
+    const called = timer !== undefined ? timer : callee.kind === "ident" ? callee.name : undefined;
+    return called !== undefined ? this.refuse("comptime.refusedNamed", e, [called]) : this.refuse("comptime.refusedThisCall", e);
   }
 
   // A Map's or a Set's method, on the table `self` holds; `get` and the arrays of entries hand
@@ -1706,7 +1706,7 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private unary(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "unary" }>>): Value {
-    if (e.op === "await") this.refuse("'await'", e);
+    if (e.op === "await") this.refuse("comptime.refusedAwait", e);
     let held = this.expr(f, e.operand);
     while (isPlace(held)) held = this.read(held);
     if (e.op === "typeof") {
