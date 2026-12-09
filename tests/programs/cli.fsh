@@ -135,3 +135,27 @@ function main() {
   console.log(formatTable([["\u001b[31mred\u001b[0m", "1"], ["👍", "2"]]).replaceAll("\u001b", "^"));
   printTable([]);
 }
+// case: cli_app_dirs
+// env: XDG_CONFIG_HOME=/x/config
+// env: XDG_DATA_HOME=relative/data
+// env: XDG_CACHE_HOME=
+// env: XDG_STATE_HOME=
+// env: LOCALAPPDATA=
+// env: APPDATA=C:\Users\u\AppData\Roaming
+// expect: /x/config/tool /home/u/.local/share/tool /home/u/.cache/tool /home/u/.local/state/tool
+// expect: /Users/u/Library/Application Support/tool /Users/u/Library/Caches/tool
+// expect: C:\Users\u\AppData\Roaming\tool\config C:\Users\u\AppData\Local\tool\cache
+// expect: true
+import { appDirs, appDirsFor } from "std:cli";
+import { homedir } from "std:os";
+function main() {
+  const l = appDirsFor("tool", "linux", "/home/u");
+  console.log(l.config, l.data, l.cache, l.state);
+  const m = appDirsFor("tool", "darwin", "/Users/u");
+  console.log(m.config, m.cache);
+  const w = appDirsFor("tool", "win32", "C:\\Users\\u");
+  console.log(w.config, w.cache);
+  const here = appDirs("tool");
+  const want = appDirsFor("tool", process.platform, homedir());
+  console.log(here.config === want.config && here.data === want.data && here.cache === want.cache && here.state === want.state);
+}

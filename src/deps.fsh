@@ -102,6 +102,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts", "@inquirer/prompts", "enquirer"], IN_STD("std:cli's confirm, input, password and select"));
   add(m, ["string-width", "text-table", "cli-table3", "columnify"], IN_STD("std:cli's displayWidth, formatTable and printTable"));
+  add(m, ["env-paths", "xdg-basedir", "appdirsjs", "platform-folders"], IN_STD("std:cli's appDirs"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
