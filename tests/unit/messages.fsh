@@ -65,7 +65,7 @@ test("expectation, receiver and call messages choose between whole messages", ()
 });
 
 test("JS interop messages choose between whole messages", () => {
-  same(message("expr.handlerStateParams", ["3"]), "a route's handler takes the request, the router's state and, to have its body read as JSON, a parameter of the body's type, not 3 parameters", "a handler with the router's state");
+  same(message("expr.handlerUnresolved", ["i64", "NewUser"]), "a route's handler can't be given a 'i64': it isn't the request, the router's state, a field of the state by its type, or a class implementing FromRequest, and the body, read as JSON, is already the 'NewUser'", "a handler parameter nothing gives");
   same(message("expr.socketHostConnectArgs", ["TcpStream.connect", "TcpStream", "connect"]), "'TcpStream.connect' takes a host address and a port, like 'TcpStream.connect(\"127.0.0.1\", 8080)', and may take an AbortSignal", "a connect taking a signal");
   same(message("expr.spawnFunctionShared", ["spawnBlocking", "Rc<i64>"]), "'spawnBlocking' runs this function on another thread, so it must own everything it uses; it holds a 'Rc<i64>', which counts its owners without atomics, so only one thread may use it; use a 'shared' value instead", "a function holding an Rc");
   same(message("expr.jsReadPromise", ["done", "Job"]), "reading property 'done' of 'Job' isn't supported yet: it holds a Promise, which Fish can give JS but not read back", "a Promise property");

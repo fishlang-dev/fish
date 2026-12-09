@@ -16,7 +16,7 @@ import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body } from "./arenas.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
-import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
+import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type HandlerRole, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
@@ -712,6 +712,9 @@ export class Interop<C extends Context> {
   // response, and answers what it throws by the error's type. As the pipe's value the handler
   // keeps what it captures, so the arrow captures nothing of its own. Its helpers are std's, under
   // names no program can write. A StateRouter's handler takes its state second, before the body.
+  // Past those, each parameter is given by its type, as axum's extractors are: the request, the
+  // state, what a class implementing std's FromRequest makes of the request, once per request, or
+  // a clone of the one field of the state of that type; the one parameter left is the body.
   /** @throws {CompileError} */
   routeArgs(this: Mut<this>, e: Ref<Call>, found: BodyId): Expr[] | undefined {
     const callee: Ref<Expr> = e.callee;
@@ -741,7 +744,7 @@ export class Interop<C extends Context> {
     const rewrote = reading !== undefined;
     const handler: Expr = reading ?? cloneExpr(given);
     const at: Span = { start: handler.start, end: handler.end };
-    const typed = this.typedHandler(handler, skip);
+    const typed = this.typedHandler(handler, skip, state);
     const into = typed !== undefined && typed.gives !== undefined && typed.gives !== "void" && this.intoResponse(typed.gives!, at.start, at.end);
     const verb = added ? callee.name : first.kind === "string" ? first.value.toLowerCase() : undefined;
     if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: verb === undefined ? undefined : verb.toUpperCase(), path: where.kind === "string" ? where.value : undefined, router, body: typed?.reads, response: into ? undefined : typed?.gives });
@@ -753,8 +756,6 @@ export class Interop<C extends Context> {
       return plain;
     }
     const stated = state !== undefined;
-    if (typed.params > skip + 1) throw catalogued("E0511", stated ? "expr.handlerStateParams" : "expr.handlerParams", [`${typed.params}`], at.start, at.end);
-    if (typed.params > skip && typed.reads === undefined) throw catalogued("E0511", stated ? "expr.handlerStateBodyType" : "expr.handlerBodyType", [], at.start, at.end);
     if (typed.reads !== undefined && verb === "get") throw catalogued("E0511", stated ? "expr.handlerStateGetBody" : "expr.handlerGetBody", [], at.start, at.end);
     if (typed.reads !== undefined) this.jsonable(typed.reads, at, "read from");
     if (typed.gives !== undefined && typed.gives !== "void" && !into) this.jsonable(typed.gives, at, "written as");
@@ -762,16 +763,29 @@ export class Interop<C extends Context> {
     // As a pipe's value the handler meets no function type to take its parameters' types from.
     if (handler.kind === "arrow" && handler.params.length > 0 && handler.params[0]!.type === undefined) this.ctx.tables().presetParams.set(cloneParam(handler.params[0]!), request);
     if (state !== undefined && handler.kind === "arrow" && handler.params.length > 1 && handler.params[1]!.type === undefined) this.ctx.tables().presetParams.set(cloneParam(handler.params[1]!), state!);
-    const count = typed.params;
-    const passed = (state === undefined ? ["req", "body"] : ["req", "state", "body"]).slice(0, count as i64).join(", ");
+    // What a parameter is given is made first, inside the try so what making it throws is answered
+    // too, and before the state may be moved into the call.
+    let passed: string[] = [];
+    let made = "";
+    let froms: { slot: string; name: string }[] = [];
+    for (let i: usize = 0; i < typed.roles.length; i++) {
+      const role: Ref<HandlerRole> = typed.roles[i]!;
+      if (role.kind === "from") {
+        made += `const fsh_dep${i} = ${role.awaits ? "await " : ""}fsh_from${i}.fromRequest(req.clone()); `;
+        froms.push({ slot: `fsh_from${i}`, name: role.name });
+      } else if (role.kind === "field") made += `const fsh_dep${i} = state.${role.name}${role.copies ? "" : ".clone()"}; `;
+      passed.push(role.kind === "from" || role.kind === "field" ? `fsh_dep${i}` : role.kind);
+    }
     // A named function is called by its name, since one that throws can't be a pipe's value.
     const byName = handler.kind === "ident";
-    const run = `${typed.awaits ? "await " : ""}${byName ? "fsh_handler" : "%"}(${passed})`;
-    const head = `${count === 0 ? "_req" : "req"}${state === undefined ? "" : count < 2 ? ", _state" : ", state"}`;
+    const run = `${typed.awaits ? "await " : ""}${byName ? "fsh_handler" : "%"}(${passed.join(", ")})`;
+    const usesReq = typed.roles.some((r) => r.kind === "req" || r.kind === "body" || r.kind === "from");
+    const usesState = typed.roles.some((r) => r.kind === "state" || r.kind === "field");
+    const head = `${usesReq ? "req" : "_req"}${state === undefined ? "" : usesState ? ", state" : ", _state"}`;
     const read = typed.reads === undefined ? "" : "let body: fsh_body; try { body = await req.json<fsh_body>(); } catch (e) { return fsh_refused(e.message); } ";
-    const answer = typed.gives === undefined ? `return ${run};` : typed.gives === "void" ? `${run}; return fsh_empty();` : `const out: fsh_out = ${run}; return ${into ? "fsh_into" : "fsh_json"}(out);`;
-    const made = `(async (${head}) => { ${read}try { ${answer} } catch (fsh_error) { return fsh_caught(fsh_error); } })`;
-    const text = byName ? made : `fsh_handler |> ${made}`;
+    const answer = made + (typed.gives === undefined ? `return ${run};` : typed.gives === "void" ? `${run}; return fsh_empty();` : `const out: fsh_out = ${run}; return ${into ? "fsh_into" : "fsh_json"}(out);`);
+    const wrapper = `(async (${head}) => { ${read}try { ${answer} } catch (fsh_error) { return fsh_caught(fsh_error); } })`;
+    const text = byName ? wrapper : `fsh_handler |> ${wrapper}`;
     const tb = this.ctx.tables();
     const parsed = respanExpr(parseExpression(text, tb.ids), at);
     let slots: TypeNode[] = [];
@@ -796,10 +810,14 @@ export class Interop<C extends Context> {
     for (const name of names) {
       if (name.kind !== "ident") continue;
       if (name.name === "fsh_handler") rewrites.replace(name, typed.gives === undefined ? this.answering(cloneExpr(handler), at.start, at.end) : cloneExpr(handler));
+      else if (name.name.startsWith("fsh_from")) {
+        const slot = name.name;
+        rewrites.replace(name, { ...name, name: froms.find((f) => f.slot === slot)!.name });
+      }
       else rewrites.replace(name, { ...name, name: `router ${name.name.slice(4)}` });
     }
     // The check makes this try a plain block when the handler throws nothing.
-    for (const p of caught) if (p.kind === "ident") rewrites.replacePattern(p, { ...p, name: "router error" });
+    for (const p of caught) if (p.kind === "ident") rewrites.replacePattern(p, { ...p, name: `router ${p.name.slice(4)}` });
     const wrapped = rebuiltExpr(parsed, rewrites);
     const arrow = wrapped.kind === "pipe" ? cloneExpr(wrapped.body) : cloneExpr(wrapped);
     if (arrow.kind === "arrow") {
@@ -822,6 +840,8 @@ export class Interop<C extends Context> {
     if (handler.kind !== "arrow" || handler.params.length === 0) return undefined;
     const first: Ref<Pattern> = handler.params[0]!.pattern;
     if (first.kind !== "ident") return undefined;
+    // A first parameter typed as anything but the request is given by its type.
+    if (handler.params[0]!.type !== undefined && refName(handler.params[0]!.type!) !== "Request") return undefined;
     const req = first.name;
     const root = handler.id;
     let reads: Expr[] = [];
@@ -872,9 +892,15 @@ export class Interop<C extends Context> {
   // Whether a type makes its own response, satisfying std's IntoResponse.
   /** @throws {CompileError} */
   private intoResponse(this: Mut<this>, t: Type, start: usize, end: usize): boolean {
+    return this.satisfies(t, "IntoResponse", start, end);
+  }
+
+  // Whether a type satisfies the std interface `name`.
+  /** @throws {CompileError} */
+  private satisfies(this: Mut<this>, t: Type, name: string, start: usize, end: usize): boolean {
     if (typeof t === "string") return false;
     const refId = nextId(this.ctx.tables().ids);
-    const trait = this.ctx.resolveType({ id: refId, kind: "ref", name: "IntoResponse", args: [], start, end });
+    const trait = this.ctx.resolveType({ id: refId, kind: "ref", name, args: [], start, end });
     return isInterface(this.typing(), trait) && unsatisfied(t, trait, this.ctx.members(), { start, end }) === undefined;
   }
 
@@ -895,13 +921,13 @@ export class Interop<C extends Context> {
 
   // What a route's handler says, for an arrow written in place or a function named there, or
   // undefined for one that says nothing a wrapper is needed for. `skip` is how many parameters
-  // come before the body's.
+  // come before the body's when they are written with no type: the request, then the state.
   /** @throws {CompileError} */
-  private typedHandler(this: Mut<this>, handler: Ref<Expr>, skip: usize): RouteHandler | undefined {
+  private typedHandler(this: Mut<this>, handler: Ref<Expr>, skip: usize, state: Type | undefined): RouteHandler | undefined {
     if (handler.kind === "arrow") {
       if (handler.typeParams.length > 0) return undefined;
       const returns = handler.returnType === undefined ? undefined : cloneTypeNode(handler.returnType);
-      return this.handlerTypes(handler.params, returns, handler.async, handler.throws !== undefined, undefined, skip);
+      return this.handlerTypes(handler.params, returns, handler.async, handler.throws !== undefined, undefined, skip, state);
     }
     if (handler.kind !== "ident" || this.ctx.lookup(handler.name, undefined) !== undefined) return undefined;
     const id = this.ctx.byName().get(handler.name);
@@ -909,15 +935,15 @@ export class Interop<C extends Context> {
     const f = cloneSignature(this.ctx.view().arenas.bodyOf(id));
     if (f.foreign === true || f.js !== undefined) return undefined;
     const returns = f.returnType === undefined ? undefined : cloneTypeNode(f.returnType);
-    return this.handlerTypes(f.params, returns, f.async === true, f.throws !== undefined, id, skip);
+    return this.handlerTypes(f.params, returns, f.async === true, f.throws !== undefined, id, skip, state);
   }
 
-  // The parameter after the first `skip` is the body's type, and a written return type that
-  // isn't a Response is what the handler answers with. A function `named` is typed where it is
-  // declared. An async handler is wrapped whatever it says, since only its check finds whether
-  // it throws.
+  // A written return type that isn't a Response is what the handler answers with, and each
+  // parameter is given what its type says; one written with no type is the request or the state by
+  // its place. A function `named` is typed where it is declared. An async handler is wrapped
+  // whatever it says, since only its check finds whether it throws.
   /** @throws {CompileError} */
-  private handlerTypes(this: Mut<this>, params: Ref<Param[]>, returns: TypeNode | undefined, async: boolean, throws: boolean, named: BodyId | undefined, skip: usize): RouteHandler | undefined {
+  private handlerTypes(this: Mut<this>, params: Ref<Param[]>, returns: TypeNode | undefined, async: boolean, throws: boolean, named: BodyId | undefined, skip: usize, state: Type | undefined): RouteHandler | undefined {
     let awaits = async;
     let given: TypeNode | undefined = undefined;
     if (returns !== undefined && returns.kind === "ref" && returns.name === "Promise" && returns.args.length === 1) {
@@ -926,19 +952,58 @@ export class Interop<C extends Context> {
     } else if (returns !== undefined && !async) given = cloneTypeNode(returns);
     const gives = given === undefined ? undefined : this.ctx.resolveType(cloneTypeNode(given!));
     const response = this.ctx.view().arenas.classOf(this.ctx.classes().get("Response")!).type;
+    const request = this.ctx.view().arenas.classOf(this.ctx.classes().get("Request")!).type;
     const answers = gives !== response ? gives : undefined;
     const answer = named === undefined && answers !== undefined ? given : undefined;
+    let declared: Type[] | undefined = undefined;
+    if (named !== undefined) {
+      const instance = this.ctx.instanceOf(named, undefined);
+      declared = this.ctx.paramTypes(instance);
+    }
+    let roles: HandlerRole[] = [];
     let body: TypeNode | undefined = undefined;
     let reads: Type | undefined = undefined;
-    if (params.length > skip && named !== undefined) {
-      const declared = this.ctx.instanceOf(named, undefined);
-      reads = this.ctx.paramTypes(declared)[skip]!;
-    } else if (params.length > skip && params[skip]!.type !== undefined) {
-      body = cloneTypeNode(params[skip]!.type!);
-      reads = this.ctx.resolveType(cloneTypeNode(params[skip]!.type!));
+    let plain = true;
+    for (let i: usize = 0; i < params.length; i++) {
+      const start = params[i]!.start;
+      const end = params[i]!.end;
+      const written = params[i]!.type !== undefined ? cloneTypeNode(params[i]!.type!) : undefined;
+      const t = declared !== undefined ? declared[i]! : written !== undefined ? this.ctx.resolveType(cloneTypeNode(written!)) : undefined;
+      let role: HandlerRole = { kind: "body" };
+      if (t === undefined && i < skip) role = i === 0 ? { kind: "req" } : { kind: "state" };
+      else if (t === undefined) throw catalogued("E0511", state !== undefined ? "expr.handlerStateBodyType" : "expr.handlerBodyType", [], start, end);
+      else role = this.handlerRole(t, request, state, start, end);
+      if (role.kind === "body") {
+        if (reads !== undefined) throw catalogued("E0511", "expr.handlerUnresolved", [this.typing().show(t!), this.typing().show(reads!)], start, end);
+        reads = t;
+        if (declared === undefined) body = written;
+      }
+      if (role.kind !== (i === 0 ? "req" : i < skip ? "state" : "body")) plain = false;
+      roles.push(role);
     }
-    if (reads === undefined && answers === undefined && !throws && !awaits) return undefined;
-    return { params: params.length, body, reads, answer, gives: answers, awaits, throws };
+    if (plain && reads === undefined && answers === undefined && !throws && !awaits) return undefined;
+    return { roles, body, reads, answer, gives: answers, awaits, throws };
+  }
+
+  // What a handler's parameter of type `t` is given: the request, the router's state, what a class
+  // implementing FromRequest makes, the one field of the state of that type, or else the body.
+  /** @throws {CompileError} */
+  private handlerRole(this: Mut<this>, t: Type, request: Type, state: Type | undefined, start: usize, end: usize): HandlerRole {
+    if (t === request) return { kind: "req" };
+    if (state !== undefined && t === state) return { kind: "state" };
+    if (isClassType(this.typing(), t) && this.typing().rec(t).generic === undefined && this.satisfies(t, "FromRequest", start, end)) {
+      const name = this.typing().rec(t).name;
+      const made = this.expecting().inheritedOf(t, "statics", "fromRequest")!;
+      const awaits = made.async === true || (made.returnType !== undefined && refName(made.returnType!) === "Promise");
+      return { kind: "from", name, awaits };
+    }
+    if (state === undefined || typeof state === "string") return { kind: "body" };
+    let found: string[] = [];
+    for (const f of this.typing().fieldsOf(state)) {
+      if (f.type === t && (f.access === undefined || f.access === "public") && /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(f.name)) found.push(f.name);
+    }
+    if (found.length > 1) throw catalogued("E0511", "expr.handlerStateFields", [this.typing().show(t), found[0]!, found[1]!], start, end);
+    return found.length === 1 ? { kind: "field", name: found[0]!, copies: this.typing().isCopy(t) } : { kind: "body" };
   }
 
   // `Promise.resolve(v)` and `Promise.reject(e)`, rewritten as the prelude's async functions
