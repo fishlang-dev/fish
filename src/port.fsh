@@ -4,13 +4,15 @@ import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";
 import { fix, MARKER, type Edit } from "./migrate.fsh";
+import { forEachChild, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type Param, type PropertyName, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
 import { typedModes } from "./sketch.fsh";
+import { migrateRoutes, ROUTE_METHODS } from "./routes.fsh";
 import { RULES } from "./suppress.fsh";
 import { changedConsts, sources } from "./survey.fsh";
 
-// `fishc port --skeleton`: a `.fsh` file written for each TypeScript file of a project, with the
-// lint's automatic fixes, consts changed later made `let`, and the ownership sketch's borrows on
+// `fishc port --skeleton`: a `.fsh` file written for each TypeScript file of a project, with Hono,
+// Express and Fastify routes written as Router handlers, the lint's automatic fixes, consts changed later made `let`, and the ownership sketch's borrows on
 // parameters. The files are then checked together as written, and each body the checker refuses
 // becomes `todo()` with the refusal, until every file checks; a refusal outside any body leaves its
 // top-level statement as comments.
@@ -64,12 +66,14 @@ export function skeleton(dir: string, out: string | undefined): Port {
 // The file's text with the fixes made: the sketch's borrows and the changed consts first, on the
 // text as written, then the lint's fixes over that. Throws when the file doesn't parse.
 /** @throws {CompileError} */
-function skeletonText(path: string, src: string): { text: string; fixed: usize } {
+function skeletonText(path: string, written: string): { text: string; fixed: usize } {
   let ids: { last: usize } = { last: 0 };
+  const routes = migrateRoutes(written, parse(written, ids));
+  const src = routes.text;
   const program = parse(src, ids);
   let edits: Edit[] = [];
   for (const at of changedConsts(path, program)) if (src.slice(at as i64, (at + 5) as i64) === "const") edits.push({ start: at, end: at + 5, text: "let" });
-  let fixed: usize = edits.length;
+  let fixed: usize = edits.length + routes.count;
   for (const t of typedModes(src, program)) {
     edits.push({ start: t.start, end: t.start, text: `${t.mode}<` });
     edits.push({ start: t.end, end: t.end, text: `> ${MARKER}` });
@@ -130,9 +134,11 @@ function stubbed(text: string, offset: usize, message: string): { text: string; 
   }
   let holders: Holder[] = [];
   for (const st of program) holdersOf(text, st, holders);
-  let inner: Holder | undefined = undefined;
-  for (const h of holders) if (h.start <= offset && offset < h.end && (inner === undefined || h.end - h.start < inner.end - inner.start)) inner = { ...h };
-  if (inner !== undefined) {
+  // The innermost body holding it that isn't already todo(), so a route handler's refusal stubs the
+  // handler, and a refusal its stub doesn't settle stubs the body around it.
+  let around = holders.filter((h) => h.start <= offset && offset < h.end);
+  around.sort((x, y) => (x.end - x.start < y.end - y.start ? -1 : x.end - x.start > y.end - y.start ? 1 : 0));
+  for (const inner of around) {
     const line = locate(text, inner.start).line;
     const indent = /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", inner.start as i64) + 1, inner.start as i64))![0]!;
     const call = `todo(${JSON.stringify(message)})`;
@@ -170,7 +176,9 @@ function holdersOf(text: string, st: Ref<Stmt>, out: Mut<Holder[]>): void {
       if (st.declaration !== undefined) holdersOf(text, st.declaration!, out);
       return;
     case "function":
-      if (st.body !== undefined) braced(text, st.name !== "" ? st.name : "default", signatureEnd(st.start, st.typeParams, st.params, st.returnType), st.end, out);
+      if (st.body === undefined) return;
+      braced(text, st.name !== "" ? st.name : "default", signatureEnd(st.start, st.typeParams, st.params, st.returnType), st.end, out);
+      for (const s of st.body!) handlersOf(text, { of: "stmt", node: s }, out);
       return;
     case "class":
       for (const m of st.members) member(text, st.name !== undefined ? st.name! : "default", m, out);
@@ -180,20 +188,37 @@ function holdersOf(text: string, st: Ref<Stmt>, out: Mut<Holder[]>): void {
         const init: Ref<Expr | undefined> = d.init;
         if (d.target.kind !== "ident" || init === undefined) continue;
         if (init.kind === "function") braced(text, d.target.name, signatureEnd(init.start, init.typeParams, init.params, init.returnType), init.end, out);
-        else if (init.kind === "arrow") {
-          if (!Array.isArray(init.body)) {
-            const body: Ref<Expr> = init.body;
-            out.push({ name: d.target.name, start: body.start, end: body.end, block: false });
-          } else {
-            const arrow = text.indexOf("=>", signatureEnd(init.start, init.typeParams, init.params, init.returnType) as i64);
-            if (arrow >= 0) braced(text, d.target.name, (arrow as usize) + 2, init.end, out);
-          }
-        }
+        else arrowHolder(text, d.target.name, init, out);
       }
       return;
     default:
       return;
   }
+}
+
+// An arrow function's body: braced, or its expression.
+function arrowHolder(text: string, name: string, f: Ref<Expr>, out: Mut<Holder[]>) {
+  if (f.kind !== "arrow") return;
+  if (!Array.isArray(f.body)) {
+    const body: Ref<Expr> = f.body;
+    out.push({ name, start: body.start, end: body.end, block: false });
+  } else {
+    const arrow = text.indexOf("=>", signatureEnd(f.start, f.typeParams, f.params, f.returnType) as i64);
+    if (arrow >= 0) braced(text, name, (arrow as usize) + 2, f.end, out);
+  }
+}
+
+// The handlers of the route registrations a function makes, as in `app.get("/", async (req) => ...)`.
+function handlersOf(text: string, n: AnyNode, out: Mut<Holder[]>): void {
+  if (n.of === "expr") {
+    const e: Ref<Expr> = n.node;
+    if (e.kind === "call" && e.args.length === 2) {
+      const callee: Ref<Expr> = e.callee;
+      const path: Ref<Expr> = e.args[0]!;
+      if (callee.kind === "member" && ROUTE_METHODS.has(callee.name) && path.kind === "string") arrowHolder(text, `${callee.name} ${path.value}`, e.args[1]!, out);
+    }
+  }
+  forEachChild(n, (c) => handlersOf(text, c, out));
 }
 
 function member(text: string, owner: string, m: Ref<ClassMember>, out: Mut<Holder[]>) {

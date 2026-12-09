@@ -1287,3 +1287,44 @@ async function main(): Promise<void> {
   const res = await app.handle(new Request("http://h/x", { method: "POST" }));
   console.log("/x ->", res.status, res.headers.get("allow") ?? "");
 }
+// case: router_ported_routes
+// expect: 200 {"id":"7"}
+// expect: 201 hi
+// expect: 404 {"missing":"3"}
+// expect: {"hello":"x"}
+// expect: 200 text/html; charset=utf-8 <b>hi</b>
+// The shapes fishc port --skeleton writes Hono, Express and Fastify routes in: a top-level app
+// built by a function of its name, and each handler async, taking the request.
+function app(): Router {
+  let app = new Router();
+  app.get("/users/:id", async (req) => Response.json({ id: req.param("id") }));
+  app.post("/echo", async (req) => {
+    const body = await req.text();
+    return new Response(body, { status: 201 });
+  });
+  app.get("/items/:id", async (req) => {
+    return Response.json({ missing: req.param("id") }, { status: 404 });
+  });
+  app.get("/hello", async (request) => Response.json({ hello: new URL(request.url).searchParams.get("name") }));
+  app.get("/page", async (_req) => new Response("<b>hi</b>", { headers: { "content-type": "text/html; charset=utf-8" } }));
+  return app;
+}
+
+async function main(): Promise<void> {
+  const a = app();
+  const user = await a.handle(new Request("http://h/users/7"));
+  const userText = await user.text();
+  console.log(user.status, userText);
+  const echo = await a.handle(new Request("http://h/echo", { method: "POST", body: "hi" }));
+  const echoText = await echo.text();
+  console.log(echo.status, echoText);
+  const item = await a.handle(new Request("http://h/items/3"));
+  const itemText = await item.text();
+  console.log(item.status, itemText);
+  const hello = await a.handle(new Request("http://h/hello?name=x"));
+  const helloText = await hello.text();
+  console.log(helloText);
+  const page = await a.handle(new Request("http://h/page"));
+  const pageText = await page.text();
+  console.log(page.status, page.headers.get("content-type"), pageText);
+}

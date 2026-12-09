@@ -1416,3 +1416,10 @@ test("fishc survey --ownership suggests each parameter's mode from writes, mutat
   assert(mixed.code === 2 && mixed.err.includes("--ownership sketches one project alone"), mixed.err);
   done(dir);
 });
+
+test("route registrations on Hono, Express and Fastify apps are counted", () => {
+  countsAre(`import { Hono } from "hono";\nexport function make() {\n  const app = new Hono();\n  app.get("/", (c) => c.text("hi"));\n  app.post("/u", async (c) => c.json({}));\n  return app;\n}\n`, ["routes: 2"]);
+  countsAre(`import express from "express";\nfunction make() {\n  const r = express.Router();\n  r.delete("/x", (req, res) => res.end());\n  r.use(log);\n  return r;\n}\n`, ["routes: 1"]);
+  countsAre(`import Fastify from "fastify";\nfunction make() {\n  const f = Fastify({ logger: true });\n  f.get("/", async () => ({ ok: true }));\n}\n`, ["routes: 1"]);
+  countsAre(`function make(app: App) {\n  app.get("/", h);\n}\n`, []);
+});
