@@ -21,7 +21,7 @@ import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type 
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
-import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
+import { cloneClassMember, cloneExpr, cloneStmt, cloneTypeNode, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
@@ -1416,9 +1416,10 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     const to: usize = from !== undefined ? from : 0;
     if (entry && library && (s.kind === "exportAll" || s.kind === "exportDefault" || (s.kind === "exportNamed" && from !== undefined))) throw cOnly({ start: s.start, end: s.end });
     if (s.kind === "import") {
-      // A std module imported whole is reached through its name, as `os.hostname()`.
+      // A std module, a package or a file imported whole is reached through its name, as
+      // `os.hostname()` or `m.f()`.
       const whole = s.namespace !== undefined ? s.namespace : s.default;
-      const spaced = from !== undefined && modules[to]!.whole === true && (s.namespace !== undefined || s.default !== undefined);
+      const spaced = from !== undefined && (s.namespace !== undefined || (modules[to]!.whole === true && s.default !== undefined));
       if (whole !== undefined && (stdModule(s.module) !== undefined || spaced)) spaces.set(whole, { from: to, explicit: true });
       else if (s.namespace !== undefined) throw catalogued("E0801", "modules.namespaceImport", [s.module], s.start, s.end);
       else if (s.default !== undefined) bindIn(l.imports, s.default, to, "default", { start: s.start, end: s.end });
@@ -1507,7 +1508,8 @@ function unnamed(f: Ref<Func>): boolean {
 type Bind = { alias: string; from: usize; name: string; at: Span };
 // What turning a std module's members into imports needs of the module bound whole: its file,
 // whether it is a package's, its exports, and how its members are read.
-type Space = { from: usize; explicit: boolean; path: string; file: string; whole: boolean; exports: string[]; values: Map<string, "value" | "table">; members: string[] };
+// `own`: a Fish file's module, whose exports the linker checks, through its re-exports too.
+type Space = { from: usize; explicit: boolean; path: string; file: string; whole: boolean; own: boolean; exports: string[]; values: Map<string, "value" | "table">; members: string[] };
 
 // Turns each `os.hostname` on a std module bound whole into a name imported from it, written
 // so no program can write it. A global's member the module doesn't have is left alone, since a
@@ -1559,6 +1561,24 @@ class Spaces implements Scoping {
   }
 
   visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
+    // `m.Point` and `typeof m.f` name the file's export as a type does.
+    if (x.of === "typeNode") {
+      const t = x.node;
+      if (t.kind !== "ref") return false;
+      const dot = t.name.indexOf(".");
+      if (dot < 0) return false;
+      const owner = t.name.slice(0, dot);
+      const space = this.spaces.get(owner);
+      if (space === undefined || !space.own || hidden.has(owner)) return false;
+      const rest = t.name.slice(dot + 1);
+      const next = rest.indexOf(".");
+      const name = next < 0 ? rest : rest.slice(0, next);
+      const alias = `${owner}:${name}`;
+      this.bind(alias, space.from, name, t);
+      for (const a of t.args) scopedWalk(this, { of: "typeNode", node: a }, hidden);
+      this.rewrites.replaceTypeNode(t, { id: 0, kind: "ref", name: next < 0 ? alias : alias + rest.slice(next), args: t.args.map((a) => cloneTypeNode(a)), start: t.start, end: t.end });
+      return true;
+    }
     if (x.of === "pattern") {
       const p = x.node;
       if (p.kind === "ident") return this.valuedName(p.id, p.name, p, hidden);
@@ -1610,7 +1630,11 @@ class Spaces implements Scoping {
       }
     }
     // `argv` imported by name reads as a value, calling it, except where it is called.
-    if (n.kind === "ident") return this.valuedName(n.id, n.name, n, hidden);
+    if (n.kind === "ident") {
+      const space = this.spaces.get(n.name);
+      if (space !== undefined && space.own && !hidden.has(n.name)) return this.fail(catalogued("E0801", "namespaces.notValue", [n.name], n.start, n.end));
+      return this.valuedName(n.id, n.name, n, hidden);
+    }
     if ((n.kind === "member" || n.kind === "index") && !n.optional) {
       const keyed = this.table(n.object, hidden);
       if (keyed !== undefined) {
@@ -1685,7 +1709,7 @@ class Spaces implements Scoping {
     const space = this.spaces.get(owner);
     if (n.kind !== "member" || space === undefined) return false;
     const name = n.name;
-    if (!space.exports.includes(name)) {
+    if (!space.own && !space.exports.includes(name)) {
       // A package's module holds only the members the file uses, so what else it has isn't listed.
       if (space.explicit && space.whole) return this.fail(catalogued("E0902", "modules.noExport", [space.file, name], n.start, n.end));
       if (space.explicit) return this.fail(catalogued("E0902", "modules.noExportListed", [space.file, name, space.exports.map((e) => `'${e}'`).join(", ")], n.start, n.end));
@@ -1710,7 +1734,8 @@ function throughSpaces(ids: Mut<Ids>, modules: Ref<Module[]>, body: Mut<Stmt[]>,
   for (const [name, space] of spaces) {
     const m: Ref<Module> = modules[space.from]!;
     const members: string[] = m.path === "std:Bun" ? bunMembers(m) : [];
-    const made: Space = { from: space.from, explicit: space.explicit, path: m.path, file: m.file, whole: m.whole === true, exports: exportNames(m), values: valuesOf(m), members };
+    const own = m.whole !== true && !m.path.startsWith("std:");
+    const made: Space = { from: space.from, explicit: space.explicit, path: m.path, file: m.file, whole: m.whole === true, own, exports: exportNames(m), values: valuesOf(m), members };
     w.spaces.set(name, made);
   }
   w.valued = valued;
