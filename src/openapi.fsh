@@ -325,8 +325,9 @@ export type Operation = {
 
 // The operations of the routes `tables` holds, in the order their routes are written, a mounted
 // router's under its prefix, the first route for a method and path standing for it as the first is
-// the one that runs; and the routes left out.
-export function operationsOf(tables: Ref<Tables>): {
+// the one that runs; and the routes left out. With `channels`, the typed WebSocket channels instead,
+// which OpenAPI has no operation for.
+export function operationsOf(tables: Ref<Tables>, channels = false): {
   operations: Operation[];
   left: LeftOut[];
 } {
@@ -334,7 +335,7 @@ export function operationsOf(tables: Ref<Tables>): {
   let mounts: Route[] = [];
   for (const [node, route] of [...tables.routes]) {
     if (route.mount) mounts.push({ ...route });
-    else routes.push({ start: node.start, end: node.end, route: { ...route } });
+    else if ((route.channel === true) === channels) routes.push({ start: node.start, end: node.end, route: { ...route } });
   }
   routes.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   let operations: Operation[] = [];

@@ -82,6 +82,114 @@ export async function mapConcurrent<T, R>(items: T[], n: i64, fn: (item: T) => P
   return out;
 }
 
+// Pipeline stages over async generators, each written as a call taking the stage before it as
+// its first argument, as `source |> buffered(%, 64) |> mapStream(%, 8, fetchOne) |> batched(%, 100)`.
+// Every stage holds a bounded number of items, so a slow consumer slows the producer down rather
+// than letting items pile up.
+
+// One item on its way through mapStream, with its place in the source.
+type StreamSlot<T> = { index: i64; value: T };
+
+async function bufferFill<T>(source: AsyncGenerator<T>, ch: Channel<T>): Promise<void> {
+  let s = source;
+  for await (const v of s) await ch.send(v);
+  ch.close();
+}
+
+// The source's items, read ahead by a task of their own while the consumer works, up to capacity
+// items at a time.
+export async function* buffered<T>(source: AsyncGenerator<T>, capacity: i64): AsyncGenerator<T> {
+  assert(capacity >= 1, "buffered's capacity must be at least 1");
+  const ch = new Channel<T>(capacity);
+  const producer = spawn(bufferFill<T>(source, ch.clone()));
+  while (true) {
+    const v = await ch.receive();
+    if (v === null) break;
+    yield v;
+  }
+  await producer;
+}
+
+// Hands the source's items to the workers, each only once the consumer has made room for it.
+async function streamFeed<T>(source: AsyncGenerator<T>, input: Channel<StreamSlot<T>>, credits: Channel<boolean>): Promise<void> {
+  let s = source;
+  let index: i64 = 0;
+  for await (const v of s) {
+    const credit = await credits.receive();
+    if (credit === null) break;
+    await input.send({ index, value: v });
+    index++;
+  }
+  input.close();
+}
+
+async function streamWork<T, R>(input: Channel<StreamSlot<T>>, output: Channel<StreamSlot<R>>, fn: (item: T) => Promise<R>): Promise<void> {
+  while (true) {
+    const job = await input.receive();
+    if (job === null) break;
+    const value = await fn(job.value);
+    await output.send({ index: job.index, value });
+  }
+}
+
+async function streamPool<T, R>(source: AsyncGenerator<T>, n: i64, fn: (item: T) => Promise<R>, output: Channel<StreamSlot<R>>, credits: Channel<boolean>): Promise<void> {
+  const input = new Channel<StreamSlot<T>>(n);
+  let workers: Promise<void>[] = [streamFeed<T>(source, input.clone(), credits)];
+  for (let w = 0; w < n; w++) workers.push(streamWork<T, R>(input.clone(), output.clone(), fn.clone()));
+  await Promise.all(workers);
+  output.close();
+}
+
+// fn's result for each of the source's items, in the source's order, with at most concurrency
+// calls running at once. A task of their own runs them; no more than concurrency items are taken
+// from the source ahead of the one the consumer waits for.
+export async function* mapStream<T, R>(source: AsyncGenerator<T>, concurrency: i64, fn: (item: T) => Promise<R>): AsyncGenerator<R> {
+  assert(concurrency >= 1, "mapStream's concurrency must be at least 1");
+  const output = new Channel<StreamSlot<R>>(concurrency);
+  const credits = new Channel<boolean>(concurrency);
+  for (let i = 0; i < concurrency; i++) await credits.send(true);
+  const running = spawn(streamPool<T, R>(source, concurrency, fn, output.clone(), credits.clone()));
+  // Results that came back before the one next in order.
+  let waiting: StreamSlot<R>[] = [];
+  let next: i64 = 0;
+  while (true) {
+    const r = await output.receive();
+    if (r === null) break;
+    waiting.push(r);
+    let found = true;
+    while (found) {
+      found = false;
+      for (let k: usize = 0; k < waiting.length; k++) {
+        if (waiting[k].index !== next) continue;
+        let taken = waiting.splice(k as i64, 1);
+        const ready = taken.pop()!;
+        next++;
+        found = true;
+        await credits.send(true);
+        yield ready.value;
+        break;
+      }
+    }
+  }
+  credits.close();
+  await running;
+}
+
+// The source's items in arrays of size, the last holding what is left.
+export async function* batched<T>(source: AsyncGenerator<T>, size: i64): AsyncGenerator<T[]> {
+  assert(size >= 1, "batched's size must be at least 1");
+  let s = source;
+  let current: T[] = [];
+  for await (const v of s) {
+    current.push(v);
+    if ((current.length as i64) >= size) {
+      yield current;
+      current = [];
+    }
+  }
+  if (current.length > 0) yield current;
+}
+
 // Counts calls, so a timer knows whether a later call has come since it was set.
 type Latest = shared<{ gen: Atomic<i64> }>;
 
