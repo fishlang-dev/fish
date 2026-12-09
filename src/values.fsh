@@ -1,5 +1,5 @@
 import { stdModuleAt } from "./program.fsh";
-import { inherited, isLifetime } from "./classes.fsh";
+import { inherited, isLifetime, shownName } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes } from "./diag.fsh";
@@ -15,7 +15,7 @@ import { keyParts, leafOf } from "./keys.fsh";
 import { parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef } from "./ownership.fsh";
-import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
+import type { BodyId, ClassId, InstanceId, LocalId } from "./arenas.fsh";
 import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, type Union } from "./unions.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
@@ -1414,9 +1414,7 @@ export class Expressions<C extends Context> implements Union<C> {
       return this.operations().power(e.left, left, e.right, right, e);
     }
     if (e.op === "??") return this.operations().orElse(e);
-    if (e.op === "in" && e.left.kind === "privateName") {
-      throw catalogued("E0802", "expr.inReflection", [e.left.name], e.start, e.end);
-    }
+    if (e.op === "in" && e.left.kind === "privateName") return this.brandCheck(e, e.left.name);
     if (e.op === "in") {
       if (e.right.kind === "ident") this.ctx.exprsState.objects.add(e.right.id);
       const tested = this.value(e.right);
@@ -1878,6 +1876,26 @@ export class Expressions<C extends Context> implements Union<C> {
   }
 
   // The class a name declares, unless a variable shadows it.
+  // `#x in o` is TypeScript's brand check: whether `o` is an instance of the class declaring `#x`,
+  // a subclass's included, so it is `o instanceof` that class.
+  /** @throws {CompileError} */
+  brandCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, name: string): Type {
+    const owner = this.ctx.st.owner;
+    const arenas = this.ctx.tables().arenas;
+    let at: ClassId | undefined = owner !== undefined ? this.ctx.classOf(owner) : undefined;
+    while (at !== undefined) {
+      const c = arenas.classOf(at);
+      if (c.fields.some((f) => f.name === name) || c.methods.has(name) || c.getters.has(name) || c.setters.has(name)) break;
+      at = c.base;
+    }
+    if (at === undefined) throw catalogued("E0709", "expr.brandCheckOutside", [shownName(name)], e.left.start, e.left.end);
+    const r = this.ctx.tables().typing.rec(arenas.classOf(at).type);
+    const declaring = r.generic !== undefined ? r.generic.name : r.name;
+    const right: Expr = { id: e.left.id, kind: "ident", name: declaring, start: e.left.start, end: e.left.end };
+    const made = this.ctx.tables().rewrites.replace(e, { ...e, op: "instanceof", left: cloneExpr(e.right), right });
+    return this.value(made);
+  }
+
   classNamed(this: Mut<this>, name: string): ClassType | undefined {
     return (this.ctx.lookup(name, undefined) !== undefined) ? undefined : this.ctx.view().arenas.classOf(this.ctx.classes().get(name))?.type;
   }

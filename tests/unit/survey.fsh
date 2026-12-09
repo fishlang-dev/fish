@@ -197,7 +197,7 @@ test("forms that look alike are told apart", () => {
   countsAre("function f() { enum E { A } class C {} }\n", []);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
   countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", ["G9: 1"]);
-  countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", ["classForms: 1"]);
+  countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", []);
   countsAre("﻿var y = 2;\n", ["A1: 1"]);
   countsAre("function f(a?: string) { return () => class {}; }\n", ["A2: 1"]);
   countsAre('const a = Number.parseInt(s);\nconst f = Function("x");\n', ["R1: 1"]);
@@ -211,7 +211,7 @@ test("forms that look alike are told apart", () => {
   countsAre('const a = s.match("x") && s.search(`y`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 3"]);
   countsAre('const r = new RegExp(p);\nconst t = s.replace(/a/g, "b").split(/,/);\nconst u = s.replace("a", "b");\n', ["dynamicRegex: 1"]);
   countsAre('declare let d: number;\ndeclare global { var g: number; }\ndeclare module "m" { export const x: number; }\n', ["namespaces: 2", "R7: 2"]);
-  countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", ["classForms: 1"]);
+  countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", []);
   countsAre("function main(): void {}\nmain();\nmain().catch(report);\n", []);
   countsAre('const a = String.raw`\\d+${x}`;\nconst b = sql`select ${x}`;\nconst c = String.raw({ raw: ["a"] });\n', ["tagged: 1"]);
 });

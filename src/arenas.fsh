@@ -389,7 +389,8 @@ export type FieldDecl = Span & { name: string; type: TypeNode | undefined; init:
 export type Overridden = Span & { name: string; static: boolean };
 
 // A member an abstract class declares without a body, for each concrete class to implement.
-export type AbstractMember = Span & { name: string; table: "methods" | "getters" | "setters"; access: Access };
+// `field` marks the accessors an abstract field is declared as.
+export type AbstractMember = Span & { name: string; table: "methods" | "getters" | "setters"; access: Access; field?: true };
 
 export type ClassInfo = {
   classId: ClassId;

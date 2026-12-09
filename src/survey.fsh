@@ -90,7 +90,6 @@ const RULES: Rule[] = [
   { id: "decorators", action: "unsupported", title: "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name" },
   { id: "namespaces", action: "unsupported", title: "module declarations and global augmentations", feature: "Namespaces" },
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
-  { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
   { id: "cluster", action: "guided", title: "the cluster module: Fish's runtime runs tasks on every core, so one process serves on all of them; drop the fork and run the server once" },
   { id: "promisify", action: "guided", title: "util.promisify: std's I/O is already awaitable, as in node:fs/promises; wrap a callback API by hand in new Promise((resolve, reject) => ...)" },
   { id: "v8Serialize", action: "guided", title: "v8.serialize and v8.deserialize: give the type @derive(Json) and use JSON.stringify and JSON.parse<T>, or structuredClone(x) for a copy" },
@@ -723,8 +722,7 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     // `String.raw` is a tag Fish has.
     const tag: Ref<Expr> = e.tag;
     if (!(tag.kind === "member" && tag.name === "raw" && named(tag.object, "String"))) note(s, "tagged", e.start);
-  } else if (e.kind === "privateName") note(s, "classForms", e.start);
-  else if (e.kind === "import") {
+  } else if (e.kind === "import") {
     // A dynamic `import("x")` names its module as its first argument, and one a declaration binds
     // is linked as a namespace import is.
     let specifier: string | undefined = undefined;
@@ -901,7 +899,6 @@ function classMemberRules(m: Ref<ClassMember>, s: Mut<Scan>) {
   decorators(s, m.decorators);
   if (m.kind === "field") {
     if (m.optional) note(s, "A2", m.start);
-    if (m.modifiers.includes("abstract")) note(s, "classForms", m.start);
     const type: Ref<TypeNode | undefined> = m.type;
     if (type !== undefined && genericFunctionType(type)) note(s, "genericFunctionsHeld", m.start);
   } else if (m.kind === "method") {
