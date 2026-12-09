@@ -75,7 +75,7 @@ function main() {
 // case: select_signal_untouched
 // expect: 1 7
 // expect: false
-async function main() {
+async function main(): Promise<void> throws AbortError {
   const c = new AbortController();
   const s = c.signal;
   const a = new Channel<i64>(1);

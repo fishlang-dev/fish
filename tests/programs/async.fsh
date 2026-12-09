@@ -1012,7 +1012,7 @@ async function main() {
   console.log(total);
   const names = ["a", "b", "c"];
   async function path(i: i64): Promise<string> {
-    const here = names[i]!;
+    const here = names[i as usize]!;
     if (i === 0) return here;
     const rest = await path(i - 1);
     return here + "/" + rest;

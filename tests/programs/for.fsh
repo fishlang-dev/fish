@@ -413,7 +413,7 @@ function main() {
 // expect: 2 two
 // expect: after 2 two
 // expect: 6
-class Box { last = ""; }
+class Box { last: string = ""; }
 function main() {
   let x = 0;
   const xs = [1, 2, 3];
