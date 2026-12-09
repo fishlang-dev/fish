@@ -77,3 +77,47 @@ function main() {
     console.log(e.message);
   }
 }
+// case: cli_progress_piped
+// expect: line between
+// expect: copied 5
+// stderr: copy [>                             ] 0/5 0%
+// stderr: copy [======>                       ] 1/5 20%
+// stderr: copy [============>                 ] 2/5 40%
+// stderr: copy [==================>           ] 3/5 60%
+// stderr: copy [========================>     ] 4/5 80%
+// stderr: copy [==============================] 5/5 100%
+// stderr: indexing
+// stderr: indexed 3 files
+import { ProgressBar, Spinner } from "std:cli";
+function main() {
+  let copied: i64 = 0;
+  {
+    using bar = new ProgressBar(5, "copy");
+    for (let i = 0; i < 5; i++) {
+      bar.inc();
+      copied++;
+      if (i === 2) console.log("line between");
+    }
+  }
+  console.log(`copied ${copied}`);
+  let s = new Spinner("indexing");
+  s.tick();
+  s.finish("indexed 3 files");
+}
+// case: cli_progress_line
+// expect: [>                             ] 0/0 0%
+// expect: big [==============================] 4/4 100%
+// expect: big [===============>              ] 2/4 50%
+import { ProgressBar } from "std:cli";
+function main() {
+  let empty = new ProgressBar(0);
+  empty.set(-3);
+  console.log(empty.line());
+  empty.finish();
+  let bar = new ProgressBar(4, "big");
+  bar.inc(9);
+  console.log(bar.line());
+  bar.set(2);
+  console.log(bar.line());
+  bar.finish();
+}
