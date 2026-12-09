@@ -1,12 +1,12 @@
 // Each project is a fresh directory removed at the test's end, the CLI
 // is the native fishc, and an object Bun compares with toEqual is shown here as sorted lines or as
 // its JSON, so it prints in full when it differs.
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatProfile, formatReadiness, formatReport, formatReportMarkdown, grade, profileRanking, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -1181,6 +1181,72 @@ test("--files lists the files waiting on nothing first, then by fewest blockers"
   assert(clash.code === 2 && clash.err.includes("leave out --rank and --compare"), clash.err);
   const md = cli(["survey", dir, "--files", "--format", "md"]);
   assert(md.code === 2 && md.err.includes("--files prints as text or json"), md.err);
+  done(dir);
+});
+
+test("--profile ranks the sampled files by time per line, ready ones first", () => {
+  const dir = project([
+    ["a.ts", "export const a = 1;\nexport const b = 2;\n"],
+    ["b.ts", "export const c = 3;\n"],
+    ["c.ts", 'import vm from "vm";\n'],
+    ["d.ts", "export const d = 4;\n"],
+  ]);
+  let real = dir;
+  try {
+    real = realpathSync(dir);
+  } catch (_e) {}
+  // Root, a file:// URL, a plain path, a blocked file and a dependency, sampled 4, 4, 4, 8 and 0 times.
+  const nodes = [
+    `{"id":1,"callFrame":{"functionName":"(root)","url":""},"children":[2,3,4,5]}`,
+    `{"id":2,"callFrame":{"functionName":"f","url":"file://${real}/a.ts"}}`,
+    `{"id":3,"callFrame":{"functionName":"g","url":"${real}/b.ts"}}`,
+    `{"id":4,"callFrame":{"functionName":"h","url":"file://${real}/c.ts"}}`,
+    `{"id":5,"callFrame":{"functionName":"k","url":"file://${real}/node_modules/x/index.js"}}`,
+  ];
+  const samples = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4];
+  const profile = `{"nodes":[${nodes.join(",")}],"startTime":1000,"endTime":21000,"samples":[${samples.join(",")}],"timeDeltas":[]}`;
+  const path = join(dir, "cpu.cpuprofile");
+  try {
+    writeFileSync(path, profile);
+  } catch (e) {
+    assert(false, `can't write the profile: ${e.message}`);
+  }
+  let text = "";
+  try {
+    text = formatProfile(profileRanking(dir, profile));
+  } catch (e) {
+    assert(false, `the profile isn't ranked: ${e.message}`);
+  }
+  same(text, [
+    "fishc survey --profile: 20 samples over 20 ms, 80.0% in 3 files of the project, 20.0% elsewhere",
+    "1 file took no sampled time",
+    "",
+    "ready to port, most time per line first",
+    "  b.ts  20.0% (4 ms), 1 line, 0 rewrites",
+    "  a.ts  20.0% (4 ms), 2 lines, 0 rewrites",
+    "",
+    "waiting on Fish, most time per line first",
+    "  c.ts  40.0% (8 ms), 1 line, 0 rewrites: node:vm (1)",
+  ].join("\n"), "the text");
+  same(cli(["survey", dir, "--profile", path]).out, `${text}\n`, "the command");
+  const json = cli(["survey", "--profile", path, dir, "--json"]);
+  try {
+    const parsed = JSON.parse<{ samples: usize; files: { file: string; samples: usize }[] }>(json.out);
+    same(`${parsed.samples}: ${parsed.files.map((f) => `${f.file} ${f.samples}`).join(", ")}`, "20: b.ts 4, a.ts 4, c.ts 8", "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse: ${e.message}\n${json.out}${json.err}`);
+  }
+  const clash = cli(["survey", dir, "--profile", path, "--files"]);
+  assert(clash.code === 2 && clash.err.includes("leave out --rank, --compare and --files"), clash.err);
+  const md = cli(["survey", dir, "--profile", path, "--format", "md"]);
+  assert(md.code === 2 && md.err.includes("--profile prints as text or json"), md.err);
+  const none = cli(["survey", dir, "--profile"]);
+  assert(none.code === 2 && none.err.includes("give its file"), none.err);
+  try {
+    writeFileSync(path, "[1, 2]");
+  } catch (_e) {}
+  const bad = cli(["survey", dir, "--profile", path]);
+  assert(bad.code === 2 && bad.err.includes("isn't a V8 CPU profile"), bad.err);
   done(dir);
 });
 

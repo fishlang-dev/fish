@@ -62,7 +62,7 @@ import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profil
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { formatUnused, unused } from "./unused.fsh";
-import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
+import { compare, formatComparison, formatComparisonMarkdown, formatProfile, formatReadiness, formatReport, formatReportMarkdown, profileRanking, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain, explainAll } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
@@ -5079,8 +5079,19 @@ async function main(): Promise<void> {
     process.exit(unusedIn(positionals.length > 1 ? positionals[1]! : ".", values.json === true));
   }
   if (command === "survey") {
-    const dirs = positionals.slice(1);
+    let dirs = positionals.slice(1);
     const usage = usageOf("survey");
+    // `--profile` is build's boolean flag, so the profile is the argument naming a file; the
+    // project, a directory, defaults to the current one.
+    let profile: string | undefined = undefined;
+    if (values.profile === true) {
+      const given = dirs.filter((d) => existsSync(d) && !statSync(d).isDirectory());
+      if (given.length !== 1) fail("fishc survey: --profile reads one CPU profile; give its file, as in 'fishc survey <dir> --profile cpu.cpuprofile'");
+      profile = given[0]!;
+      dirs = dirs.filter((d) => d !== profile);
+      if (dirs.length === 0) dirs = ["."];
+      if (values.rank === true || values.compare !== undefined || values.files === true) fail("fishc survey: --profile ranks one project's files by a profile; leave out --rank, --compare and --files");
+    }
     const extra = values.self !== undefined || values.plan !== undefined;
     if (dirs.length === 0 || (values.rank !== true && (dirs.length > 1 || extra))) fail(usage);
     if (values.rank === true && values.compare !== undefined) fail("fishc survey: --compare compares one project's survey; rankings can't be compared yet");
@@ -5091,6 +5102,7 @@ async function main(): Promise<void> {
     if (values.files === true && (values.rank === true || values.compare !== undefined)) fail("fishc survey: --files lists one project's files by readiness; leave out --rank and --compare");
     if (values["fail-on-worse"] === true && values.compare === undefined) fail("fishc survey: --fail-on-worse gates on a comparison; give the baseline with --compare <old.json>");
     if (values.files === true && format === "md") fail("fishc survey: --files prints as text or json, not md");
+    if (profile !== undefined && format === "md") fail("fishc survey: --profile prints as text or json, not md");
     for (const dir of dirs) checkProject(dir);
     if (values.self !== undefined) checkProject(values.self, true);
     // A directory given twice, or inside another given, would count its files twice.
@@ -5107,6 +5119,21 @@ async function main(): Promise<void> {
       const planned = plan !== undefined;
       const ranking = rank(dirs, values.self, plan);
       console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
+    } else if (profile !== undefined) {
+      let text = "";
+      try {
+        // A profile of a long run is tens of megabytes; far larger isn't one worth reading.
+        if (statSync(profile).size > 1024 * 1024 * 1024) throw new Error("it is too large to read");
+        text = readFileSync(profile, "utf8");
+      } catch (e) {
+        fail(`fishc survey: the profile '${profile}' can't be read: ${(e as { message: string }).message}`);
+      }
+      try {
+        const ranking = profileRanking(dirs[0]!, text);
+        console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatProfile(ranking));
+      } catch (e) {
+        fail(`fishc survey: the profile '${profile}' can't be ranked: ${(e as { message: string }).message}`);
+      }
     } else if (values.files === true) {
       const files = readiness(file!);
       console.log(format === "json" ? indented(JSON.stringify({ files })) : formatReadiness(files));
