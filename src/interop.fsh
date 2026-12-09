@@ -1939,7 +1939,7 @@ export class Interop<C extends Context> {
       const has = which === "RwLock" ? "'read' runs a callback with a read-only view of what it holds, 'update' with a mutable one, and 'tryLock' as 'update' does unless it would wait" : "'update' runs a callback with what it holds, and 'tryLock' does unless it would wait";
       throw new CompileError("E0502", `'${which}' has no method '${method}'; ${has}`, callee.start, callee.end);
     }
-    if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
+    if (this.receivers().linked(callee) && (sharing || counting)) throw unsupported(`optional chains calling '${which}' methods`, callee);
     if (e.args.length !== 1) throw new CompileError("E0506", `'${method}' takes 1 argument, a callback like 'v => ...'`, e.start, e.end);
     if (e.args[0]!.kind !== "arrow") throw unsupported(`callbacks passed to '${method}' by name; write the arrow function in place`, e.args[0]!);
     const of = this.typing().rec(t).of;
@@ -2103,7 +2103,8 @@ export class Interop<C extends Context> {
     if (!async && callee.name === "throw") return this.generatorThrow(e, callee, generator, yields);
     if (callee.name !== "next") throw new CompileError("E0502", `generators have no method '${callee.name}' yet${didYouMean(callee.name, async ? ["next"] : ["next", "return", "throw", ...helpers])}`, callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", "an async generator's 'next()' is awaited where it is called, as in 'await g.next()'", e.start, e.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling generator methods", callee);
+    if (this.receivers().linked(callee) && async) throw unsupported("optional chains calling an async generator's 'next'", callee);
+    if (this.receivers().linkedRef(callee)) throw unsupported("optional chains calling generator methods through a reference", callee);
     const sends = this.typing().generatorSends(generator);
     if (e.args.length > 0 && async) throw unsupported("values sent into an async generator's 'next'", e.args[0]!);
     if (e.args.length > 0 && sends === undefined) throw new CompileError("E0606", `this generator takes nothing through 'next'; to send it values, declare what it takes, as in 'Generator<${this.typing().show(yields)}, void, string>'`, e.args[0]!.start, e.args[0]!.end);

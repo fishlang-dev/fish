@@ -720,12 +720,12 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   interiorCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
     this.where(callee, t);
+    if (this.receivers().linkedRef(callee)) throw unsupported(`optional chains calling '${this.typing().rec(t).which}' methods through a reference`, callee);
     if (this.typing().rec(t).which === "Cell") return this.cellCall(e, callee, t);
     if (this.typing().rec(t).which === "Lock" || this.typing().rec(t).which === "RwLock") return this.interop().lockCall(e, callee, t);
     if (this.typing().rec(t).which !== "Atomic") throw new CompileError("E0502", `'${this.typing().rec(t).which}' has no method '${callee.name}'`, callee.start, callee.end);
     const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : ATOMIC_UPDATES.has(callee.name) || callee.name === "store" || callee.name === "exchange" ? 1 : undefined;
     if (takes === undefined) throw new CompileError("E0502", `'Atomic' has no method '${callee.name}'; it has 'load', 'store', 'add', 'sub', 'max', 'min', 'and', 'or', 'xor', 'exchange' and 'compareExchange'`, callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Atomic' methods", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : `${takes} arguments`}`, e.start, e.end);
     const arg4607_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4607_1);
@@ -776,7 +776,7 @@ export class Builtins<C extends Context> {
   private cellCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
     const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" || callee.name === "update" || callee.name === "swap" ? 1 : undefined;
     if (takes === undefined) throw new CompileError("E0502", `'Cell' has no method '${callee.name}'; it has 'get', 'set', 'replace', 'update' and 'swap'`, callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling 'Cell' methods", callee);
+    if (this.receivers().linked(callee) && callee.name === "update") throw unsupported("optional chains calling a Cell's 'update'", callee);
     if (e.args.length !== takes) throw new CompileError("E0504", `'${callee.name}' takes ${takes === 1 ? "1 argument" : "no arguments"}`, e.start, e.end);
     const arg4652_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4652_1);

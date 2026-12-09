@@ -1433,7 +1433,11 @@ export class Coercion<C extends Context> {
       throw new CompileError("E0502", `property '${shownName(callee.name)}' does not exist on type '${this.typing().show(t)}'${hint}`, callee.start, callee.end);
     }
     const m: Method = { ...this.typing().rec(this.typing().rec(t).of).methods[index as usize]! };
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling methods through a Dyn", callee);
+    if (this.receivers().linked(callee)) {
+      if (m.owned === true) throw unsupported("optional chains calling methods that take a Dyn over", callee);
+      if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("optional chains calling async methods through a Dyn", callee);
+      if (this.receivers().linkedRef(callee)) throw unsupported("optional chains calling methods through a reference to a Dyn", callee);
+    }
     this.receivers().omittableCall(e, callee, m, this.typing().rec(this.typing().rec(t).of).name);
     if (m.generic !== undefined) throw new CompileError("E0211", `'${m.name}' is generic, a family of methods made one per call, and a Dyn's table holds one function per method, so it can't be called through a Dyn; take a type parameter bounded by '${this.typing().rec(this.typing().rec(t).of).name}' instead`, callee.start, callee.end);
     const async = this.typing().promiseElement(m.returns);

@@ -179,21 +179,8 @@ export class Evaluation<H extends CodegenHost> {
         this.host.startBlock(label2);
         return "undef";
       case "index": {
-        const object = this.host.valueType(e.object);
-        if (this.host.indexes(object)) {
-          const held = this.host.referent(object) as ArrayType | FixedType;
-          const v = this.host.temp();
-          const line3 = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
-          this.host.emit(line3);
-          const get5 = this.host.cur().types.get(e)!;
-          return this.host.convert(v, this.host.tables.typing.rec(held).element, get5);
-        }
-        const s = this.transfers().operandBefore(e.object, e.index);
-        const index = this.host.value(e.index, false);
-        this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
-        const result = this.host.temp();
-        this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
-        return result;
+        if (this.host.unwraps(e.object)) return this.transfers().link(e, e.object, (cg) => new Evaluation(cg).indexed(e))!;
+        return this.indexed(e);
       }
       // The elements run first, then fill a buffer just long enough.
       case "array": {
@@ -954,6 +941,26 @@ export class Evaluation<H extends CodegenHost> {
       result = chosen;
     }
     return result;
+  }
+
+  // An array's element or a string's one-unit string, as the index expression's type, which in
+  // an optional chain is its Option.
+  indexed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+    const object = this.host.valueType(e.object);
+    const type = this.host.cur().types.get(e);
+    if (this.host.indexes(object)) {
+      const held = this.host.referent(object) as ArrayType | FixedType;
+      const v = this.host.temp();
+      const line = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
+      this.host.emit(line);
+      return this.host.convert(v, this.host.tables.typing.rec(held).element, type!);
+    }
+    const s = this.transfers().operandBefore(e.object, e.index);
+    const index = this.host.value(e.index, false);
+    this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
+    return type === undefined ? result : this.host.convert(result, "string", type);
   }
 
   // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,
