@@ -1,4 +1,4 @@
-import { abstractIn, cloneSignature, inherited, shownName, isLifetime } from "./classes.fsh";
+import { abstractIn, cloneSignature, inherited, instantiated, shownName } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt } from "./parser.fsh";
@@ -1271,7 +1271,7 @@ export class Expecting<C extends Context> {
   // infers the generic function's types from them.
   /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
-    if (e.kind === "arrow" && e.typeParams.some((p) => !isLifetime(p))) {
+    if (e.kind === "arrow" && instantiated(e)) {
       const lifted = this.ctx.liftArrow(e);
       return this.identArrow(lifted) ?? lifted;
     }

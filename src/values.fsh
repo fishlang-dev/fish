@@ -1,5 +1,5 @@
 import { stdModuleAt } from "./program.fsh";
-import { inherited, isLifetime } from "./classes.fsh";
+import { inherited, instantiated } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { CompileError, withFixes } from "./diag.fsh";
@@ -1102,9 +1102,9 @@ export class Expressions<C extends Context> implements Union<C> {
       case "array":
         return this.operations().arrayValue(e);
       case "arrow":
-        // A generic arrow is a family of functions: a generic function value, named by the
-        // function it is lifted to.
-        if (e.typeParams.some((p) => !isLifetime(p))) {
+        // A generic arrow, or one taking a comptime parameter, is a family of functions: a
+        // generic function value, named by the function it is lifted to.
+        if (instantiated(e)) {
           const lifted = this.ctx.liftArrow(e);
           return this.typeOf(lifted);
         }

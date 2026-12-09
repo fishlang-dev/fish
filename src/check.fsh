@@ -1,6 +1,6 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, instantiated, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
@@ -83,7 +83,7 @@ function nestedFunctions(list: Ref<Stmt[]>): usize[] {
 // What makes a lifted function apart from the body around it, in messages.
 function liftKind(fn: Ref<Func>, overloaded: boolean): string {
   if (overloaded) return "overloaded";
-  if (fn.typeParams.some((p) => !isLifetime(p))) return "generic";
+  if (instantiated(fn)) return "generic";
   return fn.generator ? "a generator" : "mutually recursive";
 }
 
@@ -3868,8 +3868,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   private instanceChecked(this: Mut<this>, id: InstanceId, outer: Mut<BodyState> | undefined, outerSt: Mut<ContextState> | undefined, outerExprs: Mut<ExpressionsState> | undefined): void {
     this.tables.counts.checks++;
     const f = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
-    // A comptime parameter's value is the instance's own; one called from C, or kept in an async
-    // function's or a generator's state, or given to an accessor, has no instance per value.
+    // A comptime parameter's value is the instance's own; one called from C, or given to an
+    // accessor, has no instance per value.
     const fixedParam = f.params.find((p) => p.comptime);
     const fixedAt = fixedParam !== undefined ? { start: fixedParam.start, end: fixedParam.end } : undefined;
     const foreign = f.foreign === true;
@@ -3877,7 +3877,6 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const accessor = f.accessor === true;
     const abstract = f.abstract === true;
     const js = f.js !== undefined;
-    const pausable = f.async === true || f.generator === true;
     const exported = f.exported === true;
     const abstractSignature = abstract ? cloneSignature(f) : undefined;
     if (fixedAt !== undefined && foreign && !rust) throw new CompileError("E1002", "a C function can't take a comptime parameter: C takes every argument at run time", fixedAt.start, fixedAt.end);
@@ -3900,7 +3899,6 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       this.jsSignature(id);
       return;
     }
-    if (fixedAt !== undefined && pausable) throw unsupported("comptime parameters on async functions and generators", fixedAt);
     if (fixedAt !== undefined && exported) throw new CompileError("E1003", "an exported function can't take a comptime parameter, since C calls it with run-time values", fixedAt.start, fixedAt.end);
     this.inProgress.add(id);
     let state = new BodyState(id, outer, outerSt, outerExprs);
