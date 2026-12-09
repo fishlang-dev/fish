@@ -105,7 +105,7 @@ test("coercion messages choose between whole messages", () => {
 });
 
 test("std method messages choose between whole messages", () => {
-  same(message("expr.takesArgOr", ["slice", "1", "2"]), "'slice' takes 1 or 2 arguments", "a range of arguments");
+  same(message("expr.takesArgsOr", ["slice", "1", "2"]), "'slice' takes 1 or 2 arguments", "a range of arguments");
   same(message("expr.takesArg", ["repeat", "1", "1"]), "'repeat' takes 1 argument", "one argument");
   same(message("expr.tupleRangeElements", ["[i64, string?]", "1", "2", "3"]), "type '[i64, string?]' has 1 to 2 elements, but this literal has 3", "a tuple with optional elements");
   same(message("expr.tupleAtLeastElement", ["[i64, ...string[]]", "1", "1", "0"]), "type '[i64, ...string[]]' has at least 1 element, but this literal has 0", "a tuple with a rest");
@@ -370,7 +370,8 @@ test("every catalog's messages are English's, with the same arguments", () => {
 });
 
 function placeholders(text: string): string {
-  let found: string[] = text.match(/\{\d+\}/g) ?? [];
+  const none: string[] = [];
+  let found = text.match(/\{\d+\}/g) ?? none;
   found.sort();
   return found.join(",");
 }

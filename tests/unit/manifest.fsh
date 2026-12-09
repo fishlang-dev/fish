@@ -322,14 +322,21 @@ test("a dependency can come from the workspace, alone or with capabilities, and 
   is(refused(pkg + `[workspace]\nmember = ["b"]\n`), "fish.toml:5:1: error[E0905]: [workspace] has no key 'member'; it has members", "a misspelled [workspace] key");
 });
 
+// The paths an alias gives `specifier`, space-separated, or "" when none matches.
+function targets(aliases: Ref<PathAlias[]>, specifier: string): string {
+  const found = aliasTargets(aliases, specifier);
+  return found === undefined ? "" : found.join(" ");
+}
+
 test("[paths] lists import aliases as tsconfig's paths, and a specifier takes the one matching it most closely", () => {
   const m = manifest(`[package]\nname = "a"\nversion = "1.0.0"\n[paths]\n"@/*" = "src/*"\n"@/lib/*" = ["gen/*", "src/lib/*"]\n"@/lib/db" = "src/db.fsh"\n"~/*.css" = "styles/*.css"\n`);
-  const aliases: PathAlias[] = m.paths ?? [];
+  const noAliases: PathAlias[] = [];
+  const aliases = m.paths ?? noAliases;
   is(`${aliases.length}`, "4", "every alias");
-  is((aliasTargets(aliases, "@/util/x") ?? []).join(" "), "src/util/x", "a star alias");
-  is((aliasTargets(aliases, "@/lib/pg") ?? []).join(" "), "gen/pg src/lib/pg", "the longest prefix, its paths in order");
-  is((aliasTargets(aliases, "@/lib/db") ?? []).join(" "), "src/db.fsh", "an exact alias over a star one");
-  is((aliasTargets(aliases, "~/site.css") ?? []).join(" "), "styles/site.css", "a star with text after it");
+  is(targets(aliases, "@/util/x"), "src/util/x", "a star alias");
+  is(targets(aliases, "@/lib/pg"), "gen/pg src/lib/pg", "the longest prefix, its paths in order");
+  is(targets(aliases, "@/lib/db"), "src/db.fsh", "an exact alias over a star one");
+  is(targets(aliases, "~/site.css"), "styles/site.css", "a star with text after it");
   is(`${aliasTargets(aliases, "~/site.js") === undefined} ${aliasTargets(aliases, "lodash") === undefined}`, "true true", "no alias matches");
   is(`${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).paths === undefined}`, "true", "no [paths]");
 });
