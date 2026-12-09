@@ -10,7 +10,8 @@ async function remove(db: Ref<Database>, req: Ref<Request>): Promise<void> throw
 
 async function main(): Promise<void> throws SqliteError {
   const db = await Database.open(":memory:");
-  await remove(db, new Request("http://localhost/ann"));
+  const req = new Request("http://localhost/ann");
+  await remove(db, req);
 }
 // case: taint_sql_template
 // error: error[E0514]: request data reaches the text of an SQL query
@@ -18,14 +19,15 @@ async function main(): Promise<void> throws SqliteError {
 import { Database, RowError, SqliteError } from "std:sqlite";
 type User = { name: string };
 
-async function find(db: Ref<Database>, req: Ref<Request>): Promise<User[]> throws SqliteError | RowError {
+async function find(db: Ref<Database>, req: Ref<Request>): Promise<User[]> throws SqliteError | RowError | TypeError {
   const name = new URL(req.url).searchParams.get("name") ?? "";
   return await db.query<User>(`select name from users where name = '${name}'`);
 }
 
-async function main(): Promise<void> throws SqliteError | RowError {
+async function main(): Promise<void> throws SqliteError | RowError | TypeError {
   const db = await Database.open(":memory:");
-  console.log((await find(db, new Request("http://localhost/?name=ann"))).length);
+  const req = new Request("http://localhost/?name=ann");
+  console.log((await find(db, req)).length);
 }
 // case: taint_shell
 // error: error[E0514]: request data reaches a shell command
@@ -47,7 +49,8 @@ async function page(req: Ref<Request>): Promise<Html> {
 }
 
 async function main(): Promise<void> {
-  console.log((await page(new Request("http://localhost/"))).toString());
+  const req = new Request("http://localhost/");
+  console.log((await page(req)).toString());
 }
 // case: taint_array_join
 // error: error[E0514]: request data reaches the text of an SQL query
@@ -62,7 +65,8 @@ async function tag(db: Ref<Database>, req: Ref<Request>): Promise<void> throws S
 
 async function main(): Promise<void> throws SqliteError {
   const db = await Database.open(":memory:");
-  await tag(db, new Request("http://localhost/"));
+  const req = new Request("http://localhost/");
+  await tag(db, req);
 }
 // case: taint_json_body
 // error: error[E0514]: request data reaches the text of an SQL query
@@ -77,7 +81,8 @@ async function create(db: Ref<Database>, req: Ref<Request>): Promise<void> throw
 
 async function main(): Promise<void> throws SqliteError | JsonError {
   const db = await Database.open(":memory:");
-  await create(db, new Request("http://localhost/", { method: "POST", body: "{\"name\":\"ann\"}" }));
+  const req = new Request("http://localhost/", { method: "POST", body: "{\"name\":\"ann\"}" });
+  await create(db, req);
 }
 // case: taint_closure
 // error: error[E0514]: request data reaches 'Html.raw' unescaped
@@ -130,7 +135,11 @@ import { ExecError, execFileSyncText } from "std:child_process";
 import { escapeXml } from "std:xml";
 type Row = { name: string };
 
-async function handle(db: Ref<Database>, req: Ref<Request>): Promise<void> throws SqliteError | RowError | IoError | ExecError {
+function para(text: string): Html {
+  return <p>{text}</p>;
+}
+
+async function handle(db: Ref<Database>, req: Ref<Request>): Promise<void> throws SqliteError | RowError | IoError | ExecError | TypeError {
   const SORTS = new Map<string, string>([["name", "name"], ["newest", "rowid desc"]]);
   const params = new URL(req.url).searchParams;
   await db.run("insert into users (name) values (?)", [params.get("name") ?? ""]);
@@ -141,15 +150,16 @@ async function handle(db: Ref<Database>, req: Ref<Request>): Promise<void> throw
   const counted = await db.query<Row>("select name from users where name = ? limit 5", [params.get("name") ?? ""]);
   console.log(rows.length, counted.length);
   console.log(Html.raw("<p>" + escapeXml(params.get("name") ?? "") + "</p>").toString());
-  console.log((<p>{params.get("name") ?? ""}</p>).toString());
+  console.log(para(params.get("name") ?? "").toString());
   console.log(execFileSyncText("echo", [req.path]).trim());
 }
 
-async function main(): Promise<void> throws SqliteError | RowError | IoError | ExecError {
+async function main(): Promise<void> throws SqliteError | RowError | IoError | ExecError | TypeError {
   const db = await Database.open(":memory:");
   await db.exec("create table users (name text)");
   await db.run("insert into users (name) values ('ann')");
-  await handle(db, new Request("http://localhost/x?name=%3Cb%3E&limit=2&order=name&sort=newest"));
+  const req = new Request("http://localhost/x?name=%3Cb%3E&limit=2&order=name&sort=newest");
+  await handle(db, req);
   console.log((await db.query<Row>("select name from users where name = 'ann'")).length);
 }
 // case: taint_trusted

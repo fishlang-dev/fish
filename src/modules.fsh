@@ -463,7 +463,7 @@ class Loader {
     }
     this.sources.push({ base, src: text, file });
     const pkg = this.fish !== undefined ? packageOf(this.fish, real)?.dir : undefined;
-    const made: Module = { path: real, file, base, src: text, statements, targets: noTargets(), globals: new Map<string, Module>(), pkg, embedded: true };
+    const made: Module = { path: key, file, base, src: text, statements, targets: noTargets(), globals: new Map<string, Module>(), pkg, embedded: true };
     const handle = handleOf(made);
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);

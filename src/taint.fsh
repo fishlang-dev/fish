@@ -444,15 +444,18 @@ function call(tables: Ref<Tables>, st: Mut<State>, e: Ref<Extract<Expr, { kind: 
   // A Map's or a Set's lookup gives what it holds, whatever the key.
   if (e.callee.kind === "member" && (e.callee.name === "get" || e.callee.name === "has") && keyed(tables, i.types.get(e.callee.object))) return receiver;
   const callee = i.calls.get(e);
-  if (callee === undefined) return given;
-  if (!stdBody(tables, callee)) return called(tables, st, callee, args);
-  const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
-  const module = stdModuleAt(tables.files, b.start) ?? "";
-  const name = stdName(tables, callee);
-  if (module === "" && b.name === "trusted") return none();
-  if (module === "std:query") return none();
-  const sink = SINKS.get(`${module}|${name}`);
-  if (sink !== undefined && args.length > 0) reach(st, sink, { start: e.args[0]!.start, end: e.args[0]!.end }, args[0]!);
+  if (callee !== undefined && !stdBody(tables, callee)) return called(tables, st, callee, args);
+  // A built-in method, as an array's, has no callee; it still stores and calls back as std's do.
+  let name = "";
+  if (callee !== undefined) {
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
+    const module = stdModuleAt(tables.files, b.start) ?? "";
+    name = stdName(tables, callee);
+    if (module === "" && b.name === "trusted") return none();
+    if (module === "std:query") return none();
+    const sink = SINKS.get(`${module}|${name}`);
+    if (sink !== undefined && args.length > 0) reach(st, sink, { start: e.args[0]!.start, end: e.args[0]!.end }, args[0]!);
+  }
   if (e.callee.kind === "member" && STORES.has(e.callee.name)) {
     let stored = none();
     for (const a of args) stored = joined(stored, a);

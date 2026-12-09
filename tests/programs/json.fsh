@@ -816,13 +816,13 @@ function main() {
 // expect: 3 13 2
 // Escape-free strings share the input's bytes and escaped ones are decoded; both outlive the input.
 type Rec = { name: string; tags: string[]; note: string };
-function keep(): string {
+function keep(): string throws JsonError {
   const text = "{\"v\":\"kept after the input is gone\"}".repeat(1);
   const o = JSON.parse<{ v: string }>(text);
   return o.v;
 }
-function main() {
-  const text = "{\"name\":\"a long escape-free name\",\"tags\":[\"first long tag\",\"second long tag\"],\"note\":\"caf\\\\u00e9 is escaped \\\"quoted\\\"\"}";
+function main(): void throws JsonError {
+  const text = "{\"name\":\"a long escape-free name\",\"tags\":[\"first long tag\",\"second long tag\"],\"note\":\"caf\\u00e9 is escaped \\\"quoted\\\"\"}";
   const r = JSON.parse<Rec>(text);
   console.log(r.name + "|tags: " + r.tags.join(", ") + "|" + r.note);
   let name = r.name;
@@ -830,7 +830,7 @@ function main() {
   console.log(name);
   console.log(keep());
   const outer = "xx\"inner slice of a larger text\"yy";
-  console.log(JSON.parse<string>(outer.slice(2, outer.length - 2)));
+  console.log(JSON.parse<string>(outer.slice(2, (outer.length as i64) - 2)));
   try {
     console.log(JSON.parse<string>("\"long text a\tb\""));
   } catch (e) {
@@ -848,7 +848,7 @@ function main() {
 // expect: "Unexpected non-whitespace character after JSON at position 46"
 // Strings and white space longer than the scanner's sixteen-byte blocks, with what ends a run
 // falling on either side of a block's edge.
-function main() {
+function main(): void throws JsonError {
   const pretty = "{\n" + " ".repeat(20) + "\"k\": \"0123456789abcde\\nX0123456789abcdef0123\"" + "\n".repeat(20) + "}";
   console.log(JSON.stringify(JSON.parse<{ k: string }>(pretty).k));
   const accented = JSON.parse<string>("\"" + "a".repeat(15) + "\\u00e9" + "b".repeat(20) + "\"");
