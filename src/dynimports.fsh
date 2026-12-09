@@ -3,9 +3,9 @@
 // are renamed to them through its block, so the module is linked as a static import is. Any other
 // `import()` is refused.
 import { catalogued, CompileError } from "./diag.fsh";
-import type { Declarator, Expr, Pattern, PropertyName, Specifier, Stmt } from "./parser.fsh";
+import type { Declarator, Expr, Pattern, PropertyName, Specifier, Stmt, TypeNode } from "./parser.fsh";
 import { forEachChild, nextId, nodeIdOf, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
-import { cloneStmt, rebuiltStmts } from "./rebuild.fsh";
+import { cloneStmt, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { Edits, headOf, namedOf, scopedWalk, withHead, type Scoping } from "./scoping.fsh";
 
 // The `import()` a `const` or `let` declarator binds: awaited, its one argument a string, and its
@@ -164,6 +164,82 @@ export function lowerDynamicImports(ids: Mut<Ids>, statements: Mut<Stmt[]>): voi
     rewrites.replaceStmt(s, empty ? { id: nextId(ids), kind: "empty", start: s.start, end: s.end } : made);
   });
   rebuiltStmts(statements, rewrites);
+  let imports = w.imports;
+  while (imports.length > 0) statements.unshift(imports.pop()!);
+}
+
+// `import("./m").Name` and `typeof import("./m").name` in types, resolved while compiling: each
+// module and name a file's types write becomes one static import at its top, under a name no
+// program can write, and each such type a reference to it. A type imports the name type-only,
+// a `typeof` its value. `typeof import("./m")["name"]` is `typeof import("./m").name`.
+class TypeImports {
+  ids: Ids = { last: 0 };
+  rewrites: Rewrites = new Rewrites();
+  imports: Stmt[] = [];
+  aliases: Map<string, string> = new Map<string, string>();
+  // The import types a `typeof` reads, and the nodes a rewrite of the node holding them replaced.
+  values: Set<usize> = new Set<usize>();
+  done: Set<usize> = new Set<usize>();
+  failure: CompileError | undefined = undefined;
+
+  // The name the head of `name` from `module` is imported under, importing it the first time.
+  aliasOf(this: Mut<this>, module: string, name: string, value: boolean, at: Ref<TypeNode>): string {
+    const head = name.split(".")[0]!;
+    const key = `${value ? "value" : "type"} ${module} ${head}`;
+    const known = this.aliases.get(key);
+    if (known !== undefined) return known;
+    const alias = `${head}:t${this.aliases.size}`;
+    this.aliases.set(key, alias);
+    const named: Specifier[] = [{ id: nextId(this.ids), name: head, alias, typeOnly: !value, start: at.start, end: at.end }];
+    this.imports.push({ id: nextId(this.ids), kind: "import", typeOnly: false, defer: false, default: undefined, namespace: undefined, named, module, attributes: undefined, start: at.start, end: at.end });
+    return alias;
+  }
+
+  visit(this: Mut<this>, x: Ref<AnyNode>): void {
+    if (x.of !== "typeNode" || this.failure !== undefined || this.done.has(x.node.id)) return;
+    const t = x.node;
+    if (t.kind === "query") {
+      const target: Ref<TypeNode> = t.target;
+      if (target.kind === "import") this.values.add(target.id);
+      return;
+    }
+    if (t.kind === "indexed") {
+      const object: Ref<TypeNode> = t.object;
+      const index: Ref<TypeNode> = t.index;
+      if (object.kind !== "query" || index.kind !== "literal") return;
+      const target: Ref<TypeNode> = object.target;
+      const key: Ref<Expr> = index.value;
+      if (target.kind !== "import" || target.name !== undefined || target.args.length > 0 || key.kind !== "string") return;
+      this.done.add(object.id);
+      this.done.add(target.id);
+      const alias = this.aliasOf(target.module, key.value, true, t);
+      const name: TypeNode = { id: nextId(this.ids), kind: "ref", name: alias, args: [], start: t.start, end: t.end };
+      this.rewrites.replaceTypeNode(t, { id: t.id, kind: "query", target: name, start: t.start, end: t.end });
+      return;
+    }
+    if (t.kind !== "import") return;
+    const value = this.values.has(t.id);
+    if (t.name === undefined) {
+      this.failure = catalogued("E0801", value ? "modules.typeofWholeModule" : "modules.wholeModuleType", [t.module], t.start, t.end);
+      return;
+    }
+    const name = t.name!;
+    const head = name.split(".")[0]!;
+    const alias = this.aliasOf(t.module, name, value, t);
+    this.rewrites.replaceTypeNode(t, { id: t.id, kind: "ref", name: alias + name.slice(head.length as i64), args: t.args.map((a) => cloneTypeNode(a)), start: t.start, end: t.end });
+  }
+}
+
+// Lowers a file's import types to static imports at its top, and refuses one naming a whole module.
+/** @throws {CompileError} */
+export function lowerImportTypes(ids: Mut<Ids>, statements: Mut<Stmt[]>): void {
+  let w = new TypeImports();
+  w.ids = { last: ids.last };
+  walk({ of: "stmts", node: statements }, (x) => w.visit(x));
+  ids.last = w.ids.last;
+  if (w.failure !== undefined) throw w.failure!;
+  if (w.imports.length === 0) return;
+  rebuiltStmts(statements, w.rewrites);
   let imports = w.imports;
   while (imports.length > 0) statements.unshift(imports.pop()!);
 }
