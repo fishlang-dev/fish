@@ -21,6 +21,8 @@ import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
 import { compiledOf } from "./emit.fsh";
+import { MANIFEST } from "./manifest.fsh";
+import { checkManifest } from "./workspace.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
@@ -140,6 +142,35 @@ export function diagnose(session: Session, path: string, text: string, open: Map
     }
     return { diagnostics, moves };
   }
+}
+
+// The diagnostics checking `text` as the manifest at `path` gives: its error at its span, or one in
+// another manifest, a member's or the workspace root's, at the document's start, saying where it is.
+/** @throws {Error | IoError} */
+export function manifestDiagnostics(path: string, text: string): Diagnostic[] {
+  let out: Diagnostic[] = [];
+  try {
+    checkManifest(path, text);
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    let lines = new Lines();
+    let found = errorsOf(e);
+    for (let i: usize = 0; i < found.length; i++) {
+      // A manifest's error names its file from the working directory, and `diagnostic` reads it
+      // from the document's.
+      let sources: Source[] = [];
+      for (const s of found[i]!.sources) sources.push({ base: s.base, src: s.src, file: relative(dirname(path), resolve(s.file)) });
+      found[i]!.sources = sources;
+      out.push(diagnostic(lines, found[i]!, path, text));
+    }
+  }
+  return out;
+}
+
+// Whether the document at `uri` is a package's manifest, which is checked as one and answers no
+// request made of Fish source.
+function isManifest(uri: string): boolean {
+  return uri.startsWith("file:") && uri.endsWith(`/${MANIFEST}`);
 }
 
 // An error as a diagnostic of the document at `path`; one in another file is shown at its start,
@@ -833,6 +864,10 @@ class Server {
     if (text === undefined || !uri.startsWith("file:")) return;
     const now = text!;
     try {
+      if (isManifest(uri)) {
+        notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: manifestDiagnostics(fileURLToPath(uri), now) }));
+        return;
+      }
       // An open file's unsaved text, and any other's on disk.
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
@@ -1044,6 +1079,7 @@ class Server {
   }
 
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
+    if (method.startsWith("textDocument/") && isManifest(params.textDocument?.uri ?? "")) return { result: method === "textDocument/inlayHint" || method === "textDocument/references" || method === "textDocument/codeLens" || method === "textDocument/foldingRange" || method === "textDocument/codeAction" ? "[]" : "null" };
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
       const range: Ref<Range | undefined> = params.range;
