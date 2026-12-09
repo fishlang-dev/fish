@@ -8,7 +8,7 @@ import { fishc, freePort, removed, same, scratch, text } from "./support.fsh";
 
 test("a plan's whole-table scans, with their filters, and whether each is the whole plan", () => {
   const scans = fullScans(["Seq Scan on users  (cost=0.00..25.00 rows=6 width=40)", "  Filter: (email = $1)"]);
-  same(JSON.stringify(scans), `[{"table":"users","filter":"(email = $1)","top":true}]`, "a filtered scan");
+  same(JSON.stringify(scans), `[{"filter":"(email = $1)","table":"users","top":true}]`, "a filtered scan");
   const joined = fullScans([
     "Hash Join  (cost=1.00..2.00 rows=1 width=32)",
     "  Hash Cond: (o.user_id = u.id)",
@@ -17,7 +17,7 @@ test("a plan's whole-table scans, with their filters, and whether each is the wh
     "  ->  Hash  (cost=1.00..1.00 rows=1 width=40)",
     "        ->  Seq Scan on users u  (cost=0.00..1.00 rows=1 width=40)",
   ]);
-  same(JSON.stringify(joined), `[{"table":"orders","filter":"(total > $1)","top":false},{"table":"users","filter":"","top":false}]`, "a join's scans");
+  same(JSON.stringify(joined), `[{"filter":"(total > $1)","table":"orders","top":false},{"filter":"","table":"users","top":false}]`, "a join's scans");
   same(JSON.stringify(fullScans(["Index Scan using users_pkey on users", "  Index Cond: (id = $1)"])), "[]", "an index scan");
 });
 
@@ -62,13 +62,21 @@ function main(): void {
 }
 `;
 
+function put(path: string, body: string): void {
+  try {
+    writeFileSync(path, body);
+  } catch (e) {
+    assert(false, `can't write ${path}: ${e.message}`);
+  }
+}
+
 test("a real Postgres: a filter no index serves and a whole-table read warned about, an indexed one not", () => {
   const bin = pgBin();
   if (bin === "") skip("no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH");
   const dir = scratch("fish-db-check-");
-  writeFileSync(join(dir, "fish.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[sql]\nschema = "schema.sql"\n`);
-  writeFileSync(join(dir, "schema.sql"), SCHEMA);
-  writeFileSync(join(dir, "main.fsh"), PROGRAM);
+  put(join(dir, "fish.toml"), `[package]\nname = "app"\nversion = "0.1.0"\n\n[sql]\nschema = "schema.sql"\n`);
+  put(join(dir, "schema.sql"), SCHEMA);
+  put(join(dir, "main.fsh"), PROGRAM);
   const port = freePort();
   const script = `dir=$1 bin=$2 port=$3
 "$bin/initdb" -D "$dir/cluster" -U fish --auth=trust -E UTF8 --no-locale > "$dir/initdb.log" 2>&1 || { echo "initdb failed: $(cat "$dir/initdb.log")"; exit 1; }
@@ -90,7 +98,7 @@ LC_ALL=\${LC_ALL:-C} "$bin/pg_ctl" -D "$dir/cluster" -o "-p $port -k $dir -c lis
 
 test("db check without a database to plan against says how to give one", () => {
   const dir = scratch("fish-db-check-");
-  writeFileSync(join(dir, "main.fsh"), "function main(): void {}\n");
+  put(join(dir, "main.fsh"), "function main(): void {}\n");
   const got = fishc(dir, ["db", "check", "main.fsh"]);
   removed(dir);
   assert(got.code !== 0 && got.err.includes("--url <postgres url>, or set DATABASE_URL"), got.err);

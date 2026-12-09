@@ -1266,8 +1266,9 @@ export class Builtins<C extends Context> {
       return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.abort'" };
     }
     if (callee.name !== "timeout") throw new CompileError("E0502", `'AbortSignal' has no static method '${callee.name}'; it has 'timeout', 'any' and 'abort'`, callee.start, callee.end);
-    // The std library's own code is compiled whatever main is; a sync main never reaches it.
-    if (!this.ctx.st.runtime && e.start < STD_BASE) throw new CompileError("E0301", "'AbortSignal.timeout' needs the async runtime's timer, which runs when 'main' is an async function", e.start, e.end);
+    // The std library's own code, its modules included, is compiled whatever main is; a sync main
+    // never reaches it.
+    if (!this.ctx.st.runtime && !this.interop().fromStd(e.start)) throw new CompileError("E0301", "'AbortSignal.timeout' needs the async runtime's timer, which runs when 'main' is an async function", e.start, e.end);
     if (e.args.length !== 1) throw new CompileError("E0504", "'AbortSignal.timeout' takes how many milliseconds until it aborts, like 'AbortSignal.timeout(5000)'", e.start, e.end);
     this.ctx.expect(e.args[0]!, "i64");
     const t = this.ctx.value(e.args[0]!);

@@ -103,7 +103,7 @@ async function build(): Promise<i64> {
   xs.push(1);
   await yieldNow();
   xs.push(2);
-  return xs.length;
+  return xs.length as i64;
 }
 
 async function main() {

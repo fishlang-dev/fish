@@ -521,7 +521,9 @@ export class Rendering<H extends CodegenHost> {
       const [order, rest] = this.host.tupleOrder(object);
       const length = this.host.tables.typing.rec(object).required === undefined ? undefined : this.invocation().tupleLength(v, object);
       const node = this.host.temp();
-      this.host.emit(`${node} = call ptr @fsh_rt_insp_list(i32 3, i64 ${length !== undefined ? length : `${order.length}`})`);
+      // The elements after a rest are pushed, which counts nothing toward the size the list prints.
+      const tailed = order.length + this.host.tupleTailOrder(object).length;
+      this.host.emit(`${node} = call ptr @fsh_rt_insp_list(i32 3, i64 ${length !== undefined ? length : `${tailed}`})`);
       let nAt: usize = 0;
       for (const { i } of order) {
         const n = nAt;

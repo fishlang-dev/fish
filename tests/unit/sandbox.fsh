@@ -70,7 +70,7 @@ test("a profile from the source denies what the program doesn't import", () => {
   const all = fishc(dir, ["sandbox", join(dir, "app.fsh"), "-o", join(dir, "all.sb")]);
   assert(all.code === 0 && all.err.includes("fs (") && all.err.includes("spawn (") && all.err.includes("net ("), `the summary for the app: ${all.err}`);
   const args = ["write", join(dir, "out.txt"), "read", join(dir, "data.txt"), "spawn", "/bin/echo", "net", "-"];
-  same(under(join(dir, "none.sb"), binary, args), "write failed read failed run failed connect failed", "under the empty profile");
+  same(under(join(dir, "none.sb"), binary, args.clone()), "write failed read failed run failed connect failed", "under the empty profile");
   same(under(join(dir, "all.sb"), binary, args), "wrote read ran connect refused", "under the app's own profile");
   removed(dir);
 }, { timeout: 180_000 });

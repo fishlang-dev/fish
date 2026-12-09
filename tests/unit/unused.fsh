@@ -36,9 +36,18 @@ const PACKAGE: [string, string][] = [
   ["scripts/tool.fsh", "function main() {}\n"],
 ];
 
+function unusedIn(dir: string, entries: string[], deps: string[]): Unused {
+  try {
+    return unused(dir, entries, deps);
+  } catch (e) {
+    assert(false, `can't read the project: ${e.message}`);
+    return { files: [], exports: [], dependencies: [], unread: [] };
+  }
+}
+
 test("lists the files, exports and dependencies no entry point reaches", () => {
   const dir = project(PACKAGE);
-  const u = unused(dir, [join(dir, "src/main.fsh")], ["used", "idle"]);
+  const u = unusedIn(dir, [join(dir, "src/main.fsh")], ["used", "idle"]);
   const want: Unused = {
     files: ["src/orphan.fsh"],
     exports: [{ file: "src/math.fsh", name: "sub", line: 5, col: 1 }, { file: "src/math.fsh", name: "ZERO", line: 8, col: 1 }],
@@ -51,7 +60,7 @@ test("lists the files, exports and dependencies no entry point reaches", () => {
 
 test("a file that doesn't parse is listed as unread", () => {
   const dir = project([["main.fsh", "import { f } from \"./b.fsh\";\nfunction main() { f(); }\n"], ["b.fsh", "export function f() {\n"]]);
-  const u = unused(dir, [], []);
+  const u = unusedIn(dir, [], []);
   same(u.unread.join(","), "b.fsh", "unread");
   same(u.files.join(","), "", "files");
   done(dir);

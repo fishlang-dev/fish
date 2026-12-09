@@ -197,7 +197,7 @@ async function main() {
   const n: i64 | null = 4;
   const v = match (n) {
     case null => 0,
-    case m => await bump(m),
+    case m => await bump(m!),
   };
   console.log(v);
 }
