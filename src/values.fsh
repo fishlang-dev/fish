@@ -182,8 +182,12 @@ export class Expressions<C extends Context> implements Union<C> {
       unformattable(e.args, asserting ? 1 : 0);
       return { type: "void", what: "printing" };
     }
-    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console" && CONSOLE_LABELS.has(callee.name) && this.ctx.lookup("console", undefined) === undefined && !this.ctx.classes().has("console") && !this.ctx.byName().has("console") && !this.ctx.byName().has("const console")) {
-      return this.consoleCall(e, callee.name);
+    if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console" && (CONSOLE_LABELS.has(callee.name) || callee.name === "dir") && this.ctx.lookup("console", undefined) === undefined && !this.ctx.classes().has("console") && !this.ctx.byName().has("console") && !this.ctx.byName().has("const console")) {
+      if (callee.name !== "dir") return this.consoleCall(e, callee.name);
+      if (e.optional || callee.optional || e.typeArgs.length > 0) throw new CompileError("E0504", "'console.dir' is called plainly, as in 'console.dir(x, { depth: 4 })'", e.start, e.end);
+      this.calls().inspected(e.args, { start: e.start, end: e.end }, "dir");
+      this.ctx.tables().inspectCalls.addId(e.id);
+      return { type: "void", what: "'console.dir'" };
     }
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Promise" && COMBINERS.includes(callee.name) && (this.ctx.lookup("Promise", undefined) === undefined) && !this.ctx.classes().has("Promise")) {
       const combiner = combinerNamed(callee.name);

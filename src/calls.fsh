@@ -8,7 +8,7 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { BinaryOp, Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, literalBase, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
@@ -237,8 +237,7 @@ export class Calls<C extends Context> {
       return { type: "string", what: "'format'" };
     }
     if (util === "inspect") {
-      if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError(e.args.length > 1 ? "E0801" : "E0504", e.args.length > 1 ? "'inspect' takes the value alone; its options aren't supported yet" : "'inspect' takes 1 argument", e.start, e.end);
-      this.shown(e.args);
+      this.inspected(e.args, { start: e.start, end: e.end }, "inspect");
       this.ctx.tables().inspectCalls.addId(e.id);
       return { type: "string", what: "'inspect'" };
     }
@@ -1266,6 +1265,29 @@ export class Calls<C extends Context> {
     if ((declared === undefined) || holdsNull(this.ctx.tables().typing, declared)) return declared;
     if (holdsNull(this.ctx.tables().typing, type)) throw new CompileError("E0108", "this parameter has a default, so it takes a value, not null or an Option; leave the argument out to use the default", a.start, a.end);
     return declared;
+  }
+
+  // `util.inspect(x, options)` and `console.dir(x, options)`: the value, shown as Node shows it,
+  // and options written as a literal of `depth`, `compact` and `breakLength`, each read on its own.
+  /** @throws {CompileError} */
+  inspected(this: Mut<this>, args: Ref<Expr[]>, at: Span, name: string): void {
+    const callee = name === "inspect" ? name : `console.${name}`;
+    const what = `'${callee}'`;
+    if (args.length === 0 || args.length > 2 || args.some((a) => a.kind === "spread")) throw new CompileError("E0504", `${what} takes a value, then its options, as in '${callee}(x, { depth: 4 })'`, at.start, at.end);
+    this.shown(args.slice(0, 1));
+    if (args.length === 2) {
+      const options: Ref<Expr> = args[1]!;
+      if (options.kind !== "object") throw new CompileError("E0801", `${what} takes its options written in place, as in '{ depth: 4 }'; options held elsewhere aren't supported yet`, options.start, options.end);
+      for (const p of options.props) {
+        const key = p.kind === "property" ? keyText(p.key) : "";
+        if (p.kind !== "property" || (key !== "depth" && key !== "compact" && key !== "breakLength")) throw new CompileError("E0801", p.kind === "property" && key !== "" ? `the inspect option '${key}' isn't supported yet; ${what} takes 'depth', 'compact' and 'breakLength'` : `${what} takes its options as 'name: value', of 'depth', 'compact' and 'breakLength'`, p.start, p.end);
+        const read = this.ctx.read(p.value);
+        const lowered = this.ctx.tables().typing.lower(read);
+        const t = literalBase(this.typing(), lowered);
+        const fits = isNumeric(t) || (key === "depth" && t === "null") || (key === "compact" && t === "boolean");
+        if (!fits) throw new CompileError("E0101", `the inspect option '${key}' takes ${key === "depth" ? "a number, or null for no limit" : key === "compact" ? "a boolean or a number" : "a number"}, not '${this.typing().show(t)}'`, p.value.start, p.value.end);
+      }
+    }
   }
 
   // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's

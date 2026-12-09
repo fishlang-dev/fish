@@ -101,7 +101,7 @@ const RULES: Rule[] = [
 ];
 
 // The console methods Fish has.
-const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace"]);
+const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace", "dir"]);
 
 // A rejected construct has no Fish equivalent and needs a redesign; a guided one, a rewrite.
 function weight(a: Action): usize {

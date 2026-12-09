@@ -2648,8 +2648,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.glueCode().helper(kind, type);
   }
 
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void {
-    this.rendering().describe(at, v, type, need);
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>, start: string): void {
+    this.rendering().describe(at, v, type, need, start);
   }
 
   inspectTree(this: Mut<this>, v: string, type: Type, depth: string): string {

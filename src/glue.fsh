@@ -2,7 +2,7 @@ import assert from "node:assert";
 import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { EMBEDDED, literalText, literalBase, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
 import { Printer } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
@@ -741,7 +741,7 @@ export class Glue<H extends CodegenHost> {
       const v = a.kind === "string" ? this.host.text(a.value) : this.transfers().operand(a, e.args, from + i + 1);
       const at = this.host.temp();
       this.host.emit(`${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`);
-      this.host.describe(at, v, this.host.printedType(a), needs[i]!);
+      this.host.describe(at, v, this.host.printedType(a), needs[i]!, "");
     }
     const result = this.host.temp();
     const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
@@ -837,6 +837,50 @@ export class Glue<H extends CodegenHost> {
       this.host.startBlock(done);
     }
     if (name === "group") this.host.emit("call void @fsh_rt_console_group(i32 1)");
+  }
+
+  // `util.inspect(x, options)`, and `console.dir`, which prints what it gives to stdout. Each
+  // option is read after the value, as JavaScript reads them: `depth` into the depth the tree
+  // starts at, `compact` and `breakLength` into the layout's.
+  inspectCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+    const a: Ref<Expr> = e.args[0]!;
+    const [slot, result] = [this.host.alloca(FARG), this.host.temp()];
+    const chosen = a.kind === "string" ? this.host.text(a.value) : this.host.value(a, false);
+    let [start, compact, whole, width] = ["0", "3.0", "0", "80.0"];
+    const options: Ref<Expr> = e.args[e.args.length - 1]!;
+    if (e.args.length > 1 && options.kind === "object") {
+      for (const p of options.props) {
+        if (p.kind !== "property") continue;
+        const key = typeof p.key === "string" ? p.key : "";
+        const lowered = this.host.tables.typing.lower(this.host.valueType(p.value));
+        const t = literalBase(this.host.tables.typing, lowered);
+        const v = t === "null" ? "" : this.host.value(p.value, false);
+        if (t === "boolean") {
+          whole = this.host.temp();
+          this.host.emit(`${whole} = zext i1 ${v} to i32`);
+          compact = "0.0";
+          continue;
+        }
+        // null is no depth limit, as Infinity is.
+        const x = t === "null" ? "0x7FF0000000000000" : this.numbers().cast(v, t, "f64");
+        if (key === "depth") {
+          start = this.host.temp();
+          this.host.emit(`${start} = call i64 @fsh_rt_insp_start(double ${x})`);
+        } else if (key === "compact") [compact, whole] = [x, "0"];
+        else width = x;
+      }
+    }
+    this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2 }, start);
+    this.host.emit(`${result} = call ptr @fsh_rt_inspect_with(ptr ${slot}, i64 ${start}, double ${compact}, i32 ${whole}, double ${width})`);
+    if (e.callee.kind !== "member" || e.callee.name !== "dir") {
+      if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+      return result;
+    }
+    const piece: [string, Type] = [result, "string"];
+    const grouped = this.host.tables.consoleGroups.size > 0;
+    new Printer(this.host, 1, grouped).write([piece]);
+    this.host.emit(`call void @fsh_rt_str_release(ptr ${result})`);
+    return undefined;
   }
 
   // `console.time`, `timeEnd`, `count` and `groupEnd`, which the runtime keeps and prints.

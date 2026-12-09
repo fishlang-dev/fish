@@ -369,6 +369,14 @@ export function simdName(element: Type, size: usize): string {
 export const isFloat = (t: Type): t is "f32" | "f64" => t === "f32" || t === "f64";
 export const isNumeric = (t: Type): t is Numeric => isInteger(t) || isFloat(t);
 
+// A literal's own type, as an integer, float or boolean literal is a value of: `0` an i64.
+export function literalBase(typing: Ref<Typing>, t: Type): Type {
+  if (typeof t === "string") return t;
+  const r = typing.recOf(t);
+  if (r?.kind !== "literal" || r.owner !== undefined) return t;
+  return typeof r.value === "bigint" ? "i64" : typeof r.value === "boolean" ? "boolean" : t;
+}
+
 // A `!` on a value that can't be empty is that value itself in every stage. The checker marks
 // it where it first types the `!`, which for a generic body is its definition, so every
 // instance agrees: as in TypeScript, `x!` on a `T` never unwraps, whatever `T` stands for.
