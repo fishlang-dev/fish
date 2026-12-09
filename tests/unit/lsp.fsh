@@ -11,7 +11,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, foldingRanges, frames, selectionRanges } from "../../src/lsp.fsh";
+import { diagnose, foldingRanges, frames, migrationDiagnostics, selectionRanges } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -96,6 +96,37 @@ function refusedAt(src: string, path: string): string {
     return `(not a CompileError: ${e.message})`;
   }
 }
+
+// Each migration hint for `src` as a `.ts` file named `name`, as its code, source and severity
+// and the line it starts on, sorted.
+function portingHints(dir: string, name: string, src: string): string {
+  try {
+    let found: string[] = [];
+    for (const d of migrationDiagnostics(file(dir, name, src), src)) found.push(`${d.code} ${d.source} ${d.severity} ${d.range.start.line}`);
+    found.sort();
+    return found.join("\n");
+  } catch (e) {
+    return `(threw: ${e.message})`;
+  }
+}
+
+test("a .ts file's migration hints are the lint's hits and the survey's other findings, each at its line", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'export function f(n: number) {\n  var m = n;\n  if (m == 1) eval("m");\n  return new WeakSet();\n}\n';
+  const got = portingHints(dir, "port.ts", src).split("\n");
+  for (const want of ["A1 fish lint 3 1", "A3 fish lint 3 2", "R1 fish lint 2 2", "collections fish survey 2 3"]) assert(got.includes(want), `expected ${want} among:\n${got.join("\n")}`);
+  same(portingHints(dir, "quiet.ts", "export const n = 1;\n"), "", "a file with nothing to change");
+  same(portingHints(dir, "types.d.ts", "declare var x: number;\n"), "", "a declaration file");
+  same(portingHints(dir, "broken.ts", "export const = ;\n").split(" ")[2] ?? "", "1", "an unparsable file's error severity");
+  removed(dir);
+});
+
+test("a suppression comment turns a lint hint off in the editor as it does for fishc lint", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'export function f(n: number): boolean {\n  // fish-ignore-next-line A3\n  return n == 1;\n}\n';
+  same(portingHints(dir, "quiet.ts", src), "", "the hints with A3 turned off");
+  removed(dir);
+});
 
 test("a type error is thrown at its span", () => {
   const dir = scratch("fishc-lsp-");

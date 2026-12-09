@@ -1,9 +1,12 @@
+import { existsSync } from "node:fs";
+import { dirname, resolve as resolvePath } from "node:path";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken, type Comment, type Token } from "./lexer.fsh";
 import type { Edition } from "./manifest.fsh";
 import { forEachChild, nodeIdOf, reborrowNode, type AnyNode, type Ids } from "./nodes.fsh";
 import { parseWithComments, type Expr, type Specifier, type Stmt, type TypeNode } from "./parser.fsh";
 import { message } from "./messages.fsh";
+import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 
 // Migrating TypeScript into Fish: the edition a file is in, and the rules that find what a
 // TS-compat file has to change before it compiles as native Fish.
@@ -126,6 +129,34 @@ export function migrations(parsed: Ref<Parsed>, src: string, fsh?: Imported): Hi
   let answers = new Map<string, string>();
   for (const m of tsImports(f)) if (!answers.has(m)) answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
   return hitsIn(f, parsed, src, answers);
+}
+
+// The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
+// each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge.
+/** @throws {CompileError} */
+export function unsuppressedHits(src: string, found: Hit[]): Hit[] {
+  let sups = commentSuppressions(src, 0);
+  if (!src.includes("allow") && sups.length === 0) return found;
+  let allows = allowsOf(parseWithComments(src, { last: 0 }).program, "allow");
+  while (allows.length > 0) sups.push(allows.pop()!);
+  const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
+  let out = kept;
+  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, key: w.key, args: [...w.args] });
+  return out;
+}
+
+// What a fix does to each relative `.ts` import of the file at `path`: renamed when its `.fsh` file
+// will be there, being one of `settled`, or is and the `.ts` file isn't; with both there, which is
+// meant is for a person to say. It keeps its own copy of `settled`, which changes as files are written.
+export function importsOf(path: string, settled: Ref<Set<string>>): Imported {
+  let known = new Set<string>();
+  for (const t of settled) known.add(t);
+  return (specifier): "rename" | "ambiguous" | undefined => {
+    const target = resolvePath(dirname(path), specifier);
+    if (known.has(target)) return "rename";
+    if (!existsSync(`${target.slice(0, -3)}.fsh`)) return undefined;
+    return existsSync(target) ? "ambiguous" : "rename";
+  };
 }
 
 const answerOf = (a: "rename" | "ambiguous" | undefined): string => (a === undefined ? "keep" : a);
