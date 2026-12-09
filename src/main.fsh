@@ -3729,10 +3729,13 @@ function entryOf(named: string | undefined, command: string): string {
 }
 
 // `fishc proxy`: the program served with its routers forwarding every request no route takes to
-// the service at `fallback`, so a port can take over that service one route at a time.
+// the service at `fallback`, so a port can take over that service one route at a time. With
+// `shadow`, the service answers everything and the read-only requests are compared with the port's.
 /** @throws {IoError} */
-function proxyOf(session: BuildSession, entry: string, fallback: string): i64 {
-  return builtAndRun(session, entry, { triple: "", release: false, flags: [], proxy: true }, [`FISH_PROXY_FALLBACK=${fallback}`], "proxy");
+function proxyOf(session: BuildSession, entry: string, fallback: string, shadow: boolean): i64 {
+  let env = [`FISH_PROXY_FALLBACK=${fallback}`];
+  if (shadow) env.push("FISH_PROXY_SHADOW=1");
+  return builtAndRun(session, entry, { triple: "", release: false, flags: [], proxy: true }, env, "proxy");
 }
 
 // `fishc script.fsh args...`: the cached binary when the script, what it imports and fishc are all
@@ -3870,6 +3873,7 @@ async function main(): Promise<void> {
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
           fallback: { type: "string" },
+          shadow: { type: "boolean" },
           sanitize: { type: "string", multiple: true },
           rule: { type: "string", multiple: true },
           "pgo-instrument": { type: "boolean" },
@@ -4026,10 +4030,10 @@ async function main(): Promise<void> {
     explainFile(named!, values.fn, values.line, values.json === true ? "json" : values.html === true ? "html" : "text");
   }
   if (command === "proxy") {
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "fallback") || values.panic !== "unwind" || values.fallback === undefined) fail(usageOf("proxy"));
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "fallback" && k !== "shadow") || values.panic !== "unwind" || values.fallback === undefined) fail(usageOf("proxy"));
     const fallback = values.fallback!;
     if (!/^https?:\/\/[^\/]/.test(fallback)) fail(`fishc proxy: '--fallback ${fallback}' isn't an http:// or https:// URL`);
-    process.exit(proxyOf(sessionFor(), entryOf(positionals.length > 1 ? positionals[1] : undefined, "proxy"), fallback));
+    process.exit(proxyOf(sessionFor(), entryOf(positionals.length > 1 ? positionals[1] : undefined, "proxy"), fallback, values.shadow === true));
   }
   if (command === "mock") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "port" && k !== "seed")) fail(usageOf("mock"));

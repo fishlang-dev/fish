@@ -514,8 +514,9 @@ const FUZZ_ROUTES = readText("src/std/fuzz-routes.fsh");
 const PLATFORM_FUZZ = readText("src/std/platform-fuzz.fsh");
 
 // What a Router does with a request no route takes: under `fishc proxy`, forwards it to the service
-// being replaced; in every other build, nothing, as the stubs say. Both forward through
-// PROXY_FORWARD, which std:proxy's proxyTo calls too.
+// being replaced, or with --shadow, answers every request from that service and compares the
+// read-only ones with the program's own answers; in every other build, nothing, as the stubs say.
+// Both forward through PROXY_FORWARD, which std:proxy's proxyTo and shadowTo call too.
 const PROXY_FORWARD = readText("src/std/proxy-forward.fsh");
 const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
@@ -622,7 +623,12 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // std:sentry's module names __errorsCapture, whose reports go out through fetch.
   const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
-  const forwarded = httpUsed && (proxyBuild || uses(compilation, seen, forwarding, ["__proxyForward"]));
+  // Shadowing compares JSON bodies as values, read under the name the json section gives them.
+  const forwarded = httpUsed && (proxyBuild || uses(compilation, seen, forwarding, ["__proxyForward", "__proxyShadow"]));
+  if (forwarded) {
+    load(compilation, forwarding);
+    renamed(forwarding.statements, { kind: "json" });
+  }
   const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
@@ -635,7 +641,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
     load(compilation, fuzzing);
     renamed(fuzzing.statements, { kind: "json" });
   }
-  const jsonUsed = fuzzed || uses(compilation, seen, json, ["Json", "JSON"]);
+  const jsonUsed = fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [...astNames, "quote", "quoteType"]);
   const jsUsed = uses(compilation, seen, js, ["JsError"]) || packages;
