@@ -585,3 +585,26 @@ function main() {
   console.log(a, b, c, d, h, m);
   e = 9;
 }
+
+// case: warn_regex_blowup
+// expect: false
+// expect: false
+// expect: true true true true
+// warning: warn_regex_blowup.fsh:11:18: warning[W0017]: this regex nests a repeat inside a repeat
+// warning: warn_regex_blowup.fsh:12:19: warning[W0017]: this regex has quantifiers whose characters overlap
+// warning: warn_regex_blowup.fsh:13:20: warning[W0017]: this regex has quantifiers whose characters overlap
+// A repeat inside a repeat, two options of a repeat matching the same character and two repeats
+// in a row matching the same characters warn; a fixed part between passes, options and repeats
+// of distinct characters and a suppressed literal don't.
+function main() {
+  const nested = /^(a+)+$/;
+  const options = /^(\w|\d)+$/;
+  const adjacent = /^\d+\d+$/;
+  const split = /^(ab+)*$/;
+  const distinct = /^(a|b)+\s*\d+$/;
+  // fish-ignore-next-line regex-blowup
+  const allowed = /^(x+)+$/;
+  console.log(nested.test("aaab"));
+  console.log(options.test("ab1!"));
+  console.log(adjacent.test("12"), split.test("abbab"), distinct.test("ab 12"), allowed.test("xx"));
+}

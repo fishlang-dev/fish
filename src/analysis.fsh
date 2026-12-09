@@ -11,6 +11,7 @@ import { liftBenches, stripBenches } from "./benches.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
 import { liftTests, stripTests } from "./tests.fsh";
 import { noUses, unusedIn, usesIn, type Uses } from "./deadcode.fsh";
+import { blowupsIn } from "./redos.fsh";
 
 // Checks the program whose entry is `file`, with text `src`, without building it, its package's
 // tests included. The file may be one another imports, so it needs no `main`. `read` reads the
@@ -75,7 +76,7 @@ function own(loaded: Ref<Loaded>, m: Ref<Module>): boolean {
 }
 
 // Warns about the program's own declarations nothing names, adding to what its files named before
-// macros ran what they name after.
+// macros ran what they name after, and about its regex literals that can backtrack without end.
 function deadCode(compilation: Mut<Compilation>, loaded: Ref<Loaded>, before: Mut<Uses[]>): void {
   let all: CompileError[] = compilation.editionWarnings !== undefined ? compilation.editionWarnings!.map((w) => w.clone()) : [];
   const count = all.length;
@@ -85,6 +86,7 @@ function deadCode(compilation: Mut<Compilation>, loaded: Ref<Loaded>, before: Mu
     let u: Mut<Uses> = before[i]!;
     usesIn({ of: "stmts", node: m.statements }, compilation.generated, u);
     for (const w of unusedIn(m, compilation.generated, u)) all.push(w.clone());
+    for (const w of blowupsIn(m, compilation.regex)) all.push(w.clone());
   }
   if (all.length > count) compilation.editionWarnings = all;
 }
