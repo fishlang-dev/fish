@@ -1,5 +1,6 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
+import { cancelHazards } from "./cancels.fsh";
 import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
@@ -9,7 +10,8 @@ import { stdModuleAt, textAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
-// statements control can never reach, and calls that block an async function's thread.
+// statements control can never reach, calls that block an async function's thread, and state an
+// await's cancellation could leave half-changed.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
 // author can't change them.
@@ -74,6 +76,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(rustBorrows(tables, compiled));
+  all = all.concat(cancelHazards(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
