@@ -1875,6 +1875,7 @@ export const ENGLISH: Record<string, string> = {
   "manifest.versionTooLarge": "a version's major, minor and patch are each at most 9007199254740991, as npm reads them",
   "manifest.workspaceOnly": "a dependency from the workspace takes where it comes from there; '{0}' doesn't go with workspace = true",
   "manifest.workspaceTrue": "'workspace' is true, taking the dependency from the workspace's [workspace.dependencies]",
+  "manifest.linksForm": "'links' is a list of the C libraries the package links, each a name as '--link' takes it, as in links = [\"sqlite3\"]",
   "manifest.distForm": "'targets' is a list of the targets fishc dist builds, as in targets = [\"aarch64-apple-darwin\", \"x86_64-unknown-linux-musl\"]",
   "manifest.distGlibc": "'{0}' links glibc when it runs, and fishc dist builds static binaries; list '{1}' instead",
   "manifest.distTarget": "fishc dist doesn't build for '{0}'; it builds for {1}",

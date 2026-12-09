@@ -181,7 +181,9 @@ build/fishc build hello.fsh -o hello
 
 `fishc build` also takes `--release`, `--panic=abort`, `--link <library>`, `--lib[=static|shared]`
 (a C library, with a header) and `--emit-llvm`. `--emit-ast` prints a file's parsed tree and
-`--emit-types` each of its expressions with its checked type.
+`--emit-types` each of its expressions with its checked type. A package whose C functions come from
+a library names it in its `fish.toml`, as `links = ["sqlite3"]` under `[package]`, and every program
+built from it links that library with no `--link`.
 
 The first build compiles the `Math` runtime once into `~/.cache/fish` (or `$FISH_CACHE_DIR`).
 Its functions are correctly rounded, so a program prints the same numbers on every platform.

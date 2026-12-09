@@ -137,7 +137,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   has(refused(`[package]\nname = "a"\nversion = "01.0.0"\n`), "a version is MAJOR.MINOR.PATCH", "a leading zero");
   is(refused(`[package]\nname = 1\nversion = "1.0.0"\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "a number name");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nentry = "main.ts"\n`), `fish.toml:4:9: error[E0905]: the entry is a .fsh file, as in entry = "src/main.fsh"`, "a .ts entry");
-  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable", "a misspelled key");
+  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, links", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an unknown table");
@@ -373,4 +373,14 @@ test("[scripts] maps names to shell commands, and refuses a script that isn't on
   is(refused(`${head}test = 1\n`), "fish.toml:5:8: error[E0905]: a script is the shell command 'fishc run <name>' runs, as in test = \"fishc test\"", "a number");
   has(refused(`${head}test = "  "\n`), "a script is the shell command", "a blank command");
   has(refused(`${head}test = ["fishc", "test"]\n`), "a script is the shell command", "a list");
+});
+
+test("[package] links lists C libraries by name, each once, and refuses a flag or a path where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  is(manifest(`${head}links = ["sqlite3", "z", "sqlite3"]\n`).links!.join(","), "sqlite3,z", "two libraries, the repeat dropped");
+  is(`${manifest(head).links === undefined}`, "true", "no links");
+  is(refused(`${head}links = ["-Wl,-rpath,/tmp"]\n`), "fish.toml:4:10: error[E0905]: 'links' is a list of the C libraries the package links, each a name as '--link' takes it, as in links = [\"sqlite3\"]", "a flag");
+  has(refused(`${head}links = ["../lib/x"]\n`), "'links' is a list of the C libraries", "a path");
+  has(refused(`${head}links = "sqlite3"\n`), "'links' is a list of the C libraries", "a string");
+  has(refused(`${head}links = [3]\n`), "'links' is a list of the C libraries", "a number");
 });

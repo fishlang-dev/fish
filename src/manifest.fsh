@@ -26,7 +26,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // classes are checked against and `Html.stylesheet()` shakes. `i18nSource`: the source locale's
 // messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtSortImports?: boolean; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; distTargets?: string[]; scripts?: Script[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtSortImports?: boolean; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; distTargets?: string[]; scripts?: Script[]; links?: string[]; dir: string };
 
 // A `[scripts]` entry: a name `fishc run <name>` runs, and the shell command it stands for.
 export type Script = { name: string; command: string };
@@ -70,7 +70,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "sortImports"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]], ["dist", ["targets"]], ["scripts", []]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "links"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "sortImports"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]], ["dist", ["targets"]], ["scripts", []]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -152,6 +152,8 @@ export function readManifest(src: string, dir: string): Manifest {
   if (sortImports !== undefined) made.fmtSortImports = sortImports;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
+  const links = linkList(pkg.keys);
+  if (links !== undefined) made.links = links;
   const dist = tables.get("dist");
   const distTargets = dist === undefined || Array.isArray(dist) ? undefined : targetList(dist.keys);
   if (distTargets !== undefined) made.distTargets = distTargets;
@@ -210,6 +212,23 @@ function featureList(keys: Ref<Entries>): string[] | undefined {
     const feature: Ref<TomlValue> = f.value;
     if (typeof feature !== "string" || !/^[\w.-]+$/.test(feature)) throw catalogued("E0905", "manifest.unstableForm", [], f.start, f.end);
     out.push(feature);
+  }
+  return out;
+}
+
+// `links = ["sqlite3", ...]` under [package]: the C libraries every program built from the package
+// links, as `--link` names them. A dependency's manifest writes these, so none may be a flag or a path.
+/** @throws {CompileError} */
+function linkList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("links");
+  if (found === undefined) return undefined;
+  const list = found.value.value;
+  if (!Array.isArray(list)) throw catalogued("E0905", "manifest.linksForm", [], found.value.start, found.value.end);
+  let out: string[] = [];
+  for (const l of list) {
+    const name: Ref<TomlValue> = l.value;
+    if (typeof name !== "string" || !/^\w[\w.+-]*$/.test(name)) throw catalogued("E0905", "manifest.linksForm", [], l.start, l.end);
+    if (!out.includes(`${name}`)) out.push(`${name}`);
   }
   return out;
 }
