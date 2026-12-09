@@ -7,7 +7,7 @@ import { fields, counted } from "./resolve.fsh";
 import { integerInfo, isFloat, isInteger, isNumeric, range, typedSize, type TypedName, type Typing } from "./typing.fsh";
 import type { ArrayType, LiteralType, Integer, ClosureType, Field, ObjectType, RegexType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { parsePattern } from "./regex.fsh";
+import { knownText, parsePattern } from "./regex.fsh";
 import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
 import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
@@ -1333,6 +1333,23 @@ export class Library<C extends Context> {
     const by = this.interop().stdHelper(`Number.${callee.name}`, NUMBER_PREDICATES[callee.name]!, [arg], e);
     const made = this.ctx.tables().rewrites.replace(e, by);
     return this.receivers().callMade(made);
+  }
+
+  // `RegExp.escape(s)`: escaped while compiling when its text is known there, as a literal's is,
+  // and by the prelude's function otherwise.
+  /** @throws {CompileError} */
+  regexEscape(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.optional) throw new CompileError("E0505", "'RegExp' is always there, so 'RegExp.escape' is called without '?.'", e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", "'RegExp.escape' takes no type argument", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'RegExp.escape' takes one string", e.start, e.end);
+    const known = knownText(e);
+    if (known === undefined) {
+      const by = this.interop().stdHelper("RegExp.escape", "regexp escape", [cloneExpr(e.args[0]!)], e);
+      const made = this.ctx.tables().rewrites.replace(e, by);
+      return this.receivers().callMade(made);
+    }
+    const folded = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "string", value: known, start: e.start, end: e.end });
+    return { type: this.ctx.value(folded), what: "'RegExp.escape'" };
   }
 
   // The global `Math`, unless a name of the program's hides it.
