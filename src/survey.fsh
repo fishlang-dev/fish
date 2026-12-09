@@ -30,7 +30,13 @@ export type Report = {
   // The Node built-ins the project imports, the most used first, when it imports any.
   builtins?: Builtin[];
 };
-export type Builtin = { module: string; files: usize; equivalent?: { name: string; planned: boolean } };
+// `files` counts the files where the module still waits, `used` every file using it: by import,
+// `require`, or the `Buffer` and `process` globals; `functions` what those files use of it, the
+// most used first, and whether Fish has each.
+export type Builtin = { module: string; files: usize; used: usize; functions: BuiltinFunction[]; equivalent?: { name: string; planned: boolean } };
+export type BuiltinFunction = { name: string; files: usize; fish: boolean };
+// One use of a Node built-in: a member of it, or the module itself when `name` is undefined.
+export type BuiltinUse = { module: string; name: string | undefined; fish: boolean };
 
 const RULES: Rule[] = [
   { id: "R1", action: "reject", title: "eval and new Function: a native binary has no compiler to run code made at run time" },
@@ -151,7 +157,7 @@ export function sources(dir: string, fish: boolean = false): string[] {
 
 // One file as surveyed: its non-blank lines, whether it could be read, and what it shows, in
 // source order.
-export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][] };
+export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[] };
 
 export function scanFiles(dir: string, fish: boolean = false): FileScan[] {
   let paths = sources(dir, fish);
@@ -178,15 +184,16 @@ function scanFile(path: string, file: string): FileScan {
   try {
     src = readFileSync(path, "utf8").replace(/^﻿/, "");
   } catch (e) {
-    return { file, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]] };
+    return { file, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]], uses: [] };
   }
   let lines: usize = 0;
   for (const l of src.split("\n")) if (l.trim() !== "") lines++;
   let findings: [string, Example][] = [];
+  let uses: BuiltinUse[] = [];
   try {
     let ids: { last: usize } = { last: 0 };
     let program = parse(src, ids);
-    let found = scan(path, program);
+    let found = scan(path, program, uses);
     while (found.length > 0) {
       const f = found.shift()!;
       findings.push([f.id, example(file, src, f.at, f.module)]);
@@ -206,13 +213,13 @@ function scanFile(path: string, file: string): FileScan {
       col = at.col;
     }
     const note = e instanceof Error && e.name === "RangeError" ? "too deeply nested to read" : messageOf(e, "it can't be read");
-    return { file, lines, read: false, findings: [["parse", { file, line, col, note }]] };
+    return { file, lines, read: false, findings: [["parse", { file, line, col, note }]], uses: [] };
   }
   findings.sort((a, b) => {
     const byLine = (a[1].line as i64) - (b[1].line as i64);
     return byLine !== 0 ? byLine : (a[1].col as i64) - (b[1].col as i64);
   });
-  return { file, lines, read: true, findings };
+  return { file, lines, read: true, findings, uses };
 }
 
 // The planned Fish features a file waits on, by title; a file the parser can't read waits on
@@ -318,9 +325,32 @@ export function survey(dir: string): Report {
   return result;
 }
 
-// Each Node built-in imported, with how many files import it and what replaces it.
+// Each Node built-in used, with how many files use it, in how many it waits, what of it they use
+// and what replaces it.
 function builtinsOf(scans: Ref<FileScan[]>): Builtin[] {
   let files = new Map<string, Set<string>>();
+  let used = new Map<string, Set<string>>();
+  let functions = new Map<string, Map<string, BuiltinFunction>>();
+  for (const f of scans) {
+    for (const u of f.uses) {
+      const had = used.get(u.module);
+      let set = had !== undefined ? had : new Set<string>();
+      set.add(f.file);
+      used.set(u.module, set);
+    }
+    // Each name counts once per file.
+    let seen = new Set<string>();
+    for (const u of f.uses) {
+      const name = u.name;
+      if (name === undefined || seen.has(`${u.module} ${name}`)) continue;
+      seen.add(`${u.module} ${name}`);
+      const had = functions.get(u.module);
+      let names = had !== undefined ? had : new Map<string, BuiltinFunction>();
+      const before: usize = names.has(name) ? names.get(name)!.files : 0;
+      names.set(name, { name, files: before + 1, fish: u.fish });
+      functions.set(u.module, names);
+    }
+  }
   for (const f of scans) {
     for (const [id, example] of f.findings) {
       const module = example.module;
@@ -331,14 +361,21 @@ function builtinsOf(scans: Ref<FileScan[]>): Builtin[] {
       files.set(module, set);
     }
   }
+  for (const module of files.keys()) if (!used.has(module)) used.set(module, new Set<string>());
   let out: Builtin[] = [];
-  for (const [module, set] of files) {
-    let b: Builtin = { module, files: set.size };
+  for (const [module, set] of used) {
+    const waiting = files.get(module);
+    const had = functions.get(module);
+    let list: BuiltinFunction[] = [];
+    if (had !== undefined) for (const fn of had.values()) list.push({ name: fn.name, files: fn.files, fish: fn.fish });
+    list.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.name < b.name ? -1 : 1));
+    const count = waiting !== undefined ? waiting.size : 0;
+    let b: Builtin = { module, files: count, used: set.size > count ? set.size : count, functions: list };
     const equivalent = BUILTINS.get(module);
     if (equivalent !== undefined) b.equivalent = equivalent;
     out.push(b);
   }
-  out.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.module < b.module ? -1 : 1));
+  out.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.used !== b.used ? (b.used as i64) - (a.used as i64) : a.module < b.module ? -1 : 1));
   return out;
 }
 
@@ -507,6 +544,8 @@ type Scan = {
   path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
   envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>;
   spreads: Spread[]; loops: Loop[]; tuples: Set<string>; arrays: Set<string>;
+  // Node built-ins used, and the local names bound to one whole, by import or `require`.
+  uses: BuiltinUse[]; bound: Map<string, string>;
 };
 
 function note(s: Mut<Scan>, id: string, at: usize) {
@@ -514,11 +553,12 @@ function note(s: Mut<Scan>, id: string, at: usize) {
 }
 
 // The rules a file's tree shows, each at its offset, in the order the walk meets them.
-function scan(path: string, program: Ref<Stmt[]>): Hit[] {
+function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[] {
   let s: Scan = {
     path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
     envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), heads: new Set<usize>(), writes: new Set<usize>(),
     spreads: [], loops: [], tuples: new Set<string>(), arrays: new Set<string>(),
+    uses: [], bound: new Map<string, string>(),
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
@@ -533,11 +573,13 @@ function scan(path: string, program: Ref<Stmt[]>): Hit[] {
     s.wholes.set(whole, { module: builtinModule(st.module), has, names: nameModules(name) });
   }
   for (const st of program) if (declaresBun(st)) s.ownBun = true;
+  for (const st of program) importUses(s, st);
   visit({ of: "stmts", node: program }, s, 0, false);
   let late: Hit[] = [];
   for (const loop of s.loops) if (loop.array || (loop.name !== undefined && s.arrays.has(loop.name))) late.push({ id: "forAwaitArrays", at: loop.at, module: undefined });
   for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
   while (late.length > 0) s.hits.push(late.shift()!);
+  while (s.uses.length > 0) uses.push(s.uses.shift()!);
   return s.hits;
 }
 
@@ -696,6 +738,11 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const at = callee.kind === "member" ? callee.end - (callee.name.length as usize) : e.start;
   if (named(callee, "setImmediate") || named(callee, "clearImmediate")) note(s, "timerForms", at);
   if ((named(callee, "setTimeout") || named(callee, "setInterval")) && e.args.length > 4) note(s, "timerForms", at);
+  const required = requireOf(e);
+  if (required !== undefined) {
+    moduleRule(s, e.start, { specifier: required, form: true, namespaced: false, exportAll: false, std: false, names: [] });
+    if (isBuiltin(required)) use(s, builtinModule(required), undefined);
+  }
   if (callee.kind !== "member") return;
   const name = callee.name;
   if (name === "unref") note(s, "timerForms", at);
@@ -723,6 +770,9 @@ function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   // A Buffer member std lacks: a static on the global, or a method only Buffer has.
   if ((BUFFER_REFUSED.has(e.name) && !s.writes.has(object.id)) || (named(object, "Buffer") && !BUFFER_STATICS.includes(e.name) && e.name !== "BYTES_PER_ELEMENT")) s.hits.push({ id: "nodeBuiltins", at: e.start, module: "buffer" });
   if (object.kind !== "ident") return;
+  const bound = s.bound.get(object.name);
+  if (bound !== undefined) use(s, bound, e.name);
+  else if (object.name === "Buffer" || object.name === "process") use(s, object.name === "Buffer" ? "buffer" : "process", e.name);
   const whole = s.wholes.get(object.name);
   if (whole === undefined || whole.has.has(e.name)) return;
   const filed = whole.names.get(e.name);
@@ -736,6 +786,7 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, depth: usize, ambient: boolean) 
         const init: Ref<Expr | undefined> = d.init;
         // `const { file } = import.meta` reads its members.
         if (d.target.kind === "object" && init !== undefined && init.kind === "meta") s.metaRead.add(init.id);
+        if (init !== undefined && init.kind === "call") requireBinding(s, d.target, init);
         const name = d.target.kind === "ident" ? d.target.name : undefined;
         if (name === undefined) continue;
         const type: Ref<TypeNode | undefined> = d.type;
@@ -1025,6 +1076,61 @@ function stdHas(s: Mut<Scan>, u: Ref<Use>, specifier: string): boolean {
   return u.names.every((n) => has.has(n));
 }
 
+// Whether a specifier names one of Node's own modules.
+function isBuiltin(specifier: string): boolean {
+  return specifier.startsWith("node:") || NODE_MODULES.has(specifier.split("/")[0]!);
+}
+
+// The module a `require("m")` call names, when it names one by a string.
+function requireOf(e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+  if (!named(e.callee, "require") || e.args.length !== 1) return undefined;
+  const arg: Ref<Expr> = e.args[0]!;
+  return arg.kind === "string" ? arg.value : undefined;
+}
+
+// Records a use of a built-in, and whether Fish has the member used: Buffer's statics and the
+// process members the survey takes, else what the module's std counterpart exports.
+function use(s: Mut<Scan>, module: string, name: string | undefined) {
+  let fish = false;
+  if (name !== undefined) {
+    if (module === "buffer") fish = BUFFER_STATICS.includes(name) || name === "Buffer";
+    else if (module === "process") fish = PROCESS_MEMBERS.includes(name) || STREAMS.includes(name);
+    else {
+      const std = stdModule(module);
+      fish = std !== undefined && stdExports(s, std).has(name);
+    }
+  }
+  s.uses.push({ module, name, fish });
+}
+
+// The built-in uses an import or `import x = require()` makes: each name it imports, and a whole
+// module bound to a local name, whose members are found as they are read.
+function importUses(s: Mut<Scan>, st: Ref<Stmt>) {
+  if (st.kind === "importEquals") {
+    const required = st.require;
+    if (required === undefined || !isBuiltin(required)) return;
+    s.bound.set(st.name, builtinModule(required));
+    use(s, builtinModule(required), undefined);
+    return;
+  }
+  if (st.kind !== "import" || !isBuiltin(st.module)) return;
+  const module = builtinModule(st.module);
+  use(s, module, undefined);
+  const list: Ref<Specifier[] | undefined> = st.named;
+  if (list !== undefined) for (const sp of list) use(s, module, sp.name);
+  const whole = st.namespace !== undefined ? st.namespace : st.default;
+  if (whole !== undefined) s.bound.set(whole, module);
+}
+
+// `const fs = require("fs")` binds the module whole; `const { a } = require("fs")` uses `a`.
+function requireBinding(s: Mut<Scan>, target: Ref<Pattern>, init: Ref<Extract<Expr, { kind: "call" }>>) {
+  const required = requireOf(init);
+  if (required === undefined || !isBuiltin(required)) return;
+  const module = builtinModule(required);
+  if (target.kind === "ident") s.bound.set(target.name, module);
+  else if (target.kind === "object") for (const p of target.props) if (typeof p.key === "string") use(s, module, p.key);
+}
+
 // Names of a std module's Node counterpart that wait on something besides the module's own
 // equivalent, by the built-in each is filed under. randomInt has no plan item, so it is filed under its own name, which nothing replaces.
 // Node's tls.connect takes options and gives a socket with events, where std's is awaited and
@@ -1117,7 +1223,12 @@ function top(rules: Ref<RuleCount[]>): string[] {
 function builtinLine(b: Ref<Builtin>): string {
   const e: Ref<Equivalent | undefined> = b.equivalent;
   const by = e !== undefined ? (e.planned ? `planned: ${e.name}` : `in std: ${e.name}`) : "nothing planned";
-  return `  ${b.module.padEnd(16)}${`${b.files}`.padStart(5)} file${b.files === 1 ? " " : "s"}  ${by}`;
+  return `  ${b.module.padEnd(16)}${`${b.used}`.padStart(5)} file${b.used === 1 ? " " : "s"}  ${by}${b.files >= b.used ? "" : b.files === 0 ? ", none waiting" : `, waiting in ${b.files}`}`;
+}
+
+// What of a built-in the project uses, each with its files, marked where Fish lacks it.
+function functionsText(b: Ref<Builtin>): string {
+  return b.functions.map((f) => `${f.name} ${f.files}${f.fish ? "" : " (not in Fish)"}`).join(", ");
 }
 
 // The report as text: what was read, the grade, the rewrites that cost most, then what Fish
@@ -1143,7 +1254,10 @@ export function formatReport(r: Ref<Report>): string {
   if (builtins !== undefined) {
     lines.push("");
     lines.push("Node built-ins");
-    for (const b of builtins) lines.push(builtinLine(b));
+    for (const b of builtins) {
+      lines.push(builtinLine(b));
+      if (b.functions.length > 0) lines.push(`${" ".repeat(25)}${functionsText(b)}`);
+    }
   }
   if (rewrites.length > 0) {
     lines.push("");
@@ -1222,9 +1336,9 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     let rows: string[][] = [];
     for (const b of builtins) {
       const e: Ref<Equivalent | undefined> = b.equivalent;
-      rows.push([`\`${b.module}\``, `${b.files}`, e !== undefined ? cell(e.planned ? `planned: ${e.name}` : `in std: ${e.name}`) : "nothing planned"]);
+      rows.push([`\`${b.module}\``, `${b.used}`, `${b.files}`, e !== undefined ? cell(e.planned ? `planned: ${e.name}` : `in std: ${e.name}`) : "nothing planned", cell(functionsText(b))]);
     }
-    section(lines, "Node built-ins", table("module| files|in Fish", rows));
+    section(lines, "Node built-ins", table("module| files| waiting|in Fish|used", rows));
   }
   const rewrites = ruleRows(r.rules.filter((x) => x.action !== "auto"));
   if (rewrites.length > 0) section(lines, "Top rewrites", table(" count|rewrite|first seen", rewrites));
