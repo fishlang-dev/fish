@@ -456,6 +456,8 @@ export type RecordOf<T> = T extends ObjectType ? ObjectRecord
 
 // The name a `[Symbol.iterator]` method takes, which no identifier or member read can spell.
 export const ITERATOR = "[Symbol.iterator]";
+// The name a `[Symbol.asyncIterator]` method takes, which `for await` over its class calls.
+export const ASYNC_ITERATOR = "[Symbol.asyncIterator]";
 
 // The name a class's `[Symbol.dispose]` method takes, its disposer, which runs when an instance is
 // dropped and which no call can name.

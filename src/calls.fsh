@@ -8,10 +8,10 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, ASYNC_ITERATOR, DISPOSE, ITERATOR, isInteger, isNumeric, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, Method, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isIteratorKey } from "./keys.fsh";
+import { isAsyncIteratorKey, isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenCommands, writtenFields } from "./parseargs.fsh";
 import { loadEnvCall } from "./loadenv.fsh";
@@ -145,7 +145,7 @@ export class Calls<C extends Context> {
 
   /** @throws {CompileError} */
   private callee(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
-    // `c[Symbol.iterator]()` calls the method that key names.
+    // `c[Symbol.iterator]()` and `c[Symbol.asyncIterator]()` call the method that key names.
     const now = this.ctx.tables().rewrites.rewritten(given.callee);
     if (now !== undefined) notByHand(now);
     else notByHand(given.callee);
@@ -154,11 +154,12 @@ export class Calls<C extends Context> {
     return this.calleeKeyed(given);
   }
 
-  // A call whose callee is `c[Symbol.iterator]`, made a call of the method that key names.
+  // A call whose callee is `c[Symbol.iterator]` or `c[Symbol.asyncIterator]`, made a call of the
+  // method that key names.
   private iteratorCallee(this: Mut<this>, e: Ref<Call>, key: Ref<Expr>): Expr | undefined {
-    if (key.kind !== "index" || !isIteratorKey(key.index)) return undefined;
+    if (key.kind !== "index" || !(isIteratorKey(key.index) || isAsyncIteratorKey(key.index))) return undefined;
     const tables = this.ctx.tables();
-    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: ITERATOR, optional: key.optional, start: key.start, end: key.end });
+    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: isIteratorKey(key.index) ? ITERATOR : ASYNC_ITERATOR, optional: key.optional, start: key.start, end: key.end });
     const later = this.ctx.tables();
     return later.rewrites.replace(e, { ...callNode(e), callee: cloneExpr(member) });
   }
