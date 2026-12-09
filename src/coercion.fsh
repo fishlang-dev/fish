@@ -9,7 +9,7 @@ import { fields, COUNTED_UNLOCKED, interior } from "./resolve.fsh";
 import { type ParamRecord, type FunctionRecord, type FutureType, SLEEP, YIELD_NOW, isInteger, isNumeric, bare as bareOf, type DynType, type SharedType, INTERIORS, type Method, isTypedName, typedSize, type TypedName, type Typing } from "./typing.fsh";
 import type { ArrayType, GeneratorType, LiteralType, UnionType, ClassType, ClosureType, Field, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
+import { compile as compileRegex, knownText, parsePattern, RegexSyntaxError } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId, Local, DynTable } from "./arenas.fsh";
@@ -75,9 +75,16 @@ export class Coercion<C extends Context> {
   /** @throws {CompileError} */
   private regexNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, list: Ref<Expr[]>): Type {
     if (list.length < 1 || list.length > 2) throw new CompileError("E0508", "'new RegExp' takes a pattern and optional flags", e.start, e.end);
-    const known = list.map((a) => (a.kind === "string" ? a.value : a.kind === "template" && a.exprs.length === 0 ? a.quasis[0]! : undefined));
+    const known = list.map((a) => knownText(a));
     if (known.some((k) => k === undefined)) {
       throw new CompileError("E0508", "a regex is compiled while compiling, so 'new RegExp' takes its pattern and flags as string literals; for a pattern known only when the program runs, Fish has no regex", e.start, e.end);
+    }
+    // Text folded from calls, as `RegExp.escape("a.b")`'s is, stands in their place, so nothing
+    // after the check sees a call it never checked.
+    if (list.some((a) => a.kind !== "string" && (a.kind !== "template" || a.exprs.length > 0))) {
+      let args: Expr[] = [];
+      for (let i = 0; i < list.length; i++) args.push({ id: nextId(this.ctx.tables().ids), kind: "string", value: known[i]!, start: list[i]!.start, end: list[i]!.end });
+      this.ctx.tables().rewrites.replace(e, { id: 0, kind: "new", callee: cloneExpr(e.callee), typeArgs: e.typeArgs.map((t) => cloneTypeNode(t)), args, start: e.start, end: e.end });
     }
     this.ctx.tables().regexNews.addId(e.id);
     return this.regexLiteral(known[0]!, (known.length > 1 ? known[1] : undefined) ?? "", e, shownSource(known[0]!));

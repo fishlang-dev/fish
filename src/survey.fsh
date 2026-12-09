@@ -7,6 +7,7 @@ import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
 import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
+import { knownText } from "./regex.fsh";
 import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 
 // `fishc survey`: how hard an existing TypeScript project is to port, read from its syntax alone.
@@ -645,7 +646,7 @@ function processEnv(e: Ref<Expr>): boolean {
   return e.kind === "member" && named(e.object, "process") && e.name === "env";
 }
 
-const literalString = (e: Ref<Expr>): boolean => e.kind === "string" || (e.kind === "template" && e.exprs.length === 0);
+const literalString = (e: Ref<Expr>): boolean => knownText(e) !== undefined;
 // The members of Bun's global that std's Bun module has.
 const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSync", "which", "spawn", "spawnSync", "serve", "version", "hash", "randomUUIDv7"];
 const PROCESS_MEMBERS = ["argv", "env", "exit", "nextTick", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];

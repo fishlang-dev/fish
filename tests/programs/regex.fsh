@@ -543,3 +543,37 @@ function main() {
 function main() {
   console.log(/a/y.test("a"));
 }
+// case: regex_escape
+// expect: \x66oo\.bar \(1\+1\) \x61\x20b\x2cc\x2dd \/path
+// expect: \t\n é\x20 　x
+// expect: \x31\.5 \^\$\\\.\*\+\?\(\)\[\]\{\}\| \x3d\x3c\x3e\x23\x26\x21\x25
+// expect: \x31\+1 true false
+// expect: true false
+function main() {
+  console.log(RegExp.escape("foo.bar"), RegExp.escape("(1+1)"), RegExp.escape("a b,c-d"), RegExp.escape("/path"));
+  console.log(RegExp.escape("\t\n"), RegExp.escape("é "), RegExp.escape("　x"));
+  const s = "1.5";
+  const t = "^$\\.*+?()[]{}|";
+  console.log(RegExp.escape(s), RegExp.escape(t), RegExp.escape(["=<>", "#&!%"].join("")));
+  const sum = new RegExp(RegExp.escape("1+1"));
+  console.log(sum.source, sum.test("1+1"), sum.test("11"));
+  const exact = new RegExp(`^${RegExp.escape("a.b")}$`, "i");
+  console.log(exact.test("A.B"), exact.test("axb"));
+}
+// case: regex_escape_folded
+// mode: llvm
+// ir-not: regexpEscape
+function main() {
+  console.log(RegExp.escape("a.b"));
+}
+// case: regex_escape_not_string
+// error: is not assignable to parameter of type 'string'
+function main() {
+  console.log(RegExp.escape(5));
+}
+// case: regex_escape_runtime_pattern
+// error: a regex is compiled while compiling, so 'new RegExp' takes its pattern and flags as string literals
+function main() {
+  const p = "a+";
+  const re = new RegExp(RegExp.escape(p));
+}

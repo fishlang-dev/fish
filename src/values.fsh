@@ -11,7 +11,7 @@ import { EMBEDDED, ITERATOR, type ParamType, SLEEP, YIELD_NOW, integerInfo, isFl
 import type { ArrayType, MapType, PointerType, Integer, UnionType, ClassType, Field, ObjectType, RefType, Type } from "./typing.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
 import { keyParts, leafOf } from "./keys.fsh";
-import { parsePattern } from "./regex.fsh";
+import { isRegexEscape, parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef } from "./ownership.fsh";
 import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
@@ -227,6 +227,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const ran = this.interop().promiseTry(e);
       return this.call(ran);
     }
+    if (isRegexEscape(callee) && (this.ctx.lookup("RegExp", undefined) === undefined) && !this.ctx.classes().has("RegExp")) return this.library().regexEscape(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "AbortSignal" && (this.ctx.lookup("AbortSignal", undefined) === undefined) && !this.ctx.classes().has("AbortSignal")) {
       return this.builtins().signalStatic(e, callee);
     }

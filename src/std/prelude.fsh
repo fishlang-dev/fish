@@ -35,6 +35,23 @@ function __numberIsSafeInteger(x: f64): boolean {
   return __numberIsInteger(x) && x <= 9007199254740991.0 && x >= -9007199254740991.0;
 }
 
+// RegExp.escape(s) where s isn't a literal; the checker folds a literal's with src/regex.fsh's
+// regexEscape, which this matches.
+function __regexpEscape(s: string): string {
+  let out = "";
+  for (const c of s) {
+    const p = c.codePointAt(0)!;
+    const alnum = (p >= 0x30 && p <= 0x39) || (p >= 0x41 && p <= 0x5a) || (p >= 0x61 && p <= 0x7a);
+    const space = p === 0x20 || p === 0xa0 || p === 0x1680 || (p >= 0x2000 && p <= 0x200a) || p === 0x2028 || p === 0x2029 || p === 0x202f || p === 0x205f || p === 0x3000 || p === 0xfeff;
+    if (out.length === 0 && alnum) out += `\\x${p.toString(16)}`;
+    else if ("^$\\.*+?()[]{}|/".includes(c)) out += `\\${c}`;
+    else if (p >= 0x09 && p <= 0x0d) out += `\\${["t", "n", "v", "f", "r"][(p - 0x09) as usize]!}`;
+    else if (",-=<>#&!%:;@~'`\"".includes(c) || space) out += p <= 0xff ? `\\x${p.toString(16).padStart(2, "0")}` : `\\u${p.toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
+}
+
 function __arrayChars(s: string): string[] {
   let out: string[] = [];
   for (const c of s) out.push(c);
