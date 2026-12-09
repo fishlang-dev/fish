@@ -33,6 +33,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("dataloader", IN_STD("std:async's DataLoader"));
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
+  m.set("urlpattern-polyfill", IN_STD("URLPattern, for pathnames and hostnames"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
   add(m, ["tough-cookie", "fetch-cookie"], IN_STD("CookieJar, given to fetch as cookieJar"));
   add(m, ["https-proxy-agent", "http-proxy-agent", "proxy-agent", "global-agent"], IN_STD("fetch, which reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY"));
