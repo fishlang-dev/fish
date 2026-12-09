@@ -2017,7 +2017,9 @@ function configured(f: Ref<File>, dictionary: Ref<Dictionaries>, ts: Ref<TsOptio
     const module = x.module;
     if ((x.kind === "import" || x.kind === "exportAll" || x.kind === "exportNamed") && module !== undefined && !x.attributes) {
       const to = ts.aliases.get(module);
-      const literal = to === undefined ? undefined : previous(f, x.end);
+      // The specifier is the last token, or the one before a closing ';'.
+      const last = to === undefined ? undefined : previous(f, x.end);
+      const literal = last === undefined || f.tokens[last]!.kind === "string" ? last : previous(f, f.tokens[last]!.start);
       const t: Ref<Token> | undefined = literal === undefined ? undefined : f.tokens[literal];
       if (to !== undefined && t !== undefined && t.kind === "string" && t.start >= x.start && f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) === module) hits.push(autoHit("A12", t.start, t.end, `'${module}' becomes '${to}', the path it names through '${config}', which Fish doesn't read`, [{ start: t.start + 1, end: t.end - 1, text: to }]));
     }
