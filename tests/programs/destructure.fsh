@@ -682,3 +682,59 @@ function main() {
   [[a], n] = [[xs[0]!], clear(xs)];
   console.log(a, n);
 }
+// case: destructure_getter
+class Shape {
+  label: string;
+  constructor(label: string) {
+    this.label = label;
+  }
+  get title(): string {
+    return `a ${this.label}`;
+  }
+}
+
+class Circle extends Shape {
+  r: i64;
+  constructor(r: i64) {
+    super("circle");
+    this.r = r;
+  }
+  get area(): i64 {
+    console.log("area");
+    return this.r * this.r * 3;
+  }
+  get hole(): i64 | null {
+    return null;
+  }
+}
+
+function describe({ area, title }: Circle): string {
+  return `${title}: ${area}`;
+}
+
+function lent(c: Ref<Circle>): string {
+  const { title, r } = c;
+  return `${title} ${r}`;
+}
+
+function main() {
+  const circle = new Circle(2);
+  const { area } = circle;
+  console.log(area);
+  const { r, area: size, title, hole = 7 } = circle;
+  console.log(r, size, title, hole);
+  console.log(describe(new Circle(1)));
+  console.log(lent(circle));
+  let a: i64 = 0;
+  ({ area: a } = circle);
+  console.log(a);
+}
+// expect: area
+// expect: 12
+// expect: area
+// expect: 2 12 a circle 7
+// expect: area
+// expect: a circle: 3
+// expect: a circle 2
+// expect: area
+// expect: 12
