@@ -600,6 +600,68 @@ function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
   return value.clone();
 }
 
+// A field of req.query<T>()'s type: its name, the text it reads ("string", "integer", "float" or
+// "boolean"), whether it takes every value of a repeated key, and whether it may be left out.
+type __QueryField = { name: string; kind: string; many: boolean; empty: boolean };
+
+// The fields of T as req.query<T>() reads them; comptime answers each call while compiling.
+function __queryFields<T>(): __QueryField[] {
+  assert(false, "__queryFields runs only while compiling");
+  return [];
+}
+
+// One query value as the JSON its field's kind reads, or a TypeError naming the parameter.
+function __queryValue(name: string, kind: string, value: string): string throws TypeError {
+  if (kind === "string") return JSON.stringify(value);
+  let ok = false;
+  let json = value;
+  let expected = "";
+  if (kind === "boolean") {
+    ok = value === "true" || value === "false";
+    expected = "true or false";
+  } else if (kind === "integer") {
+    const m = /^([+-]?)0*([0-9]+)$/.exec(value);
+    if (m !== null) {
+      ok = true;
+      json = (m[1] === "-" ? "-" : "") + m[2]!;
+    }
+    expected = "an integer";
+  } else {
+    const n = value.trim() === "" ? null : Number(value);
+    if (n !== null && Number.isFinite(n!)) {
+      ok = true;
+      json = JSON.stringify(n!);
+    }
+    expected = "a number";
+  }
+  if (!ok) throw new TypeError("query parameter '" + name + "': expected " + expected + ", got " + JSON.stringify(value));
+  return json;
+}
+
+// A URL's query read into a JSON object of the fields, each from the parameter of its name: an
+// array from every value, anything else from the first; one left out is null, or [] for an array,
+// when its field allows, and otherwise a TypeError.
+function __queryJson(url: string, fields: Ref<__QueryField[]>): string throws TypeError {
+  let end = url.indexOf("#");
+  if (end < 0) end = url.length as i64;
+  const at = url.indexOf("?");
+  const params = new URLSearchParams(at < 0 || at > end ? "" : url.slice(at + 1, end));
+  let parts: string[] = [];
+  for (const f of fields) {
+    const given = params.getAll(f.name);
+    let value = "";
+    if (f.many) {
+      let items: string[] = [];
+      for (const g of given) items.push(__queryValue(f.name, f.kind, g));
+      value = given.length === 0 && f.empty ? "null" : "[" + items.join(",") + "]";
+    } else if (given.length > 0) value = __queryValue(f.name, f.kind, given[0]);
+    else if (f.empty) value = "null";
+    else throw new TypeError("query parameter '" + f.name + "' is missing");
+    parts.push(JSON.stringify(f.name) + ":" + value);
+  }
+  return "{" + parts.join(",") + "}";
+}
+
 // A body as form data, as the Fetch standard's formData() reads one: URL-encoded pairs, or a
 // multipart/form-data body's parts, a part naming a filename becoming a File and any other its
 // UTF-8 text. Any other content type, or a malformed body, is a TypeError.
@@ -946,6 +1008,19 @@ class Request {
   async json<T>(): Promise<T> throws JsonError {
     const text = await this.text();
     return JSON.parse<T>(text);
+  }
+
+  // The query string read into a T: each field from the parameter of its name, a number or boolean
+  // parsed from its text, an array from every value of a repeated key. A bad value, or a
+  // parameter left out that its field needs, is a TypeError naming it.
+  query<T>(): T throws TypeError {
+    const fields = comptime __queryFields<T>();
+    const json = __queryJson(this.url, fields);
+    try {
+      return JSON.parse<T>(json);
+    } catch (e) {
+      throw new TypeError("query parameters don't fit: " + e.message);
+    }
   }
 
   // The body as form data: URL-encoded fields, or multipart/form-data fields and files.

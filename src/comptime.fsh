@@ -608,7 +608,7 @@ class Interpreter<H extends ComptimeHost> {
       return { kind: "array", items };
     }
     const kind = typing.kindOf(t);
-    if (typeof t === "string" || (kind !== "object" && kind !== "class")) throw stopped("comptime.fieldsOfObject", [shown], span(at));
+    if (typeof t === "string" || (kind !== "object" && kind !== "class")) throw stopped(name === "__queryFields" ? "comptime.queryObject" : "comptime.fieldsOfObject", [shown], span(at));
     const fields = kind === "class" ? typing.allFields(t as ClassType) : typing.fieldsOf(t);
     const r = typeof returns === "string" ? undefined : typing.rec(returns);
     const info = r !== undefined && r.kind === "array" ? r.element : undefined;
@@ -617,7 +617,12 @@ class Interpreter<H extends ComptimeHost> {
       if ((f.access ?? "public") !== "public" || f.name.startsWith("#")) continue;
       let entry = new Map<string, Value>();
       entry.set("name", f.name);
-      entry.set("type", typing.show(f.type));
+      if (name === "__queryFields") {
+        const read = queryRead(typing, f.type);
+        entry.set("kind", read.kind);
+        entry.set("many", read.many);
+        entry.set("empty", read.empty || f.optional !== undefined);
+      } else entry.set("type", typing.show(f.type));
       items.push({ kind: "record", type: info as ObjectType, fields: entry });
     }
     return { kind: "array", items };
@@ -797,8 +802,9 @@ class Interpreter<H extends ComptimeHost> {
     const deepest = this.host.tables.session.comptimeDepth ?? DEPTH;
     if (++this.depth > deepest) throw stopped("comptime.depth", [`${deepest}`], span(at));
     try {
-      const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime";
       const named = this.body(callee).name;
+      // std's prelude asks for a query type's fields through a stub of its own, as it imports nothing.
+      const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime" || (named === "__queryFields" && this.body(callee).start >= STD_BASE);
       if (reading && named === "declarationOf") return this.declaration(callee, args, at);
       if (reading) return named === "readText" || named === "readBytes" ? this.readFile(named, args, at) : this.reflect(callee, named, at);
       const body = this.body(callee);
@@ -2495,6 +2501,33 @@ function deref(typing: Ref<Typing>, t: Type | undefined): Type | undefined {
   if (t === undefined || typeof t === "string") return t;
   const r = typing.rec(t);
   return r.kind === "ref" ? r.to : t;
+}
+
+// How std's req.query<T>() reads a field of the type: as "string", "integer", "float" or "boolean"
+// text, every value of a repeated key when it is an array, and as null when left out if it holds null.
+function queryRead(typing: Ref<Typing>, t: Type): { kind: string; many: boolean; empty: boolean } {
+  let u = t;
+  let empty = false;
+  if (typeof u !== "string") {
+    const r = typing.rec(u);
+    if (r.kind === "union") {
+      const kept = r.members.filter((m) => m !== "null");
+      if (kept.length === 1 && kept.length < r.members.length) {
+        u = kept[0]!;
+        empty = true;
+      }
+    }
+  }
+  let many = false;
+  if (typeof u !== "string") {
+    const r = typing.rec(u);
+    if (r.kind === "array") {
+      u = r.element;
+      many = true;
+    }
+  }
+  const kind = u === "boolean" ? "boolean" : isInteger(u) ? "integer" : isFloat(u) ? "float" : "string";
+  return { kind, many, empty };
 }
 
 // What a type argument stands for, through any type parameter an instance binds; undefined while
