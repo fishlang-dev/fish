@@ -246,14 +246,14 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
   let names: string[] = [];
   for (const t of at.args) {
-    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Json', 'Binary', 'MessagePack' and 'Cbor' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
+    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Ord', 'Json', 'Binary', 'MessagePack' and 'Cbor' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
     names.push(t.name);
   }
   const eq = names.includes("Eq");
   const id = nextId(compilation.ids);
   let decl: Stmt;
-  for (const codec of ["Binary", "MessagePack", "Cbor"]) {
-    if (d.kind === "enum" && names.includes(codec)) throw new CompileError("E1104", `'derive(${codec})' applies to a class; an enum has no wire form yet`, at.start, at.end);
+  for (const codec of ["Binary", "MessagePack", "Cbor", "Ord"]) {
+    if (d.kind === "enum" && names.includes(codec)) throw new CompileError("E1104", `'derive(${codec})' applies to a class; ${codec === "Ord" ? "an enum's members have no order to compare by" : "an enum has no wire form yet"}`, at.start, at.end);
   }
   if (d.kind === "enum") decl = { ...d, id, decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, names) };
   else if (d.kind !== "class") throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
@@ -271,7 +271,8 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
       let added = codecMembers(compilation, d, f.derive, packedClass(d.name ?? "", d.members, f), at);
       while (added.length > 0) members.push(added.shift()!);
     }
-    if (eq && !hasEquals(d.members)) {
+    if (names.includes("Ord") && !hasMethod(d.members, "compare")) members.push(compareMethod(compilation, d, at));
+    if (eq && !hasMethod(d.members, "equals")) {
       const fields = fieldNames(d.members);
       const base = baseName(d.extends);
       if (base === "Map" || base === "Set") {
@@ -364,7 +365,7 @@ function binaryMarks(derives: Ref<string[]>): Map<string, BinaryOptions> {
   return out;
 }
 
-const DERIVABLE = ["Eq", "Json", "Binary", "MessagePack", "Cbor"];
+const DERIVABLE = ["Eq", "Ord", "Json", "Binary", "MessagePack", "Cbor"];
 
 // The codec members a derive adds to class d from `source`, the class its generator wrote, spanned
 // at the decorator.
@@ -396,10 +397,27 @@ function withoutLast(list: Ref<Expr[] | undefined>): Expr[] {
   return list === undefined ? [] : list.slice(0, -1);
 }
 
-// Whether a class has its own `equals` method.
-function hasEquals(members: Ref<ClassMember[]>): boolean {
-  for (const m of members) if (m.kind === "method" && memberName(m) === "equals" && !m.modifiers.includes("static")) return true;
+// Whether a class has its own instance method `name`.
+function hasMethod(members: Ref<ClassMember[]>, name: string): boolean {
+  for (const m of members) if (m.kind === "method" && memberName(m) === name && !m.modifiers.includes("static")) return true;
   return false;
+}
+
+// `@derive(Ord)`'s `compare`, ordering by the base's `compare` and then each field in the order
+// the class declares them, negative when `this` comes first. `<` and `sort()` call it.
+/** @throws {CompileError | Error} */
+function compareMethod(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, at: Ref<Expr>): ClassMember {
+  const base = baseName(d.extends);
+  if (base === "Map" || base === "Set") throw new CompileError("E1104", `'derive(Ord)' can't order a class extending '${base === "Map" ? "Map" : "Set"}', which has no order; write the class's 'compare'`, at.start, at.end);
+  let body = d.extends !== undefined ? "const base = super.compare(other); if (base !== 0) return base; " : "";
+  for (const f of fieldNames(d.members)) body += `if (this.${f} < other.${f}) return -1; if (other.${f} < this.${f}) return 1; `;
+  let made = parse(`class X { compare(other: Ref<this>): i64 { ${body}return 0; } }`, compilation.ids);
+  let made0 = made.shift();
+  if (made0 === undefined || made0.kind !== "class") throw new Error("internal error: the derived 'compare' didn't parse as a class");
+  const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });
+  markGenerated(compilation.generated, { of: "classMember", node: method });
+  compilation.upcasts.add(`${at.start}:${at.end}`);
+  return method;
 }
 
 // The fields a class declares, its parameter properties among them.
