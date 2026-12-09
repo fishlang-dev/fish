@@ -231,9 +231,66 @@ function main() {}
 class A { constructor(x: i64); constructor(x: i64 | string) {} }
 function main() {}
 // case: overload_interface
-// error: 'f' is declared twice in interface 'I'; method overloads in interfaces aren't supported yet, so give each signature its own name
+// expect: 3 a! 5 b! 7 c!
+// expect: 2
+// An interface's method with several signatures, satisfied by a class's matching overloads and
+// called through a Dyn, a type parameter bounded by it and a parameter typed by it.
+interface I {
+  f(x: i64): i64;
+  f(x: string): string;
+}
+class C {
+  f(x: i64): i64;
+  f(x: string): string;
+  f(x: i64 | string): i64 | string {
+    if (typeof x === "string") return x + "!";
+    return x + 1;
+  }
+}
+interface Counter {
+  bump(this: Mut<this>, by: i64): i64;
+  bump(this: Mut<this>, by: string): i64;
+}
+class Hits {
+  n: i64 = 0;
+  bump(by: i64): i64;
+  bump(by: string): i64;
+  bump(this: Mut<this>, by: i64 | string): i64 { this.n += typeof by === "string" ? 1 : by; return this.n; }
+}
+function bounded<T extends I>(x: T): string {
+  const n: i64 = x.f(4);
+  const s: string = x.f("b");
+  return `${n} ${s}`;
+}
+function typed(x: I): string {
+  const n: i64 = x.f(6);
+  const s: string = x.f("c");
+  return `${n} ${s}`;
+}
+function main() {
+  const d: Dyn<I> = new C();
+  const n: i64 = d.f(2);
+  const s: string = d.f("a");
+  console.log(n, s, bounded(new C()), typed(new C()));
+  let h: Dyn<Counter> = new Hits();
+  h.bump("x");
+  console.log(h.bump(1));
+}
+// case: overload_interface_missing
+// error: overload 1 of method 'f' is missing in type 'C' but required in type 'I'
+// A class's one method doesn't satisfy an interface's overloads, which need its own.
 interface I { f(x: i64): i64; f(x: string): string; }
-function main() {}
+class C { f(x: i64 | string): i64 | string { return x; } }
+function main() { const d: Dyn<I> = new C(); }
+// case: overload_interface_no_match
+// error: no overload of 'f' takes (boolean); its overloads are (i64): i64, (string): string
+interface I { f(x: i64): i64; f(x: string): string; }
+class C {
+  f(x: i64): i64;
+  f(x: string): string;
+  f(x: i64 | string): i64 | string { return x; }
+}
+function main() { const d: Dyn<I> = new C(); d.f(true); }
 // case: overload_literal_types
 // expect: one many 1 s
 // Numeric and boolean literal-type signatures are taken by a literal of their value.

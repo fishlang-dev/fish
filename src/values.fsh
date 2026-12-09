@@ -368,6 +368,13 @@ export class Expressions<C extends Context> implements Union<C> {
       const made = this.expecting().become(e, { ...e, callee: through });
       return this.receivers().callMade(made);
     }
+    // An interface's method with several signatures is called as the one its arguments take.
+    const overload = callee.kind === "member" && receiver !== undefined ? this.interop().interfaceOverload(e, callee, receiver) : undefined;
+    if (callee.kind === "member" && overload !== undefined) {
+      const named: Expr = { id: callee.id, kind: "member", object: cloneExpr(callee.object), name: overload, optional: callee.optional, start: callee.start, end: callee.end };
+      const made = this.expecting().become(e, { ...e, callee: named });
+      return this.receivers().callMade(made);
+    }
     if (callee.kind === "member" && callee.name === "clone" && receiver !== undefined && this.receivers().copies(receiver)) return this.receivers().cloned(e, callee, receiver);
     if (callee.kind === "member" && receiver !== undefined && stringLike(this.ctx.tables().typing, receiver)) return this.library().stringCall(e, callee, receiver);
     // A bigint's digits, in base 10 or the radix given.
