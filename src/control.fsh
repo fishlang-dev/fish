@@ -246,6 +246,27 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "if", cond, then: [write], else: undefined, start: s.start, end: s.end });
   }
 
+  // `for (x of xs)` over a variable, field or pattern written before the loop is
+  // `for (const each of xs) { x = each; ... }`: each pass assigns the element, dropping the old
+  // value, and the variable keeps the last one after the loop, as in JavaScript.
+  /** @throws {CompileError} */
+  outerLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>): Stmt {
+    const target: Ref<Stmt | Pattern> = s.left;
+    const at = { start: target.start, end: target.end };
+    const held = "loop element";
+    const each: Expr = { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at };
+    let assign: Expr;
+    if (target.kind === "ident") assign = { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: target.name, ...at }, value: each, ...at };
+    else if (target.kind === "expr") assign = { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: cloneExpr(target.expr), value: each, ...at };
+    else if (target.kind === "array" || target.kind === "object") assign = { id: nextId(this.host.cx.tables.ids), kind: "destructure", pattern: clonePattern(target), value: each, ...at };
+    else throw unsupported("this 'for...of' head", target);
+    const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at }, type: undefined, init: undefined, ...at };
+    const write: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: assign, ...at };
+    // The loop's own body is a block, so it may declare names of its own.
+    const body: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "block", body: s.body.slice(), start: s.body.length > 0 ? s.body[0]!.start : s.end, end: s.end };
+    return this.host.cx.tables.rewrites.replaceStmt(s, { ...s, left: letOf(nextId(this.host.cx.tables.ids), "const", declarator, at), body: [write, body] });
+  }
+
   /** @throws {CompileError} */
   statementOf(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
     const declaration = unsupportedDeclaration(s);
@@ -492,7 +513,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         const left: Ref<Stmt | Pattern> = s.left;
         if (left.kind === "let" && isUsing(left.keyword)) throw usingInHead(left);
-        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...of' loops over a variable declared outside them", left);
+        if (left.kind !== "let") {
+          const lowered = this.outerLoop(s);
+          return this.host.statement(lowered);
+        }
+        if (left.keyword === "var") throw unsupported("'for...of' loops over a variable declared outside them", left);
         const d: Ref<Declarator> = left.declarations[0]!;
         if (left.declarations.length === 1 && (d.target.kind === "array" || d.target.kind === "object")) {
           const lowered = this.host.loopPattern(s, d, d.target);
