@@ -145,11 +145,84 @@ async function main() {
   match (n) {
     case 1 => {
       await one();
+      console.log("awaited");
     },
     case _ => {},
   }
 }
-// error: 'await' inside match arms are not supported yet
+// expect: awaited
+// case: async_await_in_arms
+type Job = { kind: "add"; by: i64; label: string } | { kind: "wait"; label: string } | { kind: "skip" };
+
+async function bump(n: i64): Promise<i64> {
+  await yieldNow();
+  return n + 1;
+}
+
+function job(i: i64): Job {
+  if (i === 0) return { kind: "add", by: 2, label: "add" + i };
+  if (i === 1) return { kind: "wait", label: "wait" + i };
+  return { kind: "skip" };
+}
+
+async function run(j: Job): Promise<string> {
+  return match (j) {
+    case { kind: "add", by, label } => {
+      const n = await bump(by);
+      return `${label} ${n}`;
+    },
+    case { kind: "wait", label } => {
+      await yieldNow();
+      return label;
+    },
+    case { kind: "skip" } => "skipped",
+  };
+}
+
+async function main() {
+  for (let i = 0; i < 3; i++) {
+    const done = await run(job(i));
+    console.log(done);
+  }
+  for (let i = 0; i < 2; i++) {
+    const shown = match (job(i)) {
+      case { kind: "add", label } | { kind: "wait", label } => {
+        await yieldNow();
+        return label;
+      },
+      case _ => "-",
+    };
+    console.log(shown);
+  }
+  const n: i64 | null = 4;
+  const v = match (n) {
+    case null => 0,
+    case m => await bump(m),
+  };
+  console.log(v);
+}
+// expect: add0 3
+// expect: wait1
+// expect: skipped
+// expect: add0
+// expect: wait1
+// expect: 5
+// case: async_await_in_arm_of_expression
+async function one(): Promise<i64> {
+  return 1;
+}
+
+async function main() {
+  const n = 1;
+  console.log(match (n) {
+    case 1 => {
+      const x = await one();
+      return x;
+    },
+    case _ => 0,
+  });
+}
+// error: 'await' in a match arm needs the match to be a statement of its own
 // case: async_await_in_expression
 async function one(): Promise<i64> {
   return 1;

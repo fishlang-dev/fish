@@ -30,6 +30,7 @@ import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
+import { byteSize } from "./sizes.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
@@ -254,6 +255,44 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
     }
     loops.set(s, at);
   }
+  // A match whose arms pause keeps the subject it owns in the frame, then any value it gives, and
+  // each binding borrowing a part that has no place of its own keeps the copy it points at there.
+  let matches = new NodeMap<Expr, usize>();
+  let copies = new Map<LocalId, usize>();
+  let matchesMet: Expr[] = [];
+  walkWhile({ of: "stmts", node: bodyOf(tables.arenas, tables.arenas.instanceOf(id)).body }, (n) => {
+    if (n.of === "expr" && (n.node.kind === "arrow" || n.node.kind === "function")) return false;
+    if (n.of === "expr" && n.node.kind === "match" && pausesIn(n.node)) matchesMet.push({ ...n.node });
+    return true;
+  });
+  const paused = matchesMet.length;
+  while (matchesMet.length > 0) {
+    const e = matchesMet.shift()!;
+    if (e.kind !== "match") continue;
+    const inst = tables.arenas.instanceOf(id);
+    const subject = fields.length;
+    fields.push({ name: "match", type: inst.coercions.get(e.subject) ?? inst.types.get(e.subject)! });
+    const gives = inst.types.get(e);
+    if (gives !== undefined && gives !== "void" && gives !== "never") fields.push({ name: "given", type: gives });
+    matches.set(e, subject);
+  }
+  let copied: [LocalId, usize][] = [];
+  if (paused > 0 && concrete === true) {
+    const inst = tables.arenas.instanceOf(id);
+    for (const at of inst.patterns.ids()) {
+      const local = inst.locals.getById(at);
+      const info = inst.patterns.getById(at);
+      if (local === undefined || info === undefined || info.kind !== "any") continue;
+      const type = tables.arenas.localOf(local).type;
+      if (tables.typing.kindOf(type) !== "ref" || type === info.type) continue;
+      copied.push([local, Math.max(1, Math.ceil((byteSize(tables.typing, info.type) as f64) / 8)) as usize]);
+    }
+  }
+  for (const [local, words] of copied) {
+    if (copies.has(local)) continue;
+    copies.set(local, fields.length);
+    fields.push({ name: "copy", type: tables.typing.fixedType("i64", words) });
+  }
   // What `return(v)` and `throw(e)` hand a synchronous generator, held only until the resume
   // point that takes it.
   const made = tables.typing.rec(generator);
@@ -262,7 +301,20 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
     if (made.throws !== undefined) fields.push({ name: GIVEN_ERROR, type: made.throws });
   }
   tables.typing.setFrame(generator, fields);
-  tables.arenas.instanceMut(id).frame = { locals, loops, awaits };
+  tables.arenas.instanceMut(id).frame = { locals, loops, awaits, matches, copies };
+}
+
+// Whether a match's arms await or yield, outside the functions written in them.
+function pausesIn(e: Ref<Expr>): boolean {
+  let found: boolean[] = [];
+  walkWhile({ of: "expr", node: e }, (n) => {
+    if (found.length > 0) return false;
+    if (n.of === "expr" && (n.node.kind === "arrow" || n.node.kind === "function")) return false;
+    if (n.of === "stmt" && n.node.kind === "function") return false;
+    if (n.of === "expr" && ((n.node.kind === "unary" && n.node.op === "await") || n.node.kind === "yield")) found.push(true);
+    return found.length === 0;
+  });
+  return found.length > 0;
 }
 
 // Resolves every name and gives every value expression a type. Codegen trusts the result.
@@ -5885,6 +5937,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
     return this.control().yielding(e);
+  }
+
+  /** @throws {CompileError} */
+  awaiting(this: Mut<this>, e: Ref<Expr>): void {
+    this.control().awaiting(e);
   }
 
   /** @throws {CompileError} */
