@@ -95,14 +95,14 @@ const RULES: Rule[] = [
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
   { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
-  { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace" },
+  { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace and table" },
   { id: "json", action: "unsupported", title: "JSON.parse revivers and JSON.stringify replacer functions" },
   { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
   { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
 ];
 
 // The console methods Fish has.
-const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace"]);
+const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace", "table"]);
 
 // A rejected construct has no Fish equivalent and needs a redesign; a guided one, a rewrite.
 function weight(a: Action): usize {

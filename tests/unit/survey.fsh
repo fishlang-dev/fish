@@ -178,7 +178,7 @@ test("forms that look alike are told apart", () => {
   same(`${featureOf("nodeBuiltins", "tls") ?? "undefined"}, ${featureOf("nodeBuiltins", "https") ?? "undefined"}`, "node:tls, node:http server shim", "featureOf");
   countsAre('import path from "path";\nimport { sep } from "path";\nexport function f(x: string) {\n  return path.join(x, sep) + path.toNamespacedPath(x);\n}\n', ["nodeBuiltins: 1"]);
   countsAre('import path from "node:path";\nexport const b = path.isAbsolute(x) ? path.format(path.parse(x)) : x;\n', []);
-  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.table(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
+  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.dir(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
   countsAre("function f() {\n  const a = process.argv[2];\n  const h = process.env.HOME;\n  process.exit(1);\n}\n", []);
   countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n  const c = { ...process.env, Z: "1" };\n  process.env.W += "x";\n}\n', ["process: 1"]);
   countsAre('function f() {\n  process.stdout.write("a");\n  process.stderr.write("b");\n  const t = process.stdout.isTTY;\n  const o = process.stdout;\n}\n', ["process: 1"]);
@@ -376,7 +376,7 @@ test("the Markdown comparison has a then and now table and the rules that moved"
   const dir = project([["a.ts", "var a = 1;\n"]]);
   const then = survey(dir);
   try {
-    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.table(a);\nconsole.debug(a);\n");
+    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.dir(a);\nconsole.debug(a);\n");
   } catch (e) {
     assert(false, e.message);
   }
@@ -572,17 +572,17 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
 });
 
 test("a comparison lists the rules that moved, the furthest first, a new rule from nothing", () => {
-  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.table(f, 1);\n"]]);
+  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.dir(f, 1);\n"]]);
   try {
     const then = readReport(JSON.stringify(survey(dir)));
-    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.table(f, 1) && console.table(g, 2) && console.table(h, 3);\ndelete o.k;\n");
+    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.dir(f, 1) && console.dir(g, 2) && console.dir(h, 3);\ndelete o.k;\n");
     const c = compare(then, survey(dir));
     list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "G7 0 1 1", "R3 0 1 1"], "the rules");
     assert(c.then.counts.reject === 0, `then rejects ${c.then.counts.reject}`);
     assert(c.now.counts.reject === 1, `now rejects ${c.now.counts.reject}`);
     const text = formatComparison(c);
     assert(text.includes("rejected  0 -> 1 (+1)"), text);
-    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace (1 -> 3)"), text);
+    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace and table (1 -> 3)"), text);
     assert(text.indexOf("rewrites that changed") < text.indexOf("waiting on Fish, changed"), text);
     assert(formatComparison(compare(then, then)).includes("no rule's count changed"), formatComparison(compare(then, then)));
   } catch (e) {

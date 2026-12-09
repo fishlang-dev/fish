@@ -270,6 +270,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.concatTakesStrings": "'concat' takes strings, and this is '{0}'; convert it with 'String(x)'",
   "expr.conditionBoolean": "condition must be a boolean, not '{0}'; compare explicitly, e.g. 'n !== 0'",
   "expr.conditionOption": "condition must be a boolean, not the Option '{0}'; check it with '!== null'",
+  "expr.consoleTableArgs": "'console.table' takes the one value it prints; choosing its columns is not supported yet",
   "expr.consoleAssertArgs": "'console.assert' takes a condition, then what to print when it fails",
   "expr.consoleGroupEndArgs": "'console.groupEnd' takes no arguments",
   "expr.consoleGroupEndPlain": "'console.{0}' is called plainly, as in 'console.{0}()'",
