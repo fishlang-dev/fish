@@ -11,7 +11,7 @@ import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUs
 import { expanded, sourced } from "./analysis.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
+import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
@@ -3180,6 +3180,47 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
   return process.exit(0);
 }
 
+// `fishc routes`: prints the routes `file`'s program adds to std's routers, of each router mounted
+// in no other, in the order it tries them: the method, the path and where the route is added, with
+// the router's name when there are several. A route that never runs, or one meeting another with
+// neither the more specific, fails the check as it fails a build.
+/** @throws {Error | IoError} */
+function routesFile(file: string): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc routes: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  try {
+    let looked: string[] = [];
+    // A check read back from the cache would hold no routes.
+    const kept = new Queries(file, undefined, new Map<string, string>()).checked(sessionWith(false, false, true), looked, undefined);
+    const rows = kept.checked.tables.routeTable;
+    if (rows.length === 0) {
+      console.error(`fishc routes: ${file} adds no route with a string method and path to a router it declares`);
+      return process.exit(0);
+    }
+    const several = rows.some((r) => r.router !== rows[0]!.router);
+    let methods: usize = 0;
+    let paths: usize = 0;
+    for (const r of rows) {
+      if (r.method.length > methods) methods = r.method.length;
+      if (r.path.length > paths) paths = r.path.length;
+    }
+    for (const r of rows) {
+      const at = sourceOf(src, file, r.start, kept.loaded.sources);
+      const place = locate(at.src, at.offset);
+      console.log(`${several ? `${r.router} ` : ""}${r.method.padEnd(methods)}  ${r.path.padEnd(paths)}  ${at.file}:${place.line}:${place.col}`);
+    }
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // `fishc mock`: serves the OpenAPI document of `file`'s routes, or `file` itself when it is a
 // document, from the mock server on `port`, its answers made from `seed`.
 /** @throws {Error | IoError} */
@@ -4110,6 +4151,10 @@ async function main(): Promise<void> {
     if (positionals.length > 2 || (sub !== undefined && sub !== "hint") || flags.some((k) => k !== "panic" && k !== "check")) fail(usageOf("learn"));
     const code = await learn(sub === "hint", values.check === true);
     process.exit(code);
+  }
+  if (command === "routes") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("routes"));
+    routesFile(named!);
   }
   if (command === "client") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "types")) fail(usageOf("client"));

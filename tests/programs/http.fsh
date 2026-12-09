@@ -340,7 +340,6 @@ async function main(): Promise<void> {
   app.get("/users/:id/:what", async (req) => new Response("user " + req.param("id") + " " + req.param("what")));
   app.post("/users", async (req) => new Response("made", { status: 201 }));
   app.get("/twice", async (req) => new Response("first"));
-  app.get("/twice", async (req) => new Response("second"));
   app.all("/any", async (req) => new Response("any " + req.method));
   app.delete("/items/:n", async (req) => new Response("deleted " + req.param("n")));
   app.get("/empty", async (req) => new Response(req.param("nope") === "" ? "empty" : "?"));

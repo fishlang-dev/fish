@@ -42,6 +42,7 @@ export const COMMANDS: Command[] = [
   { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]"] },
   { name: "schema", summary: "write the JSON Schema of a type", usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"] },
   { name: "mock", summary: "serve made-up answers for a program's routes or an OpenAPI document", usage: ["fishc mock <file.fsh|spec.json> [--port <n>] [--seed <n>]"] },
+  { name: "routes", summary: "list the routes a program's routers serve, in the order each tries them", usage: ["fishc routes <file.fsh>"] },
   { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
   { name: "site", summary: "render a site's Markdown pages through its JSX layout, or serve it reloading as it changes", usage: ["fishc site build [<dir>] [-o <out>]", "fishc site serve [<dir>] [-o <out>] [--port <n>]"] },
   { name: "db", summary: "write Fish types for a database's tables", usage: ["fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]"] },
