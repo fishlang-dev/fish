@@ -773,6 +773,7 @@ export function stringMethods(typing: Mut<Typing>): Record<string, [Type[], Type
     isWellFormed: [[], "boolean", 0],
     toWellFormed: [[], "string", 0],
     graphemes: [[], strings, 0],
+    localeCompare: [["string"], "i64", 1],
   };
 }
 

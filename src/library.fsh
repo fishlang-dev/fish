@@ -147,6 +147,7 @@ export class Library<C extends Context> {
     const method = stringMethods(this.ctx.tables().typing)[callee.name];
     if (method === undefined) throw new CompileError("E0502", `strings have no method '${callee.name}' yet${didYouMean(callee.name, Object.keys(stringMethods(this.ctx.tables().typing)))}`, callee.start, callee.end);
     const [params, returns, required] = method;
+    if (callee.name === "localeCompare" && e.args.length > 1) throw new CompileError("E0504", "'localeCompare' takes 1 argument: Fish orders strings by UTF-16 code units in every locale, so it takes no locales or options", e.start, e.end);
     if (e.args.length < required || e.args.length > params.length) {
       const count = required === params.length ? `${required}` : `${required} or ${params.length}`;
       throw new CompileError("E0504", `'${callee.name}' takes ${count} argument${params.length === 1 ? "" : "s"}`, e.start, e.end);

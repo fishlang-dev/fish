@@ -1631,6 +1631,10 @@ class Interpreter<H extends ComptimeHost> {
         return s.toUpperCase();
       case "toLowerCase":
         return s.toLowerCase();
+      case "localeCompare": {
+        const t = textArg(args, 0);
+        return s < t ? -1n : s > t ? 1n : 0n;
+      }
       case "replace":
         return s.replace(textArg(args, 0), textArg(args, 1));
       case "padStart": {
