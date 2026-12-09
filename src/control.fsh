@@ -465,7 +465,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         return undefined;
       case "debugger":
-        throw unsupported("'debugger' statements", s);
+        return undefined;
       case "empty": {
         // A generic function lifted from here in an earlier check of this body.
         const lifted = this.host.cx.tables.liftedFunctions.get(s);

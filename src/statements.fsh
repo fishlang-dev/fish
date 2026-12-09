@@ -644,6 +644,12 @@ export class Statements<H extends CodegenHost> {
       case "unsafe":
         this.transfers().scoped(s.body);
         return;
+      // A trap a debugger stops at and can continue past; a release build leaves it out.
+      case "debugger":
+        if (this.host.release) return;
+        this.host.intrinsics.add("declare void @llvm.debugtrap()");
+        this.host.emit("call void @llvm.debugtrap()");
+        return;
       // A comptime block runs while compiling and leaves nothing to run.
       case "comptime":
         const part = this.host.current;
