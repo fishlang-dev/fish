@@ -549,6 +549,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return this.host.statement(values);
         }
         if (s.await) {
+          // A class with a `[Symbol.asyncIterator]` method is looped over through what it gives.
+          const asyncIterator = this.exprs().asyncIteratorCall(s.right, object);
+          if (asyncIterator !== undefined) {
+            const replaced = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: asyncIterator });
+            return this.host.statement(replaced);
+          }
           this.host.awaitLoop(s, d.target.name, left.keyword === "let", through, object);
           return undefined;
         }

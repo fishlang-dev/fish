@@ -1250,9 +1250,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return this.typeFns().utility(t.name, args, spanOf(t), argAt);
     }
     // TypeScript's iterator types, unless the program declares its own of the name: an iterator is
-    // what a generator is, and an iterable anything `for...of` reads.
+    // what a generator is, an async one what an async generator is, and an iterable anything
+    // `for...of` reads.
     if (ITERATORS.includes(t.name)) {
       if (args.length !== 1) throw catalogued("E0116", "resolve.givesArgs", [t.name], t.start, t.end);
+      if (t.name.startsWith("Async")) return this.host.tables.typing.asyncGeneratorInterface(args[0]!);
       return t.name === "Iterable" ? this.host.tables.typing.iterableInterface(args[0]!) : this.host.tables.typing.generatorInterface(args[0]!);
     }
     if (t.name === "this") throw catalogued("E0105", "resolve.thisType", [], t.start, t.end);
@@ -2767,7 +2769,7 @@ function unlocked(typing: Ref<Typing>, u: Type): boolean {
   return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared");
 }
 
-const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
+const ITERATORS = ["Iterator", "IterableIterator", "Iterable", "AsyncIterator", "AsyncIterableIterator"];
 
 const INTEGER_NAMES = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
 const REFINEMENTS = ["Range", "MinLength", "MaxLength"];

@@ -8,7 +8,7 @@ import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
 import type { Expr, ObjectProp, Span } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
-import { EMBEDDED, ITERATOR, type ParamType, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, type DynType, type HandleType, type BlockType, type SharedType, type InteriorType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_ITERATOR, EMBEDDED, ITERATOR, type ParamType, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, type DynType, type HandleType, type BlockType, type SharedType, type InteriorType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { ArrayType, MapType, PointerType, Integer, UnionType, ClassType, Field, ObjectType, RefType, Type } from "./typing.fsh";
 import { EXPRESSION_FORMS, IMPORT_META_MEMBERS, unsupported } from "./unsupported.fsh";
 import { keyParts, leafOf } from "./keys.fsh";
@@ -857,16 +857,30 @@ export class Expressions<C extends Context> implements Union<C> {
   // `source[Symbol.iterator]()`, when `held` is a class with that method: what iterating it runs.
   /** @throws {CompileError} */
   iteratorCall(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined {
+    return this.keyedCall(source, held, ITERATOR);
+  }
+
+  // `source[Symbol.asyncIterator]()`, when `held` is a class with that method: what `for await`
+  // over it runs.
+  /** @throws {CompileError} */
+  asyncIteratorCall(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined {
+    return this.keyedCall(source, held, ASYNC_ITERATOR);
+  }
+
+  // A call of the method `name` on `source`, when `held` is a class with it or a parameter of an
+  // interface declaring it.
+  /** @throws {CompileError} */
+  private keyedCall(this: Mut<this>, source: Ref<Expr>, held: Type, name: string): Expr | undefined {
     const t = this.ctx.tables().typing.lower(held);
     const r = recOf(this.typing(), t);
     // A parameter of an interface declaring the method has it in every instance.
     const bound = r !== undefined && r.kind === "param" && this.typing().iterableElement(t) === undefined ? recOf(this.typing(), r.bound) : undefined;
     let has = false;
-    if (isClassType(this.typing(), t)) has = this.expecting().inheritedOf(t, "methods", ITERATOR) !== undefined;
-    else if (bound !== undefined && bound.kind === "interface") for (const m of bound.methods) if (m.name === ITERATOR) has = true;
+    if (isClassType(this.typing(), t)) has = this.expecting().inheritedOf(t, "methods", name) !== undefined;
+    else if (bound !== undefined && bound.kind === "interface") for (const m of bound.methods) if (m.name === name) has = true;
     if (!has) return undefined;
     const id = nextId(this.ctx.tables().ids);
-    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: ITERATOR, optional: false, start: source.start, end: source.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name, optional: false, start: source.start, end: source.end };
     return { id, kind: "call", callee, args: [], typeArgs: [], optional: false, start: source.start, end: source.end };
   }
 
