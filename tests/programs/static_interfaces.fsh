@@ -76,13 +76,11 @@ class Sum {
     return new Sum(a.n + b.n);
   }
 }
-function fold<T extends Monoid>(items: T[]): T {
-  let acc = T.empty();
-  for (const x of items) acc = T.combine(acc, x);
-  return acc;
+function fold<T extends Monoid>(a: T, b: T): T {
+  return T.combine(T.combine(T.empty(), a), b);
 }
 function main() {
-  const total = fold<Sum>([new Sum(2), new Sum(3)]);
+  const total = fold<Sum>(new Sum(2), new Sum(3));
   console.log(total.n);
 }
 
