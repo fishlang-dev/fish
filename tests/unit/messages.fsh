@@ -98,6 +98,19 @@ test("coercion messages choose between whole messages", () => {
   same(message("expr.changeBelowReadOnly", ["assign to", "p.at.x", "at"]), "cannot assign to 'p.at.x' because 'at' is a read-only property", "a field below a read-only one");
 });
 
+test("std method messages choose between whole messages", () => {
+  same(message("expr.takesArgOr", ["slice", "1", "2"]), "'slice' takes 1 or 2 arguments", "a range of arguments");
+  same(message("expr.takesArg", ["repeat", "1", "1"]), "'repeat' takes 1 argument", "one argument");
+  same(message("expr.tupleRangeElements", ["[i64, string?]", "1", "2", "3"]), "type '[i64, string?]' has 1 to 2 elements, but this literal has 3", "a tuple with optional elements");
+  same(message("expr.tupleAtLeastElement", ["[i64, ...string[]]", "1", "1", "0"]), "type '[i64, ...string[]]' has at least 1 element, but this literal has 0", "a tuple with a rest");
+  same(message("expr.regexLastIndexTest", ["'test'", "test"]), "a Fish regex keeps no 'lastIndex', so 'test' on a regex with the 'g' flag would start at 0 every time;  drop the flag", "a global regex's test");
+  same(message("expr.regexLastIndexExecSticky", ["'exec'", "exec"]), "a Fish regex keeps no 'lastIndex', so 'exec' on a regex with the 'y' flag would start at 0 every time; use 'matchAll' to go through every match, or drop the flag, or call 'execAt' with the position to match at", "a sticky regex's exec");
+  same(message("expr.parseNumberString", ["'Number'", "i64"]), "'Number' parses a string, not 'i64'; to convert a number, write 'x as f64'", "a number to parse");
+  same(message("expr.simdMaskNoOp", ["m32x4", "load", "4"]), "'m32x4' has no 'load'; make one with 'm32x4(...)' with its 4 lanes, 'm32x4.splat(x)'", "a mask's statics");
+  same(message("expr.arrayCallbackPassesAcc", ["reduce"]), "'reduce' passes its callback the accumulator, the element and its index; JavaScript's last argument, the array, isn't passed, since the array is already borrowed", "an array's reduce");
+  same(message("expr.typedNoStaticMake", ["Uint8Array", "frob"]), "'Uint8Array' has no static 'frob'; make one with 'new Uint8Array(...)', 'Uint8Array.from(xs)' or 'Uint8Array.of(...)'", "a typed array's statics");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {

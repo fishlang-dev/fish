@@ -151,3 +151,27 @@ function main() {
   const xs = new Array("a");
   console.log(xs.length);
 }
+// case: messages_library_string_one_argument
+// error: error[E0504]: 'repeat' takes 1 argument
+function main() {
+  const s = "ab";
+  console.log(s.repeat());
+}
+// case: messages_library_string_argument_range
+// error: error[E0504]: 'startsWith' takes 1 or 2 arguments
+function main() {
+  const s = "ab";
+  console.log(s.startsWith());
+}
+// case: messages_library_array_at
+// error: error[E0504]: 'at' takes a position, like 'at(-1)' for the last element
+function main() {
+  const xs: i64[] = [1, 2];
+  console.log(xs.at());
+}
+// case: messages_library_regex_last_index
+// error: error[E0508]: a Fish regex keeps no 'lastIndex', so 'test' on a regex with the 'g' flag would start at 0 every time;  drop the flag
+function main() {
+  const r = /a/g;
+  console.log(r.test("a"));
+}
