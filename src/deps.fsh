@@ -100,6 +100,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
+  add(m, ["open", "opn", "open-cli"], IN_STD("std:cli's openExternal"));
   add(m, ["inquirer", "prompts", "@inquirer/prompts", "enquirer"], IN_STD("std:cli's confirm, input, password and select"));
   add(m, ["string-width", "text-table", "cli-table3", "columnify"], IN_STD("std:cli's displayWidth, formatTable and printTable"));
   add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));

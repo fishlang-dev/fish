@@ -135,3 +135,31 @@ function main() {
   console.log(formatTable([["\u001b[31mred\u001b[0m", "1"], ["👍", "2"]]).replaceAll("\u001b", "^"));
   printTable([]);
 }
+// case: cli_open_external
+// expect: opening [https://example.com/a b?x=1&y=$(id)] 1
+// expect: opened
+// expect: opening [/missing/file] 1
+// expect: couldn't open '/missing/file' (exit 3)
+// expect: openExternal won't open '': it must not be empty or start with '-'
+// expect: openExternal won't open '--help': it must not be empty or start with '-'
+import { openExternal } from "std:cli";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+// A stand-in for the system's opener, first on PATH, that shows the arguments it was given.
+function main(): void throws IoError {
+  const dir = mkdtempSync(`${tmpdir()}/opener-`);
+  for (const name of ["open", "xdg-open"]) {
+    writeFileSync(`${dir}/${name}`, "#!/bin/sh\necho \"opening [$1] $#\"\ncase \"$1\" in *missing*) exit 3;; esac\n");
+    chmodSync(`${dir}/${name}`, 0o755);
+  }
+  process.env["PATH"] = dir;
+  for (const target of ["https://example.com/a b?x=1&y=$(id)", "/missing/file", "", "--help"]) {
+    try {
+      openExternal(target);
+      console.log("opened");
+    } catch (e) {
+      console.log(e.message.startsWith("openExternal") ? e.message : e.message.slice(e.message.indexOf(" ") + 1));
+    }
+  }
+  rmSync(dir, { recursive: true });
+}
