@@ -270,7 +270,7 @@ export class Operations<C extends Context> {
       const declared = (m.type !== undefined) ? this.ctx.resolveType(m.type) : this.ctx.tables().typing.blockType("JsValue");
       const optional = m.optional === true ? this.ctx.tables().typing.unionType([declared, "null"]) : declared;
       const view = this.ctx.tables().typing.jsView(optional);
-      return this.interop().crossing(view, `'${jsClass.name}.${e.name}' is a`, e);
+      return this.interop().crossing(view, "expr.jsStaticIs", [`${jsClass.name}.${e.name}`], e);
     }
     if (e.object.kind === "ident" && isTypedName(e.object.name) && (this.ctx.lookup(e.object.name, undefined) === undefined) && !this.ctx.classes().has(e.object.name)) {
       if (e.name !== "BYTES_PER_ELEMENT" || e.object.name === "ArrayBuffer") throw catalogued("E0502", "expr.noStaticProperty", [e.object.name, shownName(e.name)], e.start, e.end);

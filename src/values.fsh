@@ -198,16 +198,16 @@ export class Expressions<C extends Context> implements Union<C> {
         signatures.push(this.interop().jsParams(x.params));
         generic.push(x.typeParams.length > 0);
       }
-      const k = found.length > 1 ? this.interop().jsSignature(e, signatures, generic, `'${jsClass.name}.${callee.name}'`) : 0;
+      const k = found.length > 1 ? this.interop().jsSignature(e, signatures, generic, "expr.jsNoSignature", [`${jsClass.name}.${callee.name}`]) : 0;
       const m = cloneTypeMember(found[k]!);
       if (m.kind !== "method") throw catalogued("E0503", "expr.propertyNotMethod", [callee.name, jsClass.name], callee.start, callee.end);
       if (m.typeParams.length > 0) throw unsupported("generic methods of a package's types", callee);
       const params = this.interop().jsParams(m.params);
-      params.forEach((p) => this.interop().crossing(p, `'${jsClass.name}.${callee.name}' takes a`, e));
+      params.forEach((p) => this.interop().crossing(p, "expr.jsStaticTakes", [`${jsClass.name}.${callee.name}`], e));
       this.interop().jsArgs(e, params, m.params.map((p) => p.optional));
       const returns = m.returns !== undefined ? this.ctx.resolveType(m.returns) : this.ctx.tables().typing.blockType("JsValue");
       const viewed = returns === "void" ? "void" : this.ctx.tables().typing.jsView(returns);
-      return { type: this.interop().crossing(viewed, `'${jsClass.name}.${callee.name}' gives a`, e), what: `'${callee.name}'` };
+      return { type: this.interop().crossing(viewed, "expr.jsStaticGives", [`${jsClass.name}.${callee.name}`], e), what: `'${callee.name}'` };
     }
     if (callee.kind === "ident" && TIMER_CALLS.has(callee.name) && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has(callee.name)) {
       const timer = this.interop().timerCall(e, callee.name);
