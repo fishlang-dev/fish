@@ -350,8 +350,8 @@ export const STD_MODULES: Record<string, string> = {
   // A durable key-value store in one file, imported as std:kv: a B-tree of pages, changed in
   // transactions a write-ahead log keeps whole across a crash.
   kv: readText("src/std/modules/kv.fsh"),
-  // Full-text search in memory, imported as std:search: an inverted index ranked by BM25, changed a
-  // document at a time.
+  // Full-text search, imported as std:search: an inverted index ranked by BM25, changed a document
+  // at a time, in memory or kept in a std:kv store.
   search: readText("src/std/modules/search.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
   // std:test.
