@@ -65,6 +65,7 @@ import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { upgrade } from "./upgrade.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
+import { answered, executeOf, failure, install, Kernel, readConnection, type Message } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
@@ -2759,14 +2760,40 @@ function replError(e: Ref<CompileError>, source: string, at: usize, line: string
 
 // What the repl needs to answer a line: what each check's session is made with, the file each line's program is
 // written to, beside the working directory's own so its imports resolve, and the binary a line
-// that has to run is built as.
-type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; binary: string };
+// that has to run is built as. With `capture`, as a notebook cell runs, what a line prints is kept
+// in `out` and `err` rather than written, and the value of the line's last expression in `result`.
+type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; binary: string; capture: boolean; out: string; err: string; result: string | undefined };
+
+// Printed between what a captured expression's program printed while computing its value and the
+// value itself.
+const VALUE_MARK = "\u001dfishc-value\u001d";
+
+function replSay(repl: Mut<Repl>, text: string): void {
+  if (repl.capture) repl.out += text + "\n";
+  else console.log(text);
+}
+
+function replWarn(repl: Mut<Repl>, text: string): void {
+  if (repl.capture) repl.err += text + "\n";
+  else console.error(text);
+}
+
+// What a captured line's program printed, its value split off after VALUE_MARK.
+function replPrinted(repl: Mut<Repl>, stdout: string): void {
+  const at = stdout.lastIndexOf(VALUE_MARK + "\n");
+  if (at < 0) {
+    repl.out += stdout;
+    return;
+  }
+  repl.out += stdout.slice(0, at);
+  repl.result = stdout.slice(at + (VALUE_MARK.length as i64) + 1).replace(/\n$/, "");
+}
 
 // Checks `above` at the top level, or checks or runs `before`, the line and `after` in `main`
 // after the kept bindings, adding to what `main` declares each error the check says it throws.
 // Gives "void" for a line that was to be printed and has no value. With `typeOf`, a check prints
 // the type of the binding named REPL_VALUE.
-function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
+function replTried(repl: Mut<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
   for (let attempt = 0; attempt < 8; attempt++) {
     const made = program(state, above, before + line + after, true, awaits);
     try {
@@ -2774,15 +2801,25 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
       if (run) {
         let looked: string[] = [];
         built(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, repl.binary, false, "unwind", [], hostTarget(), false, false, looked);
-        Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+        if (!repl.capture) Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+        else {
+          const ran = Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+          replPrinted(repl, new TextDecoder().decode(ran.stdout));
+          repl.err += new TextDecoder().decode(ran.stderr);
+          const code = ran.exitCode ?? 1;
+          if (code !== 0) {
+            if (repl.err === "") repl.err = `the cell's program ended with exit code ${code}\n`;
+            return "failed";
+          }
+        }
       } else {
         const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], typeOf);
-        if (typed !== undefined) console.log(typed);
+        if (typed !== undefined) replSay(repl, typed);
       }
       return "done";
     } catch (e) {
       if (!(e instanceof CompileError)) {
-        console.error((e as { message: string }).message);
+        replWarn(repl, (e as { message: string }).message);
         return "failed";
       }
       let more: string[] = [];
@@ -2793,7 +2830,7 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
       }
       const nothing = e.code === "E0118" || (e.code === "E0305" && e.message.includes("gives nothing once awaited"));
       if (nothing && before !== "") return "void";
-      console.error(replError(e, made.source, above !== "" ? made.at : made.at + before.length, above !== "" ? above : line));
+      replWarn(repl, replError(e, made.source, above !== "" ? made.at : made.at + before.length, above !== "" ? above : line));
       return "failed";
     }
   }
@@ -2802,7 +2839,13 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
 
 // Answers one statement of a line; false when it failed, which drops the rest of the line. A
 // declaration or binding replaces the kept lines declaring the same names once it checks.
-function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+function replEntry(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+  // Only the last statement's value is a cell's result; an earlier one's is printed.
+  const earlier = repl.result;
+  if (earlier !== undefined) {
+    repl.out += earlier + "\n";
+    repl.result = undefined;
+  }
   if (entry.kind === "declaration" || entry.kind === "binding") {
     let trial = without(state, entry.names);
     if (!replKept(repl, trial, entry)) return false;
@@ -2820,21 +2863,25 @@ function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
       writeFileSync(repl.file, program(state, `const ${REPL_VALUE} = ${entry.text};`, "", false, false).source);
       const text = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [REPL_VALUE]);
       if (text !== undefined) {
-        console.log(text);
+        if (repl.capture) repl.result = text;
+        else console.log(text);
         return true;
       }
     } catch (_e) {}
   }
-  // An awaited value is named first, since an await can't sit inside the call that prints it.
-  const before = entry.awaits ? `const ${REPL_VALUE} = ` : "console.log(";
-  const after = entry.awaits ? `;\nconsole.log(${REPL_VALUE});` : ");";
+  // An awaited value is named first, since an await can't sit inside the call that prints it, and
+  // so is a captured one, so what computing it prints comes before VALUE_MARK.
+  const named = entry.awaits || repl.capture;
+  const before = named ? `const ${REPL_VALUE} = ` : "console.log(";
+  const mark = repl.capture ? `console.log(${JSON.stringify(VALUE_MARK)});\n` : "";
+  const after = named ? `;\n${mark}console.log(${REPL_VALUE});` : ");";
   const printed = replTried(repl, state, "", before, entry.text, after, entry.awaits, true);
   if (printed !== "void") return printed === "done";
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
 }
 
 // Keeps a declaration or binding in `state` once it checks there.
-function replKept(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+function replKept(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
   if (entry.kind === "declaration") {
     if (replTried(repl, state, entry.text, "", "", "", false, false) !== "done") return false;
     state.top.push(entry.text);
@@ -2857,14 +2904,14 @@ function replKept(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): bo
 }
 
 // Answers one of the repl's own commands.
-function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
+function replCommand(repl: Mut<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
   if (name === "help") {
-    for (const c of COMMANDS) console.log(`${c.usage.padEnd(14)}${c.does}`);
+    for (const c of COMMANDS) replSay(repl, `${c.usage.padEnd(14)}${c.does}`);
     return;
   }
   if (name === "state") {
-    for (const t of state.top) console.log(t);
-    for (const b of state.bindings) console.log(b);
+    for (const t of state.top) replSay(repl, t);
+    for (const b of state.bindings) replSay(repl, b);
     return;
   }
   if (name === "reset") {
@@ -2875,18 +2922,18 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
     return;
   }
   if (name !== "type" && name !== "load" && name !== "save") {
-    console.error(`'.${name}' is not a repl command; .help lists them`);
+    replWarn(repl, `'.${name}' is not a repl command; .help lists them`);
     return;
   }
   if (argument === "") {
-    console.error(`.${name} needs ${name === "type" ? "an expression" : "a file"}`);
+    replWarn(repl, `.${name} needs ${name === "type" ? "an expression" : "a file"}`);
     return;
   }
   if (name === "save") {
     try {
       writeFileSync(argument, program(state, "", "", true, state.awaits).source);
     } catch (e) {
-      console.error((e as { message: string }).message);
+      replWarn(repl, (e as { message: string }).message);
     }
     return;
   }
@@ -2896,14 +2943,32 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
     const list = entries(text);
     if (name === "load") {
       for (const entry of list) if (!isMain(entry) && !replEntry(repl, state, entry)) return;
-    } else if (list.length !== 1 || list[0]!.kind !== "expression") console.error(".type takes one expression");
+    } else if (list.length !== 1 || list[0]!.kind !== "expression") replWarn(repl, ".type takes one expression");
     else {
       // A `let`, so the type widens as a binding's would.
       const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, true);
-      if (shownType === "void") console.log("void");
+      if (shownType === "void") replSay(repl, "void");
     }
   } catch (e) {
-    console.error(e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+    replWarn(repl, e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+  }
+}
+
+// Answers what was typed or a notebook cell holds: one of the repl's commands, or Fish, a
+// statement at a time until one fails. False when something failed.
+function replAnswer(repl: Mut<Repl>, state: Mut<ReplState>, text: string): boolean {
+  const asked = command(text);
+  if (asked !== undefined) {
+    const before = repl.err;
+    replCommand(repl, state, asked.name, asked.argument);
+    return repl.err === before;
+  }
+  try {
+    for (const entry of entries(text)) if (!replEntry(repl, state, entry)) return false;
+    return true;
+  } catch (e) {
+    replWarn(repl, e instanceof CompileError ? painted(e, "repl", text) : (e as { message: string }).message);
+    return false;
   }
 }
 
@@ -2912,7 +2977,7 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
   const scratch = mkdtempSync(join(tmpdir(), "fishc-repl-"));
-  const repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-repl-${Date.now()}.fsh`), binary: join(scratch, "line") };
+  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-repl-${Date.now()}.fsh`), binary: join(scratch, "line"), capture: false, out: "", err: "", result: undefined };
   let state: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
   // An interrupt is how a repl is usually left, and it would leave the line's file behind.
   const file = repl.file;
@@ -2935,21 +3000,61 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
         text += "\n" + more;
       }
       if (text.trim() === ".exit") break;
-      const asked = command(text);
-      if (asked !== undefined) {
-        replCommand(repl, state, asked.name, asked.argument);
-        continue;
-      }
-      try {
-        for (const entry of entries(text)) if (!replEntry(repl, state, entry)) break;
-      } catch (e) {
-        console.error(e instanceof CompileError ? painted(e, "repl", text) : (e as { message: string }).message);
-      }
+      replAnswer(repl, state, text);
     }
   } finally {
     rmSync(repl.file, { force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
+  return process.exit(0);
+}
+
+// `fishc jupyter <connection-file>`: a Jupyter kernel whose cells are answered as the repl answers
+// lines, keeping declarations and bindings from one cell to the next.
+/** @throws {Error | IoError | JsonError} */
+async function runJupyter(path: string, locked: boolean, timed: boolean, checking: boolean): Promise<never> {
+  const connection = readConnection(path);
+  let kernel = await Kernel.open(connection);
+  const scratch = mkdtempSync(join(tmpdir(), "fishc-jupyter-"));
+  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-jupyter-${Date.now()}.fsh`), binary: join(scratch, "cell"), capture: true, out: "", err: "", result: undefined };
+  let state: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
+  // Jupyter interrupts by signalling the kernel's process group: the program a cell runs stops,
+  // and the kernel keeps its session.
+  process.on("SIGINT", () => {});
+  let count: i64 = 0;
+  while (true) {
+    const request = await kernel.requests.receive();
+    if (request === null) break;
+    const message: Ref<Message> = request.message;
+    await kernel.publish(message, "status", `{"execution_state":"busy"}`);
+    if (message.type === "execute_request") {
+      const asked = executeOf(message.content);
+      if (asked.storeHistory) count++;
+      if (!asked.silent) await kernel.publish(message, "execute_input", `{"code":${JSON.stringify(asked.code)},"execution_count":${count}}`);
+      repl.out = "";
+      repl.err = "";
+      repl.result = undefined;
+      const ok = replAnswer(repl, state, asked.code);
+      const said: [string, string][] = [["stdout", repl.out], ["stderr", ok ? repl.err : ""]];
+      for (const [name, text] of said) if (text !== "" && !asked.silent) await kernel.publish(message, "stream", `{"name":"${name}","text":${JSON.stringify(text)}}`);
+      const result = repl.result;
+      if (!ok) {
+        if (!asked.silent) await kernel.publish(message, "error", `{${failure(repl.err)}}`);
+        await kernel.reply(request, "execute_reply", `{"status":"error","execution_count":${count},${failure(repl.err)}}`);
+      } else {
+        if (result !== undefined && !asked.silent) await kernel.publish(message, "execute_result", `{"execution_count":${count},"data":{"text/plain":${JSON.stringify(result)}},"metadata":{}}`);
+        await kernel.reply(request, "execute_reply", `{"status":"ok","execution_count":${count},"user_expressions":{},"payload":[]}`);
+      }
+    } else {
+      const code = message.type === "is_complete_request" ? JSON.parse<{ code: string }>(message.content).code : "";
+      const answer = answered(message.type, message.content, VERSION, complete(code));
+      if (answer !== undefined) await kernel.reply(request, answer.type, answer.content);
+    }
+    await kernel.publish(message, "status", `{"execution_state":"idle"}`);
+    if (message.type === "shutdown_request") break;
+  }
+  rmSync(repl.file, { force: true });
+  rmSync(scratch, { recursive: true, force: true });
   return process.exit(0);
 }
 
@@ -4285,6 +4390,16 @@ async function main(): Promise<void> {
   if (command === "repl") {
     if (positionals.length !== 1 || flags.some((k) => k !== "panic")) fail(usageOf("repl"));
     runRepl(locked, timed, checking);
+  }
+  if (command === "jupyter") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("jupyter"));
+    try {
+      if (named! === "install") console.log(`wrote ${install(process.execPath)}`);
+      else await runJupyter(named!, locked, timed, checking);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
+    return;
   }
   // Parses a file without checking it, for test programs that only have to parse.
   if (command === "parse") {
