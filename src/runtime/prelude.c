@@ -730,9 +730,11 @@ static inline int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_f
 #define SO_SNDTIMEO 67
 #endif
 #include <stddef.h>
-// wasi-libc declares the socket calls for wasip2, which has sockets, and not for wasip1.
+// wasi-libc declares the socket calls for wasip2, which has sockets, and not for wasip1. Its
+// sockaddr_un has no path, so the runtime's Unix socket code gets one of its own, which no call
+// there accepts.
 #ifdef __wasip2__
-#include <sys/un.h>
+#define sockaddr_un fsh_sockaddr_un
 #else
 static inline int socket(int domain, int type, int protocol) { errno = ENOSYS; return -1; }
 static inline int bind(int fd, const struct sockaddr *at, socklen_t n) { errno = ENOSYS; return -1; }
@@ -743,8 +745,8 @@ static inline int getsockname(int fd, struct sockaddr *at, socklen_t *n) { errno
 static inline int getpeername(int fd, struct sockaddr *at, socklen_t *n) { errno = ENOSYS; return -1; }
 static inline ssize_t sendto(int fd, const void *data, size_t n, int flags, const struct sockaddr *to, socklen_t len) { errno = ENOSYS; return -1; }
 static inline ssize_t recvfrom(int fd, void *data, size_t n, int flags, struct sockaddr *from, socklen_t *len) { errno = ENOSYS; return -1; }
-struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
 #endif
+struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
 #else
 #include <netdb.h>
 #include <sys/epoll.h>
