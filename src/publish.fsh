@@ -28,6 +28,8 @@ export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; fi
 export function pack(file: string, dirty = false): Packed {
   let manifest = loadManifest(file, "lib");
   const dir = manifest.dir;
+  const missing = [manifest.description === undefined ? `description = "what the package does"` : "", manifest.license === undefined ? `license = "MIT", or another SPDX expression` : ""].filter((m) => m !== "");
+  if (missing.length > 0) throw new Error(`a published package says what it is and how it is licensed; add ${missing.join(" and ")} under [package] in ${MANIFEST}`);
   const shipped = publishedManifest(file, manifest);
   const outside = readManifest(shipped, dir).dependencies.find((d) => !("version" in d));
   if (outside !== undefined) throw new Error(`'${outside.name}' is a path or git dependency, and a published package depends only on the registry; give it a version range`);
