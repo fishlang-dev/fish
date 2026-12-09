@@ -12,7 +12,7 @@ import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { Local } from "./arenas.fsh";
-import { holdsArgument, unionField } from "./unions.fsh";
+import { holdsArgument, literalShape, unionField } from "./unions.fsh";
 import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
@@ -807,8 +807,9 @@ export class Operations<C extends Context> {
       return to;
     }
     const fallback = this.ctx.value(e.right);
-    // An Option of a reference takes a place to lend as its fallback.
-    const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
+    // An Option of a reference takes a place to lend as its fallback, and an array or object
+    // literal, `[]` among them, takes the shape of what the Option holds.
+    const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || this.shapeable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
     // A fallback of another type makes the union of the two, as TypeScript types it. A default
     // a destructuring assignment adds meets its target's type, so it must fit what the Option holds.
     if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option)) {
@@ -842,6 +843,15 @@ export class Operations<C extends Context> {
 
   private adaptableNow(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
     return isNumeric(to) && this.ctx.literalOnly(e, isFloat(to));
+  }
+
+  // Whether a literal takes the shape of this type, as `[]` does any array's.
+  private shapeable(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    const checking = this.ctx.checking();
+    const tb = this.ctx.tables();
+    const now = tb.rewrites.rewritten(given);
+    const types = tb.arenas.instanceOf(checking).types;
+    return now !== undefined ? literalShape(tb.typing, now, to, types) !== undefined : literalShape(tb.typing, given, to, types) !== undefined;
   }
 
   // `v === null` and `v === undefined` test a JsValue for JS's two empty values, which Fish's one
