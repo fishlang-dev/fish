@@ -234,6 +234,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       if (isNumeric(k)) {
         let all = this.typing().elementsOf(t as ObjectType);
         if (rest !== undefined) all.push(rest);
+        for (const u of this.typing().tailOf(t as ObjectType)) all.push(u);
         return this.typing().unionType(all);
       }
       const kr = this.recOf(k);
@@ -250,7 +251,10 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
         let types: Type[] = [];
         // A position past the fixed elements of a tuple with a rest element is the rest's type.
         for (const p of positions) {
-          if (rest !== undefined && p >= count) types.push(rest);
+          if (rest !== undefined && p >= count) {
+            types.push(rest);
+            for (const u of this.typing().tailOf(t as ObjectType)) types.push(u);
+          }
           else types.push(this.fieldType(t, p.toString(), at, keyAt, undefined));
         }
         return this.typing().unionType(types);
@@ -345,7 +349,7 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     if (tuple !== undefined) {
       const { rest } = this.typing().rec(tuple);
       const elements = this.typing().elementsOf(tuple);
-      if (rest !== undefined && elements.length > 0) throw new CompileError("E0114", `'Partial' of '${this.typing().show(t)}' would make a tuple with both optional and rest elements, which aren't supported yet`, at.start, at.end);
+      if (rest !== undefined && (elements.length > 0 || this.typing().tailOf(tuple).length > 0)) throw new CompileError("E0114", `'Partial' of '${this.typing().show(t)}' would make a tuple with both optional and rest elements, which aren't supported yet`, at.start, at.end);
       let optional: Type[] = [];
       for (const e of elements) optional.push(this.typing().unionType([e, "null"]));
       const many = rest === undefined ? undefined : this.typing().unionType([rest, "null"]);
@@ -377,7 +381,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       if (required !== undefined) for (let k: usize = required; k < elements.length; k++) elements[k] = this.typing().withoutNull(elements[k]!);
       const count = elements.length;
       const readonly = this.typing().readonlyTuple(tuple);
-      return this.typing().tupleType(elements, count, rest, readonly);
+      const tail = this.typing().tailOf(tuple);
+      return this.typing().tupleType(elements, count, rest, readonly, tail);
     }
     let fields: Field[] = [];
     for (const f of this.fieldsOf(t, "'Required'", at)) {
@@ -397,7 +402,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       const { required, rest } = this.typing().rec(tuple);
       const elements = this.typing().elementsOf(tuple);
       const count = required ?? elements.length;
-      return this.typing().tupleType(elements, count, rest, true);
+      const tail = this.typing().tailOf(tuple);
+      return this.typing().tupleType(elements, count, rest, true, tail);
     }
     let fields: Field[] = [];
     for (const f of this.fieldsOf(t, "'Readonly'", at)) {

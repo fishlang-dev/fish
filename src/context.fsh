@@ -187,6 +187,11 @@ export class ContextState {
   awaitable: NodeSet<Expr> = new NodeSet<Expr>();
   // The yields whose value is used where the generator can stop at them, and checking one.
   yieldable: NodeSet<Expr> = new NodeSet<Expr>();
+  // The matches written where the body can stop inside an arm, nothing else of their statement
+  // pending: a statement of their own, or all of a declaration's initializer or a return's value;
+  // and for each match being checked, whether its arms may await or yield.
+  pausable: NodeSet<Expr> = new NodeSet<Expr>();
+  matching: boolean[] = [];
   // Whether the body is a closure written inside `unsafe`.
   unsafe: boolean = false;
 }
@@ -293,6 +298,12 @@ export interface Context {
   // Declares a name a pattern binds, read-only, in the arm's scope.
   /** @throws {CompileError} */
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId;
+  // Marks an await written where the body can stop at it.
+  /** @throws {CompileError} */
+  awaiting(this: Mut<this>, e: Ref<Expr>): void;
+  // Makes a name a later alternative of a pattern binds the binding the first one declared.
+  /** @throws {CompileError} */
+  alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void;
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
@@ -805,6 +816,9 @@ export const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYT
 // borrow nothing.
 export const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
 export const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
+// The array methods a FixedArray has, those that neither change its length nor reorder it in
+// place nor lend it out past the call: each runs on an array of clones of its elements.
+export const FIXED_METHODS = new Set(["at", "toBase64", "toHex", ...Object.keys(SEARCHES), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS]);
 export const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(SEARCHES), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
 
 // The properties and methods a string, an array, or a Map or Set has, read from the sets the
@@ -907,7 +921,7 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
     case "or":
       return { type, kind: "or", alternatives: test.alternatives };
     case "object":
-      return { type, kind: "object", shapes: test.shapes, fields: test.fields };
+      return test.rest !== undefined ? { type, kind: "object", shapes: test.shapes, fields: test.fields, rest: test.rest } : { type, kind: "object", shapes: test.shapes, fields: test.fields };
     case "array":
       return { type, kind: "array", element: test.element, items: test.items };
     case "range":

@@ -5,13 +5,13 @@ import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
 import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
-import type { ArrayType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
+import type { ArrayType, FixedType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
-import { type Call, type Context, type Elements, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
+import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -85,6 +85,7 @@ export class Builtins<C extends Context> {
     } else {
       const t = this.ctx.value(source);
       const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      if (isFixed(this.typing(), held)) return this.fromFixed(e, held as FixedType, mapping);
       const inner = this.ctx.embeddedIterated(source, held);
       if (inner !== undefined) {
         const id = nextId(this.ctx.tables().ids);
@@ -115,6 +116,26 @@ export class Builtins<C extends Context> {
     const madeId = idOfExpr(made);
     const replaced = this.ctx.tables().rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
     return this.receivers().callMade(replaced);
+  }
+
+  // `Array.from(fixed)` clones a fixed array's elements onto a new array; with a function, it is
+  // that array mapped.
+  /** @throws {CompileError} */
+  fromFixed(this: Mut<this>, e: Ref<Call>, fixed: FixedType, mapping: boolean): { type: Type; what: string } {
+    const element = this.typing().rec(fixed).element;
+    if (!mapping) {
+      this.receivers().clonable(element, { start: e.start, end: e.end }, "Array.from");
+      this.ctx.tables().fixedArrays.addId(e.id);
+      const array = this.ctx.tables().typing.arrayType(element);
+      this.ctx.types().set(e, array);
+      return { type: array, what: "'Array.from'" };
+    }
+    const arrayName: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Array", start: e.start, end: e.end };
+    const fromCallee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: arrayName, name: "from", optional: false, start: e.start, end: e.end };
+    const from: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: fromCallee, args: [cloneExpr(e.args[0]!)], typeArgs: [], optional: false, start: e.start, end: e.end };
+    const mapCallee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: from, name: "map", optional: false, start: e.start, end: e.end };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: mapCallee, args: [cloneExpr(e.args[1]!)], typeArgs: [], optional: false, start: e.start, end: e.end });
+    return this.receivers().callMade(made);
   }
 
   // `Object.keys(o)`, `Object.values(o)` and `Object.entries(o)`: o's fields are known while
@@ -511,6 +532,8 @@ export class Builtins<C extends Context> {
       const id = nextId(this.ctx.tables().ids);
       parts.push({ id, kind: "spread", value: this.expecting().tupleElement(source, "...", at), start: at.start, end: at.end });
     }
+    const tail = this.typing().tailOf(t).length;
+    for (let k: usize = tail; k > 0; k--) parts.push(this.expecting().tupleElement(source, `-${k}`, at));
   }
 
   // The tuple a spread argument's variable holds, if it holds one.
@@ -1243,8 +1266,9 @@ export class Builtins<C extends Context> {
       return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.abort'" };
     }
     if (callee.name !== "timeout") throw new CompileError("E0502", `'AbortSignal' has no static method '${callee.name}'; it has 'timeout', 'any' and 'abort'`, callee.start, callee.end);
-    // The std library's own code is compiled whatever main is; a sync main never reaches it.
-    if (!this.ctx.st.runtime && e.start < STD_BASE) throw new CompileError("E0301", "'AbortSignal.timeout' needs the async runtime's timer, which runs when 'main' is an async function", e.start, e.end);
+    // The std library's own code, its modules included, is compiled whatever main is; a sync main
+    // never reaches it.
+    if (!this.ctx.st.runtime && !this.interop().fromStd(e.start)) throw new CompileError("E0301", "'AbortSignal.timeout' needs the async runtime's timer, which runs when 'main' is an async function", e.start, e.end);
     if (e.args.length !== 1) throw new CompileError("E0504", "'AbortSignal.timeout' takes how many milliseconds until it aborts, like 'AbortSignal.timeout(5000)'", e.start, e.end);
     this.ctx.expect(e.args[0]!, "i64");
     const t = this.ctx.value(e.args[0]!);

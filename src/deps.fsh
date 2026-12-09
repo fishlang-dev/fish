@@ -27,6 +27,7 @@ function equivalents(): Map<string, Equivalent> {
   // p-all runs a list of tasks and rejects with the first to fail.
   m.set("p-all", IN_STD("taskGroup, with { maxConcurrent: n } for a concurrency limit"));
   m.set("p-map", IN_STD("std:async's mapConcurrent"));
+  add(m, ["streaming-iterables", "it-batch", "it-parallel-batch"], IN_STD("std:async's buffered, mapStream and batched"));
   add(m, ["lodash.debounce", "debounce", "just-debounce-it"], IN_STD("std:async's debounce"));
   add(m, ["lodash.throttle", "throttle-debounce"], IN_STD("std:async's throttle and debounce"));
   m.set("dataloader", IN_STD("std:async's DataLoader"));
@@ -54,6 +55,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
+  m.set("pg-logical-replication", IN_STD("std:postgres's Replication, committed row changes from a logical replication slot"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
@@ -93,12 +95,16 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
+  add(m, ["peggy", "pegjs"], IN_STD("std:peg's @grammar, typed from labels rather than actions"));
   add(m, ["fast-xml-parser", "sax", "saxes", "xml2js", "xmlbuilder", "xmlbuilder2"], IN_STD("std:xml's XmlParser, parseXml and XmlBuilder"));
   add(m, ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"], IN_STD("std:toml's parseToml<T>"));
   add(m, ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"], IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"));
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
+  add(m, ["testcontainers", "@testcontainers/postgresql", "@testcontainers/redis"], IN_STD("std:services's postgres, redis and container, torn down with the test"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
+  add(m, ["http-proxy", "http-proxy-middleware", "express-http-proxy", "@fastify/http-proxy"], IN_STD("std:proxy's proxyTo, forwarding a Router's other requests to a service"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
+  add(m, ["@react-email/components", "@react-email/render", "react-email", "html-to-text"], IN_STD("std:email's components, renderEmail and plainText"));
   add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));

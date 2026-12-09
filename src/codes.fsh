@@ -870,6 +870,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0908: { title: "a Node built-in Fish doesn't have, or uses differently" },
   E0909: { title: "a source file larger than the compiler takes" },
   E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
+  E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },
@@ -930,6 +931,8 @@ class Node {
 }`,
     },
   },
+  // Raised by 'fishc db check' from a plan, never while compiling, so it has no example to build.
+  W0019: { title: "a query that reads a whole table: a filter no index serves, or no filter" },
   W0011: {
     title: "a parameter typed like Rust's '&T'",
     long: {
@@ -1008,6 +1011,54 @@ async function load(): Promise<u8[]> throws IoError {
 async function main() throws IoError {
   const text = await load();
   console.log(text.length);
+}`,
+    },
+  },
+  W0012: {
+    title: "state left half-changed if a future is cancelled at an await",
+    long: {
+      text: `An async function changes state that outlives its future, through 'this' or a parameter it
+borrows or shares, before an 'await', and changes it again after. A future is cancelled by being
+dropped at the await it waits on, as 'Promise.race', a timeout or an aborted task drops it, and
+then only the first change happens: a connection taken from a pool and never put back, a count
+raised and never lowered. It is a warning, so the program still builds.
+
+A change after the await that uses what the await gave, such as appending the bytes a read
+returned, doesn't warn: it consumes the result rather than completing the first change. Nor does
+a change in a branch that returns before the await.
+
+Rust's async code has the same hazard, which its documentation calls cancel safety; Node and Bun
+don't cancel promises.
+
+To fix it, make both changes on one side of the await, or undo the first with a 'using' guard,
+whose disposal runs when the future is dropped.`,
+      example: `async function work(gauge: shared<{ inside: Atomic<i64> }>): Promise<void> {
+  gauge.inside.add(1);
+  await sleep(10);
+  gauge.inside.sub(1);
+}
+
+async function main() {
+  await work(shared({ inside: new Atomic(0) }));
+}`,
+      fixed: `class Inside {
+  gauge: shared<{ inside: Atomic<i64> }>;
+  constructor(gauge: shared<{ inside: Atomic<i64> }>) {
+    this.gauge = gauge;
+    this.gauge.inside.add(1);
+  }
+  [Symbol.dispose](): void {
+    this.gauge.inside.sub(1);
+  }
+}
+
+async function work(gauge: shared<{ inside: Atomic<i64> }>): Promise<void> {
+  using _inside = new Inside(gauge.clone());
+  await sleep(10);
+}
+
+async function main() {
+  await work(shared({ inside: new Atomic(0) }));
 }`,
     },
   },

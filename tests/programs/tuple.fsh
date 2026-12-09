@@ -331,9 +331,40 @@ function main() { const t: [i64, ...i64[]] = [1, 2]; console.log(t[2]); }
 // case: tuple_rest_moved
 // error: 'b[1]' can't be used here because 'b' was moved
 function main() { const b: [string, ...i64[]] = ["b", 1]; const c = b; console.log(c, b[1]); }
-// case: tuple_rest_leading
-// error: rest elements before the end of a tuple type are not supported yet
-function main() { const t: [...i64[], string] = ["a"]; }
+// case: tuple_rest_middle
+// expect: [ 1, 'a', 'b', true ] 4 1 true [1,"a","b",true]
+// expect: [ 2, false ] 2 2 false [2,false]
+// expect: [ 'x', 'y', 3 ] 3 3
+// expect: [ 'z' ] 1 z
+type Mid = [i64, ...string[], boolean];
+function show(t: Mid): void {
+  const [n] = t;
+  console.log(t, t.length, n, t.at(-1), JSON.stringify(t));
+}
+function main(): void {
+  show([1, "a", "b", true]);
+  const short: Mid = [2, false];
+  console.log(short, short.length, short[0], short.at(-1), JSON.stringify(short));
+  const lead: [...string[], i64] = ["x", "y", 3];
+  console.log(lead, lead.length, lead.at(-1));
+  const only: [...i64[], string] = ["z"];
+  console.log(only, only.length, only.at(-1));
+}
+// case: tuple_rest_middle_shown
+// error: type '[i64, ...string[], boolean]' is not assignable to type 'i64'
+function main() { const t: [i64, ...string[], boolean] = [1, true]; const n: i64 = t; }
+// case: tuple_rest_middle_short
+// error: type '[i64, ...string[], boolean]' has at least 2 elements, but this literal has 1
+function main() { const t: [i64, ...string[], boolean] = [1]; }
+// case: tuple_rest_middle_index
+// error: is read from the end, as '.at(-1)' reads the last
+function main() { const t: [i64, ...string[], boolean] = [1, true]; console.log(t[1]); }
+// case: tuple_rest_middle_type
+// error: type '"a"' is not assignable to type 'boolean'
+function main() { const t: [i64, ...string[], boolean] = [1, "a"]; }
+// case: tuple_rest_twice
+// error: a tuple type has at most one rest element
+function main() { const t: [...i64[], ...string[]] = []; }
 // case: tuple_rest_optional
 // error: tuple types with both optional and rest elements are not supported yet
 function main() { const t: [i64, string?, ...i64[]] = [1]; }
