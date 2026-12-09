@@ -3,7 +3,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { copyTarget, cpuTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, reproducibleFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
+import { copyTarget, cpuTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, reproducibleFlags, resolveTarget, runsOnMusl, staticTarget, testImage, type Target, type TestImage } from "../../src/target.fsh";
+import { inContainer } from "../../src/tests.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
 const mac = "aarch64-apple-darwin";
@@ -479,4 +480,41 @@ test("--target-cpu builds a release binary that runs, and is refused where it ca
   const unknown = fishc(["--release", "--target-cpu", "bogus-cpu"]);
   assert(unknown.status === 1 && text(unknown.stderr).includes("'--target-cpu bogus-cpu' isn't a CPU clang knows"), `bogus-cpu: ${text(unknown.stderr)}`);
   removed(dir);
+});
+
+// Where `testImage` says tests for `triple` run from `host`, as text: "here", the image and
+// platform, or what it threw.
+function testsRun(triple: string, host: string): string {
+  try {
+    const image = testImage(triple, host);
+    return image === undefined ? "here" : `${image!.image} ${image!.platform}`;
+  } catch (e) {
+    return e.message;
+  }
+}
+
+test("fishc test --target runs tests here when this machine runs the target's code, else in Docker", () => {
+  same(testsRun(mac, mac), "here", "the host");
+  same(testsRun("x86_64-apple-darwin", mac), "here", "Intel code under Rosetta");
+  same(testsRun(linux, mac), "debian:bookworm linux/amd64", "x86_64 glibc from a Mac");
+  same(testsRun("aarch64-unknown-linux-gnu", linux), "debian:bookworm linux/arm64", "arm64 glibc from Linux");
+  same(testsRun("aarch64-unknown-linux-musl", mac), "alpine:3 linux/arm64", "arm64 musl");
+  same(testsRun("x86_64-unknown-linux-musl", linux), "alpine:3 linux/amd64", "musl from a glibc host of the same CPU");
+  same(testsRun(linux, linux), "here", "a Linux host's own");
+  const refused = "fishc test: --target runs tests built for macOS or Linux";
+  for (const t of ["wasm32-wasip1", "browser", "x86_64-w64-windows-gnu", "lambda", "js", "thumbv7em-none-eabihf", "sparc-sun-solaris"]) {
+    assert(testsRun(t, mac).startsWith(refused), `${t}: ${testsRun(t, mac)}`);
+  }
+  assert(testsRun(mac, "x86_64-apple-darwin").includes("run only on a Mac that runs its code"), "ARM64 code on an Intel Mac");
+  assert(testsRun(mac, linux).includes("run only on a Mac that runs its code"), "macOS code from Linux");
+});
+
+test("a test in Docker mounts the build and the package at their own paths and is killed past its limit", () => {
+  const image: TestImage = { image: "debian:bookworm", platform: "linux/arm64" };
+  let vars: { [name: string]: string } = {};
+  vars["FISH_CRASH_REPORTS"] = "0";
+  const command = inContainer(image, "/tmp/b/tests", "/w/pkg", vars, 10_000, "3").join(" ");
+  same(command, "docker run --rm --platform linux/arm64 -v /tmp/b:/tmp/b -v /w/pkg:/w/pkg -w /w/pkg -e FISH_CRASH_REPORTS=0 debian:bookworm timeout -s KILL 15 /tmp/b/tests 3", "the command");
+  const mine: TestImage = { image: "alpine:3", platform: "linux/amd64", user: "1000:1000" };
+  assert(inContainer(mine, "/b/t", "/p", vars, 1, "0").join(" ").includes(" -w /p --user 1000:1000 -e "), "the user");
 });
