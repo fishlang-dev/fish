@@ -361,3 +361,59 @@ function main(): void throws JwkError {
     console.log(e.message);
   }
 }
+
+// case: auth_signed_token
+// expect: ada 2
+// expect: signature signature signature
+// expect: malformed malformed payload
+// expect: key ttl
+// expect: true
+// expect: expired
+// signToken makes a URL-safe token verifyToken reads back for the same secret and purpose until
+// it expires, refusing one changed, signed elsewhere, made for another purpose or expired.
+import { signToken, verifyToken, TokenError } from "std:auth";
+
+type Reset = { user: string; n: i64 };
+const SECRET = "0123456789abcdef0123";
+
+function code(run: () => void throws TokenError): string {
+  try {
+    run();
+  } catch (e) {
+    return e.code;
+  }
+  return "accepted";
+}
+
+function checks(): void throws TokenError {
+  const t = signToken<Reset>({ user: "ada", n: 2 }, { secret: SECRET, ttl: 600, purpose: "reset" });
+  const r = verifyToken<Reset>(t, { secret: SECRET, purpose: "reset" });
+  console.log(r.user, r.n);
+  const flipped = (t[3] === "A" ? "B" : "A");
+  console.log(
+    code(() => { verifyToken<Reset>(t.clone(), { secret: SECRET, purpose: "confirm" }); }),
+    code(() => { verifyToken<Reset>(t.clone(), { secret: "0123456789abcdef0124", purpose: "reset" }); }),
+    code(() => { verifyToken<Reset>(t.slice(0, 3) + flipped + t.slice(4), { secret: SECRET, purpose: "reset" }); }),
+  );
+  console.log(
+    code(() => { verifyToken<Reset>("nope", { secret: SECRET }); }),
+    code(() => { verifyToken<Reset>(t.clone() + "x", { secret: SECRET, purpose: "reset" }); }),
+    code(() => { verifyToken<string>(t.clone(), { secret: SECRET, purpose: "reset" }); }),
+  );
+  console.log(
+    code(() => { signToken<Reset>({ user: "ada", n: 2 }, { secret: "short", ttl: 5 }); }),
+    code(() => { signToken<Reset>({ user: "ada", n: 2 }, { secret: SECRET, ttl: 0 }); }),
+  );
+  console.log(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(t));
+}
+
+function briefly(): string throws TokenError {
+  return signToken<string>("x", { secret: SECRET, ttl: 1 });
+}
+
+async function main(): Promise<void> throws TokenError {
+  checks();
+  const short = briefly();
+  await sleep(1100);
+  console.log(code(() => { verifyToken<string>(short.clone(), { secret: SECRET }); }));
+}
