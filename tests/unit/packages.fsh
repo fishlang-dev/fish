@@ -759,3 +759,34 @@ async function main(): Promise<void> throws JsError {
   sameOut(run(root, "p1", `import { ordered } from "files";\nfunction main() { console.log(ordered(${JSON.stringify(join(dir, "written.txt"))})); }\n`), ok("sync\n"), "a read with no async runtime");
   removed(root);
 }, { timeout: 30_000 });
+
+test("a local .ts file in the TS-compat edition runs in the JS engine, typed from its source", () => {
+  const root = scratch("fish-packages-");
+  const dir = project(root, "p", `import { shout, add, twice, pick, Counter, norm } from "./lib/util";
+function main() {
+  const c = new Counter(5);
+  c.bump();
+  const s = add(1, 2);
+  console.log(shout("ab", 3), twice("x"), pick("a"), pick(2), c.bump(), norm({ x: 3, y: 4 }), typeof s === "number");
+}
+`, [
+    ["lib/util.ts", `import { repeat } from "./repeat.ts";
+export function shout(s: string, times: number): string { return repeat(s.toUpperCase(), times); }
+export function add(a: number, b: number) { return a + b; }
+export const twice = (s: string): string => repeat(s, 2);
+export function pick(v: string): string;
+export function pick(v: number): number;
+export function pick(v: string | number): string | number { return typeof v === "string" ? v + "!" : v + 1; }
+export interface Point { x: number; y: number }
+export function norm(p: Point): number { return Math.sqrt(p.x * p.x + p.y * p.y); }
+export class Counter {
+  private n = 0;
+  constructor(start: number) { this.n = start; }
+  bump(): number { return ++this.n; }
+}
+`],
+    ["lib/repeat.ts", "export const repeat = (s: string, n: number): string => s.repeat(n);\n"],
+  ]);
+  sameOut(execute(dir, builtIn(dir, []), [], []), ok("ABABAB xx a! 3 7 5 true\n"), "the program");
+  removed(root);
+}, { timeout: 30_000 });
