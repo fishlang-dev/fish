@@ -66,7 +66,7 @@ const GQL_INT_MIN: f64 = -2147483648;
 // A written value as an input of type t takes it. With known false, as validation runs before
 // variables are given, a variable stands for any value; otherwise vars holds the coerced ones and
 // a variable not given is null.
-function gqlLiteral(v: Ref<GqlValue>, t: string, vars: Ref<Map<string, Json>>, known: boolean): GqlCoerced {
+function gqlLiteral(v: Ref<GqlValue>, t: string, vars: Ref<Map<string, Json>>, known: boolean, types: Ref<GqlTypes>): GqlCoerced {
   if (v.kind === "variable") {
     if (!known) return gqlGood(null);
     const got = vars.get(v.text);
@@ -80,12 +80,12 @@ function gqlLiteral(v: Ref<GqlValue>, t: string, vars: Ref<Map<string, Json>>, k
     let out: Json[] = [];
     if (v.kind === "list") {
       for (const x of v.items) {
-        const c = gqlLiteral(x, item, vars, known);
+        const c = gqlLiteral(x, item, vars, known, types);
         if (!c.ok) return c;
         out.push(c.value);
       }
     } else {
-      const c = gqlLiteral(v, item, vars, known);
+      const c = gqlLiteral(v, item, vars, known, types);
       if (!c.ok) return c;
       out.push(c.value);
     }
@@ -114,23 +114,73 @@ function gqlLiteral(v: Ref<GqlValue>, t: string, vars: Ref<Map<string, Json>>, k
     if (v.kind !== "string" && v.kind !== "int") return gqlBad("ID cannot represent a non-string and non-integer value: " + shown);
     return gqlGood(v.text.clone());
   }
+  const at = types.at(named);
+  if (at >= 0) {
+    const def: Ref<GqlTypeDef> = types.types[at as usize];
+    if (def.kind === "ENUM") {
+      if (v.kind !== "enum") return gqlBad("Enum \"" + named + "\" cannot represent non-enum value: " + shown + ".");
+      if (!def.values.includes(v.text)) return gqlBad("Value \"" + v.text + "\" does not exist in \"" + named + "\" enum.");
+      return gqlGood(v.text.clone());
+    }
+    if (def.kind === "INPUT_OBJECT" && v.kind === "object") return gqlObjectLiteral(v, def, vars, known, types);
+  }
   return gqlBad("Expected value of type \"" + t + "\", found " + shown + ".");
 }
 
+// An input object written in a document, its fields coerced and its defaults filled in. A field
+// given by a variable that wasn't given is left out, as the spec has it.
+function gqlObjectLiteral(v: Ref<GqlValue>, def: Ref<GqlTypeDef>, vars: Ref<Map<string, Json>>, known: boolean, types: Ref<GqlTypes>): GqlCoerced {
+  for (const k of v.keys) {
+    let found = false;
+    for (const d of def.inputs) if (d.name === k) found = true;
+    if (!found) return gqlBad("Field \"" + k + "\" is not defined by type \"" + def.name + "\".");
+  }
+  let out = new Map<string, Json>();
+  for (const d of def.inputs) {
+    const i = v.keys.indexOf(d.name);
+    let present = false;
+    let value: Json = null;
+    if (i >= 0) {
+      const x: Ref<GqlValue> = v.items[i as usize];
+      if (x.kind === "variable" && !known) continue;
+      const c = gqlLiteral(x, d.type, vars, known, types);
+      if (!c.ok) return c;
+      present = x.kind !== "variable" || vars.has(x.text);
+      value = c.value;
+    }
+    const field = gqlField(out, d, present, value, def.name);
+    if (!field.ok) return field;
+  }
+  return gqlGood(out);
+}
+
+// An input field put in its object: given, its default, null, or left out, or why it can't be.
+function gqlField(out: Mut<Map<string, Json>>, d: Ref<GqlArgDef>, present: boolean, value: Json, type: string): GqlCoerced {
+  if (present) {
+    if (value === null && gqlNonNull(d.type)) return gqlBad("Expected value of type \"" + d.type + "\", found null.");
+    out.set(d.name.clone(), value);
+    return gqlGood(null);
+  }
+  if (d.hasDefault) out.set(d.name.clone(), d.value.clone());
+  else if (gqlNonNull(d.type)) return gqlBad("Field \"" + type + "." + d.name + "\" of required type \"" + d.type + "\" was not provided.");
+  else if (!d.optional) out.set(d.name.clone(), null);
+  return gqlGood(null);
+}
+
 // A variable's given JSON value as its type takes it.
-function gqlInput(v: Ref<Json>, t: string): GqlCoerced {
+function gqlInput(v: Ref<Json>, t: string, types: Ref<GqlTypes>): GqlCoerced {
   if (v === null) return gqlNonNull(t) ? gqlBad("Expected non-nullable type \"" + t + "\" not to be null.") : gqlGood(null);
   if (gqlIsList(t)) {
     const item = gqlItem(t);
     let out: Json[] = [];
     if (Array.isArray(v)) {
       for (const x of v) {
-        const c = gqlInput(x, item);
+        const c = gqlInput(x, item, types);
         if (!c.ok) return c;
         out.push(c.value);
       }
     } else {
-      const c = gqlInput(v, item);
+      const c = gqlInput(v, item, types);
       if (!c.ok) return c;
       out.push(c.value);
     }
@@ -161,6 +211,36 @@ function gqlInput(v: Ref<Json>, t: string): GqlCoerced {
     if (typeof v === "string") return gqlGood(v.clone());
     if (typeof v === "number" && Number.isInteger(v)) return gqlGood(shown);
     return gqlBad("ID cannot represent value: " + shown);
+  }
+  const at = types.at(named);
+  if (at >= 0) {
+    const def: Ref<GqlTypeDef> = types.types[at as usize];
+    if (def.kind === "ENUM") {
+      if (typeof v !== "string") return gqlBad("Enum \"" + named + "\" cannot represent non-string value: " + shown + ".");
+      if (!def.values.includes(v.clone())) return gqlBad("Value \"" + v + "\" does not exist in \"" + named + "\" enum.");
+      return gqlGood(v.clone());
+    }
+    if (def.kind === "INPUT_OBJECT") {
+      if (!(v instanceof Map)) return gqlBad("Expected type \"" + named + "\" to be an object.");
+      for (const [k, _x] of v) {
+        let found = false;
+        for (const d of def.inputs) if (d.name === k) found = true;
+        if (!found) return gqlBad("Field \"" + k + "\" is not defined by type \"" + named + "\".");
+      }
+      let out = new Map<string, Json>();
+      for (const d of def.inputs) {
+        const x = v.get(d.name);
+        let value: Json = null;
+        if (x !== undefined && x !== null) {
+          const c = gqlInput(x, d.type, types);
+          if (!c.ok) return c;
+          value = c.value;
+        }
+        const field = gqlField(out, d, x !== undefined, value, named);
+        if (!field.ok) return field;
+      }
+      return gqlGood(out);
+    }
   }
   return gqlBad("Expected type \"" + named + "\".");
 }
@@ -224,7 +304,7 @@ class GqlValidator {
 
   setInto(this: Mut<this>, doc: Ref<GqlDocument>, types: Ref<GqlTypes>, index: i64, type: string, keys: Mut<string[]>, signatures: Mut<string[]>): void {
     for (const s of doc.sets[index as usize]) {
-      this.directives(s.directives, s.kind === "field" ? "FIELD" : s.kind === "spread" ? "FRAGMENT_SPREAD" : "INLINE_FRAGMENT");
+      this.directives(s.directives, s.kind === "field" ? "FIELD" : s.kind === "spread" ? "FRAGMENT_SPREAD" : "INLINE_FRAGMENT", types);
       if (s.kind === "spread") {
         let sp = new GqlSpread();
         sp.name = s.name.clone();
@@ -236,8 +316,12 @@ class GqlValidator {
       if (s.kind === "inline") {
         const on = s.on.length > 0 ? s.on.clone() : type.clone();
         if (this.composite(types, on, s.start, "")) {
-          if (on !== type) this.fail("Fragment cannot be spread here as objects of type \"" + type + "\" can never be of type \"" + on + "\".", s.start);
-          else this.setInto(doc, types, s.set, on, keys, signatures);
+          if (!types.overlap(on, type)) this.fail("Fragment cannot be spread here as objects of type \"" + type + "\" can never be of type \"" + on + "\".", s.start);
+          else if (on === type) this.setInto(doc, types, s.set, on, keys, signatures);
+          // ponytail: a fragment on another type keeps its own response keys, so fields merged
+          // across types aren't checked against each other; the spec's full overlap rule if
+          // conflicting abstract selections show up.
+          else this.set(doc, types, s.set, on);
         }
         continue;
       }
@@ -268,15 +352,16 @@ class GqlValidator {
       this.fail("Cannot query field \"" + s.name + "\" on type \"" + type + "\".", s.start);
       return;
     }
-    this.args(s, def, type);
+    this.args(s, def, type, types);
     const named = gqlNamed(def.type);
-    const leaf = types.kindOf(named) === "SCALAR";
+    const kind = types.kindOf(named);
+    const leaf = kind === "SCALAR" || kind === "ENUM";
     if (leaf && s.set >= 0) this.fail("Field \"" + s.name + "\" must not have a selection since type \"" + def.type + "\" has no subfields.", s.start);
     if (!leaf && s.set < 0) this.fail("Field \"" + s.name + "\" of type \"" + def.type + "\" must have a selection of subfields. Did you mean \"" + s.name + " { ... }\"?", s.start);
     if (!leaf && s.set >= 0) this.set(doc, types, s.set, named);
   }
 
-  args(this: Mut<this>, s: Ref<GqlSelection>, def: Ref<GqlFieldDef>, type: string) {
+  args(this: Mut<this>, s: Ref<GqlSelection>, def: Ref<GqlFieldDef>, type: string, types: Ref<GqlTypes>) {
     let names: string[] = [];
     for (const a of s.args) {
       if (names.includes(a.name)) this.fail("There can be only one argument named \"" + a.name + "\".", a.start);
@@ -285,7 +370,7 @@ class GqlValidator {
       for (const d of def.args) {
         if (d.name !== a.name) continue;
         found = true;
-        this.value(a.value, d.type, d.hasDefault);
+        this.value(a.value, d.type, d.hasDefault, types);
       }
       if (!found) this.fail("Unknown argument \"" + a.name + "\" on field \"" + type + "." + s.name + "\".", a.start);
     }
@@ -295,7 +380,7 @@ class GqlValidator {
   }
 
   // Checks a written value against its type, recording the variables it uses.
-  value(this: Mut<this>, v: Ref<GqlValue>, type: string, defaulted: boolean): void {
+  value(this: Mut<this>, v: Ref<GqlValue>, type: string, defaulted: boolean, types: Ref<GqlTypes>): void {
     if (v.kind === "variable") {
       let u = new GqlUsage();
       u.name = v.text.clone();
@@ -306,15 +391,32 @@ class GqlValidator {
       return;
     }
     if (v.kind === "list" && gqlIsList(type)) {
-      for (const x of v.items) this.value(x, gqlItem(type), false);
+      for (const x of v.items) this.value(x, gqlItem(type), false, types);
+      return;
+    }
+    const at = gqlIsList(type) ? -1 : types.at(gqlNamed(type));
+    if (v.kind === "object" && at >= 0 && types.types[at as usize].kind === "INPUT_OBJECT") {
+      const def: Ref<GqlTypeDef> = types.types[at as usize];
+      for (let i: usize = 0; i < v.keys.length; i++) {
+        let found = false;
+        for (const d of def.inputs) {
+          if (d.name !== v.keys[i]) continue;
+          found = true;
+          this.value(v.items[i], d.type, d.hasDefault, types);
+        }
+        if (!found) this.fail("Field \"" + v.keys[i] + "\" is not defined by type \"" + def.name + "\".", v.items[i].start);
+      }
+      for (const d of def.inputs) {
+        if (gqlNonNull(d.type) && !d.hasDefault && !v.keys.includes(d.name)) this.fail("Field \"" + def.name + "." + d.name + "\" of required type \"" + d.type + "\" was not provided.", v.start);
+      }
       return;
     }
     const none = new Map<string, Json>();
-    const c = gqlLiteral(v, type, none, false);
+    const c = gqlLiteral(v, type, none, false, types);
     if (!c.ok) this.fail(c.message, v.start);
   }
 
-  directives(this: Mut<this>, ds: Ref<GqlDirective[]>, location: string) {
+  directives(this: Mut<this>, ds: Ref<GqlDirective[]>, location: string, types: Ref<GqlTypes>) {
     let seen: string[] = [];
     for (const d of ds) {
       if (d.name !== "skip" && d.name !== "include") {
@@ -334,20 +436,20 @@ class GqlValidator {
           continue;
         }
         given = true;
-        this.value(a.value, "Boolean!", false);
+        this.value(a.value, "Boolean!", false, types);
       }
       if (!given) this.fail("Directive \"@" + d.name + "\" argument \"if\" of type \"Boolean!\" is required, but it was not provided.", d.start);
     }
   }
 
-  // Whether a fragment's type condition names an object type.
+  // Whether a fragment's type condition names an object, interface or union type.
   composite(this: Mut<this>, types: Ref<GqlTypes>, on: string, start: i64, fragment: string): boolean {
     const kind = types.kindOf(on);
     if (kind === "") {
       this.fail("Unknown type \"" + on + "\".", start);
       return false;
     }
-    if (kind !== "OBJECT") {
+    if (kind !== "OBJECT" && kind !== "INTERFACE" && kind !== "UNION") {
       this.fail(fragment.length > 0 ? "Fragment \"" + fragment + "\" cannot condition on non composite type \"" + on + "\"." : "Fragment cannot condition on non composite type \"" + on + "\".", start);
       return false;
     }
@@ -377,7 +479,7 @@ export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, que
   for (const f of doc.fragments) {
     if (fragmentNames.includes(f.name)) v.fail("There can be only one fragment named \"" + f.name + "\".", f.start);
     fragmentNames.push(f.name.clone());
-    v.directives(f.directives, "FRAGMENT_DEFINITION");
+    v.directives(f.directives, "FRAGMENT_DEFINITION", types);
     v.usages = [];
     v.spreads = [];
     if (v.composite(types, f.on, f.start, f.name)) v.set(doc, types, f.set, f.on);
@@ -390,7 +492,7 @@ export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, que
   let used: string[] = [];
   for (const op of doc.operations) {
     const root = op.kind === "query" ? query.clone() : op.kind === "mutation" ? mutation.clone() : "";
-    v.directives(op.directives, op.kind.toUpperCase());
+    v.directives(op.directives, op.kind.toUpperCase(), types);
     if (root.length === 0) {
       v.fail("Schema is not configured to execute " + op.kind + " operation.", op.start);
       continue;
@@ -425,7 +527,8 @@ export function validateGraphql(doc: Ref<GqlDocument>, types: Ref<GqlTypes>, que
       continue;
     }
     const on = doc.fragments[at as usize].on.clone();
-    if (types.kindOf(on) === "OBJECT" && on !== s.parent) v.fail("Fragment \"" + s.name + "\" cannot be spread here as objects of type \"" + s.parent + "\" can never be of type \"" + on + "\".", s.start);
+    const kind = types.kindOf(on);
+    if ((kind === "OBJECT" || kind === "INTERFACE" || kind === "UNION") && !types.overlap(on, s.parent)) v.fail("Fragment \"" + s.name + "\" cannot be spread here as objects of type \"" + s.parent + "\" can never be of type \"" + on + "\".", s.start);
   }
   for (let i: usize = 0; i < doc.fragments.length; i++) {
     const f: Ref<GqlFragment> = doc.fragments[i];
@@ -462,8 +565,8 @@ function gqlVariables(v: Mut<GqlValidator>, op: Ref<GqlOperation>, usages: Ref<G
     defined.push(d.name.clone());
     const kind = types.kindOf(gqlNamed(d.type));
     if (kind === "") v.fail("Unknown type \"" + gqlNamed(d.type) + "\".", d.start);
-    else if (kind !== "SCALAR") v.fail("Variable \"$" + d.name + "\" cannot be non-input type \"" + d.type + "\".", d.start);
-    else if (d.hasDefault) v.value(d.value, d.type, false);
+    else if (kind !== "SCALAR" && kind !== "ENUM" && kind !== "INPUT_OBJECT") v.fail("Variable \"$" + d.name + "\" cannot be non-input type \"" + d.type + "\".", d.start);
+    else if (d.hasDefault) v.value(d.value, d.type, false, types);
     let usedHere = false;
     for (const u of usages) if (u.name === d.name) usedHere = true;
     if (!usedHere) v.fail("Variable \"$" + d.name + "\" is never used" + (op.name.length > 0 ? " in operation \"" + op.name + "\"" : "") + ".", d.start);
@@ -481,7 +584,7 @@ function gqlVariables(v: Mut<GqlValidator>, op: Ref<GqlOperation>, usages: Ref<G
 }
 
 // The operation's variables as the request gives them, defaults filled in, or the errors.
-export function gqlCoerceVariables(op: Ref<GqlOperation>, given: Ref<Json>, errors: Mut<GqlError[]>): Map<string, Json> {
+export function gqlCoerceVariables(op: Ref<GqlOperation>, given: Ref<Json>, errors: Mut<GqlError[]>, types: Ref<GqlTypes>): Map<string, Json> {
   let out = new Map<string, Json>();
   const none = new Map<string, Json>();
   for (const d of op.variables) {
@@ -495,7 +598,7 @@ export function gqlCoerceVariables(op: Ref<GqlOperation>, given: Ref<Json>, erro
       }
     }
     if (!present && d.hasDefault) {
-      const c = gqlLiteral(d.value, d.type, none, true);
+      const c = gqlLiteral(d.value, d.type, none, true, types);
       out.set(d.name.clone(), c.value);
       continue;
     }
@@ -507,7 +610,7 @@ export function gqlCoerceVariables(op: Ref<GqlOperation>, given: Ref<Json>, erro
       errors.push(new GqlError("Variable \"$" + d.name + "\" of non-null type \"" + d.type + "\" must not be null.", d.start));
       continue;
     }
-    const c = gqlInput(value, d.type);
+    const c = gqlInput(value, d.type, types);
     if (!c.ok) {
       errors.push(new GqlError("Variable \"$" + d.name + "\" got invalid value " + JSON.stringify(value) + "; " + c.message, d.start));
       continue;
@@ -519,7 +622,7 @@ export function gqlCoerceVariables(op: Ref<GqlOperation>, given: Ref<Json>, erro
 
 // A field's arguments as its definition takes them: given, variables', or defaults. Validation
 // has checked the written ones, so what can still fail is a variable left out or null.
-export function gqlCoerceArgs(s: Ref<GqlSelection>, def: Ref<GqlFieldDef>, vars: Ref<Map<string, Json>>): Map<string, Json> throws GqlError {
+export function gqlCoerceArgs(s: Ref<GqlSelection>, def: Ref<GqlFieldDef>, vars: Ref<Map<string, Json>>, types: Ref<GqlTypes>): Map<string, Json> throws GqlError {
   let out = new Map<string, Json>();
   for (const d of def.args) {
     let written: i64 = -1;
@@ -536,7 +639,7 @@ export function gqlCoerceArgs(s: Ref<GqlSelection>, def: Ref<GqlFieldDef>, vars:
         }
       } else {
         present = true;
-        const c = gqlLiteral(a.value, d.type, vars, true);
+        const c = gqlLiteral(a.value, d.type, vars, true, types);
         if (!c.ok) throw new GqlError("Argument \"" + d.name + "\" has invalid value: " + c.message, a.start);
         value = c.value;
       }
@@ -556,10 +659,10 @@ export function gqlCoerceArgs(s: Ref<GqlSelection>, def: Ref<GqlFieldDef>, vars:
 }
 
 // Whether @skip and @include let a selection in.
-export function gqlIncluded(ds: Ref<GqlDirective[]>, vars: Ref<Map<string, Json>>): boolean {
+export function gqlIncluded(ds: Ref<GqlDirective[]>, vars: Ref<Map<string, Json>>, types: Ref<GqlTypes>): boolean {
   for (const d of ds) {
     if (d.args.length === 0) continue;
-    const c = gqlLiteral(d.args[0].value, "Boolean!", vars, true);
+    const c = gqlLiteral(d.args[0].value, "Boolean!", vars, true, types);
     const on = c.value === true;
     if (d.name === "skip" && on) return false;
     if (d.name === "include" && !on) return false;

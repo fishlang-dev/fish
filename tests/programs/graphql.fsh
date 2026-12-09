@@ -203,7 +203,7 @@ import { objectType } from "std:graphql";
 
 function main() {}
 // case: graphql_object_argument
-// error: 'Query.find(where)' is an object, which a GraphQL argument can't be yet
+// error: 'Query.find(where)' is the object type 'Filter', which a GraphQL argument can't be
 import { objectType } from "std:graphql";
 
 @objectType class Filter {
@@ -214,6 +214,173 @@ import { objectType } from "std:graphql";
   find(where: Filter): string {
     return where.name;
   }
+}
+
+function main() {}
+// case: graphql_abstract_types
+// expect: "type Query {\n  everyone: [Node!]!\n  first: SearchResult!\n  me: Node!\n  node(id: ID!): Node\n  search(text: String!): [SearchResult!]!\n  maybe(found: Boolean!): SearchResult\n  byRole(role: Role! = ADMIN): String!\n  roles: [Role!]!\n}\n\n\"Has an id.\"\ninterface Node {\n  id: ID!\n}\n\nunion SearchResult = User | Post\n\ntype User implements Node {\n  id: ID!\n  name: String!\n  role: Role!\n}\n\nenum Role {\n  ADMIN\n  USER\n}\n\ntype Post implements Node {\n  id: ID!\n  title: String!\n}\n\ntype Mutation {\n  addPost(input: NewPost!): String!\n}\n\ninput NewPost {\n  tags: [String!]! = []\n  role: Role! = USER\n  title: String!\n  range: Range\n}\n\ninput Range {\n  from: Int! = 0\n  to: Int\n}\n"
+// expect: {"data":{"everyone":[{"id":"1","__typename":"User","name":"ann","role":"ADMIN"},{"id":"2","__typename":"Post","title":"hello"}]}}
+// expect: {"data":{"first":{"__typename":"Post","title":"first"},"me":{"id":"4"}}}
+// expect: {"data":{"node":{"id":"2","title":"hello"},"none":null}}
+// expect: {"data":{"search":[{"__typename":"User","name":"ann!"},{"__typename":"Post","title":"hello!"}]}}
+// expect: {"data":{"maybe":{"name":"found"},"no":null}}
+// expect: {"data":{"byRole":"role USER","other":"role ADMIN","roles":["ADMIN","USER"]}}
+// expect: {"errors":[{"message":"Enum \"Role\" cannot represent non-enum value: \"USER\".","locations":[{"line":1,"column":16}]}]}
+// expect: {"errors":[{"message":"Value \"OTHER\" does not exist in \"Role\" enum.","locations":[{"line":1,"column":16}]}]}
+// expect: {"data":{"byRole":"role USER"}}
+// expect: {"errors":[{"message":"Variable \"$r\" got invalid value \"NOPE\"; Value \"NOPE\" does not exist in \"Role\" enum.","locations":[{"line":1,"column":8}]}]}
+// expect: {"data":{"addPost":"t 2 USER 0"}}
+// expect: {"data":{"addPost":"v 0 ADMIN none"}}
+// expect: {"errors":[{"message":"Field \"NewPost.title\" of required type \"String!\" was not provided.","locations":[{"line":1,"column":27}]}]}
+// expect: {"errors":[{"message":"Field \"nope\" is not defined by type \"NewPost\".","locations":[{"line":1,"column":47}]}]}
+// expect: {"errors":[{"message":"Cannot query field \"title\" on type \"SearchResult\".","locations":[{"line":1,"column":11}]}]}
+// expect: {"errors":[{"message":"Fragment cannot be spread here as objects of type \"Node\" can never be of type \"Query\".","locations":[{"line":1,"column":8}]}]}
+// A union of string literals as an enum, a union of @objectType classes as a union, an
+// @interfaceType interface held as Dyns, and @inputType classes as arguments, with fragments on
+// abstract types resolved by each object's own type.
+import { objectType, inputType, interfaceType, Schema, type ID } from "std:graphql";
+
+type Role = "ADMIN" | "USER";
+
+/** Has an id. */
+@interfaceType
+interface Node {
+  id: ID;
+}
+
+@objectType
+class User implements Node {
+  id: ID;
+  name: string;
+  role: Role;
+  constructor(id: ID, name: string, role: Role) {
+    this.id = id;
+    this.name = name;
+    this.role = role;
+  }
+}
+
+@objectType
+class Post implements Node {
+  id: ID;
+  title: string;
+  constructor(id: ID, title: string) {
+    this.id = id;
+    this.title = title;
+  }
+}
+
+type SearchResult = User | Post;
+
+@inputType
+class Range {
+  from: i64 = 0;
+  to?: i64;
+}
+
+@inputType
+class NewPost {
+  tags: string[] = [];
+  role: Role = "USER";
+  constructor(public title: string, public range: Range | null) {}
+}
+
+@objectType
+class Query {
+  everyone: Dyn<Node>[] = [new User("1", "ann", "ADMIN"), new Post("2", "hello")];
+  first: SearchResult = new Post("3", "first");
+  me: Dyn<Node> = new User("4", "me", "USER");
+  node(id: ID): Dyn<Node> | null {
+    if (id === "1") return new User("1", "ann", "ADMIN");
+    if (id === "2") return new Post("2", "hello");
+    return null;
+  }
+  search(text: string): SearchResult[] {
+    return [new User("1", "ann" + text, "ADMIN"), new Post("2", "hello" + text)];
+  }
+  maybe(found: boolean): SearchResult | null {
+    if (found) return new User("5", "found", "USER");
+    return null;
+  }
+  byRole(role: Role = "ADMIN"): string {
+    return "role " + role;
+  }
+  roles: Role[] = ["ADMIN", "USER"];
+}
+
+@objectType
+class Mutation {
+  addPost(input: NewPost): string {
+    return input.title + " " + String(input.tags.length) + " " + input.role + " " + (input.range === null ? "none" : String(input.range.from));
+  }
+}
+
+async function show(schema: Ref<Schema>, source: string, variables: Json = null) {
+  const r = await schema.execute(source, variables);
+  console.log(JSON.stringify(r));
+}
+
+async function main(): Promise<void> throws JsonError {
+  const schema = new Schema(new Query(), new Mutation());
+  console.log(JSON.stringify(schema.sdl()));
+  await show(schema, "{ everyone { id __typename ... on User { name role } ... on Post { title } } }");
+  await show(schema, "{ first { __typename ... on Post { title } } me { id } }");
+  await show(schema, "{ node(id: \"2\") { id ... on Post { title } } none: node(id: \"9\") { id } }");
+  await show(schema, "{ search(text: \"!\") { __typename ...U ...P } } fragment U on User { name } fragment P on Post { title }");
+  await show(schema, "{ maybe(found: true) { ... on User { name } } no: maybe(found: false) { __typename } }");
+  await show(schema, "{ byRole(role: USER) other: byRole roles }");
+  await show(schema, "{ byRole(role: \"USER\") }");
+  await show(schema, "{ byRole(role: OTHER) }");
+  await show(schema, "query ($r: Role!) { byRole(role: $r) }", JSON.parse("{\"r\": \"USER\"}"));
+  await show(schema, "query ($r: Role!) { byRole(role: $r) }", JSON.parse("{\"r\": \"NOPE\"}"));
+  await show(schema, "mutation { addPost(input: { title: \"t\", tags: [\"a\", \"b\"], range: { to: 3 } }) }");
+  await show(schema, "mutation ($p: NewPost!) { addPost(input: $p) }", JSON.parse("{\"p\": {\"title\": \"v\", \"role\": \"ADMIN\"}}"));
+  await show(schema, "mutation { addPost(input: { tags: [] }) }");
+  await show(schema, "mutation { addPost(input: { title: \"t\", nope: 1 }) }");
+  await show(schema, "{ first { title } }");
+  await show(schema, "{ me { ... on Query { roles } } }");
+}
+// case: graphql_interface_without_dyn
+// error: 'Query.n' holds the interface 'Node' itself; a value of an @interfaceType interface is held as a 'Dyn<Node>'
+import { objectType, interfaceType } from "std:graphql";
+
+@interfaceType
+interface Node {
+  id: string;
+}
+
+@objectType class Query {
+  n: Node | null = null;
+}
+
+function main() {}
+// case: graphql_union_member_not_object
+// error: 'Cat', a member of the union 'Pet', isn't an @objectType class
+import { objectType } from "std:graphql";
+
+class Cat {
+  name: string = "";
+}
+
+@objectType class Dog {
+  name: string = "";
+}
+
+type Pet = Cat | Dog;
+
+@objectType class Query {
+  pet: Pet = new Dog();
+}
+
+function main() {}
+// case: graphql_enum_value_not_a_name
+// error: 'Size' is an enum whose value "x-large" GraphQL can't name
+import { objectType } from "std:graphql";
+
+type Size = "small" | "x-large";
+
+@objectType class Query {
+  size: Size = "small";
 }
 
 function main() {}

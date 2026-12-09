@@ -107,19 +107,19 @@ class GqlRun {
       stack.push(set);
       stack.push(item + 1);
       const s: Ref<GqlSelection> = list[item as usize];
-      if (!gqlIncluded(s.directives, this.vars)) continue;
+      if (!gqlIncluded(s.directives, this.vars, this.types)) continue;
       if (s.kind === "field") {
         order.push(set);
         order.push(item);
       } else if (s.kind === "inline") {
-        if (s.on.length > 0 && s.on !== type) continue;
+        if (s.on.length > 0 && !this.types.possible(s.on).includes(type)) continue;
         stack.push(s.set);
         stack.push(0);
       } else {
         if (visited.includes(s.name)) continue;
         visited.push(s.name.clone());
         for (const f of this.doc.fragments) {
-          if (f.name !== s.name || f.on !== type) continue;
+          if (f.name !== s.name || !this.types.possible(f.on).includes(type)) continue;
           stack.push(f.set);
           stack.push(0);
         }
@@ -146,7 +146,7 @@ class GqlRun {
     const where = type + "." + sel.name;
     let out = new GqlOut();
     try {
-      const args = gqlCoerceArgs(sel, def, this.vars);
+      const args = gqlCoerceArgs(sel, def, this.vars, this.types);
       const f = new GqlField(sel.name.clone(), args);
       out = await obj.__gqlResolve(f);
     } catch (e) {
@@ -172,12 +172,13 @@ class GqlRun {
       return slot;
     }
     const named = gqlNamed(type);
-    if (this.types.kindOf(named) === "SCALAR") return this.leaf(out.leaf, type, where, start, path);
+    const kind = this.types.kindOf(named);
+    if (kind === "SCALAR" || kind === "ENUM") return this.leaf(out.leaf, type, where, start, path);
     if (!out.list && out.objs.length === 0) return this.leaf(null, type, where, start, path);
     let objs = out.objs;
     objs.reverse();
     if (!out.list) {
-      return this.enqueue(objs.pop()!, named, type, sub, path);
+      return this.enqueue(objs.pop()!, named, type, sub, path, start);
     }
     slot.kind = GQL_LIST;
     const item = gqlItem(type);
@@ -185,19 +186,26 @@ class GqlRun {
     while (objs.length > 0) {
       let p = path.clone();
       p.push(i as number);
-      slot.items.push(this.enqueue(objs.pop()!, named, item, sub, p));
+      slot.items.push(this.enqueue(objs.pop()!, named, item, sub, p, start));
       i++;
     }
     return slot;
   }
 
-  enqueue(this: Mut<this>, obj: Dyn<GqlObject>, named: string, type: string, sub: Ref<i64[]>, path: Ref<Json[]>): GqlSlot {
+  // An object of an interface or a union is resolved as the object type it is.
+  enqueue(this: Mut<this>, obj: Dyn<GqlObject>, named: string, type: string, sub: Ref<i64[]>, path: Ref<Json[]>, start: i64): GqlSlot {
     let slot = new GqlSlot();
-    slot.kind = GQL_NODE;
     slot.nonNull = gqlNonNull(type);
+    const concrete = obj.__gqlTypename();
+    if (!this.types.possible(named).includes(concrete)) {
+      this.error("Runtime Object type \"" + concrete + "\" is not a possible type for \"" + named + "\".", start, path);
+      slot.kind = GQL_FAILED;
+      return slot;
+    }
+    slot.kind = GQL_NODE;
     slot.node = this.nodes.length;
     this.nodes.push(new GqlNode());
-    this.queue.push(new GqlWork(obj, named.clone(), sub.clone(), slot.node, path.clone()));
+    this.queue.push(new GqlWork(obj, concrete, sub.clone(), slot.node, path.clone()));
     return slot;
   }
 
@@ -229,7 +237,8 @@ class GqlRun {
       }
       return slot;
     }
-    const s = gqlSerialize(v, gqlNamed(type));
+    const named = gqlNamed(type);
+    const s = this.types.kindOf(named) === "ENUM" ? gqlEnumValue(v, named, this.types) : gqlSerialize(v, named);
     if (!s.ok) {
       this.error(s.message, start, path);
       slot.kind = GQL_FAILED;
@@ -250,6 +259,13 @@ class GqlRun {
       await this.object(w);
     }
   }
+}
+
+// An enum's value, one of its names.
+function gqlEnumValue(v: Ref<Json>, named: string, types: Ref<GqlTypes>): GqlCoerced {
+  const at = types.at(named);
+  if (typeof v === "string" && at >= 0 && types.types[at as usize].values.includes(v.clone())) return gqlGood(v.clone());
+  return gqlBad("Enum \"" + named + "\" cannot represent value: " + JSON.stringify(v));
 }
 
 // A leaf value as its scalar type serializes it.
