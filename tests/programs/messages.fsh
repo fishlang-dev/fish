@@ -257,3 +257,39 @@ enum E { A, A }
 function main() {
   console.log(E.A);
 }
+// case: messages_operators_booleans
+// error: error[E0103]: operator '&' can't be applied to booleans; use '&&'
+function main() {
+  const a = true;
+  const b = false;
+  console.log(a & b);
+}
+// case: messages_defaults_after_required
+// error: error[E0408]: a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments
+function f(x: i64 = 1, y: i64): i64 {
+  return x + y;
+}
+function main() {
+  console.log(f(1, 2));
+}
+// case: messages_overloads_return_type
+// error: error[E0410]: an overload signature needs its return type, as in 'function f(x: string): string;'
+function f(x: string);
+function f(x: string): string {
+  return x;
+}
+function main() {
+  console.log(f("a"));
+}
+// case: messages_generics_type_argument_count
+// error: error[E0106]: type 'Box' expects 1 type argument, but got 2
+class Box<T> {
+  value: T;
+  constructor(value: T) {
+    this.value = value;
+  }
+}
+function main() {
+  let b: Box<i64, i64> = new Box(1);
+  console.log(b.value);
+}

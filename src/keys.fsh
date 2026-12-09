@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, Expr, Stmt, TypeMember } from "./parser.fsh";
 import { forEachChild, reborrowNode, Rewrites, walk, type AnyNode } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneOneOf2, cloneTypeMember, rebuiltStmts } from "./rebuild.fsh";
@@ -110,8 +110,9 @@ export function symbolKey(key: Ref<Expr>): CompileError {
   return unsupported(key.kind === "member" ? `'[Symbol.${key.name}]' members` : "computed property names", { start: key.start, end: key.end });
 }
 
-export function unknownKey(key: Ref<Expr>, what: string): CompileError {
-  return new CompileError("E0120", `a computed key has to be known while compiling, and ${what}; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time`, key.start, key.end);
+// The catalog's message `what` with `args`, saying why a computed key isn't known while compiling.
+export function unknownKey(key: Ref<Expr>, what: string, args: string[]): CompileError {
+  return catalogued("E0120", what, args, key.start, key.end);
 }
 
 // The names a key there may read: top-level consts and enums, by their written literals.
@@ -163,24 +164,24 @@ function withTypeMemberName(m: Ref<TypeMember>, name: string): TypeMember {
 /** @throws {CompileError} */
 function readLeaf(e: Ref<Expr>, consts: Ref<Map<string, Expr>>, enums: Ref<Map<string, Extract<Stmt, { kind: "enum" }>>>, reading: Mut<Set<string>>): string {
   if (e.kind === "ident" && consts.has(e.name)) {
-    if (reading.has(e.name)) throw unknownKey(e, `'${e.name}' is defined in terms of itself`);
+    if (reading.has(e.name)) throw unknownKey(e, "keys.selfDefined", [e.name]);
     // A const holding a template with values in it is a string, as the checker types it.
     const init = consts.get(e.name)!;
     const isOpenTemplate = init.kind === "as" ? init.expr.kind === "template" && init.expr.exprs.length > 0 : init.kind === "template" && init.exprs.length > 0;
-    if (isOpenTemplate) throw unknownKey(e, "this is a 'string'");
+    if (isOpenTemplate) throw unknownKey(e, "keys.ofType", ["string"]);
     reading.add(e.name);
     try {
       return knownKey(init, (inner) => readLeaf(inner, consts, enums, reading));
     } catch (err) {
       // Pointing at the key, which is what has to change, rather than inside the const.
-      if (err instanceof CompileError && err.code === "E0120" && (err.start < e.start || err.start >= e.end)) throw unknownKey(e, `'${e.name}' doesn't hold a literal`);
+      if (err instanceof CompileError && err.code === "E0120" && (err.start < e.start || err.start >= e.end)) throw unknownKey(e, "keys.noLiteral", [e.name]);
       throw err;
     } finally {
       reading.delete(e.name);
     }
   }
   if (e.kind === "member" && e.object.kind === "ident" && enums.has(e.object.name)) return enumMember(enums.get(e.object.name)!, e);
-  throw unknownKey(e, "a class's or a type's member name can only read a top-level const or enum");
+  throw unknownKey(e, "keys.topLevelOnly", []);
 }
 
 // The names only a `Symbol` key gives a member, which a quoted or computed name can't take.
@@ -210,7 +211,7 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
       if (m.kind === "constructor" || m.kind === "staticBlock" || m.kind === "index") return;
       const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
       if (quoted !== undefined) {
-        failure = new CompileError("E0120", `'${quoted}' as a quoted name would name a '${quoted}' method, which is only written as '${quoted}'`, m.start, m.end);
+        failure = catalogued("E0120", "keys.quotedName", [quoted], m.start, m.end);
         return;
       }
       const key = cloneOneOf2(m.name);
@@ -231,11 +232,11 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
       try {
         const name = knownKey(key, (e) => leaf.read(e));
         if (FIXED_NAMES.includes(name)) {
-          failure = unknownKey(key, `'${name}' would name a '${name}' method, which is only written as '${name}'`);
+          failure = unknownKey(key, "keys.fixedName", [name]);
           return;
         }
         if (name.startsWith("#")) {
-          failure = unknownKey(key, `'${name}' would name a private field, which is only written as '${name}'`);
+          failure = unknownKey(key, "keys.privateName", [name]);
           return;
         }
         rewrites.replaceClassMember({ id: m.id }, withMemberName(m, name));
@@ -249,7 +250,7 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
       if (m.kind === "property" || m.kind === "method" || m.kind === "get" || m.kind === "set") {
         const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
         if (quoted !== undefined) {
-          failure = new CompileError("E0120", `'${quoted}' as a quoted name would name a '${quoted}' method, which is only written as '${quoted}'`, m.start, m.end);
+          failure = catalogued("E0120", "keys.quotedName", [quoted], m.start, m.end);
           return;
         }
         const key = cloneOneOf2(m.name);
@@ -262,7 +263,7 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         try {
           const name = knownKey(key, (e) => leaf.read(e));
           if (FIXED_NAMES.includes(name)) {
-            failure = unknownKey(key, `'${name}' would name a '${name}' method, which is only written as '${name}'`);
+            failure = unknownKey(key, "keys.fixedName", [name]);
             return;
           }
           rewrites.replaceTypeMember({ id: m.id }, withTypeMemberName(m, name));
@@ -318,7 +319,7 @@ function visitLocalKeys(n: AnyNode, locals: Ref<Set<string>>): CompileError | un
     walk({ of: "expr", node: key }, (k) => {
       if (failure !== undefined) return;
       if (k.of === "expr" && k.node.kind === "ident" && locals.has(k.node.name)) {
-        failure = unknownKey(k.node, `'${k.node.name}' is a variable of the function around it; a class's or a type's member name can only read a top-level const or enum`);
+        failure = unknownKey(k.node, "keys.outerVariable", [k.node.name]);
       }
     });
   }
@@ -353,13 +354,13 @@ function declared(n: AnyNode): string[] {
 // A member of an enum whose values are written as literals, or counted on from one.
 /** @throws {CompileError} */
 function enumMember(node: Ref<Extract<Stmt, { kind: "enum" }>>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
-  if (node.typeParams.length > 0 || node.members.some((m) => m.payload !== undefined)) throw unknownKey(e, `'${node.name}' is an enum whose members hold values, not names`);
+  if (node.typeParams.length > 0 || node.members.some((m) => m.payload !== undefined)) throw unknownKey(e, "keys.dataEnum", [node.name]);
   let next: bigint | undefined = 0n;
   for (const m of node.members) {
     const value: bigint | string | undefined = m.init === undefined ? next : m.init.kind === "int" || m.init.kind === "string" ? m.init.value : m.init.kind === "unary" && m.init.op === "-" && m.init.operand.kind === "int" ? -m.init.operand.value : undefined;
-    if (value === undefined) throw unknownKey(e, `'${node.name}.${m.name}' is computed, so its value isn't known before the class or type is laid out`);
+    if (value === undefined) throw unknownKey(e, "keys.computedMember", [node.name, m.name]);
     if (m.name === e.name) return typeof value === "string" ? value : `${value}`;
     next = typeof value === "bigint" ? value + 1n : undefined;
   }
-  throw new CompileError("E0502", `property '${e.name}' does not exist on type 'typeof ${node.name}'`, e.start, e.end);
+  throw catalogued("E0502", "expr.noStaticOn", [e.name, node.name, ""], e.start, e.end);
 }

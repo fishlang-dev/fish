@@ -1,6 +1,7 @@
 import assert from "node:assert";
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
-import { CompileError, NOTE } from "./diag.fsh";
+import { catalogued, CompileError, NOTE } from "./diag.fsh";
+import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
@@ -42,6 +43,9 @@ class Stop {
   at: Span;
   panic: boolean;
   assertion: boolean;
+  // The catalog's key and arguments of a refusal's message, or "" for a panic's or an assertion's.
+  key: string = "";
+  args: string[] = [];
   constructor(message: string, at: Span, panic: boolean, assertion = false) {
     this.message = message;
     this.at = at;
@@ -79,6 +83,14 @@ class Thrown {
 }
 
 // A node's span, as a panic or an error keeps it.
+// A refusal whose message is the catalog's `key` with `args`.
+function stopped(key: string, args: string[], at: Span): Stop {
+  let s = new Stop(messageOf(key, args), at, false);
+  s.key = key;
+  s.args = args;
+  return s;
+}
+
 function span<S extends Span>(at: Ref<S>): Span {
   return { start: at.start, end: at.end };
 }
@@ -144,7 +156,7 @@ export function comptimeBlock<H extends ComptimeHost>(host: Mut<H>, instance: In
 /** @throws {CompileError} */
 function kept<S extends Span>(tables: Ref<Tables>, t: Type | undefined, site: Ref<S>) {
   if (tables.typing.kindOf(t) !== "generator") return;
-  throw new CompileError("E1101", "a generator run while compiling can't be kept for the program; keep what it yields instead, as in [...gen()]", site.start, site.end);
+  throw catalogued("E1101", "comptime.keptGenerator", [], site.start, site.end);
 }
 
 // A comptime parameter's argument at a call written in `instance`.
@@ -289,7 +301,7 @@ export class AstValues implements Builder<Value> {
   name(i: usize): Value {
     const named = identName(this.holes[i]);
     if (named !== undefined) return named;
-    throw new CompileError("E1101", "a splice where a name goes takes an identifier, as 'ident(\"name\")' makes", this.at.start, this.at.end);
+    throw catalogued("E1101", "comptime.spliceName", [], this.at.start, this.at.end);
   }
 
   int(n: bigint): Value {
@@ -430,11 +442,12 @@ class Interpreter<H extends ComptimeHost> {
   failure<S extends Span>(this: Mut<this>, e: Failure, site: Ref<S>): CompileError {
     if (e instanceof CompileError) return e;
     assert(!(e instanceof Return) && !(e instanceof Jump), "internal error: a return or a jump left comptime code");
-    const stop = e instanceof Thrown ? new Stop(`this comptime code threw an error it didn't catch: ${described(this.host.tables.typing, e.value)}`, span(e.at), false) : e;
+    const stop = e instanceof Thrown ? stopped("comptime.threw", [described(this.host.tables.typing, e.value)], span(e.at)) : e;
     const inside = stop.at.start !== site.start || stop.at.end !== site.end;
     if (stop.assertion) return new CompileError("E1101", stop.message, stop.at.start, stop.at.end, inside ? { message: "while running this comptime code", start: site.start, end: site.end } : undefined);
-    const what = stop.panic ? `this comptime code panicked: ${stop.message}` : stop.message;
-    return new CompileError("E1101", what, site.start, site.end, inside ? { message: stop.panic ? "it panicked here" : "here", start: stop.at.start, end: stop.at.end } : undefined);
+    let out = stop.panic ? catalogued("E1101", "comptime.panicked", [stop.message], site.start, site.end) : stop.key !== "" ? catalogued("E1101", stop.key, stop.args, site.start, site.end) : new CompileError("E1101", stop.message, site.start, site.end);
+    if (inside) out.note = { message: stop.panic ? "it panicked here" : "here", start: stop.at.start, end: stop.at.end };
+    return out;
   }
 
   // What `table` holds for `v`, when `v` is a quote's value or a clone of one.
@@ -497,7 +510,7 @@ class Interpreter<H extends ComptimeHost> {
     if (this.host.tables.constants.has(c)) return this.host.tables.constants.get(c);
     if (this.host.tables.computing.has(c)) {
       const computing = [...this.host.tables.computing];
-      throw new Stop(`'${constName(this.host.tables.arenas, c)}' needs its own value to compute its value${this.cycle(computing.slice(computing.indexOf(c)))}`, span(at), false);
+      throw stopped("comptime.needsItself", [constName(this.host.tables.arenas, c), this.cycle(computing.slice(computing.indexOf(c)))], span(at));
     }
     this.host.tables.computing.add(c);
     try {
@@ -528,7 +541,7 @@ class Interpreter<H extends ComptimeHost> {
   /** @throws {Stop} */
   private step<S extends Span>(this: Mut<this>, at: Ref<S>) {
     const limit = this.host.tables.session.comptimeSteps ?? STEPS;
-    if (++this.steps > limit) throw new Stop(`this comptime code took more than ${grouped(limit)} steps; is there a loop that never ends? if it ends, raise the limit with --comptime-steps <n>`, span(at), false);
+    if (++this.steps > limit) throw stopped("comptime.steps", [grouped(limit)], span(at));
   }
 
   // `readText` and `readBytes` from std:comptime: a file of the package holding the code that
@@ -537,9 +550,9 @@ class Interpreter<H extends ComptimeHost> {
   private readFile<S extends Span>(this: Mut<this>, name: string, args: Value[], at: Ref<S>): Value {
     let given = args;
     const written = given.length > 0 ? given.shift()! : undefined;
-    if (typeof written !== "string") throw new Stop(`'${name}' takes the file's path as a string`, span(at), false);
+    if (typeof written !== "string") throw stopped("comptime.readPath", [name], span(at));
     const reads = readsFor(this.host.tables, at.start);
-    if (reads === undefined) throw new Stop(`'${name}' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = ["${written}"]`, span(at), false);
+    if (reads === undefined) throw stopped("comptime.readsNone", [name, written], span(at));
     const found = readable(reads!, written);
     if ("why" in found) throw new Stop(found.why, span(at), false);
     try {
@@ -548,7 +561,7 @@ class Interpreter<H extends ComptimeHost> {
       for (const b of readFileSync(found.path)) items.push(BigInt(b));
       return { kind: "array", items };
     } catch (_e) {
-      throw new Stop(`'${written}' can't be read`, span(at), false);
+      throw stopped("comptime.unreadable", [written], span(at));
     }
   }
 
@@ -559,9 +572,9 @@ class Interpreter<H extends ComptimeHost> {
   private declaration<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], at: Ref<S>): Value {
     let given = args;
     const name = given.length > 0 ? given.shift()! : undefined;
-    if (typeof name !== "string") throw new Stop("'declarationOf' takes the name as a string", span(at), false);
+    if (typeof name !== "string") throw stopped("comptime.declarationName", [], span(at));
     const last = this.host.tables.hygienes.length;
-    if (last === 0) throw new Stop("'declarationOf' runs only in a macro, where it reads the file of the declaration the macro is applied to", span(at), false);
+    if (last === 0) throw stopped("comptime.declarationOutsideMacro", [], span(at));
     const found = this.host.tables.hygienes[last - 1]!.declarations.get(name);
     if (found === undefined) return { kind: "member", type: "null", value: null };
     // The type it returns, 'AstStmt | null', is each of AstStmt's members and null.
@@ -583,18 +596,18 @@ class Interpreter<H extends ComptimeHost> {
     const returns = instance.returns;
     const typing: Ref<Typing> = this.host.tables.typing;
     const t = concreteOf(typing, bound);
-    if (t === undefined) throw new Stop(`'${name}' needs a concrete type, which a generic function's type parameter isn't until it is instantiated`, span(at), false);
+    if (t === undefined) throw stopped("comptime.reflectConcrete", [name], span(at));
     const shown = typing.show(t);
     if (name === "typeName") return shown;
     if (name === "variantsOf") {
       const names = memberNames(typing, t);
-      if (names === undefined) throw new Stop(`'variantsOf' takes an enum, and '${shown}' isn't one`, span(at), false);
+      if (names === undefined) throw stopped("comptime.variantsOfEnum", [shown], span(at));
       let items: Value[] = [];
       for (const n of names) items.push(n);
       return { kind: "array", items };
     }
     const kind = typing.kindOf(t);
-    if (typeof t === "string" || (kind !== "object" && kind !== "class")) throw new Stop(`'fieldsOf' takes an object or class type, and '${shown}' has no fields`, span(at), false);
+    if (typeof t === "string" || (kind !== "object" && kind !== "class")) throw stopped("comptime.fieldsOfObject", [shown], span(at));
     const fields = kind === "class" ? typing.allFields(t as ClassType) : typing.fieldsOf(t);
     const r = typeof returns === "string" ? undefined : typing.rec(returns);
     const info = r !== undefined && r.kind === "array" ? r.element : undefined;
@@ -612,19 +625,19 @@ class Interpreter<H extends ComptimeHost> {
   // Code that reaches outside the program, or waits, which comptime never runs.
   /** @throws {Stop} */
   private refuse<S extends Span>(this: Mut<this>, what: string, at: Ref<S>): never {
-    throw new Stop(`${what} can't run while compiling: comptime code only computes values`, span(at), false);
+    throw stopped("comptime.refused", [what], span(at));
   }
 
   // A source of randomness, whose one value comptime would bake into every run.
   /** @throws {Stop} */
   private random<S extends Span>(this: Mut<this>, what: string, at: Ref<S>): never {
-    throw new Stop(`${what} can't run while compiling; its value would be fixed into the program`, span(at), false);
+    throw stopped("comptime.random", [what], span(at));
   }
 
   // Pure code the interpreter doesn't run yet.
   /** @throws {Stop} */
   private unsupported<S extends Span>(this: Mut<this>, what: string, at: Ref<S>): never {
-    throw new Stop(`${what} isn't supported in comptime code yet`, span(at), false);
+    throw stopped("comptime.unsupported", [what], span(at));
   }
 
   /** @throws {Stop} */
@@ -781,7 +794,7 @@ class Interpreter<H extends ComptimeHost> {
   /** @throws {CompileError | Jump | Stop | Thrown} */
   call<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], self: Place | undefined, at: Ref<S>): Value {
     const deepest = this.host.tables.session.comptimeDepth ?? DEPTH;
-    if (++this.depth > deepest) throw new Stop(`this comptime code nests calls more than ${deepest} deep; is there a recursion that never ends? if it ends, raise the limit with --comptime-depth <n>`, span(at), false);
+    if (++this.depth > deepest) throw stopped("comptime.depth", [`${deepest}`], span(at));
     try {
       const reading = stdModuleAt(this.host.tables.files, this.body(callee).start) === "std:comptime";
       const named = this.body(callee).name;
@@ -799,7 +812,7 @@ class Interpreter<H extends ComptimeHost> {
       if (isAsync) this.refuse("an async function", at);
       if (foreign) this.refuse(`the ${rust ? "Rust" : "C"} function '${name}'`, at);
       if (js !== undefined) this.refuse(`'${name}' from the package '${js}'`, at);
-      if (!this.host.ensureChecked(callee)) throw new Stop(`this comptime code calls '${name}', which is still being checked, so it can't run yet; compute the value without it`, span(at), false);
+      if (!this.host.ensureChecked(callee)) throw stopped("comptime.stillChecking", [name], span(at));
       let frame: Frame = { instance: callee, locals: new Map<LocalId, Value>(), temps: new Map<usize, Value>(), self, generator, yields: [] };
       let given = args;
       const params = this.body(callee).params;
@@ -1092,7 +1105,7 @@ class Interpreter<H extends ComptimeHost> {
         try {
           made = built<Value, AstValues>(this.host.tables, q, types, span(e), new AstValues(values, holeTypes, frees, within, e), scope, free);
         } catch (err) {
-          if (err instanceof CompileError && err.code === "E1101") throw new Stop(err.message, span(e), false);
+          if (err instanceof CompileError && err.code === "E1101") throw err.key !== "" ? stopped(err.key, err.args, span(e)) : new Stop(err.message, span(e), false);
           throw err;
         }
         if (!quotable(made)) return made;
@@ -1119,7 +1132,7 @@ class Interpreter<H extends ComptimeHost> {
         if (read !== undefined && this.body(read).comptime === "const") return this.constant(read, e);
         const local = this.inst(f).locals.get(e);
         if (local === undefined && e.name === "undefined") return null;
-        if (local === undefined || !this.frames[f]!.locals.has(local)) throw new Stop(`'${e.name}' is only known when the program runs, so comptime code can't read it`, span(e), false);
+        if (local === undefined || !this.frames[f]!.locals.has(local)) throw stopped("comptime.runtimeValue", [e.name], span(e));
         return this.frames[f]!.locals.get(local);
       }
       case "this": {
@@ -1187,7 +1200,7 @@ class Interpreter<H extends ComptimeHost> {
           }
           else if (p.kind === "shorthand") {
             const local = this.inst(f).locals.get(p)!;
-            if (!this.frames[f]!.locals.has(local)) throw new Stop(`'${p.name}' is only known when the program runs, so comptime code can't read it`, span(p), false);
+            if (!this.frames[f]!.locals.has(local)) throw stopped("comptime.runtimeValue", [p.name], span(p));
             const held = this.frames[f]!.locals.get(local);
             fields.set(p.name, held);
           } else return this.unsupported("this property", p);
@@ -1254,7 +1267,7 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
   private construct(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "new" }>>, type: Type): Value {
-    if (this.host.tables.typing.disposable(type)) throw new Stop("a class with a '[Symbol.dispose]' method can't be made while compiling yet, since comptime code runs no drops; make it at run time", span(e), false);
+    if (this.host.tables.typing.disposable(type)) throw stopped("comptime.disposable", [], span(e));
     const kind = kindOf(this.host.tables.typing, type);
     let which: string | undefined = undefined;
     let isSet = false;
@@ -1681,7 +1694,7 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {Stop} */
   private tooLong<S extends Span>(this: Mut<this>, at: Ref<S>): never {
-    throw new Stop(`this comptime code made a string longer than ${grouped(LONGEST as i64)} characters`, span(at), false);
+    throw stopped("comptime.longString", [grouped(LONGEST as i64)], span(at));
   }
 
   // Two strings joined, within the longest string comptime makes.
@@ -1814,7 +1827,7 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (target.kind === "ident") {
       const local = this.inst(f).locals.get(target);
-      if (local === undefined || !this.frames[f]!.locals.has(local)) throw new Stop(`'${target.name}' is only known when the program runs, so comptime code can't use it here`, span(target), false);
+      if (local === undefined || !this.frames[f]!.locals.has(local)) throw stopped("comptime.runtimeTarget", [target.name], span(target));
       const held = this.frames[f]!.locals.get(local);
       if (isPlace(held)) return held;
       return { kind: "place", of: "local", frame: f, local, path: [] };
@@ -2036,7 +2049,7 @@ class Interpreter<H extends ComptimeHost> {
   private bigNumeric<S extends Span>(this: Mut<this>, op: string, a: bigint, b: bigint, at: Ref<S>): Value {
     if ((op === "/" || op === "%") && b === 0n) this.panic("Division by zero", at);
     if (op === "**" && b < 0n) this.panic("Exponent must be non-negative", at);
-    if ((op === "**" || op === "<<") && tooBig(op, a, b)) throw new Stop("this comptime code made a value too large to hold while compiling", span(at), false);
+    if ((op === "**" || op === "<<") && tooBig(op, a, b)) throw stopped("comptime.tooLarge", [], span(at));
     switch (op) {
       case "+": return a + b;
       case "-": return a - b;

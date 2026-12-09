@@ -152,6 +152,23 @@ test("statement, destructuring and class messages choose between whole messages"
   same(message("destructuring.objectPattern", ["i64"]), "'{ ... }' destructures an object or an instance, not 'i64'", "braces that aren't arguments stay");
 });
 
+test("generic, registry, operator, union and comptime messages choose between whole messages", () => {
+  same(message("registry.overrideOptionalParam", ["m", "A.m", "1", "y"]), "'m' overrides 'A.m', which takes 1 parameter, so its parameter 'y' must be optional", "one parameter overridden");
+  same(message("registry.overrideOptionalParams", ["m", "A.m", "2", "z"]), "'m' overrides 'A.m', which takes 2 parameters, so its parameter 'z' must be optional", "parameters overridden");
+  same(message("registry.fromNeeded", ["AppError", "DbError"]), "class 'AppError' implements 'From<DbError>', so it needs 'static from(e: DbError): AppError'", "a From's static");
+  same(message("generics.constraint", ["string", "Shape"]), "type 'string' does not satisfy the constraint 'Shape'", "a constraint with no reason");
+  same(message("generics.constraintBecause", ["string", "Shape", "property 'area' is missing"]), "type 'string' does not satisfy the constraint 'Shape': property 'area' is missing", "a constraint with a reason");
+  same(message("generics.neverEndsComptime", ["f"]), "instantiating 'f' never ends: each instance needs another with a different comptime value", "comptime recursion");
+  same(message("generics.expectsTypeArg", ["Box", "1", "2"]), "type 'Box' expects 1 type argument, but got 2", "one type argument");
+  same(message("unions.inNoKeysAn", ["i64"]), "'in' tests an object or a class instance for a key, and an 'i64' has none to test; narrow the value to an object first", "'an' before a vowel");
+  same(message("unions.inNoKeys", ["string"]), "'in' tests an object or a class instance for a key, and a 'string' has none to test; narrow the value to an object first", "'a' before a consonant");
+  same(message("unions.throughUnion", ["mutably borrow", "x", "A | B"]), "can't mutably borrow 'x' through 'A | B'; narrow it to one member first", "an action through a union");
+  same(message("keys.ofType", ["string"]), "a computed key has to be known while compiling, and this is a 'string'; use a literal, a const holding one, an enum member or a template of those, or a Map for keys known only at run time", "a computed key's reason");
+  same(message("interfaces.missingStaticNotClass", ["parse", "{ x: i64 }", "Parse"]), "static method 'parse' is missing in type '{ x: i64 }' but required in type 'Parse'; only a class has static methods", "a static method an object lacks");
+  same(message("comptime.needsItself", ["A", ""]), "'A' needs its own value to compute its value", "a const reading itself");
+  same(message("expr.udpGroupAddress", ["i64", "string", "joinMulticast"]), "'joinMulticast' takes a multicast group's address and may take the interface to use, like 'joinMulticast(\"239.1.2.3\")', not 'i64'", "a UDP group's address");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {

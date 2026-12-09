@@ -1258,12 +1258,10 @@ export class Interop<C extends Context> {
     const name = callee.name;
     const takes: Type | undefined = name === "get" || name === "has" ? "string" : name === "at" ? "i64" : undefined;
     if (takes === undefined) throw catalogued("E1005", "expr.jsValueNoMethod", [name], callee.start, callee.end);
-    const what = takes === "i64" ? "an index, as an 'i64'" : "a key, as a 'string'";
     if (e.args.length !== 1) throw catalogued("E0504", takes === "i64" ? "expr.jsValueIndexArg" : "expr.jsValueKeyArg", [name], e.start, e.end);
     this.ctx.expect(e.args[0]!, takes);
     const given = this.ctx.value(e.args[0]!);
-    const message = `'${name}' takes ${what}, not '${this.typing().show(given)}'`;
-    this.ctx.coerce(e.args[0]!, given, takes, message);
+    this.ctx.coerceAs(e.args[0]!, given, takes, takes === "i64" ? "expr.jsValueIndexType" : "expr.jsValueKeyType", [name]);
     this.ctx.tables().jsAccessors.addId(e.id);
     return { type: name === "has" ? "boolean" : this.ctx.tables().typing.blockType("JsValue"), what: `'${name}'` };
   }

@@ -633,19 +633,19 @@ export class Expressions<C extends Context> implements Union<C> {
       const callback = this.ctx.tables().typing.timerCallback();
       if (callee.name === "timerNext") return { type: this.ctx.tables().typing.leafFuture("timerNext", callback), what: "'timerNext'" };
       if (callee.name === "timerClear") {
-        this.builtins().coerceValue(e.args[0]!, "i64", "a timer's id is an 'i64'");
+        this.builtins().coerceValue(e.args[0]!, "i64", "expr.timerId");
         return { type: "void", what: "'timerClear'" };
       }
       this.expect(e.args[0]!, callback);
-      this.builtins().coerceValue(e.args[0]!, callback, "a timer runs an async function");
+      this.builtins().coerceValue(e.args[0]!, callback, "expr.timerRunsAsync");
       const delay = this.value(e.args[1]!);
       this.coerceAs(e.args[1]!, delay, "i64", "expr.delayMillis", []);
-      this.builtins().coerceValue(e.args[2]!, "boolean", "whether it repeats is a 'boolean'");
+      this.builtins().coerceValue(e.args[2]!, "boolean", "expr.timerRepeats");
       this.value(e.args[3]!);
       return { type: "i64", what: "'timerSet'" };
     }
     if (callee.kind === "ident" && callee.name === "jsEvaluate" && stdModuleAt(this.ctx.tables().files, e.start) === "std:engine") {
-      this.builtins().coerceValue(e.args[0]!, "string", "a module's source is a 'string'");
+      this.builtins().coerceValue(e.args[0]!, "string", "expr.jsEvaluateSource");
       this.ctx.tables().jsEvaluations.addId(e.id);
       return { type: this.ctx.tables().typing.blockType("JsValue"), what: "'jsEvaluate'" };
     }
