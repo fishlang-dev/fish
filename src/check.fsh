@@ -26,7 +26,7 @@ import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
-import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
+import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeysWith } from "./keys.fsh";
@@ -356,12 +356,16 @@ function frameOf(tables: Mut<Tables>, id: InstanceId, generator: GeneratorType |
     copies.set(local, fields.length);
     fields.push({ name: "copy", type: tables.typing.fixedType("i64", words) });
   }
-  // What `return(v)` and `throw(e)` hand a synchronous generator, held only until the resume
-  // point that takes it.
+  // What `return(v)` and `throw(e)` hand a synchronous generator, and what an async one's
+  // `next(x)` sends, held only until the resume point that takes it.
   const made = tables.typing.rec(generator);
   if (made.kind === "generator" && made.async !== true) {
     if (made.returns !== undefined) fields.push({ name: GIVEN_RETURN, type: made.returns });
     if (made.throws !== undefined) fields.push({ name: GIVEN_ERROR, type: made.throws });
+  }
+  if (made.kind === "generator" && made.async === true && made.sends !== undefined) {
+    fields.push({ name: GIVEN_SENT, type: made.sends });
+    fields.push({ name: GIVEN_SENT_HAS, type: "boolean" });
   }
   tables.typing.setFrame(generator, fields);
   tables.arenas.instanceMut(id).frame = { locals, loops, awaits, matches, copies };
@@ -2559,7 +2563,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
         // A generator's own type is its frame; what it is to a caller is the interface it gives.
         const yields = made.yields;
         const sends = made.sends;
-        if (made.async === true) result = this.tables.typing.asyncGeneratorInterface(yields);
+        if (made.async === true) result = this.tables.typing.asyncGeneratorInterface(yields, sends);
         else result = this.tables.typing.generatorInterface(yields, sends, made.returns);
       } else result = f.async === true && made !== undefined && made.kind === "future" ? this.tables.typing.promiseInterface(made.gives) : returns;
     }

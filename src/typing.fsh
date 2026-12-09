@@ -232,9 +232,12 @@ export type Bound = ObjectType | InterfaceType | FunctionType | RegexType;
 export type Integer = "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize";
 export type Numeric = Integer | "f32" | "f64";
 
-// The frame fields holding what `return(v)` and `throw(e)` hand a synchronous generator.
+// The frame fields holding what `return(v)` and `throw(e)` hand a synchronous generator, and
+// what an async one's `next(x)` sends it and whether it sent one.
 export const GIVEN_RETURN = "return value";
 export const GIVEN_ERROR = "thrown";
+export const GIVEN_SENT = "sent";
+export const GIVEN_SENT_HAS = "sent given";
 
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true }, i16: { bits: 16, signed: true }, i32: { bits: 32, signed: true },
@@ -2503,28 +2506,29 @@ export class Typing {
       const lent = this.lentPromise(lowered);
       return this.rec(lent).of;
     }
+    const sends = this.sent.get(of);
+    const sendsLowered = sends === undefined ? undefined : this.lower(sends);
     const yieldsAsync = this.asyncElements.get(of);
     if (yieldsAsync !== undefined) {
       const lowered = this.lower(yieldsAsync);
-      return lowered === yieldsAsync ? undefined : this.asyncGeneratorInterface(lowered);
+      return lowered === yieldsAsync && sendsLowered === sends ? undefined : this.asyncGeneratorInterface(lowered, sendsLowered);
     }
     const yields = this.elements.get(of);
     if (yields === undefined) return undefined;
     const lowered = this.lower(yields);
-    const sends = this.sent.get(of);
-    const sendsLowered = sends === undefined ? undefined : this.lower(sends);
     const returned = this.returned.get(of);
     const returnedLowered = returned === undefined ? undefined : this.lower(returned);
     if (lowered === yields && sendsLowered === sends && returnedLowered === returned) return undefined;
     return this.generatorInterface(lowered, sendsLowered, returnedLowered);
   }
 
-  // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s.
-  asyncGeneratorInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = `async ${this.part(t)}`;
+  // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s. `AsyncGenerator<T, void, N>`
+  // is one whose `next(x)` takes `N`s too.
+  asyncGeneratorInterface(this: Mut<this>, t: Type, sends?: Type): InterfaceType {
+    const key = `async ${this.part(t)}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
-      const shown = this.show(t);
+      const shown = sends === undefined ? this.show(t) : `${this.show(t)}, void, ${this.show(sends)}`;
       found = this.interfaceType(`AsyncGenerator<${shown}>`);
       const next = this.nextResult(t);
       const returns = this.promiseInterface(next);
@@ -2533,6 +2537,7 @@ export class Typing {
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.asyncElements.set(found, t);
+      if (sends !== undefined) this.sent.set(found, sends);
     }
     return found;
   }

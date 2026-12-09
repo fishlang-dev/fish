@@ -951,7 +951,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
     if ((this.host.state.generatorType === undefined)) throw catalogued("E0606", "expr.yieldOutsideGenerator", [], e.start, e.end);
-    if (this.host.st.yieldable.has(e) && this.host.f().async === true) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e);
     if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
       const sofar = this.host.state.yielded;
       throw catalogued("E0606", "control.yieldSentType", [(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"], e.start, e.end);

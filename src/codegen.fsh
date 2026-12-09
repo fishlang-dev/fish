@@ -12,7 +12,7 @@ import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions, llvmOf, structNames, typeDefinitions, type Leaf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -659,6 +659,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         for (let i: usize = 0; i < frameFields.length; i++) {
           if (frameFields[i]!.name === GIVEN_RETURN) field(this, "%given.return", i);
           if (frameFields[i]!.name === GIVEN_ERROR) field(this, "%given.error", i);
+          if (frameFields[i]!.name === GIVEN_SENT) field(this, "%given.sent", i);
+          if (frameFields[i]!.name === GIVEN_SENT_HAS) field(this, "%given.sent.has", i);
         }
         this.startBlock(this.resuming!.start);
         // The first `next`'s value has no `yield` to go to.

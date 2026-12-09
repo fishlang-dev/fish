@@ -829,7 +829,10 @@ export class StdCalls<H extends CodegenHost> {
       if (e.callee.kind === "member" && receiver !== undefined && receiver.kind === "generator" && receiver.async === true) {
         const made = this.host.temp();
         const get10 = this.host.cur().types.get(e)!;
-        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${this.host.receiver(e.callee.object, false)}, 1`;
+        const sent = receiver.sends !== undefined && e.args.length > 0 ? this.transfers().owned(e.args[0]!) : undefined;
+        const at = this.host.receiver(e.callee.object, false);
+        if (receiver.sends !== undefined) this.statements().sendInto(this.host.valueType(e.callee.object) as GeneratorType, at, sent);
+        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${at}, 1`;
         this.host.emit(line22);
         return made;
       }
