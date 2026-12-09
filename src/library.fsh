@@ -345,6 +345,7 @@ export class Library<C extends Context> {
       const element = this.typing().rec(array).element;
       return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'at'" };
     }
+    if ((callee.name === "push" || callee.name === "unshift") && this.spreading(e)) return this.spreadInto(e, callee, array);
     if (CHANGING_METHODS.has(callee.name)) return this.changingCall(e, callee, array);
     const count: usize = callee.name === "push" ? 1 : 0;
     if (e.args.length !== count) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}`, e.start, e.end);
@@ -356,6 +357,47 @@ export class Library<C extends Context> {
     const t = this.ctx.value(e.args[0]!);
     this.ctx.coerceAs(e.args[0]!, t, element, "argument of type ", " is not assignable to parameter of type ", "");
     return { type: "void", what: "'push'" };
+  }
+
+  // Whether a call's arguments hold a spread, or were already gathered from ones that did.
+  spreading(this: Mut<this>, e: Ref<Call>): boolean {
+    if (e.args.length === 1 && this.ctx.view().spreadArgs.has(e.args[0]!)) return true;
+    return e.args.some((a) => a.kind === "spread");
+  }
+
+  // A call's arguments, spreads among them, gathered into one array literal that becomes its
+  // only argument, of type `many` when given. Gives the array's type.
+  /** @throws {CompileError} */
+  private gather(this: Mut<this>, e: Ref<Call>, many: Type | undefined, what: string): Type {
+    const again = e.args.length === 1 && this.ctx.view().spreadArgs.has(e.args[0]!);
+    let gathered: Expr;
+    if (again) gathered = cloneExpr(e.args[0]!);
+    else {
+      let elements: Elements = [];
+      for (const a of e.args) elements.push(cloneExpr(a));
+      gathered = { id: nextId(this.ctx.tables().ids), kind: "array", elements, start: e.args[0]!.start, end: e.args[e.args.length - 1]!.end };
+    }
+    if (many !== undefined) this.ctx.expect(gathered, many);
+    const t = this.ctx.value(gathered);
+    if (many !== undefined) this.ctx.coerce(gathered, t, many, `${what} takes '${this.typing().show(this.typing().rec(many as ArrayType).element)}' values, and these are '${this.typing().show(t)}'`);
+    if (!again) {
+      this.ctx.tables().spreadArgs.addId(gathered.id);
+      this.ctx.tables().rewrites.replace(e, { ...e, args: [cloneExpr(gathered)] });
+    }
+    return t;
+  }
+
+  // `xs.push(...ys)` and `xs.unshift(...ys)`: the values, spreads among them, gathered into one
+  // array whose elements move in at the end or the front.
+  /** @throws {CompileError} */
+  private spreadInto(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
+    const name = callee.name;
+    if (!this.ctx.place(callee.object)) throw new CompileError("E0212", `'${name}' changes its array, so call it on a variable or a field`, callee.start, callee.end);
+    this.ctx.changeable(callee.object, name === "push" ? "push to" : name, false);
+    const element = this.typing().rec(array).element;
+    const many = this.ctx.tables().typing.arrayType(element);
+    this.gather(e, many, `'${name}'`);
+    return { type: "void", what: `'${name}'` };
   }
 
   // `map`, `filter`, `find`, `some`, `every` and `reduce` run the callback on each element in
@@ -1336,6 +1378,14 @@ export class Library<C extends Context> {
     }
     if (!["abs", "sign", "min", "max"].includes(name)) throw new CompileError("E0801", `'Math' has no '${name}' in Fish yet`, e.start, e.end);
     const many = name === "min" || name === "max";
+    // `Math.max(...xs)`: the numbers gathered into one array, folded while running.
+    if (many && this.spreading(e)) {
+      const gathered = this.gather(e, undefined, what);
+      const element = isArray(this.typing(), gathered) ? brandBase(this.typing(), this.typing().rec(gathered as ArrayType).element) : gathered;
+      if (!isNumeric(element)) throw new CompileError("E0504", `${what} takes numbers, not '${this.typing().show(element)}'`, e.start, e.end);
+      this.ctx.tables().maths.addId(e.id);
+      return { type: element, what };
+    }
     if (many ? e.args.length === 0 : e.args.length !== 1) throw new CompileError("E0504", many ? `${what} takes one or more numbers` : `${what} takes one number`, e.start, e.end);
     let given: Type[] = [];
     for (const a of e.args) {

@@ -2659,7 +2659,7 @@ function main() {
   eat(b1);
   console.log(out[0].s);
 }
-// error: '...' spreads into an array literal, or as an argument into a rest parameter, as in
+// error: cannot move 'b1'
 // case: ref_arrays_spread_bad_push_spread
 class B { s: string; constructor(s: string) { this.s = s; } }
 export function eat(_b: B) {}

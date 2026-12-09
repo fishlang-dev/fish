@@ -1224,6 +1224,33 @@ export class Arrays<H extends CodegenHost> {
     this.host.startBlock(end);
   }
 
+  // `push` and `unshift` given spreads: the elements of the array they were gathered into move
+  // in bitwise, at the end or the front, and its buffer is freed.
+  private spreadIn(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, front: boolean, element: Type, at: string): undefined {
+    const gathered = this.transfers().owned(e.args[0]!);
+    const [data, length] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${data} = extractvalue ${ARRAY} ${gathered}, 0`);
+    this.host.emit(`${length} = extractvalue ${ARRAY} ${gathered}, 1`);
+    let from = "0";
+    if (!front) {
+      const lengthAt = this.host.temp();
+      from = this.host.temp();
+      this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 1`);
+      this.host.emit(`${from} = load i64, ptr ${lengthAt}`);
+    }
+    const size = this.bytes(element, "1");
+    this.host.emit(`call void @fsh_rt_array_open(ptr ${at}, i64 ${from}, i64 ${length}, i64 ${size})`);
+    const [dataAt, buffer, to] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 0`);
+    this.host.emit(`${buffer} = load ptr, ptr ${dataAt}`);
+    this.host.emit(`${to} = getelementptr ${this.host.llvm(element)}, ptr ${buffer}, i64 ${from}`);
+    this.host.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
+    const moved = this.bytes(element, length);
+    this.host.emit(`call void @llvm.memcpy.p0.p0.i64(ptr ${to}, ptr ${data}, i64 ${moved}, i1 false)`);
+    this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    return undefined;
+  }
+
   // `push` moves its argument in at the end, growing the buffer when full; `pop` takes the last
   // element out as an Option, empty when there is none. Both work on the array where it lives.
   arrayCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
@@ -1232,6 +1259,7 @@ export class Arrays<H extends CodegenHost> {
     const at = this.host.receiver(callee.object, false);
     const [lengthAt, dataAt] = [this.host.temp(), this.host.temp()];
     const field = (cg: Mut<H>, to: string, i: usize) => cg.emit(`${to} = getelementptr ${ARRAY}, ptr ${at}, i32 0, i32 ${i}`);
+    if ((callee.name === "push" || callee.name === "unshift") && this.host.tables.spreadArgs.has(e.args[0]!)) return this.spreadIn(e, callee.name === "unshift", this.host.tables.typing.rec(type).element, at);
     if (callee.name === "push") {
       const owned2 = this.transfers().owned(e.args[0]!);
       this.appended(at, this.host.tables.typing.rec(type).element, owned2);

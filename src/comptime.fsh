@@ -10,7 +10,7 @@ import { sizeOf } from "./sizes.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { readsFor, timingEnd, timingStart, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
-import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
+import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ArrayType, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
 
@@ -1324,7 +1324,11 @@ class Interpreter<H extends ComptimeHost> {
       // Printed while compiling, a line is a note at the call, as the build reports a warning.
       if (!this.printing) {
         let parts: string[] = [];
-        for (const a of e.args) parts.push(inspected(this.valueOf(f, a), false));
+        for (const a of e.args) {
+          const v = this.valueOf(f, a);
+          if (this.host.tables.spreadArgs.has(a) && isItems(v)) for (const x of v.items) parts.push(inspected(x, false));
+          else parts.push(inspected(v, false));
+        }
         this.host.tables.comptimeNotes.push(new CompileError(NOTE, parts.join(" "), e.start, e.end));
         return undefined;
       }
@@ -1332,7 +1336,13 @@ class Interpreter<H extends ComptimeHost> {
       for (const a of e.args) {
         // The checker types no string literal it prints, since codegen folds it into the format.
         const t: Type = a.kind === "string" ? "string" : this.typeOf(f, a);
-        line.push([copyValue(this.valueOf(f, a)), t]);
+        const v = this.valueOf(f, a);
+        // A spread prints each element as a value of its own.
+        if (this.host.tables.spreadArgs.has(a) && isItems(v)) {
+          const lowered = this.host.tables.typing.lower(t) as ArrayType;
+          const element = this.host.tables.typing.rec(lowered).element;
+          for (const x of v.items) line.push([copyValue(x), element]);
+        } else line.push([copyValue(v), t]);
       }
       this.printed.push(line);
       return undefined;
@@ -1420,6 +1430,12 @@ class Interpreter<H extends ComptimeHost> {
       }
       if (callee.name === "clone") return cloned(this.host.tables, held);
       if (isItems(held)) {
+        if (callee.name === "push" && this.host.tables.spreadArgs.has(e.args[0]!)) {
+          const gathered = this.valueOf(f, e.args[0]!);
+          if (isItems(gathered)) for (const x of gathered.items) held.items.push(copyValue(x));
+          this.write(self, held, true);
+          return undefined;
+        }
         if (callee.name === "push") {
           held.items.push(this.expr(f, e.args[0]!));
           this.write(self, held, true);

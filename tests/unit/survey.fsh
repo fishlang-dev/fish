@@ -1195,14 +1195,17 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
   done(c);
 });
 
-test("a spread argument is a guided rewrite unless it spreads a name the file types as a tuple", () => {
+test("a spread argument is a guided rewrite unless it spreads a name the file types as a tuple or into a built-in that takes one", () => {
   countsAre([
     "function f(a: number, b: string) {}",
     "function g(t: readonly [number, string], xs: number[]) {",
     "  f(...t);",
     "  const u: [number, string] = [1, \"a\"];",
     "  f(...u);",
+    "  f(...xs);",
     "  Math.max(...xs);",
+    "  xs.push(...xs);",
+    "  console.log(...xs);",
     "}",
     "",
   ].join("\n"), ["spread: 1"]);

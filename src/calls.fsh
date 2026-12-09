@@ -1206,10 +1206,13 @@ export class Calls<C extends Context> {
   shown(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0) {
     for (let i = from; i < args.length; i++) {
       const a: Ref<Expr> = args[i]!;
-      const type = a.kind === "string" ? "void" : this.ctx.read(a);
+      const read = a.kind === "string" ? "void" : this.ctx.read(a);
+      // A spread's array prints each of its elements.
+      const spread = this.ctx.view().spreadArgs.has(a);
+      const type = spread ? this.typing().rec(read as ArrayType).element : read;
       if (this.typing().holdsPart(type, (u) => rustClassOf(this.typing(), u) !== undefined, true)) throw new CompileError("E1004", `printing a '${this.typing().show(type)}' isn't supported, since it holds a Rust value; print what its methods give`, a.start, a.end);
       if (printable(this.typing(), type)) continue;
-      this.ctx.tables().printed.addId(a.id);
+      if (!spread) this.ctx.tables().printed.addId(a.id);
       const part = this.typing().uninspectable(type);
       if ((part === undefined)) continue;
       throw new CompileError("E0510", typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn") ? "printing a function isn't supported yet" : `printing a '${this.typing().show(part)}' isn't supported yet`, a.start, a.end);
