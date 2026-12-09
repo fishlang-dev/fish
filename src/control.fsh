@@ -326,6 +326,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         // Past an assertion its condition holds, as TypeScript's `asserts cond` says.
         if (s.expr.kind === "call" && this.host.cx.tables.asserts.has(s.expr)) return this.host.proves(s.expr.args[0]!).yes;
+        if (s.expr.kind === "call" && this.host.predicate(s.expr)?.asserts === true) return this.host.proves(s.expr).yes;
         const now = this.host.cx.tables.rewrites.rewritten(s.expr);
         const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
         return assigned.kind === "assign" && assigned.op === "=" ? this.host.settles(assigned) : undefined;

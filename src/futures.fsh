@@ -4,8 +4,9 @@ import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, DYN } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { cEnumMembers, SLEEP, YIELD_NOW, type ArrayType, type FutureType, type HandleType, type GeneratorType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
-import { type CodegenHost, Resume, UNWINDS, cStructOf, crossed, crossing, enumValue, onPath, quoted, typeOwner } from "./emit.fsh";
+import { type CodegenHost, Resume, UNWINDS, cStructOf, crossed, crossing, enumValue, onPath, quoted, shortened, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
+import { cloneParam } from "./rebuild.fsh";
 
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
 // step.
@@ -154,8 +155,31 @@ export class Futures<H extends CodegenHost> {
     return this.host.cur().returns;
   }
 
+  // An `asserts c` function returns only when c is true, which the narrowing after each of its
+  // calls trusts, so every return checks the value c was given, as a type predicate's answer is.
+  private assertionHeld(this: Mut<this>, name: string): void {
+    const body = this.host.bodyAt(this.host.current);
+    const whole = { start: body.start, end: body.end };
+    const called = shortened(body.name);
+    const param = cloneParam(body.params.find((p) => p.pattern.kind === "ident" && p.pattern.name === name)!);
+    const local = this.host.resolved(param);
+    const holds = `%"${this.host.loc(local).name}.arg"`;
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${holds}, label %${ok}, label %${fail}`);
+    this.host.startBlock(fail);
+    const site = this.host.siteNow();
+    const at = site !== undefined ? site : whole;
+    const said = `panicked at ${this.host.where(at)}:\nthe assertion function '${called}' returned, but '${name}' is false\n`;
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(said)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+
   // Leaves the function being emitted with a value, or with none, through any `finally`.
   leave(this: Mut<this>, v: string | undefined): void {
+    const asserted = this.host.bodyAt(this.host.current).returnType;
+    if (asserted?.kind === "predicate" && asserted.asserts && asserted.type === undefined) this.assertionHeld(asserted.name);
     const inner = this.host.finallies.length > 0;
     const gives = this.gives();
     // The value returned waits as pending, so a disposer panicking on the way out drops it too.

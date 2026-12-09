@@ -720,21 +720,28 @@ export class Instancing<H extends InstancingHost> {
   /** @throws {CompileError} */
   private writtenReturn(this: Mut<this>, f: Ref<Body>, scope: Map<string, Type>): Type | undefined {
     if (f.returnType === undefined) return undefined;
-    // `x is T` is a boolean that tells a caller's condition what x is.
+    // `x is T` is a boolean that tells a caller's condition what x is; `asserts x is T` and
+    // `asserts c` give nothing, and tell the statements after a call.
     if (f.returnType.kind === "predicate") {
       const p = cloneTypeNode(f.returnType);
       if (p.kind !== "predicate") return undefined;
-      if (p.asserts) throw unsupported("assertion signatures", p);
       if (p.name === "this") throw unsupported("'this' type predicates", p);
       const param = f.params.find((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
       if (param === undefined) throw new CompileError("E0114", `a type predicate names one of the function's parameters, and '${p.name}' isn't one`, p.start, p.end);
+      if (p.asserts && (f.async === true || f.generator === true)) throw new CompileError("E0101", "an assertion function can't be async or a generator, since its caller must know it returned; return normally or throw", p.start, p.end);
+      if (p.asserts && param.comptime) throw new CompileError("E0101", `an assertion can't name a comptime parameter, and '${p.name}' is one`, p.start, p.end);
       const narrowed = p.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, p.type) : undefined;
       const declared = param.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, param.type) : undefined;
+      // Fish has no truthiness, so `asserts c` asserts a boolean is true.
+      if (p.asserts && p.type === undefined) {
+        if (declared !== "boolean") throw new CompileError("E0101", `'asserts ${p.name}' needs '${p.name}' to be a 'boolean', as a condition is; write 'asserts ${p.name} is T' to say what type it holds`, p.start, p.end);
+        return "void";
+      }
       // A predicate on a borrowed parameter says what the value it points to is.
       const ref = declared !== undefined && typeof declared !== "string" ? this.host.tables.typing.rec(declared) : undefined;
       const held = ref?.kind === "ref" ? ref.to : declared;
       if (narrowed !== undefined && held !== undefined && !this.host.tables.typing.fits(narrowed, held)) throw new CompileError("E0101", `a type predicate's type must be assignable to its parameter's type, and '${this.host.tables.typing.show(narrowed)}' isn't a '${this.host.tables.typing.show(held)}'`, p.type!.start, p.type!.end);
-      return "boolean";
+      return p.asserts ? "void" : "boolean";
     }
     // A function type returned is a stored callable, and a `Promise<T>` a boxed future, except
     // as an async function's own result, which its `Promise<T>` describes.

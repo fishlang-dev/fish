@@ -61,10 +61,73 @@ function bad(x: string | i64): x is boolean {
 }
 function main(): void {}
 // error: a type predicate's type must be assignable to its parameter's type, and 'boolean' isn't a 'i64 | string'
-// case: predicates_asserts
-function check(x: string | i64): asserts x is string {}
+// case: predicates_asserts_is
+function assertText(x: string | i64): asserts x is string {
+  if (typeof x !== "string") panic("not text");
+}
+function main(): void {
+  const x: string | i64 = "dune";
+  assertText(x);
+  console.log(x.toUpperCase());
+}
+// expect: DUNE
+// case: predicates_asserts_condition
+function check(cond: boolean, message: string): asserts cond {
+  if (!cond) panic(message);
+}
+function main(): void {
+  const v: string | i64 = 7;
+  check(typeof v === "number", "not a number");
+  console.log(v + 1);
+}
+// expect: 8
+// case: predicates_asserts_method
+class Guard {
+  present(x: string | null): asserts x is string {
+    if (x === null) panic("missing");
+  }
+}
+function main(): void {
+  const g = new Guard();
+  const name: string | null = "fin";
+  g.present(name);
+  console.log(name.length);
+}
+// expect: 3
+// case: predicates_asserts_failing
+function check(cond: boolean, message: string): asserts cond {
+  if (!cond) panic(message);
+}
+function main(): void {
+  const v: string | i64 = "seven";
+  check(typeof v === "number", "not a number");
+  console.log(v + 1);
+}
+// panic: not a number
+// case: predicates_asserts_lying_is
+function assertText(x: string | i64): asserts x is string {}
+function main(): void {
+  const x: string | i64 = 3;
+  assertText(x);
+  console.log(x.length);
+}
+// panic: the type predicate 'assertText' said 'x' is 'string', but it holds a 'i64'
+// case: predicates_asserts_lying_condition
+function holds(c: boolean): asserts c {}
+function main(): void {
+  const x: string | i64 = 3;
+  holds(typeof x === "string");
+  console.log(x.length);
+}
+// panic: the assertion function 'holds' returned, but 'c' is false
+// case: predicates_asserts_not_boolean
+function present(x: string | null): asserts x {}
 function main(): void {}
-// error: assertion signatures are not supported yet
+// error: 'asserts x' needs 'x' to be a 'boolean', as a condition is; write 'asserts x is T' to say what type it holds
+// case: predicates_asserts_async
+async function ready(x: boolean): asserts x {}
+function main(): void {}
+// error: an assertion function can't be async or a generator
 // case: predicates_lying_true
 class Fish {
   fins: i64;

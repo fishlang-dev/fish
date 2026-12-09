@@ -5115,21 +5115,25 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.drop((key) => below(key));
   }
 
-  // A call of a function whose result is `x is T` narrows its argument for x to T.
+  // A call of a function whose result is `x is T` narrows its argument for x to T, and one of a
+  // function asserting `x is T` or `c` narrows it, or proves c, for the statements after it.
   /** @throws {CompileError} */
-  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type } | undefined {
+  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type | undefined; asserts: boolean } | undefined {
     const targetId = this.calls().get(call);
     if (targetId === undefined) return undefined;
     const target = this.cx.tables.arenas.instanceOf(targetId);
     const f = bodyOf(this.cx.tables.arenas, target);
-    if (f.returnType === undefined || f.returnType.kind !== "predicate" || f.returnType.type === undefined) return undefined;
+    if (f.returnType === undefined || f.returnType.kind !== "predicate") return undefined;
+    const asserts = f.returnType.asserts;
+    if (f.returnType.type === undefined && !asserts) return undefined;
     const name = f.returnType.name;
     const index = f.params.findIndex((x) => x.pattern.kind === "ident" && x.pattern.name === name) as usize;
+    if (f.returnType.type === undefined) return { index, type: undefined, asserts };
     const written = cloneTypeNode(f.returnType.type!);
     let scope = new Map<string, Type>();
     for (const [n, t] of target.bindings) scope.set(n, t);
     const type = this.cx.resolver().resolveIn(scope, written);
-    return { index, type };
+    return { index, type, asserts };
   }
 
   // An arrow's `x is T` is a boolean naming one of its parameters, as a function's is; what the

@@ -481,7 +481,7 @@ export class Library<C extends Context> {
     const first = pattern.name;
     if (body.returnType !== undefined) {
       const p = cloneTypeNode(body.returnType!);
-      if (p.kind !== "predicate" || p.type === undefined || p.name !== first) return undefined;
+      if (p.kind !== "predicate" || p.type === undefined || p.asserts || p.name !== first) return undefined;
       return { type: p.type!, scope: new Map<string, Type>([...inner.bindings]) };
     }
     const value = body.closure?.value === undefined ? undefined : cloneExpr(body.closure!.value!);
@@ -492,7 +492,7 @@ export class Library<C extends Context> {
     const f = arenas.bodyOf(target.body);
     if (f.returnType === undefined) return undefined;
     const p = cloneTypeNode(f.returnType!);
-    if (p.kind !== "predicate" || p.type === undefined) return undefined;
+    if (p.kind !== "predicate" || p.type === undefined || p.asserts) return undefined;
     const index = f.params.findIndex((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
     if (index < 0 || index >= (value.args.length as i64)) return undefined;
     const arg: Ref<Expr> = value.args[index as usize]!;
