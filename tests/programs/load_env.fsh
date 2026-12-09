@@ -82,3 +82,63 @@ import { loadEnv } from "std:env";
 function main() {
   const c = loadEnv<{ A: string }>(".env.local");
 }
+
+// case: live_env_reload
+// A reload is checked as at startup: a bad one is reported and the version in place kept, and a
+// copy taken before a reload doesn't change.
+// env: LIVEENV_PORT=8080
+// env: LIVEENV_HOST=a.example
+// expect: 8080 a.example
+// expect: 0 9090 b.example 8080
+// expect: 1 9090
+// stderr: warning: environment not reloaded
+// stderr:   LIVEENV_PORT: expected an integer from 0 to 65535, got "x"
+import { liveEnv } from "std:env";
+type Config = { LIVEENV_PORT: u16; LIVEENV_HOST: string };
+function main() {
+  const config = liveEnv<Config>();
+  const before = config.get();
+  console.log(before.LIVEENV_PORT, before.LIVEENV_HOST);
+  process.env.LIVEENV_PORT = "9090";
+  process.env.LIVEENV_HOST = "b.example";
+  const problems = config.reload();
+  const now = config.get();
+  console.log(problems.length, now.LIVEENV_PORT, now.LIVEENV_HOST, before.LIVEENV_PORT);
+  process.env.LIVEENV_PORT = "x";
+  console.log(config.reload().length, config.get().LIVEENV_PORT);
+}
+
+// case: live_env_watch
+// watch() reloads when .env changes, and on SIGHUP for a change .env doesn't show; a clone, as a
+// handler holds, sees each reload.
+// expect: a 1
+// expect: b 1
+// expect: c 2
+import { liveEnv } from "std:env";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+type Config = { LIVEWATCH_NAME: string; LIVEWATCH_N: i64 };
+async function main(): Promise<void> throws IoError {
+  process.chdir(mkdtempSync(tmpdir() + "/live-env-"));
+  writeFileSync(".env", "LIVEWATCH_NAME=a\nLIVEWATCH_N=1\n");
+  const config = liveEnv<Config>();
+  config.watch(10);
+  const handler = config.clone();
+  const first = handler.get();
+  console.log(first.LIVEWATCH_NAME, first.LIVEWATCH_N);
+  writeFileSync(".env", "LIVEWATCH_NAME=b\nLIVEWATCH_N=1\n");
+  while (handler.get().LIVEWATCH_NAME === "a") await sleep(5);
+  console.log(handler.get().LIVEWATCH_NAME, handler.get().LIVEWATCH_N);
+  process.env.LIVEWATCH_NAME = "c";
+  process.env.LIVEWATCH_N = "2";
+  process.kill(process.pid, "SIGHUP");
+  while (handler.get().LIVEWATCH_N === 1) await sleep(5);
+  console.log(handler.get().LIVEWATCH_NAME, handler.get().LIVEWATCH_N);
+}
+
+// case: live_env_arguments
+// error: 'liveEnv<T>()' takes no arguments; it reads the process's environment and .env
+import { liveEnv } from "std:env";
+function main() {
+  const c = liveEnv<{ A: string }>(".env.local");
+}

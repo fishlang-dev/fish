@@ -2194,3 +2194,194 @@ function main() {
   console.log(x);
 }
 // error: cannot find name 'x'
+// case: match_alternatives_bind
+enum Shape {
+  Circle(f64),
+  Square(f64),
+  Rect(f64, f64),
+  Label(string),
+  Note(string),
+}
+
+type Tagged = { kind: "c"; r: i64 } | { kind: "s"; r: i64 } | { kind: "t"; w: i64 };
+
+function size(s: Ref<Shape>): f64 {
+  return match (s) {
+    case Circle(r) | Square(r) => r,
+    case Rect(w, _) => w,
+    case Label(_) | Note(_) => 0.0,
+  };
+}
+
+function text(s: Shape): string {
+  return match (s) {
+    case Label(t) | Note(t) => t,
+    case _ => "-",
+  };
+}
+
+function width(t: Tagged): i64 {
+  return match (t) {
+    case { kind: "c", r } | { kind: "s", r } => r,
+    case { kind: "t", w } => w * 10,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.5)), size(Shape.Square(2.5)), size(Shape.Rect(3.0, 4.0)));
+  console.log(text(Shape.Label("la" + "bel")), text(Shape.Note("no" + "te")), text(Shape.Circle(1.0)));
+  const notes = [Shape.Note("k" + 1), Shape.Label("kept" + 2)];
+  for (const n of notes) {
+    match (n) {
+      case Label(t) | Note(t) if t.length > 4 => console.log("long", t),
+      case Label(t) | Note(t) => console.log("short", t),
+      case _ => {},
+    }
+  }
+  console.log(width({ kind: "c", r: 1 }), width({ kind: "s", r: 2 }), width({ kind: "t", w: 3 }));
+  const tag: Tagged = { kind: "s", r: 7 };
+  if (tag matches { kind: "c", r } | { kind: "s", r }) console.log("round", r);
+  for (let i = 0; i < 3; i++) {
+    const taken = match (make(i)) {
+      case Label(t) | Note(t) => t,
+      case Circle(r) | Square(r) => `${r}`,
+      case _ => "rect",
+    };
+    console.log(taken);
+  }
+}
+
+function make(i: i64): Shape {
+  if (i === 0) return Shape.Note("moved" + i);
+  if (i === 1) return Shape.Square(0.5);
+  return Shape.Rect(1.0, 2.0);
+}
+// expect: 1.5 2.5 3
+// expect: label note -
+// expect: short k1
+// expect: long kept2
+// expect: 1 2 30
+// expect: round 7
+// expect: moved0
+// expect: 0.5
+// expect: rect
+// case: match_alternatives_missing_name
+enum Shape {
+  Circle(f64),
+  Square(f64),
+}
+
+function size(s: Shape): f64 {
+  return match (s) {
+    case Circle(r) | Square(_) => 1.0,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.0)));
+}
+// error: this alternative doesn't bind 'r', which the first does
+// case: match_alternatives_extra_name
+enum Shape {
+  Circle(f64),
+  Square(f64),
+}
+
+function size(s: Shape): f64 {
+  return match (s) {
+    case Circle(_) | Square(r) => r,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.0)));
+}
+// error: 'r' isn't bound by the first alternative
+// case: match_alternatives_other_type
+enum Value {
+  Int(i64),
+  Text(string),
+}
+
+function show(v: Value): string {
+  return match (v) {
+    case Int(x) | Text(x) => `${x}`,
+  };
+}
+
+function main() {
+  console.log(show(Value.Int(1)));
+}
+// error: here but a 'i64' in the first alternative
+// case: match_object_rest
+type Event = { kind: "move"; x: i64; y: i64; by: string } | { kind: "quit"; code: i64 };
+
+class Point {
+  x: i64;
+  y: i64;
+  label: string;
+  private seen: i64;
+  constructor(x: i64, y: i64, label: string) {
+    this.x = x;
+    this.y = y;
+    this.label = label;
+    this.seen = 0;
+  }
+}
+
+function describe(e: Event): string {
+  return match (e) {
+    case { kind: "move", x, ...others } => `${x} ${others.y} ${others.by}`,
+    case { kind: "quit", ...others } => `quit ${others.code}`,
+  };
+}
+
+function make(i: i64): Event {
+  if (i === 0) return { kind: "move", x: 1, y: 2, by: "made" + i };
+  return { kind: "quit", code: i };
+}
+
+function main() {
+  console.log(describe({ kind: "move", x: 3, y: 4, by: "me" + 1 }));
+  console.log(describe({ kind: "quit", code: 9 }));
+  for (let i = 0; i < 2; i++) {
+    const by = match (make(i)) {
+      case { kind: "move", ...rest } if rest.x > 5 => "far",
+      case { kind: "move", ...rest } => rest.by,
+      case { kind: "quit", ...rest } => `code ${rest.code}`,
+    };
+    console.log(by);
+  }
+  for (let i = 0; i < 1; i++) {
+    match (make(i)) {
+      case { kind: "move", x, ...rest } => {
+        const kept = rest;
+        console.log(x, kept.y, kept.by);
+      },
+      case _ => {},
+    }
+  }
+  const p = new Point(5, 6, "pt" + 1);
+  match (p) {
+    case { x, ...more } => console.log(x, more.y, more.label),
+  }
+}
+// expect: 3 4 me1
+// expect: quit 9
+// expect: made0
+// expect: code 1
+// expect: 1 2 made0
+// expect: 5 6 pt1
+// case: match_object_rest_several_shapes
+type Ev = { kind: "a"; n: i64 } | { kind: "b"; n: i64 };
+
+function count(e: Ev): i64 {
+  return match (e) {
+    case { n, ...more } => n,
+  };
+}
+
+function main() {
+  console.log(count({ kind: "a", n: 1 }));
+}
+// error: '...' takes the other fields of one shape, and this pattern can match several

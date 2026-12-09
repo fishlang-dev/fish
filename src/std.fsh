@@ -65,7 +65,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "TypeError", "Date", "RangeError", "Html", "
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -251,7 +251,8 @@ export const STD_MODULES: Record<string, string> = {
   async: readText("src/std/modules/async.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
-  // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
+  // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider;
+  // and webhooks sent, signed as Standard Webhooks signs them, retried and recorded.
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
   // STARTTLS or TLS from the start, and AUTH PLAIN or LOGIN.
@@ -280,6 +281,13 @@ export const STD_MODULES: Record<string, string> = {
   csv: readText("src/std/modules/csv.fsh"),
   // TOML 1.0 read into a typed object, imported as std:toml: fishc's own parser, then the reader.
   toml: readText("src/toml.fsh") + readText("src/std/modules/toml.fsh"),
+  // Ownership annotations on C declarations, imported as std:ffi: @frees(fn) on a C type, @owns and
+  // @borrows on declared functions and their parameters, giving safe wrappers that free on drop.
+  ffi: readText("src/std/modules/ffi.fsh"),
+  // JSX email components rendered to mail clients' HTML and plain text, imported as std:email.
+  email: readText("src/std/modules/email.fsh"),
+  // PEG grammars compiled while compiling into typed parsers, imported as std:peg: @grammar(text).
+  peg: readText("src/std/modules/peg.fsh"),
   // XML 1.0, imported as std:xml: a streaming parser giving events, DTDs refused unless allowed
   // and never expanded, and a builder escaping text and attribute values.
   xml: readText("src/std/modules/xml.fsh"),
@@ -388,6 +396,8 @@ export const STD_MODULES: Record<string, string> = {
   // testClient(router), sending requests to a Router in process through its handle, imported as
   // std:testclient; a module of its own so std:test's users don't get the HTTP server.
   testclient: readText("src/std/modules/testclient.fsh"),
+  // proxyTo(url), a handler forwarding requests to another service, imported as std:proxy.
+  proxy: readText("src/std/modules/proxy.fsh"),
   // Live snapshot of active async tasks, imported as std:inspect.
   inspect: readText("src/std/modules/inspect.fsh"),
   // Deterministic simulation controls, imported as std:sim. Active when FISH_SIM_SEED is set.
@@ -419,7 +429,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "proxy", "jobs", "collections", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "peg", "ffi", "email"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -497,7 +507,21 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
+// The route fuzzer, in a program that names __fuzzRoutes, as std:testclient's fuzzRoutes does, or
+// one built by `fishc fuzz routes`, whose serve is PLATFORM_FUZZ's: requests made from the program's
+// OpenAPI document, sent to the handler serve was given in place of listening.
+const FUZZ_ROUTES = readText("src/std/fuzz-routes.fsh");
+const PLATFORM_FUZZ = readText("src/std/platform-fuzz.fsh");
+
+// What a Router does with a request no route takes: under `fishc proxy`, forwards it to the service
+// being replaced, or with --shadow, answers every request from that service and compares the
+// read-only ones with the program's own answers; in every other build, nothing, as the stubs say.
+// Both forward through PROXY_FORWARD, which std:proxy's proxyTo and shadowTo call too.
+const PROXY_FORWARD = readText("src/std/proxy-forward.fsh");
+const PROXY = readText("src/std/proxy.fsh");
+const PROXY_NONE = readText("src/std/proxy-none.fsh");
+
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -512,7 +536,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -563,12 +587,19 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let devHost = sections.shift()!;
   let skipping = sections.shift()!;
   let blackBoxes = sections.shift()!;
+  let fuzzing = sections.shift()!;
+  let fuzzPlatform = sections.shift()!;
+  let forwarding = sections.shift()!;
+  let proxying = sections.shift()!;
+  let noProxying = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
   const lambdaBuild = target === "lambda" || target === "lambda-arm64";
   const edgeBuild = target === "edge";
   const devBuild = compilation.session.build?.dev === true;
+  const fuzzBuild = compilation.session.build?.fuzzRoutes === true;
+  const proxyBuild = compilation.session.build?.proxy === true;
   // The JSON value alias is renamed before the choice, which reads the names each section declares.
   load(compilation, json);
   renamed(json.statements, { kind: "json" });
@@ -592,13 +623,25 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // std:sentry's module names __errorsCapture, whose reports go out through fetch.
   const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
-  const fetchUsed = httpUsed && (lambdaBuild || reported || uses(compilation, seen, fetching, ["fetch"]));
+  // Shadowing compares JSON bodies as values, read under the name the json section gives them.
+  const forwarded = httpUsed && (proxyBuild || uses(compilation, seen, forwarding, ["__proxyForward", "__proxyShadow"]));
+  if (forwarded) {
+    load(compilation, forwarding);
+    renamed(forwarding.statements, { kind: "json" });
+  }
+  const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
   const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
-  const jsonUsed = uses(compilation, seen, json, ["Json", "JSON"]);
+  // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
+  const fuzzed = httpUsed && (fuzzBuild || uses(compilation, seen, fuzzing, ["__fuzzRoutes"]));
+  if (fuzzed) {
+    load(compilation, fuzzing);
+    renamed(fuzzing.statements, { kind: "json" });
+  }
+  const jsonUsed = fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [...astNames, "quote", "quoteType"]);
   const jsUsed = uses(compilation, seen, js, ["JsError"]) || packages;
@@ -630,7 +673,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
     if (lambdaBuild) take(compilation, chosen, lambda);
     else if (edgeBuild) take(compilation, chosen, edge);
     else if (devBuild) take(compilation, chosen, dev);
+    else if (fuzzBuild) take(compilation, chosen, fuzzPlatform);
     else take(compilation, chosen, sockets);
+    take(compilation, chosen, proxyBuild ? proxying : noProxying);
   }
   if (metered) take(compilation, chosen, metering);
   else if (httpUsed) take(compilation, chosen, noMetering);
@@ -676,6 +721,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
   if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
   if (scheduled) take(compilation, chosen, scheduling);
+  if (fuzzed) take(compilation, chosen, fuzzing);
+  if (forwarded) take(compilation, chosen, forwarding);
   // A C function the program declares already, as a std module it imports may, is declared once.
   if (seen.foreign.size > 0) chosen = chosen.filter((s) => !declaredNames(s).some((n) => sameForeign(seen.foreign, s, n)));
   if (own.size > 0) renamed(chosen, { kind: "own", names: own });

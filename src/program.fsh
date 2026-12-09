@@ -7,8 +7,10 @@ import type { Span } from "./parser.fsh";
 export const FILE_SPAN = 2 ** 24;
 
 // A program's file as a compilation holds it: where its offsets start, its name as written
-// relative to the entry's directory, its text, and whether it is one of std's modules.
-export type SourceFile = { base: usize; file: string; src: string; std: boolean };
+// relative to the entry's directory, its text, and whether it is one of std's modules. `pkg` is
+// the directory of the Fish package holding it, none outside one, and `unstable` the features that
+// package's fish.toml enables.
+export type SourceFile = { base: usize; file: string; src: string; std: boolean; pkg?: string; unstable?: string[] };
 
 // The file a source offset is in, among a compilation's `files`, as written relative to the
 // entry's directory.
