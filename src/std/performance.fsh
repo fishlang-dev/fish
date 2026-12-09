@@ -1,0 +1,127 @@
+// The User Timing API's marks and measures on the global performance, as Node and browsers have
+// them; performance.now() itself is the checker's clock call. A mark's or measure's detail is any
+// JavaScript value, which Fish has no type for, so entries carry none. What the platform throws
+// for a bad call, a mark that was never set included, panics here, as std:metrics does for prom-client's.
+declare function fsh_rt_performance_time_origin(): f64;
+
+class PerformanceEntry {
+  name: string;
+  entryType: string;
+  startTime: f64;
+  duration: f64;
+  constructor(name: string, entryType: string, startTime: f64, duration: f64) {
+    this.name = name;
+    this.entryType = entryType;
+    this.startTime = startTime;
+    this.duration = duration;
+  }
+}
+type PerformanceMark = PerformanceEntry;
+type PerformanceMeasure = PerformanceEntry;
+type PerformanceMarkOptions = { startTime?: f64 };
+type PerformanceMeasureOptions = { start?: string | f64; end?: string | f64; duration?: f64 };
+
+type __performanceRecord = { name: string; entryType: string; startTime: f64; duration: f64 };
+// Every mark and measure, in the order they were made, shared by every thread.
+const __performanceEntries = new Lock<__performanceRecord[]>([]);
+
+function __performanceAdd(name: string, entryType: string, startTime: f64, duration: f64): PerformanceEntry {
+  const record: __performanceRecord = { name: name.clone(), entryType: entryType.clone(), startTime, duration };
+  __performanceEntries.update((es) => {
+    es.push(record);
+  });
+  return new PerformanceEntry(name, entryType, startTime, duration);
+}
+
+// The latest mark named `name`'s time, as measure reads a mark name.
+function __performanceMarkTime(name: string): f64 {
+  const wanted = name.clone();
+  const found = __performanceEntries.update((es): f64 => {
+    for (let i = es.length; i > 0; i--) if (es[i - 1].entryType === "mark" && es[i - 1].name === wanted) return es[i - 1].startTime;
+    return -1;
+  });
+  assert(found >= 0, `The "${name}" performance mark has not been set`);
+  return found;
+}
+
+function __performanceTime(at: string | f64): f64 {
+  if (typeof at === "string") return __performanceMarkTime(at);
+  assert(at >= 0, "a performance timestamp can't be negative");
+  return at;
+}
+
+// The entries named `name`, if it isn't null, of type `entryType`, if it isn't null, by start time.
+function __performanceList(name: string | null, entryType: string | null): PerformanceEntry[] {
+  const records = __performanceEntries.update((es): __performanceRecord[] => {
+    let out: __performanceRecord[] = [];
+    for (const e of es) if ((name === null || e.name === name) && (entryType === null || e.entryType === entryType)) out.push({ name: e.name.clone(), entryType: e.entryType.clone(), startTime: e.startTime, duration: e.duration });
+    return out;
+  });
+  let entries: PerformanceEntry[] = [];
+  for (const r of records) entries.push(new PerformanceEntry(r.name, r.entryType, r.startTime, r.duration));
+  entries.sort((a, b) => (a.startTime < b.startTime ? -1 : a.startTime > b.startTime ? 1 : 0));
+  return entries;
+}
+
+function __performanceClear(name: string | null, entryType: string): void {
+  __performanceEntries.update((es) => {
+    for (let i = es.length; i > 0; i--) if (es[i - 1].entryType === entryType && (name === null || es[i - 1].name === name)) es.splice((i - 1) as i64, 1);
+  });
+}
+
+class Performance {
+  // The Unix time in milliseconds, with fractions, that performance.now() counts from.
+  get timeOrigin(): f64 {
+    return unsafe { fsh_rt_performance_time_origin() };
+  }
+  now(): f64 {
+    return performance.now();
+  }
+  mark(name: string, options?: PerformanceMarkOptions): PerformanceMark {
+    const startTime = options?.startTime ?? performance.now();
+    assert(startTime >= 0, `'${name}' cannot have a negative start time`);
+    return __performanceAdd(name, "mark", startTime, 0);
+  }
+  // The time between two marks or times, as the User Timing spec reads its arguments: with neither,
+  // from timeOrigin to now; an end with no start, or a start with no end, runs from timeOrigin or to now.
+  measure(name: string, startOrOptions?: string | PerformanceMeasureOptions, endMark?: string): PerformanceMeasure {
+    let start: f64 = 0;
+    let end: f64 = -1;
+    if (endMark !== undefined) end = __performanceMarkTime(endMark);
+    if (startOrOptions !== undefined && typeof startOrOptions !== "string") {
+      const from = startOrOptions.start;
+      const to = startOrOptions.end;
+      const duration = startOrOptions.duration;
+      if (from !== undefined || to !== undefined || duration !== undefined) {
+        assert(endMark === undefined, "measure can't take both options and an end mark");
+        assert(from !== undefined || to !== undefined, "measure's options need a start or an end");
+        assert(from === undefined || to === undefined || duration === undefined, "measure's options can't give a start, an end and a duration together");
+      }
+      if (to !== undefined) end = __performanceTime(to);
+      else if (from !== undefined && duration !== undefined) end = __performanceTime(from) + duration;
+      if (from !== undefined) start = __performanceTime(from);
+      else if (duration !== undefined && to !== undefined) start = end - duration;
+    } else if (startOrOptions !== undefined) {
+      start = __performanceMarkTime(startOrOptions);
+    }
+    if (end < 0) end = performance.now();
+    return __performanceAdd(name, "measure", start, end - start);
+  }
+  getEntries(): PerformanceEntry[] {
+    return __performanceList(null, null);
+  }
+  getEntriesByName(name: string, entryType?: string): PerformanceEntry[] {
+    return __performanceList(name, entryType ?? null);
+  }
+  getEntriesByType(entryType: string): PerformanceEntry[] {
+    return __performanceList(null, entryType);
+  }
+  clearMarks(name?: string): void {
+    __performanceClear(name ?? null, "mark");
+  }
+  clearMeasures(name?: string): void {
+    __performanceClear(name ?? null, "measure");
+  }
+}
+
+const performance = new Performance();

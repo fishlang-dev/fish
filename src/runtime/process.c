@@ -739,9 +739,19 @@ double fsh_rt_math_random(void) {
 // performance.now(): milliseconds, with fractions, since the program started, from a clock that
 // only goes forward.
 static struct timespec fsh_started;
+static struct timespec fsh_started_wall;
 
 __attribute__((constructor)) static void fsh_start_clock(void) {
   clock_gettime(CLOCK_MONOTONIC, &fsh_started);
+  clock_gettime(CLOCK_REALTIME, &fsh_started_wall);
+}
+
+// performance.timeOrigin: the Unix time in milliseconds, with fractions, performance.now() counts
+// from.
+double fsh_rt_performance_time_origin(void) {
+  fsh_sim_init();
+  if (FSH_VIRTUAL) return (double)FSH_SIM_EPOCH_MS;
+  return (double)fsh_started_wall.tv_sec * 1e3 + (double)fsh_started_wall.tv_nsec / 1e6;
 }
 
 double fsh_rt_performance_now(void) {
