@@ -7,7 +7,7 @@ import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import { demangled, helperName, namesFrom, namesText, plainName } from "./demangle.fsh";
-import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
+import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type BuildInfo, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
@@ -3681,6 +3681,34 @@ function ranProgram(binary: string, args: Ref<string[]>): i64 {
   return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
 }
 
+// `fishc fuzz routes`: the program built with a serve that fuzzes the handler it is given, run with
+// the runs and seed in its environment. Its exit code is the report's: 1 when a route failed.
+/** @throws {IoError} */
+function fuzzRoutesOf(session: BuildSession, entry: string, runs: usize | undefined, seed: u64 | undefined): i64 {
+  if (!existsSync(entry) || !statSync(entry).isFile()) fail(`fishc fuzz routes: can't find file '${entry}'`);
+  const scratch = mkdtempSync(join(tmpdir(), "fishc-fuzz-routes-"));
+  const binary = join(scratch, basename(entry, ".fsh"));
+  let fuzzing = session;
+  const flags: BuildFlag[] = fuzzing.build === undefined ? [] : flagsCopy(fuzzing.build!.flags);
+  const info: BuildInfo = { triple: "", release: false, flags, fuzzRoutes: true };
+  fuzzing.build = info;
+  // A check or build kept from an ordinary build has serve listening, so none is read or kept.
+  fuzzing.checkCache = false;
+  try {
+    for (const w of build(fuzzing, entry, binary)) console.error(painted(w, entry, readFileSync(entry, "utf8"), "warning"));
+    let env: string[] = [];
+    if (runs !== undefined) env.push(`FISH_FUZZ_RUNS=${runs}`);
+    if (seed !== undefined) env.push(`FISH_FUZZ_SEED=${seed}`);
+    return ranProgram("/usr/bin/env", [...env, binary]);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, entry, readFileSync(entry, "utf8")));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
 // `fishc script.fsh args...`: the cached binary when the script, what it imports and fishc are all
 // as they were when it was built, else a fresh build kept for the next run.
 /** @throws {IoError} */
@@ -4264,6 +4292,22 @@ async function main(): Promise<void> {
   }
   if (command === "fuzz") {
     const usage = usageOf("fuzz");
+    if (positionals.length > 1 && positionals[1] === "routes") {
+      if (positionals.length > 3 || flags.some((k) => k !== "panic" && k !== "runs" && k !== "seed") || values.panic !== "unwind") fail(usage);
+      const runs = values.runs === undefined ? undefined : wholeNumber(values.runs) ?? fail(`fishc fuzz routes: --runs takes a whole number above 0, not '${values.runs}'`);
+      const seed = values.seed === undefined ? undefined : parseSimSeed(values.seed) ?? fail(`fishc fuzz routes: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
+      let entry = positionals.length > 2 ? positionals[2] : undefined;
+      if (entry === undefined) {
+        const found = findManifest(process.cwd()) ?? fail(`fishc fuzz routes: no ${MANIFEST} here or in any directory above; give the program's .fsh file`);
+        try {
+          const manifest = loadManifest(found!, "entry");
+          entry = relative(process.cwd(), join(manifest.dir, manifest.entry));
+        } catch (e) {
+          fail(`fishc fuzz routes: ${(e as { message: string }).message}`);
+        }
+      }
+      process.exit(fuzzRoutesOf(sessionFor(), entry!, runs, seed));
+    }
     const allowed = new Set(["panic", "runs", "max-time", "corpus", "artifacts", "replay", "no-asan", "list"]);
     if (positionals.length > 3 || flags.some((k) => !allowed.has(k)) || values.panic !== "unwind") fail(usage);
     let options: FuzzOptions = { asan: values["no-asan"] !== true, list: values.list === true };
