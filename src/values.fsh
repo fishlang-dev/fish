@@ -1301,7 +1301,7 @@ export class Expressions<C extends Context> implements Union<C> {
     const held = typing.unfold(ref?.kind === "ref" ? ref.to : t);
     if (typing.isPlainJs(held)) return [...JS_TYPEOF];
     const r = recOf(typing, held);
-    if (r?.kind === "param") return ["number", "string", "boolean", "bigint", "undefined", "object"];
+    if (r?.kind === "param") return ["number", "string", "boolean", "bigint", "undefined", "object", "function"];
     if (r?.kind === "closure" || r?.kind === "function") return ["function"];
     if (r?.kind !== "union") return [category(typing, held)];
     let out: string[] = [];
