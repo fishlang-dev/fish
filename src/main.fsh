@@ -46,7 +46,8 @@ import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
 import { git } from "./git.fsh";
 import { createHash } from "node:crypto";
-import { directive, fix, migrations, REJECTS, type Hit, type Imported } from "./migrate.fsh";
+import { directive, fix, migrations, REJECTS, type Hit, type Imported, type TsOptions } from "./migrate.fsh";
+import { tsOptions } from "./tsconfig.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
@@ -2151,13 +2152,14 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
       } else {
         let parsing: Ids = { last: 0 };
         parse(src, parsing);
+        const ts = configOf(path, src);
         if (fixing) {
           const to = typescript && renaming ? `${path.slice(0, -3)}.fsh` : undefined;
           if (to !== undefined && existsSync(to)) {
             problem(`fishc lint: '${shown}' isn't fixed, since '${fromHere(to)}', its Fish name, already exists`);
             continue;
           }
-          const { text, fixed } = fixedText(src, shown, importsOf(path, settled), rules);
+          const { text, fixed } = fixedText(src, shown, importsOf(path, settled), rules, ts);
           if (text === undefined) {
             unfixable = true;
             continue;
@@ -2183,7 +2185,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
           src = text;
         }
         let numbering: Ids = { last: 0 };
-        found = unsuppressedHits(src, migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule)));
+        found = unsuppressedHits(src, migrations(parseWithComments(src, numbering), src, importsOf(path, settled), ts).filter((h) => rules === undefined || rules.includes(h.rule)));
       }
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
       if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
@@ -2208,6 +2210,20 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
   if (json) console.log(indented(JSON.stringify({ hits: reported, files: changed })));
   else console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
   return hits > 0 || unfixable ? 1 : code;
+}
+
+// What the tsconfig.json over the TS-compat file at `path` decides for the lint, its path shown
+// from here; a config that can't be read is a CompileError at the file's start, as the lint reports
+// one.
+/** @throws {CompileError} */
+function configOf(path: string, src: string): TsOptions | undefined {
+  try {
+    let ts = tsOptions(path, src);
+    if (ts !== undefined) ts.config = fromHere(ts.config);
+    return ts;
+  } catch (e) {
+    throw new CompileError("E0802", `the tsconfig.json over this file can't be read: ${(e as { message: string }).message}`, 0, 0);
+  }
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
@@ -2435,9 +2451,9 @@ function fixes(path: string): boolean {
 
 // The file's text with its auto fixes, or undefined, said, when a fix left text that doesn't
 // parse, which would be the lint's mistake.
-function fixedText(src: string, shown: string, fsh: Imported, rules: Ref<string[] | undefined>): { text?: string; fixed: usize } {
+function fixedText(src: string, shown: string, fsh: Imported, rules: Ref<string[] | undefined>, ts: Ref<TsOptions | undefined>): { text?: string; fixed: usize } {
   try {
-    return fix(src, (specifier) => fsh(specifier), rules === undefined ? undefined : [...rules]);
+    return fix(src, (specifier) => fsh(specifier), rules === undefined ? undefined : [...rules], ts === undefined ? undefined : ts.clone());
   } catch (e) {
     console.error(`fishc lint: '${shown}' was left as it was, because a fix gave text that doesn't parse (${(e as { message: string }).message}); please report it`);
     return { fixed: 0 };
