@@ -31,9 +31,8 @@ export function bundle(packages: Ref<Package[]>, used: Ref<usize[]>): string {
   const result = JSON.parse<Result>(new TextDecoder().decode(run.stdout));
   if (result.js !== undefined) return result.js;
   const at: Ref<Package> = packages[result.index ?? 0]!;
-  const code = result.code !== undefined ? result.code : "E0901";
-  if (result.message === undefined) throw catalogued(code, "bundle.noResult", [], at.at.start, at.at.end);
-  throw new CompileError(code, result.message!, at.at.start, at.at.end);
+  if (result.message === undefined) throw catalogued(result.code !== undefined ? result.code : "E0901", "bundle.noResult", [], at.at.start, at.at.end);
+  throw new CompileError(result.code !== undefined ? result.code : "E0901", result.message!, at.at.start, at.at.end);
 }
 
 // The Node modules Fish's std has, as bundled JS sees them: `path` as Node's POSIX path written

@@ -17,6 +17,7 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { templated } from "./routeclient.fsh";
 import { loadManifest } from "./workspace.fsh";
 
 // A route the document leaves out, and why: the end of the key of the warning saying so, and its
@@ -254,20 +255,6 @@ function prefixesOf(
     for (const p of outer) out.push(`${p}/${m.path!}`);
   }
   return mounted ? out : [""];
-}
-
-// A route's path as OpenAPI writes it, `:id` as `{id}`, and the parameters it names.
-export function templated(path: string): { path: string; params: string[] } {
-  let params: string[] = [];
-  let segments: string[] = [];
-  for (const s of path.split("/")) {
-    if (s === "") continue;
-    if (s.startsWith(":")) {
-      params.push(s.slice(1));
-      segments.push(`{${s.slice(1)}}`);
-    } else segments.push(s);
-  }
-  return { path: `/${segments.join("/")}`, params };
 }
 
 // One route's operation: its path parameters, the body it reads and what it answers with.

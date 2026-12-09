@@ -347,8 +347,11 @@ async function verify(db: Ref<Database>): Promise<void> throws SqliteError | Row
     console.error("registry verify: packing versions again needs fishc, which isn't on PATH; install it or set REGISTRY_FISHC");
     process.exit(1);
   }
-  const pending = await db.query<Pending>("select name, version, sha256, source from versions where verification = 'pending' order by rowid");
-  for (const p of pending) {
+  // The next waiting version each time round, its verdict written before the next is packed, as
+  // packing one can take minutes; each verdict takes its version out of the waiting ones.
+  while (true) {
+    const p = await db.queryOne<Pending>("select name, version, sha256, source from versions where verification = 'pending' order by rowid limit 1", []);
+    if (p === null) break;
     const tool = fishc.clone();
     const asked = p.clone();
     const why = await spawnBlocking(() => mismatch(tool, asked));

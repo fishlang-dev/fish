@@ -198,6 +198,7 @@ function local(root: string, file: string, src: string, body: Ref<Stmt[]>, name:
 
 function declares(s: Ref<Stmt>, name: string): boolean {
   if (s.kind === "declare") return declares(s.body, name);
+  if (s.kind === "export") return declares(s.body, name);
   if (s.kind === "function" || s.kind === "interface" || s.kind === "typeAlias" || s.kind === "enum" || s.kind === "namespace") return s.name === name;
   if (s.kind === "class") return s.name === name;
   if (s.kind === "let") return s.declarations.some((d) => d.target.kind === "ident" && d.target.name === name);
@@ -212,6 +213,10 @@ function plain(prefix: string, name: string, what: string, text: string): ApiEnt
 /** @throws {CompileError | Error | IoError} */
 function declared(root: string, file: string, src: string, s: Ref<Stmt>, as: string | undefined, prefix: string, seen: Mut<Set<string>>, out: Mut<ApiEntry[]>): void {
   if (s.kind === "declare") {
+    declared(root, file, src, s.body, as, prefix, seen, out);
+    return;
+  }
+  if (s.kind === "export") {
     declared(root, file, src, s.body, as, prefix, seen, out);
     return;
   }

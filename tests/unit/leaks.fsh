@@ -192,11 +192,16 @@ function main() {
 
 test("no report with tasks left running", () => {
   const root = scratch("fish-leaks-");
-  // The task never awaits, so the program can't stop it and abandons it.
+  // The task never awaits, and its loop is in a function that isn't async, where the runtime
+  // never preempts it, so the program can't stop it and abandons it.
   const src = `${alloc()}
+function forever(): void {
+  while (true) {}
+}
+
 async function spin(): Promise<void> {
   unsafe { fsh_rt_alloc(8); }
-  while (true) {}
+  forever();
 }
 
 async function main() {

@@ -3,16 +3,41 @@
 // client` writes them, and the call made a `new` of it. The class starts the body declaring the
 // router, so hoisting makes it program-wide and the types its handlers name are in sight. A
 // route's types are those its handler writes, as the router reads them.
-import { ident, methodName } from "./client.fsh";
 import type { RouteRow } from "./compilation.fsh";
 import { catalogued, noted, type CompileError } from "./diag.fsh";
 import { bodyOwner, ObjectClasses } from "./locals.fsh";
 import { nextId, nodeIdOf, renumberTypeNode, respanClassMember, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
-import { templated } from "./openapi.fsh";
 import { parse, type ClassMember, type Expr, type Param, type Stmt, type TypeNode } from "./parser.fsh";
 import { cloneClassMember, cloneExpr, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 
 const VERBS = ["get", "post", "put", "patch", "delete"];
+
+// A route's path as OpenAPI writes it, `:id` as `{id}`, and the parameters it names.
+export function templated(path: string): { path: string; params: string[] } {
+  let params: string[] = [];
+  let segments: string[] = [];
+  for (const s of path.split("/")) {
+    if (s === "") continue;
+    if (s.startsWith(":")) {
+      params.push(s.slice(1));
+      segments.push(`{${s.slice(1)}}`);
+    } else segments.push(s);
+  }
+  return { path: `/${segments.join("/")}`, params };
+}
+
+// A method's name from its operation: the method, then each word of the path, as `getUsersId`.
+export function methodName(method: string, path: string): string {
+  let name = method;
+  for (const word of path.split(/[^A-Za-z0-9]+/))
+    if (word !== "") name += word[0].toUpperCase() + word.slice(1);
+  return name === method ? `${name}Root` : name;
+}
+
+export function ident(name: string): string {
+  const cleaned = name.replace(/[^A-Za-z0-9_$]/g, "_");
+  return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
+}
 
 // A router declared in a body: its name, where its declaration starts, and how many parameters
 // its handlers take before the body's, the request and, for a StateRouter, the state.
