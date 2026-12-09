@@ -175,14 +175,18 @@ function __metricsStart(): f64 {
   return performance.now();
 }
 
-// Counts a request serve answered and observes how long it took, labelled by method and status
-// alone: a path label would let a scan of random paths grow the series without bound.
-function __metricsServed(method: string, status: i64, began: f64): void {
+// Counts a request serve answered, observes how long it took and adds what it cost, labelled by
+// method and status alone: a path label would let a scan of random paths grow the series without
+// bound. cost is __costNow's, empty for none.
+function __metricsServed(method: string, status: i64, began: f64, cost: Ref<i64[]>): void {
   const seconds = (performance.now() - began) / 1000;
   const places = __metricsServing.update((p): i64[] => {
     if (p.length === 0) {
       p.push(__metricsRegister("http_requests_total", "Requests served, by method and status.", "counter", ["method", "status"], []));
       p.push(__metricsRegister("http_request_duration_seconds", "Time from a request's head to its handler's response, by method and status.", "histogram", ["method", "status"], null));
+      p.push(__metricsRegister("http_request_cpu_seconds_total", "CPU time requests' tasks spent until each answered, by method and status.", "counter", ["method", "status"], []));
+      p.push(__metricsRegister("http_request_allocations_total", "Allocations requests' tasks made until each answered, by method and status.", "counter", ["method", "status"], []));
+      p.push(__metricsRegister("http_request_allocated_bytes_total", "Bytes requests' tasks allocated until each answered, by method and status.", "counter", ["method", "status"], []));
     }
     return p.clone();
   });
@@ -191,4 +195,9 @@ function __metricsServed(method: string, status: i64, began: f64): void {
   labels["status"] = String(status);
   __metricsRecord(places[0], labels, "inc", 1);
   __metricsRecord(places[1], labels, "observe", seconds);
+  if (cost.length === 4) {
+    __metricsRecord(places[2], labels, "inc", (cost[3] as f64) / 1e9);
+    __metricsRecord(places[3], labels, "inc", cost[1] as f64);
+    __metricsRecord(places[4], labels, "inc", cost[0] as f64);
+  }
 }
