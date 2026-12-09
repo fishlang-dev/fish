@@ -67,6 +67,11 @@
           "default": "fishc",
           "description": "The fishc executable the language server and tasks run. A change applies after reloading the window."
         },
+        "fsh.migrationHints.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the migration lint's and survey's findings in TypeScript files, as `fishc lint` and `fishc survey` report them, while porting to Fish. A change applies after reloading the window."
+        },
         "fsh.inlayHints.enabled": {
           "type": "boolean",
           "default": true,

@@ -228,6 +228,30 @@ function scanFile(path: string, file: string): FileScan {
   return { file, lines, read: true, findings, uses };
 }
 
+// What the survey finds in one file's text that the migration lint's detector doesn't: each rule at
+// its offset, with what to say of it there. Throws a CompileError when the text doesn't parse.
+export type Finding = { rule: string; action: Action; at: usize; message: string };
+
+/** @throws {CompileError} */
+export function findingsIn(path: string, src: string): Finding[] {
+  let ids: { last: usize } = { last: 0 };
+  let program = parse(src, ids);
+  let uses: BuiltinUse[] = [];
+  let found: Finding[] = [];
+  for (const h of scan(path, program, uses)) found.push(findingOf(h.id, h.at, h.module));
+  for (const at of captures(program, ids.last)) found.push(findingOf("localCaptures", at, undefined));
+  return found;
+}
+
+function findingOf(id: string, at: usize, module: string | undefined): Finding {
+  let message = TITLES.get(id) ?? id;
+  if (id === "nodeBuiltins" && module !== undefined) message = `what this uses of node:${module} isn't in Fish yet`;
+  // "Node built-ins" names no feature of its own, so a built-in nothing plans waits on nothing named.
+  const feature = featureOf(id, module);
+  if (feature !== undefined && feature !== FEATURES.get("nodeBuiltins")) message += `; it waits on ${feature}`;
+  return { rule: id, action: ACTIONS.get(id) ?? "unsupported", at, message };
+}
+
 // The planned Fish features a file waits on, by title; a file the parser can't read waits on
 // the parser.
 export function featuresOf(f: Ref<FileScan>): string[] {

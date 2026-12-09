@@ -10,19 +10,21 @@ import { extractable, extractFunction } from "./extract.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
-import { parse, type Stmt } from "./parser.fsh";
+import { parse, parseWithComments, type Stmt } from "./parser.fsh";
 import { folds, selection } from "./ranges.fsh";
 import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
+import { catalogued, CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
 import { compiledOf } from "./emit.fsh";
 import { MANIFEST } from "./manifest.fsh";
 import { checkManifest } from "./workspace.fsh";
+import { importsOf, migrations, unsuppressedHits } from "./migrate.fsh";
+import { findingsIn, type Action } from "./survey.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
@@ -165,6 +167,44 @@ export function manifestDiagnostics(path: string, text: string): Diagnostic[] {
     }
   }
   return out;
+}
+
+// The diagnostics of a `.ts` file being ported, at `path`: the migration lint's hits no suppression
+// turns off, saying what `fishc lint` says, then what the survey finds there besides, or the parse
+// error when Fish's parser can't read the text. What Fish rejects or doesn't support yet is a
+// warning, and a rewrite to make, by hand or by `fishc lint --fix`, information.
+export function migrationDiagnostics(path: string, text: string): Diagnostic[] {
+  let out: Diagnostic[] = [];
+  if (path.endsWith(".d.ts")) return out;
+  let lines = new Lines();
+  try {
+    let ids: Ids = { last: 0 };
+    const hits = unsuppressedHits(text, migrations(parseWithComments(text, ids), text, importsOf(path, new Set<string>())));
+    for (const h of hits) {
+      let args: string[] = [];
+      if (h.args !== undefined) args = [...h.args!];
+      const told = catalogued("E0802", h.key ?? `migrate.reject${h.rule}`, args, h.start, h.end).message;
+      out.push(portingHint(lines, path, text, h.start, h.end, h.action, h.rule, "fish lint", told));
+    }
+    for (const f of findingsIn(path, text)) {
+      if (hits.some((h) => h.rule === f.rule && h.start === f.at)) continue;
+      out.push(portingHint(lines, path, text, f.at, f.at, f.action, f.rule, "fish survey", f.message));
+    }
+  } catch (e) {
+    for (const one of errorsOf(e)) out.push(diagnostic(lines, one, path, text));
+  }
+  return out;
+}
+
+function portingHint(lines: Mut<Lines>, path: string, text: string, start: usize, end: usize, action: Action, code: string, source: string, message: string): Diagnostic {
+  const range = { start: position(lines, path, text, start), end: position(lines, path, text, end) };
+  return { range, severity: action === "reject" || action === "unsupported" ? 2 : 3, code, source, message };
+}
+
+// Whether the document at `uri` is a TypeScript file, which answers no request made of Fish source
+// and, unless it is a declaration file, gets the migration hints.
+function isPorted(uri: string): boolean {
+  return uri.startsWith("file:") && uri.endsWith(".ts");
 }
 
 // Whether the document at `uri` is a package's manifest, which is checked as one and answers no
@@ -868,6 +908,10 @@ class Server {
         notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: manifestDiagnostics(fileURLToPath(uri), now) }));
         return;
       }
+      if (isPorted(uri)) {
+        notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: migrationDiagnostics(fileURLToPath(uri), now) }));
+        return;
+      }
       // An open file's unsaved text, and any other's on disk.
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
@@ -1079,7 +1123,7 @@ class Server {
   }
 
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
-    if (method.startsWith("textDocument/") && isManifest(params.textDocument?.uri ?? "")) return { result: method === "textDocument/inlayHint" || method === "textDocument/references" || method === "textDocument/codeLens" || method === "textDocument/foldingRange" || method === "textDocument/codeAction" ? "[]" : "null" };
+    if (method.startsWith("textDocument/") && (isManifest(params.textDocument?.uri ?? "") || isPorted(params.textDocument?.uri ?? ""))) return { result: method === "textDocument/inlayHint" || method === "textDocument/references" || method === "textDocument/codeLens" || method === "textDocument/foldingRange" || method === "textDocument/codeAction" ? "[]" : "null" };
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
       const range: Ref<Range | undefined> = params.range;

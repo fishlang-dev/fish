@@ -53,8 +53,8 @@ import { complete as members, explainChecked, serveLsp, typeAt, typedText, type 
 import { serveMcp } from "./mcp.fsh";
 import { git } from "./git.fsh";
 import { createHash } from "node:crypto";
-import { directive, fix, migrations, type Hit, type Imported } from "./migrate.fsh";
-import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
+import { directive, fix, importsOf, migrations, unsuppressedHits, type Hit, type Imported } from "./migrate.fsh";
+import { RULES } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
@@ -2350,34 +2350,6 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
   if (json) console.log(indented(JSON.stringify({ hits: reported, files: changed })));
   else console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
   return hits > 0 || unfixable ? 1 : code;
-}
-
-// The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
-// each rule id a suppression gives that turned nothing off. A warning's name is the build's to judge.
-/** @throws {CompileError} */
-function unsuppressedHits(src: string, found: Hit[]): Hit[] {
-  let sups = commentSuppressions(src, 0);
-  if (!src.includes("allow") && sups.length === 0) return found;
-  let allows = allowsOf(parseWithComments(src, { last: 0 }).program, "allow");
-  while (allows.length > 0) sups.push(allows.pop()!);
-  const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
-  let out = kept;
-  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, key: w.key, args: [...w.args] });
-  return out;
-}
-
-// What a fix does to each relative `.ts` import of the file at `path`: renamed when its `.fsh` file
-// will be there, being one of `settled`, or is and the `.ts` file isn't; with both there, which is
-// meant is for a person to say. It keeps its own copy of `settled`, which changes as files are written.
-function importsOf(path: string, settled: Ref<Set<string>>): Imported {
-  let known = new Set<string>();
-  for (const t of settled) known.add(t);
-  return (specifier): "rename" | "ambiguous" | undefined => {
-    const target = resolve(dirname(path), specifier);
-    if (known.has(target)) return "rename";
-    if (!existsSync(`${target.slice(0, -3)}.fsh`)) return undefined;
-    return existsSync(target) ? "ambiguous" : "rename";
-  };
 }
 
 // The files of `settled` that the file at `path`, with text `src`, imports by a relative path,

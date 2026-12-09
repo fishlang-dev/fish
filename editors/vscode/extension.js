@@ -129,6 +129,14 @@ function configurationChanged(e) {
   client.sendNotification('workspace/didChangeConfiguration', { settings: { fsh: { inlayHints: { enabled: inlayHints }, codeLens: { enabled: codeLens }, lsp: { logPath } } } });
 }
 
+// The documents the server reads: Fish source, manifests, and the TypeScript files being ported
+// unless `fsh.migrationHints.enabled` is off.
+function documents() {
+  const selector = [{ language: 'fsh' }, { scheme: 'file', pattern: '**/fish.toml' }];
+  if (vscode.workspace.getConfiguration('fsh').get('migrationHints.enabled', true)) selector.push({ scheme: 'file', language: 'typescript', pattern: '**/*.ts' });
+  return selector;
+}
+
 function activate(context) {
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(configurationChanged),
@@ -142,7 +150,7 @@ function activate(context) {
     'fsh',
     'Fish Lang',
     { command: fishc(), args: ['lsp'] },
-    { documentSelector: [{ language: 'fsh' }, { scheme: 'file', pattern: '**/fish.toml' }], initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
+    { documentSelector: documents(), initializationOptions: serverOptions(), middleware: { provideCodeLenses: codeLenses } },
   );
   return client.start();
 }
