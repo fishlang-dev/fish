@@ -1,5 +1,5 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { CompileError, locate } from "./diag.fsh";
 import { countOf, dependencies, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
 import { hoistLocals } from "./locals.fsh";
@@ -7,6 +7,7 @@ import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
 import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
+import { covers } from "./reads.fsh";
 import { knownText } from "./regex.fsh";
 import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 
@@ -126,8 +127,9 @@ const GRADES: [string, f64][] = [["A", 5], ["B", 15], ["C", 40], ["D", 100]];
 // Every TypeScript file under `dir`, skipping dependencies, hidden directories, declarations and
 // symbolic links (which may loop, or count a file twice); an entry that can't be read is skipped.
 // The TypeScript files under `dir`, outside node_modules and dot-directories; with `fish`, its Fish
-// files too, as the compiler's own source is read when a ranking is compared with it.
-export function sources(dir: string, fish: boolean = false): string[] {
+// files too, as the compiler's own source is read when a ranking is compared with it. A file or
+// directory the `exclude` globs cover, relative to `root`, is left out.
+export function sources(dir: string, fish: boolean = false, exclude: string[] = [], root: string = dir): string[] {
   let found: string[] = [];
   let names: string[] = [];
   try {
@@ -146,8 +148,9 @@ export function sources(dir: string, fish: boolean = false): string[] {
     } catch (_e) {
       continue;
     }
+    if (exclude.length > 0 && covers(exclude, relative(root, path).split(sep).join("/"))) continue;
     if (directory) {
-      if (name !== "node_modules" && !name.startsWith(".")) for (const p of sources(path, fish)) found.push(p);
+      if (name !== "node_modules" && !name.startsWith(".")) for (const p of sources(path, fish, exclude.clone(), root)) found.push(p);
     } else if (file && /\.(ts|tsx|mts)$/.test(name) && !/\.d\.(ts|mts)$/.test(name)) found.push(path);
     else if (fish && file && name.endsWith(".fsh")) found.push(path);
   }
@@ -158,8 +161,8 @@ export function sources(dir: string, fish: boolean = false): string[] {
 // source order.
 export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[] };
 
-export function scanFiles(dir: string, fish: boolean = false): FileScan[] {
-  let paths = sources(dir, fish);
+export function scanFiles(dir: string, fish: boolean = false, exclude: string[] = []): FileScan[] {
+  let paths = sources(dir, fish, exclude);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let scans: FileScan[] = [];
   for (const path of paths) scans.push(scanFile(path, relative(dir, path)));
@@ -293,8 +296,8 @@ function features(): Map<string, string> {
 
 type Found = { count: usize; examples: Example[] };
 
-export function survey(dir: string): Report {
-  const scans = scanFiles(dir);
+export function survey(dir: string, exclude: string[] = []): Report {
+  const scans = scanFiles(dir, false, exclude);
   let found = new Map<string, Found>();
   let lines: usize = 0;
   let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
@@ -384,9 +387,9 @@ export type Readiness = { file: string; lines: usize; read: boolean; rewrites: u
 
 // Every file under `dir` by where to start a port: those waiting on nothing first, fewest rewrites
 // first, then those with fewest things to wait on, and of those the fewest found.
-export function readiness(dir: string): Readiness[] {
+export function readiness(dir: string, exclude: string[] = []): Readiness[] {
   let out: Readiness[] = [];
-  for (const f of scanFiles(dir)) {
+  for (const f of scanFiles(dir, false, exclude)) {
     let counts = new Map<string, usize>();
     let rewrites: usize = 0;
     for (const [id, example] of f.findings) {
