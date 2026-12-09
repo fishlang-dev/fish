@@ -62,6 +62,7 @@ export const COMMANDS: Command[] = [
   { name: "heap", summary: "compare two heap profiles", usage: ["fishc heap diff <before.pb> <after.pb>"] },
   { name: "parse", summary: "print a file's syntax tree", usage: ["fishc parse <file.fsh>"] },
   { name: "expand", summary: "print a file with its macros, decorators and derives expanded", usage: ["fishc expand <file.fsh>"] },
+  { name: "codemod", summary: "rewrite files with a macro function over each file's syntax tree, keeping comments", usage: ["fishc codemod <transform.fsh> <path>... [--dry-run]"] },
   { name: "type", summary: "print the type and declaration site at a position in a file", usage: ["fishc type <file.fsh>:<line>:<col>"] },
   { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp [--log <path>]"] },
   { name: "mcp", summary: "serve checks, types, borrow explanations, surveys and fixes to coding agents over MCP on stdio", usage: ["fishc mcp"] },
