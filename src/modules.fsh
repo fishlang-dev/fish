@@ -1975,8 +1975,8 @@ function fatalDecoders(body: Mut<Stmt[]>): void {
 // The std calls typed by their encoding, by module: which read, which write, and which take it
 // among other options, at the argument given.
 const ENCODED = new Map<string, Map<string, "read" | "write" | usize>>([
-  ["std:fs/promises", new Map<string, "read" | "write" | usize>([["readFile", "read"], ["writeFile", "write"]])],
-  ["std:fs", new Map<string, "read" | "write" | usize>([["readFileSync", "read"], ["writeFileSync", "write"]])],
+  ["std:fs/promises", new Map<string, "read" | "write" | usize>([["readFile", "read"], ["writeFile", "write"], ["appendFile", "write"]])],
+  ["std:fs", new Map<string, "read" | "write" | usize>([["readFileSync", "read"], ["writeFileSync", "write"], ["appendFileSync", "write"]])],
   ["std:child_process", new Map<string, "read" | "write" | usize>([["spawnSync", 2], ["execFileSync", 2], ["execSync", 1]])],
 ]);
 
