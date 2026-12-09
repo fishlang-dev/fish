@@ -3,13 +3,15 @@ import type { Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
-import { nodeIdOf } from "./walk.fsh";
+import { forEachChild, nodeIdOf } from "./walk.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
+import { isQueryCall } from "./taint.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
-// statements control can never reach, and calls that block an async function's thread.
+// statements control can never reach, calls that block an async function's thread, and database
+// queries run once per row of another query.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
 // author can't change them.
@@ -73,6 +75,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
+  all = all.concat(queriesInLoops(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -330,4 +333,111 @@ function blockingMessage(chain: Ref<string[]>): string {
   const fix = "call it inside 'spawnBlocking(() => ...)' to run it on the blocking pool";
   if (chain.length === 1) return `'${called}' blocks the thread this async function runs on; ${fix}`;
   return `'${called}' blocks the thread this async function runs on, by calling '${chain[chain.length - 1]!}' (${chain.join(" -> ")}); ${fix}`;
+}
+
+// Each database query a function makes inside a loop over the rows of another query, by where it
+// is written: an N+1 pattern, one round trip per row where one query could fetch them all. A loop
+// is a `for...of` over query results, a counting `for` whose test reads them, or a callback given
+// to one of their array methods. A query a function called from the loop makes isn't followed.
+function queriesInLoops(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+  let queries = new Set<InstanceId>();
+  for (const id of compiled) if (isQueryCall(tables, id)) queries.add(id);
+  if (queries.size === 0) return [];
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (i.retired === true || inStd(tables, b.start) || tables.generated.has(b)) continue;
+    let made: Span[] = [];
+    queriesIn(tables, queries, id, b.start, b.end, made);
+    if (made.length === 0) continue;
+    const rows = rowLocals(tables, id, made);
+    loopsIn(tables, id, made, rows, { of: "stmts", node: b.body }, out);
+  }
+  return [...out.values()];
+}
+
+// Array methods that call their callback once per element.
+const EACH = new Set(["forEach", "map", "flatMap", "filter", "reduce", "some", "every", "find", "findIndex"]);
+
+// Finds the loops over query results under `n`; `made` are the queries the instance makes.
+function loopsIn(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: Ref<Set<LocalId>>, n: AnyNode, out: Mut<Map<usize, CompileError>>): void {
+  if (n.of === "expr") {
+    const e = n.node;
+    // A closure is looked into as an instance of its own.
+    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class") return;
+    if (e.kind === "call" && e.callee.kind === "member" && EACH.has(e.callee.name) && e.args.length > 0 && fromRows(tables, id, made, rows, e.callee.object)) perRow(made, e.callee.object, e.args[0]!.start, e.end, out);
+  } else if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function" || s.kind === "class") return;
+    if (s.kind === "forOf" && fromRows(tables, id, made, rows, s.right)) perRow(made, s.right, s.right.end, s.end, out);
+    if (s.kind === "for" && s.test !== undefined && fromRows(tables, id, made, rows, s.test)) perRow(made, s.test, s.test.end, s.end, out);
+  }
+  forEachChild(n, (c) => loopsIn(tables, id, made, rows, c, out));
+}
+
+// Warns at each query made between `start` and `end`, which runs once per row of `over`.
+function perRow(made: Ref<Span[]>, over: Ref<Expr>, start: usize, end: usize, out: Mut<Map<usize, CompileError>>): void {
+  for (const at of made) {
+    if (at.start < start || at.end > end || out.has(at.start)) continue;
+    const message = "a database query inside a loop over query results runs once per row, an N+1 query; fetch the rows together with a join or one query with 'IN (...)', or batch the lookups with a DataLoader";
+    out.set(at.start, new CompileError("W0020", message, at.start, at.end, { message: "the loop goes over the results of this query", start: over.start, end: over.end }));
+  }
+}
+
+// The query calls written between `start` and `end` in an instance, and in the closures written there.
+function queriesIn(tables: Ref<Tables>, queries: Ref<Set<InstanceId>>, id: InstanceId, start: usize, end: usize, found: Mut<Span[]>): void {
+  const i = tables.arenas.instanceOf(id);
+  for (const at of i.calls.ids()) {
+    if (!queries.has(i.calls.getById(at)!) || tables.generated.hasId(at)) continue;
+    const span = i.calls.spanById(at);
+    if (span !== undefined && span.start >= start && span.end <= end) found.push(span);
+  }
+  if (i.inner === undefined) return;
+  for (const c of i.inner) {
+    const x = tables.arenas.instanceOf(c);
+    const b = bodyOf(tables.arenas, x);
+    if (x.retired !== true && b.closure !== undefined && b.closure.parent === id && b.start >= start && b.end <= end) queriesIn(tables, queries, c, b.start, b.end, found);
+  }
+}
+
+// The locals a `let` binds to query results, or to values read from them, as `rows.filter(...)`.
+function rowLocals(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>): Set<LocalId> {
+  const i = tables.arenas.instanceOf(id);
+  let rows = new Set<LocalId>();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [node, lid] of i.locals) {
+      if (!rows.has(lid) && letFromRows(tables, id, made, rows, node)) {
+        rows.add(lid);
+        grew = true;
+      }
+    }
+  }
+  return rows;
+}
+
+// Whether an expression gives query results: it makes a query, or reads a local holding them.
+function fromRows(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: Ref<Set<LocalId>>, e: Ref<Expr>): boolean {
+  if (e.kind === "binary") return fromRows(tables, id, made, rows, e.left) || fromRows(tables, id, made, rows, e.right);
+  if (made.some((q) => q.start >= e.start && q.end <= e.end)) return true;
+  const local = rootLocal(tables.arenas.instanceOf(id), e);
+  return local !== undefined && rows.has(local);
+}
+
+// Whether a node is a `let` initialized with query results.
+function letFromRows(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: Ref<Set<LocalId>>, s: Ref<Expr | Stmt | Param | ObjectProp>): boolean {
+  if (!("kind" in s) || s.kind !== "let") return false;
+  const d: Ref<Declarator> = s.declarations[0]!;
+  return d.init !== undefined && fromRows(tables, id, made, rows, d.init);
+}
+
+// The local a chain of awaits, member reads, indexes and method calls starts from.
+function rootLocal(i: Ref<Instance>, e: Ref<Expr>): LocalId | undefined {
+  if (e.kind === "unary" && e.op === "await") return rootLocal(i, e.operand);
+  if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies") return rootLocal(i, e.expr);
+  if (e.kind === "member" || e.kind === "index") return rootLocal(i, e.object);
+  if (e.kind === "call" && e.callee.kind === "member") return rootLocal(i, e.callee.object);
+  return e.kind === "ident" ? i.locals.get(e) : undefined;
 }
