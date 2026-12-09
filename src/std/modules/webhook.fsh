@@ -265,7 +265,8 @@ async function attemptOnce(target: Endpoint, id: string, payload: string, timeou
   headers.set("content-type", "application/json");
   headers.set("webhook-id", id.clone());
   headers.set("webhook-timestamp", timestamp.clone());
-  headers.set("webhook-signature", "v1," + signed("sha256", target.key.clone(), [id + "." + timestamp + "." + payload], "base64"));
+  const signedParts: (string | u8[])[] = [id + "." + timestamp + "." + payload];
+  headers.set("webhook-signature", "v1," + signed("sha256", target.key.clone(), signedParts, "base64"));
   try {
     const res = await fetch(target.url, { method: "POST", headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
     await res.text();

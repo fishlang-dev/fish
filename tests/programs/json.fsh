@@ -129,7 +129,7 @@ function main() {
 type O = { a: string; b: i64[] };
 function main() {
   const o: O = { a: "x", b: [] };
-  const list: O[] = [o, { a: "y", b: [1] }];
+  const list: O[] = [{ a: "x", b: [] }, { a: "y", b: [1] }];
   console.log(JSON.stringify(list, null, 2));
   const keys = ["b", "a", "b"];
   console.log(JSON.stringify(o, keys, "--"));

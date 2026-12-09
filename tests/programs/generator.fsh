@@ -954,7 +954,7 @@ function* g(items: Item[]): Generator<i64> {
     match (item) {
       case { kind: "one", v, name } => {
         yield v;
-        yield name.length;
+        yield name.length as i64;
       },
       case { kind: "two", a, b } => {
         yield a;

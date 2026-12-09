@@ -137,7 +137,7 @@ function main() { const a: FixedArray<i64, 2> = [1, 2]; a.entries(); }
 function f(r: Ref<FixedArray<i64, 2>>): i64[] { return Array.from(r, (x) => x * 2); }
 function main() {
   const a: FixedArray<string, 2> = ["x" + 1, "y" + 1];
-  const xs = Array.from(a);
+  let xs = Array.from(a);
   xs.push("z");
   const n: FixedArray<i64, 2> = [1, 2];
   console.log(xs, a[0], a[1], f(n), n[1]);
@@ -146,13 +146,14 @@ function main() {
 // expect: a1 b1 true [ 'a1', 'b1', 'c' ]
 // expect: 3 true
 function main() {
-  const xs = ["a" + 1, "b" + 1];
+  let xs = ["a" + 1, "b" + 1];
   const fixed: FixedArray<string, 2> | null = FixedArray.from(xs);
   const none = FixedArray.from<string, 3>(xs);
   xs.push("c");
   if (fixed !== null) console.log(fixed[0], fixed[1], none === null, xs);
   const ns = FixedArray.from<i64, 2>([1, 3]);
-  const empty = FixedArray.from<i64, 1>([]);
+  const nothing: i64[] = [];
+  const empty = FixedArray.from<i64, 1>(nothing);
   if (ns !== null) console.log(ns[1], empty === null);
 }
 // case: fixed_from_type

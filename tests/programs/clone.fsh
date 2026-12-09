@@ -96,7 +96,7 @@ function main() {
 async function work(s: string): Promise<string> { return s + "!"; }
 async function main() { const o = { h: spawn(work("a")), n: 1 }; const q = structuredClone(o); const v = await o.h; }
 // case: structured_clone_function
-// error: 'structuredClone' can't copy a function, as JavaScript's can't, and it holds one
+// error: 'structuredClone' copies as 'clone()' does: can't clone a value holding a Dyn
 function main() { const o = { f: (x: i64) => x + 1, n: 1 }; const q = structuredClone(o); }
 // case: structured_clone_options
 // error: 'structuredClone' options are not supported yet

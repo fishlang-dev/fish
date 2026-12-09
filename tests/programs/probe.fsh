@@ -57,7 +57,7 @@ function main() {
   requestDone("/");
 }
 // case: probe_float_argument
-// error: a probe's argument is an integer of up to 64 bits, a boolean or a string, which tracers read, not a 'f64'
+// error: a probe's argument is an integer of up to 64 bits, a boolean or a string, which tracers read, not a 'number'
 @probe declare function took(ms: f64): void;
 
 function main() {

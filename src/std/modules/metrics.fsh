@@ -95,13 +95,19 @@ function costOf(budget: i64): Cost {
   return { cpuMs: Math.round((c[3] as f64) / 1000) / 1000, allocations: c[1], allocatedBytes: c[0], tasks: c[2] };
 }
 
+// The promise measure() is given, awaited in the task spawned for it, since a promise is lazy and
+// runs where it is awaited.
+async function measured<T>(work: Promise<T>): Promise<T> {
+  return await work;
+}
+
 // Runs work as a task of its own and gives its value with what it and the tasks it spawned cost.
 // Its costs are its own: inside a request they don't count toward the request's.
 export async function measure<T>(work: Promise<T>): Promise<{ value: T; cost: Cost }> {
   const outer = unsafe { fsh_rt_budget_current() };
   const budget = unsafe { fsh_rt_budget_new(0, 0, 0) };
   unsafe { fsh_rt_budget_enter(budget) };
-  const running = spawn(work);
+  const running = spawn(measured<T>(work));
   unsafe { fsh_rt_budget_enter(outer) };
   const value = await running;
   const spent = costOf(budget);
