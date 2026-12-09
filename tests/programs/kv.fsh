@@ -443,3 +443,175 @@ function main(): void throws IoError {
   console.log(existsSync(path + ".compact"), store.range({ prefix: "key" }).length);
   rmSync(dir, { recursive: true });
 }
+// case: kv_snapshot
+// A snapshot keeps reading the commit it was taken at while the writer goes on, freeing and
+// reusing pages; checkpoints wait for it to close, and compaction is refused while it is open.
+// expect: 1 1 2
+// expect: 51 false
+// expect: false true EBUSY
+// expect: 1 1 2
+// expect: true 0 51
+// expect: the snapshot is closed
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  using store = KvStore.open(path, { checkpointPages: 4 });
+  store.put("a", "1");
+  store.put("b", "1");
+  let snap = store.snapshot();
+  console.log(snap.get("a"), snap.get("b"), snap.range().length);
+  for (let i = 0; i < 50; i++) {
+    store.update((tx) => {
+      tx.put("a", String(i).repeat(2000));
+      tx.delete("b");
+      tx.put("x" + String(i), "y".repeat(1500));
+    });
+  }
+  console.log(store.range().length, store.has("b"));
+  let refused = "";
+  try {
+    store.compact();
+  } catch (e) {
+    refused = e.code;
+  }
+  console.log(store.checkpoint(), statSync(path + "-wal").size > 0, refused);
+  console.log(snap.get("a"), snap.view((tx) => tx.get("b")), snap.range().length);
+  snap.close();
+  console.log(store.checkpoint(), statSync(path + "-wal").size, store.range().length);
+  try {
+    snap.get("a");
+  } catch (e) {
+    console.log(e.message);
+  }
+  rmSync(dir, { recursive: true });
+}
+// case: kv_read_only
+// One process writes a store at a time: a second writer is refused, in this process and in
+// another, until the first closes. A read-only store reads beside the writer, each read seeing
+// the last commit, and refuses writes.
+// expect: EAGAIN true
+// expect: child EAGAIN
+// expect: one 1
+// expect: two 2
+// expect: the key-value store was opened read-only
+// expect: ENOENT
+// expect: reopened two
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+function main(): void throws IoError {
+  if (process.argv.length > 2) {
+    try {
+      KvStore.open(process.argv[2]);
+      console.log("child opened");
+    } catch (e) {
+      console.log("child", e.code);
+    }
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  {
+    using store = KvStore.open(path);
+    store.put("k", "one");
+    try {
+      KvStore.open(path);
+    } catch (e) {
+      console.log(e.code, e.message.includes("is open for writing elsewhere"));
+    }
+    process.stdout.write(new TextDecoder().decode(spawnSync(process.execPath, [path]).stdout));
+    using reader = KvStore.open(path, { readOnly: true });
+    console.log(reader.get("k"), reader.range().length);
+    store.put("k", "two");
+    store.put("n", "2");
+    console.log(reader.get("k"), reader.get("n"));
+    try {
+      reader.put("k", "three");
+    } catch (e) {
+      console.log(e.message);
+    }
+    try {
+      KvStore.open(join(dir, "missing"), { readOnly: true });
+    } catch (e) {
+      console.log(e.code);
+    }
+  }
+  using store = KvStore.open(path);
+  console.log("reopened", store.get("k"));
+  rmSync(dir, { recursive: true });
+}
+// case: kv_readers_beside_writer
+// Readers in another process take snapshots while a writer commits, frees and reuses pages with
+// a checkpoint due at almost every commit, then is killed: every snapshot holds one transaction's
+// value, and the store opens whole afterwards.
+// expect: reader consistent true advanced true
+// expect: after consistent true
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+function text(v: Ref<string | u8[] | null>): string {
+  return v === null ? "" : typeof v === "string" ? v.clone() : "bytes";
+}
+
+function writer(path: string): void throws IoError {
+  using store = KvStore.open(path, { checkpointPages: 4, wait: true });
+  for (let n = 1; ; n++) {
+    store.update((tx) => {
+      const v = String(n).padStart(8, "0");
+      for (const k of ["a", "b", "c", "d"]) {
+        if (n % 3 === 0) tx.delete(k);
+        tx.put(k, v.repeat(300));
+      }
+      for (let i = 0; i < 10; i++) tx.put("f" + String((n * 7 + i) % 300), v.repeat((i * 20) as usize));
+    });
+  }
+}
+
+function reader(path: string): void throws IoError {
+  using store = KvStore.open(path, { readOnly: true });
+  let consistent = true;
+  let seen = new Set<string>();
+  for (let i = 0; i < 20000 && (i < 200 || seen.size < 3); i++) {
+    using snap = store.snapshot();
+    const a = text(snap.get("a"));
+    for (const k of ["b", "c", "d"]) if (text(snap.get(k)) !== a) consistent = false;
+    if (text(snap.get("a")) !== a) consistent = false;
+    seen.add(a);
+  }
+  console.log("reader consistent", consistent, "advanced", seen.size >= 3);
+}
+
+function main(): void throws IoError {
+  if (process.argv.length > 3) {
+    if (process.argv[2] === "write") writer(process.argv[3]);
+    else reader(process.argv[3]);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  {
+    using store = KvStore.open(path);
+    store.update((tx) => {
+      for (const k of ["a", "b", "c", "d"]) tx.put(k, "start");
+    });
+  }
+  const script = "\"$0\" write \"$1\" & w=$!; \"$0\" read \"$1\"; kill -9 $w; wait $w 2>/dev/null";
+  process.stdout.write(new TextDecoder().decode(spawnSync("sh", ["-c", script, process.execPath, path]).stdout));
+  using store = KvStore.open(path);
+  const a = text(store.get("a"));
+  let same = a.length === 2400;
+  for (const k of ["b", "c", "d"]) if (text(store.get(k)) !== a) same = false;
+  console.log("after consistent", same);
+  rmSync(dir, { recursive: true });
+}
