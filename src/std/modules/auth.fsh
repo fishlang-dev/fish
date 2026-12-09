@@ -676,3 +676,71 @@ export function jwkToPem(jwk: Jwk): string throws JwkError {
   for (let i: i64 = 0; i < (text.length as i64); i += 64) pem = pem + text.slice(i, i + 64) + "\n";
   return pem + "-----END PUBLIC KEY-----\n";
 }
+
+// Why a signed token was refused, with a code to branch on: "malformed", "signature", "expired" or
+// "payload"; or "key" and "ttl" when signing or verifying was asked wrongly.
+export class TokenError {
+  name: string = "TokenError";
+  message: string;
+  code: string;
+  constructor(code: string, message: string) {
+    this.code = code;
+    this.message = message;
+  }
+}
+
+// ttl is how many seconds the token lasts. purpose names what it is for, such as "reset" or
+// "confirm-email": a token made for one purpose doesn't verify for another under the same secret.
+export type SignTokenOptions = { secret: string | u8[]; ttl: i64; purpose?: string };
+export type VerifyTokenOptions = { secret: string | u8[]; purpose?: string };
+
+// The purpose is in the MAC rather than the body, so the body alone can't be read to learn it, and
+// the NUL bytes keep one purpose from running into the body.
+function __tokenMac(secret: Ref<string | u8[]>, purpose: string, body: string): u8[] throws TokenError {
+  const enc = new TextEncoder();
+  const k: u8[] = typeof secret === "string" ? enc.encode(secret) : secret.clone();
+  if (k.length < 16) throw new TokenError("key", "a token secret needs at least 16 bytes, this has " + String(k.length));
+  return hmac("sha256", k, enc.encode("fish-token\u{0}" + purpose + "\u{0}" + body));
+}
+
+// A URL-safe token holding the payload, which serializes as JSON, and when it expires, signed with
+// HMAC-SHA256 under the secret: for magic links, password resets and email confirmations. The
+// payload is readable by whoever holds the token; it is signed, not encrypted.
+export function signToken<T>(payload: Ref<T>, options: SignTokenOptions): string throws TokenError {
+  if (options.ttl <= 0) throw new TokenError("ttl", "a token's ttl is a positive number of seconds, not " + String(options.ttl));
+  const body = __b64url(new TextEncoder().encode('{"exp":' + String(Date.now() + options.ttl * 1000) + ',"payload":' + JSON.stringify(payload) + "}"));
+  return body + "." + __b64url(__tokenMac(options.secret, options.purpose ?? "", body));
+}
+
+// The payload as T, once the token's signature checks under the secret and purpose and it hasn't
+// expired. A token stays valid until then however often it is used; one that must work once, such
+// as a reset link, also needs its use recorded, or something in the payload the use changes.
+export function verifyToken<T>(token: string, options: VerifyTokenOptions): T throws TokenError {
+  const dot = token.indexOf(".");
+  const body = dot < 0 ? token : token.slice(0, dot);
+  const sig = dot < 0 ? "" : token.slice(dot + 1);
+  if (dot < 0 || !/^[A-Za-z0-9_-]+$/.test(body) || !/^[A-Za-z0-9_-]{43}$/.test(sig)) throw new TokenError("malformed", "a signed token is two base64url parts separated by '.'");
+  const want = __tokenMac(options.secret, options.purpose ?? "", body);
+  let given: u8[] = [];
+  try {
+    given = u8.fromBase64(sig, { alphabet: "base64url" });
+  } catch (e) {
+    throw new TokenError("malformed", "the token's signature isn't base64url");
+  }
+  if (!timingSafeEqual(given, want)) throw new TokenError("signature", "the token's signature doesn't match: it was changed, or made with another secret or for another purpose");
+  let text = "";
+  try {
+    text = new TextDecoder().decode(u8.fromBase64(body, { alphabet: "base64url" }));
+  } catch (e) {
+    throw new TokenError("malformed", "the token's body isn't base64url");
+  }
+  let parsed: { exp: i64; payload: T } | null = null;
+  try {
+    parsed = JSON.parse<{ exp: i64; payload: T }>(text);
+  } catch (e) {
+    throw new TokenError("payload", "the token's payload doesn't fit the type asked for: " + e.message);
+  }
+  const p = parsed!;
+  if (Date.now() >= p.exp) throw new TokenError("expired", "the token expired at " + new Date(p.exp).toISOString());
+  return p.payload;
+}
