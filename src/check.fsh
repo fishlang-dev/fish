@@ -31,7 +31,7 @@ import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
-import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
+import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Narrowing, type Raise, emptyTables } from "./arenas.fsh";
 import { byteSize } from "./sizes.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
@@ -2932,7 +2932,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
         const [k, t] = narrowedFields.shift()!;
         instance.narrowedFields?.setValueById(k, t);
       }
-      let predicates: [usize, { index: usize; type: Type; yes: boolean; no: boolean }][] = [];
+      let predicates: [usize, Narrowing][] = [];
       if (instance.predicates !== undefined) {
         for (const k of instance.predicates.ids()) {
           const pr = instance.predicates.getById(k)!;
@@ -3963,6 +3963,17 @@ class ClassMembers implements Members {
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
+    return this.cx.resolver().resolveIn(scope, written);
+  }
+
+  /** @throws {CompileError} */
+  thisPredicateOf(this: Mut<this>, id: BodyId): Type | undefined {
+    const r = this.cx.tables.arenas.bodyOf(id).returnType;
+    if (r === undefined || r.kind !== "predicate" || r.name !== "this" || r.asserts || r.type === undefined) return undefined;
+    const written = cloneTypeNode(r.type!);
+    const def = this.cx.definition(id);
+    let scope = this.cx.instancing().scopeOf(def);
+    scope.set("this", this.cx.tables.arenas.bodyOf(id).self!.type);
     return this.cx.resolver().resolveIn(scope, written);
   }
 
@@ -5127,6 +5138,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const asserts = f.returnType.asserts;
     if (f.returnType.type === undefined && !asserts) return undefined;
     const name = f.returnType.name;
+    // A call on one class's receiver has no union to narrow; one on a union is a match.
+    if (name === "this") return undefined;
     const index = f.params.findIndex((x) => x.pattern.kind === "ident" && x.pattern.name === name) as usize;
     if (f.returnType.type === undefined) return { index, type: undefined, asserts };
     const written = cloneTypeNode(f.returnType.type!);
@@ -5150,11 +5163,29 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   predicateNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>, index: usize, type: Type, yes: boolean, no: boolean): void {
     if (!yes && !no) return;
+    this.noteNarrowing(call, { index, type, yes, no });
+  }
+
+  // Each arm calls the method on the member it matched, so whether that member is a T is known
+  // here, and codegen checks only the answer.
+  receiverNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "match" }>>, type: Type, yes: boolean, no: boolean): void {
+    if (!yes && !no) return;
+    const place = placeText(call.subject);
+    for (const arm of call.arms) {
+      const member = this.cx.tables.unionArms.get(arm.pattern.id);
+      if (member === undefined || arm.body.kind !== "call") continue;
+      const holds = this.cx.tables.typing.fits(member, type);
+      const held = this.cx.tables.typing.show(member);
+      this.noteNarrowing(arm.body, { index: 0, type, yes, no, receiver: { holds, place, held } });
+    }
+  }
+
+  private noteNarrowing(this: Mut<this>, call: Ref<Expr>, narrowing: Narrowing): void {
     let inst = this.instance();
-    if (inst.predicates !== undefined) inst.predicates.set(cloneExpr(call), { index, type, yes, no });
+    if (inst.predicates !== undefined) inst.predicates.set(cloneExpr(call), narrowing);
     else {
-      let made = new NodeMap<Expr, { index: usize; type: Type; yes: boolean; no: boolean }>();
-      made.set(cloneExpr(call), { index, type, yes, no });
+      let made = new NodeMap<Expr, Narrowing>();
+      made.set(cloneExpr(call), narrowing);
       inst.predicates = made;
     }
   }
@@ -6542,4 +6573,10 @@ function lenderKey(body: BodyId, spelled: string, key: string): string {
 function isWordChar(src: string, i: i64): boolean {
   if (i < 0 || i >= (src.length as i64)) return false;
   return /[\w$]/.test(src[i as usize]!);
+}
+
+// How a place is written, as a type predicate's panic names it.
+function placeText(x: Ref<Expr>): string {
+  if (x.kind === "member") return `${placeText(x.object)}.${x.name}`;
+  return x.kind === "ident" ? x.name : "this";
 }

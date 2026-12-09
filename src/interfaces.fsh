@@ -16,6 +16,9 @@ export type Members = {
   returnOf(f: BodyId, at: Span): Type;
   /** @throws {CompileError} */
   throwsOf(f: BodyId): Type | undefined;
+  // The T a method's `this is T` names.
+  /** @throws {CompileError} */
+  thisPredicateOf(f: BodyId): Type | undefined;
   // A method's parameter types, resolved with its class's type arguments.
   /** @throws {CompileError} */
   paramTypesOf(f: BodyId): Type[];

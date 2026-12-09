@@ -1256,12 +1256,34 @@ export class StdCalls<H extends CodegenHost> {
     return this.host.cString(`panicked at ${panicPlace}:\n`);
   }
 
+  // A `this is T` method called in one arm of a union call: the arm's member is a T or it isn't,
+  // so only one answer can be wrong, and only if the condition narrows on it.
+  private receiverCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string, type: Type, receiver: Ref<{ holds: boolean; place: string; held: string }>, yes: boolean, no: boolean) {
+    if (receiver.holds ? !no : !yes) return;
+    const bad = this.host.temp();
+    this.host.emit(`${bad} = icmp eq i1 ${answer}, ${receiver.holds ? "false" : "true"}`);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const name = shortened(this.host.bodyAt(this.host.callOf(e)!).name);
+    const is = receiver.holds ? "is not" : "is";
+    const panicPlace = this.host.where({ start: e.start, end: e.end });
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${receiver.place}' ${is} '${brief(this.host.tables.typing.show(type))}', but it holds a '${brief(receiver.held)}'\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+
   // A type predicate's answer narrows its argument, and a wrong one would have the narrowed code
   // read the union's payload as a member it doesn't hold, so its tag is checked against the
   // answer in every build, as an index is against the length.
   predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string) {
     const predicate = this.host.cur().predicates!.get(e)!;
     const { index, type, yes, no } = predicate;
+    if (predicate.receiver !== undefined) {
+      this.receiverCheck(e, answer, type, predicate.receiver, yes, no);
+      return;
+    }
     // Only a variable or a field is narrowed by a predicate's answer, so only one needs its answer
     // checked. A field is read again, which runs nothing: a field read through a getter isn't one
     // a check narrows. One moved into the call is gone, and nothing reads it after.
