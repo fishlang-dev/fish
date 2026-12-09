@@ -2385,3 +2385,83 @@ function main() {
   console.log(count({ kind: "a", n: 1 }));
 }
 // error: '...' takes the other fields of one shape, and this pattern can match several
+// case: match_tuple_patterns
+// A tuple pattern tests and binds each element by position.
+function where(p: [i64, i64]): string {
+  return match (p) {
+    case [0, 0] => "origin",
+    case [0, y] => "on y at " + y,
+    case [x, 0] => "on x at " + x,
+    case [, y] => "off axis, y " + y,
+  };
+}
+function nested(t: [[i64, i64], boolean]): i64 {
+  return match (t) {
+    case [[0, y], true] => y,
+    case [[x, _], true] => x,
+    case [_, false] => -1,
+  };
+}
+function maybe(o: [i64, string] | null): string {
+  return match (o) {
+    case [1, s] => "one " + s,
+    case [_, s] => "other " + s,
+    case null => "none",
+  };
+}
+function sized(t: [i64] | [i64, i64]): i64 {
+  return match (t) {
+    case [a] => a,
+    case [a, b] => a + b,
+  };
+}
+function main() {
+  console.log(where([0, 0]), "|", where([0, 4]), "|", where([3, 0]), "|", where([1, 2]));
+  console.log(nested([[0, 5], true]), nested([[7, 5], true]), nested([[7, 5], false]));
+  console.log(maybe([1, "a" + 1]), "|", maybe([2, "b" + 2]), "|", maybe(null));
+  console.log(sized([4]), sized([4, 5]));
+  const owned: [string, i64] = ["s" + 1, 2];
+  match (owned) {
+    case [s, n] => console.log(s, n),
+  }
+}
+// expect: origin | on y at 4 | on x at 3 | off axis, y 2
+// expect: 5 7 -1
+// expect: one a1 | other b2 | none
+// expect: 4 9
+// expect: s1 2
+// case: match_tuple_exhaustive
+// Every combination of the elements covered needs no catch-all.
+function both(t: [boolean, boolean]): string {
+  return match (t) {
+    case [true, true] => "tt",
+    case [true, false] => "tf",
+    case [false, _] => "f",
+  };
+}
+function main() {
+  console.log(both([true, true]), both([true, false]), both([false, true]));
+}
+// expect: tt tf f
+// case: match_tuple_missing
+function both(t: [boolean, boolean]): string {
+  return match (t) {
+    case [false, _] => "f",
+    case [true, true] => "tt",
+  };
+}
+function main() {
+  console.log(both([true, true]));
+}
+// error: this match doesn't cover [true, false]; add 'case [true, false] =>', or 'case _ =>' for the rest
+// case: match_tuple_length
+function f(t: [i64, i64]): i64 {
+  return match (t) {
+    case [a, b, c] => a,
+    case _ => 0,
+  };
+}
+function main() {
+  console.log(f([1, 2]));
+}
+// error: this pattern can never match a '[i64, i64]'
