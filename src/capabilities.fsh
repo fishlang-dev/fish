@@ -15,7 +15,7 @@ type Uses = Map<Capability, Use>;
 
 // The std modules that reach outside the program, by the name `stdModule` gives.
 const BY_MODULE = new Map<string, Capability>([
-  ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
+  ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["bun:sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
   ["child_process", "spawn"],
   ["tls", "net"], ["net", "net"], ["jsonrpc", "net"], ["oauth", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
   ["kafka", "net"], ["nats", "net"], ["mqtt", "net"],
