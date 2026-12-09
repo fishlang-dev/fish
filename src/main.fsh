@@ -15,7 +15,7 @@ import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotation
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { drawTree, graphOf, localDependency, outdatedDependencies, resolvePackages, updateLock, type Graph } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
-import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
+import { pack, prepare, prepareYank, submit, unsafeDependencies, upload, yankOnServer } from "./publish.fsh";
 import { chosenRegistry, info, openIndex, registryUrl, search, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency, withoutDependency, type Dependency, type Manifest } from "./manifest.fsh";
@@ -4676,7 +4676,9 @@ async function main(): Promise<void> {
         else {
           // Pushing and opening a pull request reach outside this machine, so they're asked for.
           const confirm = (question: string) => values.yes === true || /^y(es)?$/i.test((prompt(question) ?? "").trim());
-          console.log(`opened ${submit(prepared, packed.manifest, values.fork, confirm)}`);
+          const { name, version } = packed.manifest;
+          const body = `Publishes ${name} ${version}: its archive and index line, prepared by fishc publish.\n\n${prepared.line}`;
+          console.log(`opened ${submit(prepared, registryUrl(packed.manifest), `${name} ${version}`, body, values.fork, confirm)}`);
         }
       }
     } catch (e) {
@@ -4875,6 +4877,45 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc info: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "yank") {
+    const usage = usageOf("yank");
+    const allowed = new Set(["panic", "submit", "fork", "yes"]);
+    const submitting = values.submit === true;
+    if (positionals.length !== 2 || flags.some((k) => !allowed.has(k)) || ((values.fork !== undefined || values.yes === true) && !submitting)) fail(usage);
+    const asked = positionals[1]!;
+    const at = asked.indexOf("@");
+    if (at < 1 || at === (asked.length as i64) - 1) fail(`fishc yank: name the version to yank as <name>@<version>, as in 'greet@1.0.0'`);
+    const name = asked.slice(0, at);
+    const version = asked.slice(at + 1);
+    if (!validName(name)) fail(`fishc yank: '${name}' isn't a package name: ${NAME_RULE}`);
+    try {
+      // Inside a package, its own [registry] is used unless --registry or FISH_REGISTRY names another.
+      const found = findManifest(process.cwd());
+      const url = chosenRegistry(found !== undefined ? loadManifest(found).registry : undefined);
+      if (sparseBase(url) !== undefined) {
+        if (submitting) fail("fishc yank: --submit opens a pull request against a git index; a registry server yanks the version itself");
+        console.log(`yanked ${name} ${version} at ${yankOnServer(url, name, version)}`);
+      } else {
+        const prepared = prepareYank(url, name, version);
+        console.log(`prepared ${prepared.branch} in ${prepared.clone}: ${name} ${version} marked yanked in its index line`);
+        if (!submitting) console.log(`run 'fishc yank ${name}@${version} --submit' to push it to your fork and open a pull request`);
+        else {
+          // Pushing and opening a pull request reach outside this machine, so they're asked for.
+          const confirm = (question: string) => values.yes === true || /^y(es)?$/i.test((prompt(question) ?? "").trim());
+          const body = `Yanks ${name} ${version}: its index line marked yanked, prepared by fishc yank. Builds that locked it keep it; new resolutions pass it by.\n\n${prepared.line}`;
+          console.log(`opened ${submit(prepared, url, `yank ${name} ${version}`, body, values.fork, confirm)}`);
+        }
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const found = findManifest(process.cwd())!;
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc yank: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
