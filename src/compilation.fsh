@@ -312,6 +312,10 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // The arrows standing for a class named as a value, each constructing it, and the calls `new`
+  // makes of such a value, the only calls it takes.
+  constructArrows: NodeSet<Expr>;
+  constructCalls: NodeSet<Expr>;
   // The arrows written as the callback of an array's `map` or `reduce`, which may give references.
   elementArrows: NodeSet<Expr>;
   // The `fill length` checks that panic on a negative length.
@@ -599,6 +603,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    constructArrows: new NodeSet<Expr>(),
+    constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),
     fileCalls: new NodeSet<Expr>(),

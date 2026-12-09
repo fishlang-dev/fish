@@ -1773,6 +1773,22 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     return this.instancing().declaredParams(cloneSignature(this.tables.arenas.bodyOf(ctor)));
   }
 
+  // `typeof C`: the constructor type of the class C named as a value, taking its constructor's
+  // parameters and giving a C.
+  /** @throws {CompileError} */
+  classValueType(this: Mut<this>, name: string, at: Span): FunctionType {
+    if (this.templates.has(name)) throw new CompileError("E0801", `'typeof' of the generic class '${name}' isn't supported yet: what it constructs depends on type arguments, and none are chosen here`, at.start, at.end);
+    const c = this.tables.arenas.classOf(this.classes.get(name)!);
+    const abstract = c.node.abstract === true;
+    const made = c.type;
+    const ctorId = c.constructor;
+    if (abstract) throw new CompileError("E0701", `'${name}' is an abstract class, which can't be constructed, so it has no constructor type`, at.start, at.end);
+    const ctor = cloneSignature(this.tables.arenas.bodyOf(ctorId));
+    const names = ctor.params.map((p, i) => (p.pattern.kind === "ident" ? p.pattern.name : `p${i}`));
+    const params = this.instancing().declaredParams(ctor);
+    return this.tables.typing.functionType(names, params, made, undefined, false, true);
+  }
+
   // An interface is met by shape, as a conditional type's `extends` asks of it.
   /** @throws {CompileError} */
   conforms(this: Mut<this>, from: Type, to: Type, at: Span): boolean {
@@ -2461,7 +2477,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   /** @throws {CompileError} */
   valueTypeOf(this: Mut<this>, name: string, at: Span, shadowed: boolean): Type {
     if (shadowed) throw new CompileError("E0801", `'typeof' of the parameter '${name}' isn't supported yet; name the parameter's type itself`, at.start, at.end);
-    if (this.classes.has(name)) throw new CompileError("E0801", `'typeof' of the class '${name}' isn't supported yet, since classes aren't values in Fish; name the class itself as the type`, at.start, at.end);
+    if (this.classes.has(name) || this.templates.has(name)) return this.classValueType(name, at);
     const constant = this.byName.get(`const ${name}`);
     const f = constant !== undefined ? constant : this.byName.get(name);
     if (f === undefined) throw new CompileError("E0114", `'typeof' in a type names a top-level function or const, and there is none named '${name}'`, at.start, at.end);
@@ -5436,7 +5452,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const returns: Type = futureOf !== undefined ? futureOf : brandedReturns !== undefined ? brandedReturns : this.cx.tables.arenas.instanceOf(innerId).returns;
     const movedName = moved.length > 0 ? moved[0]!.name : undefined;
     const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
-    const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws, rest);
+    const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws, rest, this.cx.tables.constructArrows.has(e));
     const type = madeBy(this.cx.tables.typing, closureType, this.cx.tables.arenas.instanceOf(innerId).symbol);
     // One throwing what the function type it is given as doesn't take can't be given as it.
     const given = expected !== undefined ? this.cx.tables.typing.rec(expected) : undefined;
