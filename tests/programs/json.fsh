@@ -806,3 +806,36 @@ function main() {
     console.log(e.message);
   }
 }
+
+// case: json_parse_shared_strings
+// expect: a long escape-free name|tags: first long tag, second long tag|café is escaped "quoted"
+// expect: a long escape-free name!
+// expect: kept after the input is gone
+// expect: inner slice of a larger text
+// expect: "Unexpected token \t in JSON at position 12"
+// expect: 3 13 2
+// Escape-free strings share the input's bytes and escaped ones are decoded; both outlive the input.
+type Rec = { name: string; tags: string[]; note: string };
+function keep(): string {
+  const text = "{\"v\":\"kept after the input is gone\"}".repeat(1);
+  const o = JSON.parse<{ v: string }>(text);
+  return o.v;
+}
+function main() {
+  const text = "{\"name\":\"a long escape-free name\",\"tags\":[\"first long tag\",\"second long tag\"],\"note\":\"caf\\\\u00e9 is escaped \\\"quoted\\\"\"}";
+  const r = JSON.parse<Rec>(text);
+  console.log(r.name + "|tags: " + r.tags.join(", ") + "|" + r.note);
+  let name = r.name;
+  name += "!";
+  console.log(name);
+  console.log(keep());
+  const outer = "xx\"inner slice of a larger text\"yy";
+  console.log(JSON.parse<string>(outer.slice(2, outer.length - 2)));
+  try {
+    console.log(JSON.parse<string>("\"long text a\tb\""));
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+  const short = JSON.parse<string[]>("[\"abc\",\"exactly 13 by\",\"ok\"]");
+  console.log(short[0]!.length, short[1]!.length, short[2]!.length);
+}
