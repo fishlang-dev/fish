@@ -1,5 +1,5 @@
 // The registry server in registry/, built with the native fishc and driven from one shell: a token,
-// publishing, the index fishc reads, search, info, downloads with counts, yanking, and `fishc add`
+// publishing, the index fishc reads, search, info, downloads with counts, `fishc yank`, and `fishc add`
 // resolving through `--registry`. Each step prints one line the test compares.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
@@ -24,7 +24,8 @@ echo "second $(put "$token" 1.1.0)"
 echo "config $(curl -s "$base/index/config.json")"
 curl -s "$base/index/gr/greet" | sed 's/"sha256":"[0-9a-f]*"/"sha256":"-"/'
 echo "download $(curl -s "$base/api/v1/packages/greet/1.0.0/download" | gunzip)"
-echo "yank $(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $token" "$base/api/v1/packages/greet/1.1.0/yank")"
+echo "yank by bob $(FISH_REGISTRY_TOKEN="$other" "$fishc" yank greet@1.1.0 --registry "sparse+$base/index" 2>&1)"
+FISH_REGISTRY_TOKEN="$token" "$fishc" yank greet@1.1.0 --registry "sparse+$base/index"
 echo "info $(curl -s "$base/api/v1/packages/greet" | sed 's/"published":"[^"]*"/"published":"-"/g')"
 echo "search $(curl -s "$base/api/v1/search?q=ree")"
 echo "missing $(curl -s -w ' %{http_code}' "$base/api/v1/packages/nothing")"
@@ -48,7 +49,8 @@ test("the registry server publishes, serves the index fishc reads, counts downlo
     `{"name":"greet","version":"1.0.0","dependencies":{},"sha256":"-","yanked":false,"unsafe":false}`,
     `{"name":"greet","version":"1.1.0","dependencies":{},"sha256":"-","yanked":false,"unsafe":false}`,
     "download greet archive",
-    "yank 200",
+    `yank by bob fishc yank: the registry refused yanking greet 1.1.0: {"error":"'greet' belongs to another owner"}`,
+    `yanked greet 1.1.0 at http://127.0.0.1:${port}/api/v1/packages/greet`,
     `info {"downloads":1,"name":"greet","owner":"ann","versions":[{"downloads":1,"published":"-","version":"1.0.0","yanked":false},{"downloads":0,"published":"-","version":"1.1.0","yanked":true}]}`,
     `search {"packages":[{"downloads":1,"latest":"1.0.0","name":"greet"}]}`,
     `missing {"error":"no package 'nothing'"} 404`,

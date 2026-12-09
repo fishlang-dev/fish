@@ -292,7 +292,7 @@ test("--submit asks, pushes the prepared branch to the fork and opens a pull req
     const r = run(dir, ["publish", "--submit", "--fork", fork, ...args], vars(path), "n\n");
     return { code: r.code, out: r.out, err: r.err.trim() };
   };
-  const kept = "the release is still prepared on publish/sent-1.0.0";
+  const kept = "the change is still prepared on publish/sent-1.0.0";
   same(submit(bin(root, "bin-none", log, null), ["--yes"]).err, "fishc publish: submitting needs GitHub's gh command, which isn't on PATH; install it, or push the prepared branch and open the pull request yourself", "no gh");
   const ok = bin(root, "bin-ok", log, "echo https://github.com/fishlang-dev/registry/pull/7");
   same(submit(ok, []).err, `fishc publish: nothing was pushed; ${kept}`, "declining");
@@ -389,7 +389,7 @@ test("--submit to a GitHub index asks before forking, and pushes the same releas
     return { code: r.code, out: r.out, err: r.err.trim() };
   };
   write(log, "");
-  same(submit([]).err, "fishc publish: nothing was pushed; the release is still prepared on publish/forked-1.0.0", "declining");
+  same(submit([]).err, "fishc publish: nothing was pushed; the change is still prepared on publish/forked-1.0.0", "declining");
   assert(!read(log).includes("fork"), `gh was asked to fork:\n${read(log)}`);
   const sent = submit(["--yes"]);
   assert(sent.code === 0 && sent.err === "", `submitting exited with ${sent.code}: ${sent.err}`);
@@ -445,5 +445,50 @@ test("publishing a workspace's member names its sibling members and inherited en
   const missing = index(root, "ws-bare-index", [["pure", [entry("pure", "1.0.0", sha, null)]]]);
   const refused = run(ws, ["publish", "-p", "app", "--dry-run"], [`FISH_CACHE_DIR=${join(root, "cache-m")}`, `FISH_REGISTRY=${missing}`]);
   same(refused.err.trim(), "fishc publish: 'core' is the workspace's member at 'core', and the registry doesn't have its version 1.2.0 yet; publish it first, with 'fishc publish -p core'", "an unpublished sibling");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("yank marks a version yanked on a branch of the index, refuses what it can't yank, and --submit opens a pull request", () => {
+  const root = scratch("fish-publish-");
+  const sha = "a".repeat(64);
+  const indexDir = emptyIndex(root, "yank-index", "file:///nowhere/{name}/{version}.tar.gz");
+  const first = entry("greet", "1.0.0", sha, null);
+  const bare = `{"name":"greet","version":"1.2.0","sha256":"${sha}"}`;
+  write(join(indexDir, "gr", "greet"), [first, entry("greet", "1.1.0", sha, false), bare].join("\n") + "\n");
+  gitIn(indexDir, ["add", "."]);
+  gitIn(indexDir, ["commit", "-q", "-m", "greet"]);
+  const fork = join(root, "yank-fork.git");
+  gitIn(root, ["init", "-q", "--bare", fork]);
+  const log = join(root, "gh.log");
+  const path = bin(root, "bin-yank", log, "echo https://github.com/fishlang-dev/registry/pull/9");
+  const vars = [`PATH=${path}`, `FISH_CACHE_DIR=${join(root, "cache-y")}`, `FISH_REGISTRY=file://${indexDir}`, `HOME=${home(root)}`];
+  const yank = (args: string[]): Ran => {
+    const r = run(root, ["yank", ...args], vars, "n\n");
+    return { code: r.code, out: r.out, err: r.err.trim() };
+  };
+  same(yank(["greet"]).err, "fishc yank: name the version to yank as <name>@<version>, as in 'greet@1.0.0'", "no version");
+  same(yank(["greet@2.0.0"]).err, "fishc yank: the registry has no version 2.0.0 of 'greet'", "a missing version");
+  same(yank(["nope@1.0.0"]).err, "fishc yank: the registry has no package 'nope'", "a missing package");
+  same(yank(["greet@1.1.0", "--yes"]).err, "usage: fishc yank <name>@<version> [--submit [--fork <url>] [--yes]]", "--yes without --submit");
+  const made = yank(["greet@1.1.0"]);
+  assert(made.code === 0 && made.err === "", `yank exited with ${made.code}: ${made.err}`);
+  const m = /^prepared yank\/greet-1\.1\.0 in (\S+): greet 1\.1\.0 marked yanked in its index line\nrun 'fishc yank greet@1\.1\.0 --submit' to push it to your fork and open a pull request\n$/.exec(made.out);
+  assert(m !== null, `yank printed:\n${made.out}`);
+  const clone = m![1];
+  same(gitIn(clone, ["log", "-1", "--format=%an %s"]), "Author yank greet 1.1.0", "the commit");
+  same(read(join(clone, "gr", "greet")), [first, entry("greet", "1.1.0", sha, false).replace(`"yanked":false`, `"yanked":true`), bare].join("\n") + "\n", "the index file");
+  const added = yank(["greet@1.2.0"]);
+  assert(added.code === 0, `yanking a line without the field exited with ${added.code}: ${added.err}`);
+  same(read(join(clone, "gr", "greet")).split("\n")[2], `{"name":"greet","version":"1.2.0","sha256":"${sha}","yanked":true}`, "a line without the field");
+  same(yank(["greet@1.1.0", "--submit", "--fork", fork]).err, "fishc yank: nothing was pushed; the change is still prepared on yank/greet-1.1.0", "declining");
+  write(log, "");
+  const sent = yank(["greet@1.1.0", "--submit", "--fork", fork, "--yes"]);
+  assert(sent.code === 0 && sent.err === "", `submitting exited with ${sent.code}: ${sent.err}`);
+  assert(sent.out.endsWith("opened https://github.com/fishlang-dev/registry/pull/9\n"), `submitting printed:\n${sent.out}`);
+  same(gitIn(fork, ["log", "-1", "--format=%s", "yank/greet-1.1.0"]), "yank greet 1.1.0", "the pushed commit");
+  same(read(log).split("\n").slice(0, 8).join(" "), "pr create --base main --head yank/greet-1.1.0 --title yank greet 1.1.0", "gh's arguments");
+  gitIn(indexDir, ["fetch", "-q", fork, "yank/greet-1.1.0"]);
+  gitIn(indexDir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]);
+  same(yank(["greet@1.1.0"]).err, "fishc yank: 'greet' 1.1.0 is already yanked", "yanking again");
   removed(root);
 }, { timeout: 60_000 });

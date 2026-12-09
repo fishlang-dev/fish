@@ -33,6 +33,7 @@ export const COMMANDS: Command[] = [
   { name: "outdated", summary: "list dependencies with newer versions, within their range and beyond it", usage: ["fishc outdated"] },
   { name: "tree", summary: "print the resolved dependency graph", usage: ["fishc tree"] },
   { name: "why", summary: "show which packages bring a dependency into the graph", usage: ["fishc why <name>"] },
+  { name: "yank", summary: "mark a published version yanked, so new resolutions pass it by", usage: ["fishc yank <name>@<version> [--submit [--fork <url>] [--yes]]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check] [--diff] [--exclude <glob>]...", "fishc fmt - [--check] [--diff]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish, and needless clones and borrows", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]", "fishc lint --list", "fishc lint --explain <rule>"] },
