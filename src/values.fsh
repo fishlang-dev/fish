@@ -1812,6 +1812,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     this.ctx.changesPath(id, path, action, target);
     const tables = this.ctx.tables();
+    tables.changed.add(id);
     if (tables.session.ownership !== undefined) tables.session.ownership.changed.add(id);
     if (this.ctx.captured(id)) {
       this.ctx.changesCapture(id, path, action, target, throughMut);

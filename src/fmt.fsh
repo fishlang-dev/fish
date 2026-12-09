@@ -4,7 +4,10 @@ import { randomBytes } from "node:crypto";
 import { accessSync, closeSync, constants, type Dirent, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { CompileError, formatError } from "./diag.fsh";
+import { type Ids } from "./ids.fsh";
+import { type Comment } from "./lexer.fsh";
 import { MANIFEST } from "./manifest.fsh";
+import { parseWithComments, type Specifier, type Stmt } from "./parser.fsh";
 import { format } from "./printer.fsh";
 import { covers } from "./reads.fsh";
 
@@ -69,7 +72,7 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip
 // isn't formatted under `check` or couldn't be formatted, else 0. A file `skip` excludes is left as
 // it is, named or found.
 /** @throws {IoError} */
-export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }): i64 {
+export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }, sort = false): i64 {
   let code = 0;
   let problems: string[] = [];
   let files: string[] = [];
@@ -95,7 +98,7 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
     if (seen.has(real)) continue;
     seen.add(real);
     const text = decoded(bytes, shown(file), problems);
-    const out = text === undefined ? undefined : formatted(text, shown(file), problems);
+    const out = text === undefined ? undefined : formatted(text, shown(file), problems, sort);
     code = reported(problems, code);
     if (out === undefined || out === text) continue;
     if (check) {
@@ -112,10 +115,10 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
 // Formats standard input to standard output; with `check`, writes nothing and gives 1 when the
 // input isn't formatted.
 /** @throws {IoError} */
-export function formatStdin(check: boolean): i64 {
+export function formatStdin(check: boolean, sort = false): i64 {
   let problems: string[] = [];
   const text = decoded(readFileSync(0), "<stdin>", problems);
-  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems);
+  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems, sort);
   const code = reported(problems, 0);
   if (out === undefined) return code;
   if (check) return out === text ? 0 : 1;
@@ -140,9 +143,14 @@ function decoded(bytes: Ref<Uint8Array>, name: string, problems: Mut<string[]>):
   }
 }
 
-function formatted(text: string, name: string, problems: Mut<string[]>): string | undefined {
+// `text` formatted, with its imports sorted when `sort` says so, which formats it again because a
+// sorted import list can need a different layout.
+function formatted(text: string, name: string, problems: Mut<string[]>, sort: boolean): string | undefined {
   try {
-    return format(text);
+    const out = format(text);
+    if (!sort) return out;
+    const sorted = sortedImports(out);
+    return sorted === out ? out : format(sorted);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
     else problems.push(`fishc fmt: '${name}' was left as it was, because of a bug in the formatter (${(e instanceof Error ? e.message : "an internal error").split(":")[0]}); please report it`);
@@ -244,4 +252,120 @@ function inPlace(file: string, bytes: Ref<Buffer>, original: Ref<Buffer>, seen: 
   } finally {
     closeSync(fd);
   }
+}
+
+type Import = { start: i64; end: i64; module: string; text: string };
+type Named = { name: string; alias: string; text: string };
+type Moved = { module: string; text: string };
+
+// `src`, formatted output with one statement to a line, with each run of imports ordered by module
+// and the names in each import's braces by name, as TypeScript's organize imports orders them. A
+// side-effect import, a blank line or any other statement ends a run, so it keeps its place. The
+// comments on the lines directly above an import, and one after it on its line, move with it;
+// those above a run's first import stay at the top. Where a comment straddles a place a run or a
+// list of names would be cut, that run or list is left in its order.
+/** @throws {CompileError} */
+export function sortedImports(src: string): string {
+  let ids: Ids = { last: 0 };
+  const parsed = parseWithComments(src, ids);
+  let items: (Import | undefined)[] = [];
+  for (const s of parsed.program) items.push(sortable(s, src, parsed.comments));
+  let out = "";
+  let at: i64 = 0;
+  let i: usize = 0;
+  while (i < items.length) {
+    const first: Ref<Import | undefined> = items[i];
+    i++;
+    if (first === undefined) continue;
+    let run: Import[] = [first!.clone()];
+    let cuts: i64[] = [];
+    while (i < items.length) {
+      const next: Ref<Import | undefined> = items[i];
+      if (next === undefined) break;
+      const cut = cutBetween(src, run[run.length - 1]!.end, next!.start, parsed.comments);
+      if (cut < 0) break;
+      cuts.push(cut);
+      run.push(next!.clone());
+      i++;
+    }
+    const last = run[run.length - 1]!.end;
+    let ending = src.indexOf("\n", last);
+    if (ending < 0) ending = src.length as i64;
+    if (straddles(ending, parsed.comments)) continue;
+    let moved: Moved[] = [];
+    for (let k: usize = 0; k < run.length; k++) {
+      const imp: Ref<Import> = run[k]!;
+      const from = k === 0 ? imp.start : cuts[k - 1]! + 1;
+      const to = k === run.length - 1 ? ending : cuts[k]!;
+      moved.push({ module: imp.module, text: src.slice(from, imp.start) + imp.text + src.slice(imp.end, to) });
+    }
+    moved.sort((a, b) => moduleOrder(a.module, b.module));
+    let texts: string[] = [];
+    for (const m of moved) texts.push(m.text);
+    out += src.slice(at, run[0]!.start) + texts.join("\n");
+    at = ending;
+  }
+  return out + src.slice(at);
+}
+
+// The import `s` with the names in its braces sorted, or undefined when it isn't an import or is
+// one only for its side effects.
+function sortable(s: Ref<Stmt>, src: string, comments: Ref<Comment[]>): Import | undefined {
+  if (s.kind !== "import") return undefined;
+  if (s.default === undefined && s.namespace === undefined && s.named === undefined) return undefined;
+  const start = s.start as i64;
+  const end = s.end as i64;
+  let text = src.slice(start, end);
+  const named: Ref<Specifier[] | undefined> = s.named;
+  if (named !== undefined && named.length > 1) {
+    const from = named[0]!.start as i64;
+    const to = named[named.length - 1]!.end as i64;
+    let commented = false;
+    for (const c of comments) if ((c.end as i64) > from && (c.start as i64) < to) commented = true;
+    if (!commented) {
+      let names: Named[] = [];
+      for (const n of named) names.push({ name: n.name, alias: n.alias === undefined ? "" : n.alias!, text: src.slice(n.start as i64, n.end as i64) });
+      names.sort((a, b) => nameOrder(a, b));
+      let parts: string[] = [];
+      for (const n of names) parts.push(n.text);
+      text = src.slice(start, from) + parts.join(", ") + src.slice(to, end);
+    }
+  }
+  return { start, end, module: s.module, text };
+}
+
+// Where the run may be cut between an import ending at `end` and the next starting at `start`:
+// the end of the first's line, or -1 when they share a line, a blank line parts them, or a comment
+// straddles that place.
+function cutBetween(src: string, end: i64, start: i64, comments: Ref<Comment[]>): i64 {
+  const gap = src.slice(end, start);
+  const newline = gap.indexOf("\n");
+  if (newline < 0 || /\n[ \t]*\n/.test(gap)) return -1;
+  const cut = end + newline;
+  return straddles(cut, comments) ? -1 : cut;
+}
+
+function straddles(at: i64, comments: Ref<Comment[]>): boolean {
+  for (const c of comments) if ((c.start as i64) < at && at < (c.end as i64)) return true;
+  return false;
+}
+
+// Packages and protocol names before relative paths, then by text.
+function moduleOrder(a: string, b: string): i64 {
+  const relativeA = a.startsWith(".");
+  if (relativeA !== b.startsWith(".")) return relativeA ? 1 : -1;
+  return textOrder(a, b);
+}
+
+function nameOrder(a: Ref<Named>, b: Ref<Named>): i64 {
+  const order = textOrder(a.name, b.name);
+  return order !== 0 ? order : textOrder(a.alias, b.alias);
+}
+
+// Ignoring case, then by code unit on a tie, so the order is total.
+function textOrder(a: string, b: string): i64 {
+  const lowerA = a.toLowerCase();
+  const lowerB = b.toLowerCase();
+  if (lowerA !== lowerB) return lowerA < lowerB ? -1 : 1;
+  return a < b ? -1 : a > b ? 1 : 0;
 }

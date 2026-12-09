@@ -422,9 +422,17 @@ static void fsh_panic_at(const char *at) {
 
 // The stack, innermost first, numbered as Rust's is. The innermost frame is where the panic
 // happened, unless that is inside std or one of its built-in modules, whose frames are hidden:
-// then it is the frame's call into std.
+// then it is the frame's call into std. FISH_BACKTRACE=0 silences it and any other value asks for
+// it, as RUST_BACKTRACE does; unset, a debug build prints it and a release build keeping frames,
+// as --leaks does, doesn't.
 static void fsh_backtrace(void) {
   if (!fsh_rt_frames) return;
+  const char *wanted = getenv("FISH_BACKTRACE");
+#ifdef FSH_RELEASE
+  if (!wanted || strcmp(wanted, "0") == 0) return;
+#else
+  if (wanted && strcmp(wanted, "0") == 0) return;
+#endif
   fputs("stack backtrace:\n", stderr);
   const char *at = fsh_panic_line && strncmp(fsh_panic_line, "panicked at ", 12) == 0 ? fsh_panic_line + 12 : NULL;
   if (at && (strncmp(at, "<fish std>", 10) == 0 || strncmp(at, "std:", 4) == 0)) at = NULL;

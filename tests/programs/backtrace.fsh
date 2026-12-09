@@ -407,3 +407,32 @@ function main() {
   const h = new Holder<Wide>({ alpha: 1, bravo: 2, charlie: 3, delta: 4, echo: 5, foxtrot: 6, golf: 7, hotel: 8, india: 9, juliet: 10, kilo: 11, lima: 12, mike: 13, november: 14 });
   console.log(h.fail(0));
 }
+
+// case: backtrace_off
+// FISH_BACKTRACE=0 silences each panic's backtrace, so every reason runs straight on to the next panic.
+async function pick(xs: i64[], at: usize): Promise<i64> {
+  await sleep(10);
+  return xs[at];
+}
+
+async function collect(h: JoinHandle<i64>): Promise<i64> {
+  const v = await h;
+  return v;
+}
+
+async function relay(): Promise<i64> {
+  const v = await collect(spawn(pick([1, 2], 7)));
+  return v;
+}
+
+async function main() {
+  const v = await spawn(relay());
+  console.log(v);
+}
+// env: FISH_BACKTRACE=0
+// panic: a task this awaited panicked: a task this awaited panicked: index out of bounds: the len is 2 but the index is 7
+// stderr: index out of bounds: the len is 2 but the index is 7
+// stderr: panicked at backtrace_off.fsh:8:13:
+// stderr: a task this awaited panicked: index out of bounds: the len is 2 but the index is 7
+// stderr: await 'handle.join()' to catch it as a TaskPanic instead
+// stderr: panicked at backtrace_off.fsh:18:13:
