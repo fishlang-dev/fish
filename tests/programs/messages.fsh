@@ -129,3 +129,25 @@ function main() {
 function main() {
   console.log(Buffer.compare(Buffer.from("a")));
 }
+// case: messages_expr_argument_not_assignable
+// error: argument of type 'string' is not assignable to parameter of type 'i64'
+function f(n: i64): i64 {
+  return n;
+}
+function main() {
+  const s: string = "a";
+  console.log(f(s));
+}
+// case: messages_expr_type_not_assignable
+// error: type 'string' is not assignable to type 'i64'
+function main() {
+  const s: string = "a";
+  const n: i64 = s;
+  console.log(n);
+}
+// case: messages_expr_new_array_one
+// error: error[E0104]: 'new Array(x)' of one value that isn't a length makes '[x]'; write 'Array.of(x)' or '[x]'
+function main() {
+  const xs = new Array("a");
+  console.log(xs.length);
+}
