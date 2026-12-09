@@ -1457,6 +1457,25 @@ export function compare(then: Ref<Report>, now: Ref<Report>): Comparison {
   return { then: summaryOf(then), now: summaryOf(now), rules };
 }
 
+// Where a grade sits, best first; no grade is worst, since too little could be read to give one.
+function gradeRank(g: string | null): usize {
+  if (g === null) return GRADES.length + 1;
+  for (let i: usize = 0; i < GRADES.length; i++) if (GRADES[i]![0] === g) return i;
+  return GRADES.length;
+}
+
+// Why a comparison is worse than its baseline, for a CI gate: a lower grade, a higher score, or a
+// rejected construct found more often. Empty when none of them is.
+export function worse(c: Ref<Comparison>): string[] {
+  let why: string[] = [];
+  const then: Ref<Summary> = c.then;
+  const now: Ref<Summary> = c.now;
+  if (gradeRank(now.grade) > gradeRank(then.grade)) why.push(`the grade fell from ${grades(then.grade, now.grade).replace(" -> ", " to ")}`);
+  if (now.score > then.score) why.push(`the score rose from ${then.score} to ${now.score} per 1000 lines`);
+  for (const m of c.rules) if (m.action === "reject" && m.change > 0) why.push(`${m.title}: ${m.then} -> ${m.now}`);
+  return why;
+}
+
 function delta(a: f64, b: f64): string {
   const d = Math.round((b - a) * 10) / 10;
   return d === 0 ? "" : ` (${d > 0 ? "+" : ""}${d})`;

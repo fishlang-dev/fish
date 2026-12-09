@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
-import { fishc, root, same, type Ran } from "./support.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { fishc, read, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
   return join(root(), "tests", "survey", "sample");
@@ -1152,5 +1152,35 @@ test("require calls and the Buffer and process globals count as built-in uses, w
   const text = formatReport(r);
   assert(text.includes("                         readFileSync 2, watchFile 1 (not in Fish)"), text);
   assert(/  process\s+1 file   in std: std:process, .*, none waiting/.test(text), text);
+  done(dir);
+});
+
+test("--fail-on-worse exits 1 when the grade, the score or a rejected construct gets worse", () => {
+  const dir = project([["a.ts", "export const a = 1;\n"]]);
+  const base = join(dir, "base.json");
+  try {
+    writeFileSync(base, JSON.stringify(survey(dir)));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const same0 = cli(["survey", dir, "--compare", base, "--fail-on-worse"]);
+  assert(same0.code === 0 && same0.err === "", `${same0.code}: ${same0.err}`);
+  try {
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\nexport const b = eval(\"2\");\n");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  try {
+    const why = worse(compare(readReport(read(base)), survey(dir)));
+    assert(why.some((w) => w.startsWith("the score rose from 0 to ")), why.join("\n"));
+    assert(why.some((w) => w.startsWith("eval and new Function") && w.endsWith(": 0 -> 1")), why.join("\n"));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const gated = cli(["survey", dir, "--compare", base, "--fail-on-worse"]);
+  assert(gated.code === 1 && gated.err.includes("fishc survey: worse than the baseline: the score rose"), `${gated.code}: ${gated.err}`);
+  assert(gated.out.includes("grade "), gated.out);
+  const alone = cli(["survey", dir, "--fail-on-worse"]);
+  assert(alone.code === 2 && alone.err.includes("give the baseline with --compare"), alone.err);
   done(dir);
 });
