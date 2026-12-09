@@ -1530,6 +1530,7 @@ export const ENGLISH: Record<string, string> = {
   "comptime.needsItself": "'{0}' needs its own value to compute its value{1}",
   "comptime.panicked": "this comptime code panicked: {0}",
   "comptime.panickedHere": "it panicked here",
+  "comptime.queryObject": "'query<T>()' reads the query string into an object or class type's fields, and '{0}' has none",
   "comptime.randomCrypto": "'crypto.{0}' can't run while compiling; its value would be fixed into the program",
   "comptime.randomMath": "'Math.random' can't run while compiling; its value would be fixed into the program",
   "comptime.readPath": "'{0}' takes the file's path as a string",
