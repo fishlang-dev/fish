@@ -68,7 +68,7 @@ const RULES: Rule[] = [
   { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
   { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
   { id: "jsx", action: "guided", title: "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one" },
-  { id: "moduleForms", action: "unsupported", title: "dynamic import() with a computed path or not bound by a declaration, 'import x = require()', 'export =' and re-exports of a whole package", feature: "import = require and export =" },
+  { id: "moduleForms", action: "unsupported", title: "dynamic import() with a computed path or not bound by a declaration, re-exports of a whole package, 'import x = A.B' aliases and 'export as namespace'", feature: "Dynamic imports and whole-package re-exports" },
   { id: "pathAliases", action: "guided", title: "imports through path aliases such as '@/lib' or '~/lib': list each under [paths] in fish.toml, as tsconfig's paths, as in \"@/*\" = \"src/*\"" },
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
   { id: "untypedPackages", action: "unsupported", title: "imports of installed npm packages with no TypeScript declarations", feature: "Calling JsValues" },
@@ -835,13 +835,13 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
       moduleRule(s, st.start, { specifier: st.module, form: st.namespace !== undefined, namespaced: st.namespace !== undefined, exportAll: false, std: true, names: specifierNames(st.named) });
       break;
     case "importEquals":
-      moduleRule(s, st.start, { specifier: st.require, form: true, namespaced: false, exportAll: false, std: false, names: [] });
+      // `import x = require("m")` reads as `import x from "m"`; `import x = A.B` is still refused.
+      moduleRule(s, st.start, { specifier: st.require, form: st.require === undefined, namespaced: false, exportAll: false, std: st.require !== undefined, names: [] });
       break;
     case "exportAll":
       moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined, namespaced: false, exportAll: true, std: st.alias === undefined, names: [] });
       break;
     case "exportAsNamespace":
-    case "exportAssign":
       moduleRule(s, st.start, { specifier: undefined, form: true, namespaced: false, exportAll: false, std: false, names: [] });
       break;
     case "exportNamed":
@@ -1038,7 +1038,7 @@ type Use = { specifier: string | undefined; form: boolean; namespaced: boolean; 
 // program's files work, except in the forms Fish refuses; a path alias (`~/`, `@/` or `#`), a
 // Node built-in, one of Bun's modules or an npm package is told apart by how its specifier is
 // written. An npm package imported by name runs in the embedded JS engine, bundled while
-// compiling, whole or by name; one imported dynamically, through 'import x = require()' or
+// compiling, whole or by name, as through 'import x = require()'; one imported dynamically or
 // re-exported whole isn't.
 function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   const specifier = u.specifier;
