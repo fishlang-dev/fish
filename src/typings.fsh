@@ -318,14 +318,14 @@ function isModule(statements: Ref<Stmt[]>): boolean {
 }
 
 // A statement under `declare` or `export`.
-function unwrapped(s: Ref<Stmt>): Ref<Stmt> {
+export function unwrapped(s: Ref<Stmt>): Ref<Stmt> {
   if (s.kind === "declare") return unwrapped(s.body);
   if (s.kind === "export") return unwrapped(s.body);
   return s;
 }
 
 // The names a declaration gives.
-function declares(s: Ref<Stmt>): string[] {
+export function declares(s: Ref<Stmt>): string[] {
   const d = unwrapped(s);
   let names: string[] = [];
   if (d.kind === "let") {
@@ -476,6 +476,8 @@ export class DeclarationReader {
     const file = this.scopes[scope]!.file;
     let found: string | undefined = undefined;
     if (relativeSpecifier(module)) found = declarationFor(join(dirname(file), module));
+    // `@types/node` re-exports `node:fs` as `fs` in the file declaring both.
+    else if (this.declaresModule(file, module)) found = file;
     else {
       const t = findTypings(file, module);
       if ("missing" in t) problems.push(`re-exporting from '${module}' failed: ${t.missing}`);
@@ -492,6 +494,18 @@ export class DeclarationReader {
     }
     for (const p of exports.problems) if (!problems.includes(p)) problems.push(p);
     return exports.names;
+  }
+
+  // Whether a parsed file holds a `declare module` for `module`.
+  private declaresModule(file: string, module: string): boolean {
+    for (const [f, parsed] of this.parsed) {
+      if (f !== file || typeof parsed === "string") continue;
+      for (const s of parsed.statements) {
+        const u = unwrapped(s);
+        if (u.kind === "namespace" && u.quoted && u.name === module) return true;
+      }
+    }
+    return false;
   }
 
   // The names a scope exports. A file exporting nothing explicitly exports every declaration, as
@@ -579,13 +593,17 @@ export class DeclarationReader {
 function statementsIn(parsed: Ref<Parsed>, file: string, specifier: string | undefined): { src: string; statements: Stmt[] } | string {
   if (typeof parsed === "string") return parsed;
   if (specifier !== undefined) {
+    // A module declared in several blocks is all of them, as TypeScript merges them.
+    let body: Stmt[] = [];
+    let found = false;
     for (const s of parsed.statements) {
       const u = unwrapped(s);
       if (u.kind === "namespace" && u.quoted && u.name === specifier) {
-        const body: Stmt[] = u.body !== undefined ? cloneStmts(u.body) : [];
-        return { src: parsed.src, statements: body };
+        found = true;
+        if (u.body !== undefined) body = [...body, ...cloneStmts(u.body)];
       }
     }
+    if (found) return { src: parsed.src, statements: body };
   }
   if (!isModule(parsed.statements)) return `'${file}' declares globals, not a module`;
   return { src: parsed.src, statements: cloneStmts(parsed.statements) };
