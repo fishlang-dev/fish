@@ -180,6 +180,8 @@ struct fsh_task {
   int64_t context;
   // The request budget it counts against, which it holds a count on, inherited at spawn.
   fsh_budget *budget;
+  // The worker it is kept on once it made a value that must stay on one thread, or -1.
+  int64_t home;
   char memory[];
 };
 
@@ -214,6 +216,8 @@ typedef struct {
 static int64_t fsh_workers = 0;
 static fsh_queue *fsh_queues = NULL;
 static fsh_queue fsh_injected = { 0, NULL, 0, 0, 0 };
+// Each worker's tasks kept on it, which no other worker takes and fsh_queued doesn't count.
+static fsh_queue *fsh_homes = NULL;
 static pthread_t *fsh_threads = NULL;
 static _Thread_local int64_t fsh_worker = -1;
 // Workers with nothing to do wait here until a task is queued or the runtime stops.
