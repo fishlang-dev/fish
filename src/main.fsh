@@ -68,6 +68,7 @@ import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
 import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
+import { exploredAsm, exploredIr, explorePage, explorePagePath, exploreServer, type Explored } from "./explore.fsh";
 import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
@@ -3368,6 +3369,70 @@ function explainFile(file: string, only: string | undefined, lines: string | und
   return process.exit(0);
 }
 
+// `fishc explore`'s code for `file`: the IR codegen makes with its `-g` marks, and the host
+// assembly clang makes of it with its line tables, both kept to the file's own functions.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function exploredCode(file: string, src: string, release: boolean): Explored {
+  let compilation = newCompilation(plain(sessionWith(false, false)));
+  compilation.session.build = buildFor(compilation.session.build, undefined, release);
+  let looked: string[] = [];
+  let made = checkedSource(compilation, file, src, false, looked);
+  const sources = [...made.loaded.sources];
+  const names = copyNames(made.checked.tables.names);
+  const done = codegenSourced(made.checked, { src, file, release, panic: "unwind", sources: [...sources], debug: true }, names, made.loaded.sources);
+  const marked = bundled(done.ir, made.loaded).join("\n");
+  const platform = resolveTarget(undefined, undefined);
+  const lined = withDebugInfo(marked, src, file, sources, release);
+  const ran = Bun.spawnSync([platform.cc ?? "clang", ...platform.compile, "-S", "-x", "ir", "-", "-o", "-", "-g", "-funwind-tables", ...optimization(release, platform)], { stdin: new TextEncoder().encode(lined), stdout: "pipe", stderr: "pipe" });
+  if (ran.exitCode !== 0) throw new Error(`clang failed:\n${new TextDecoder().decode(ran.stderr)}`);
+  const ir = exploredIr(marked, src.length as usize);
+  return { ir: ir.lines, drops: ir.drops, asm: exploredAsm(new TextDecoder().decode(ran.stdout), file, src, ir.symbols) };
+}
+
+// `fishc explore`: `file`'s page, written to `out` or served on `port`. A program with ownership
+// errors gets its page with them marked and no code; any other error is printed as `fishc check`
+// prints it.
+/** @throws {Error | IoError} */
+function exploreFile(file: string, port: string, out: string | undefined, release: boolean): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc explore: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let borrows = "";
+  try {
+    const made = explainChecked(sessionWith(false, false, true), file, file, src, new Map<string, string>(), undefined, "json");
+    if (made.error !== undefined) {
+      console.error(painted(made.error!, file, src));
+      process.exit(1);
+    }
+    borrows = made.text;
+  } catch (e) {
+    console.error((e as { message: string }).message);
+    process.exit(1);
+  }
+  let code: Explored = { ir: [], asm: [], drops: [] };
+  let note = "";
+  try {
+    code = exploredCode(file, src, release);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else fail(`fishc explore: ${(e as { message: string }).message}`);
+    note = "no code: the program has ownership errors, marked on the source";
+  }
+  const page = explorePage(src, file, borrows, code, note);
+  if (out !== undefined) {
+    try {
+      writeFileSync(out!, page);
+    } catch (e) {
+      fail(`fishc explore: can't write '${out!}': ${(e as { message: string }).message}`);
+    }
+    return process.exit(0);
+  }
+  return process.exit(runScript(exploreServer(), [explorePagePath(page), port]));
+}
+
 // `fishc bind c`: a header's bindings written to `out`, or printed, and what was left out listed
 // on stderr.
 function bindFile(header: string, out: string | undefined, flags: string[]): never {
@@ -4854,6 +4919,12 @@ async function main(): Promise<void> {
     if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
     if (values.json === true && values.html === true) fail("fishc explain-borrows: give '--json' or '--html', not both");
     explainFile(named!, values.fn, values.line, values.json === true ? "json" : values.html === true ? "html" : "text");
+  }
+  if (command === "explore") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "port" && k !== "release" && k !== "out")) fail(usageOf("explore"));
+    const port = values.port ?? "4020";
+    if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535) fail(`fishc explore: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`);
+    exploreFile(named!, port, values.out, values.release === true);
   }
   if (command === "proxy") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "fallback" && k !== "shadow") || values.panic !== "unwind" || values.fallback === undefined) fail(usageOf("proxy"));
