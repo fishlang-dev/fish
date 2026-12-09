@@ -17,7 +17,7 @@ import { bunOnly, CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, S
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
 import { lowerZod } from "./zod.fsh";
-import { copied, importNamespaces, lowerNamespaces, memberPath, reexportSpaces, shownPath, type Reexported, type Spaces as Namespaces } from "./namespaces.fsh";
+import { copied, importNamespaces, INTL_MEMBERS, lowerNamespaces, memberPath, qualifyIntl, reexportSpaces, shownPath, type Reexported, type Spaces as Namespaces } from "./namespaces.fsh";
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
@@ -201,6 +201,7 @@ class Loader {
     if (!std) lowerZod(cx.ids, parsed);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
+    if (!std && text.includes("Intl") && qualifyIntl(cx.ids, parsed, lowered !== undefined && lowered.spaces.has("Intl"))) for (const m of INTL_MEMBERS) cx.names.madeUp.set(memberPath("Intl", m), `'Intl.${m}'`);
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.
     let statements: Stmt[] = [];
     let blocks: Namespace[] = [];

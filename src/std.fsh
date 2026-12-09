@@ -3,6 +3,7 @@ import type { CompileError, Source } from "./diag.fsh";
 import { AST } from "./ast.fsh";
 import { nextId, renumberStmts, Rewrites, walk, type AnyNode } from "./nodes.fsh";
 import { rebuiltStmts } from "./rebuild.fsh";
+import { INTL_MEMBERS, lowerNamespaces, memberPath } from "./namespaces.fsh";
 import { parseRange, type Pattern, type Stmt, type TypeNode } from "./parser.fsh";
 import { SIMD_MASKS, SIMD_TYPES, TYPED_ARRAY_NAMES } from "./typing.fsh";
 import { readText } from "std:comptime";
@@ -517,6 +518,9 @@ const BLACK_BOX = readText("src/std/black-box.fsh");
 const RANGE = readText("src/std/range.fsh");
 // performance's marks and measures, in a program that names performance other than to call now().
 const PERFORMANCE = readText("src/std/performance.fsh");
+// Intl.NumberFormat, in a program that names it; its namespace is lowered as it loads, and a file
+// reaches it through the global Intl its modules give every file.
+const INTL = readText("src/std/intl.fsh");
 const SUPERVISE = readText("src/std/supervise.fsh");
 const SCHEDULE = readText("src/std/schedule.fsh");
 // How serve runs for a build target with a server of its own, one of three: a socket's, as here,
@@ -558,7 +562,7 @@ const PROXY_FORWARD = readText("src/std/proxy-forward.fsh");
 const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + RANGE + PERFORMANCE;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + RANGE + PERFORMANCE + INTL;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -573,7 +577,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, RANGE, PERFORMANCE]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, RANGE, PERFORMANCE, INTL]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -631,6 +635,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let noProxying = sections.shift()!;
   let ranges = sections.shift()!;
   let performances = sections.shift()!;
+  let intl = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -762,6 +767,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
   if (uses(compilation, seen, ranges, ["range"])) take(compilation, chosen, ranges);
   if (seen.timing && uses(compilation, seen, performances, ["performance"])) take(compilation, chosen, performances);
+  if (uses(compilation, seen, intl, INTL_MEMBERS.map((m) => memberPath("Intl", m)))) take(compilation, chosen, intl);
   if (scheduled) take(compilation, chosen, scheduling);
   if (fuzzed) take(compilation, chosen, fuzzing);
   if (forwarded) take(compilation, chosen, forwarding);
@@ -941,6 +947,7 @@ function load(compilation: Mut<Compilation>, part: Mut<Part>): void {
   compilation.session.std.parses++;
   let ids = { last: compilation.session.std.last };
   part.statements = parseRange(STD_SOURCE, ids, part.start, end);
+  lowerNamespaces(ids, part.statements);
   compilation.session.std.last = ids.last;
   if (compilation.session.std.times[i]! > 1) compilation.session.std.kept[i] = part.statements.clone();
 }
