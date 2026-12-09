@@ -594,17 +594,26 @@ export class Builtins<C extends Context> {
 
   /** @throws {CompileError} */
   private spreadTuplesIn(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, args: Ref<Expr[]>): Expr | undefined {
+    const parts = this.tupleSpreadParts(args);
+    if (parts === undefined) return undefined;
+    return this.ctx.tables().rewrites.replace({ id: e.id }, withArgs(e, parts));
+  }
+
+  // A list of arguments or elements with each spread of a tuple named by a variable replaced by
+  // the tuple's elements, or undefined when no spread reads a tuple.
+  /** @throws {CompileError} */
+  tupleSpreadParts(this: Mut<this>, list: Ref<Expr[]>): Expr[] | undefined {
     let tuples: (ObjectType | undefined)[] = [];
     let any = false;
-    for (const a of args) {
+    for (const a of list) {
       const t = a.kind === "spread" ? this.spreadTuple(a.value) : undefined;
       if (t !== undefined) any = true;
       tuples.push(t);
     }
     if (!any) return undefined;
     let parts: Expr[] = [];
-    for (let i: usize = 0; i < args.length; i++) this.spreadParts(args[i]!, tuples[i], parts);
-    return this.ctx.tables().rewrites.replace({ id: e.id }, withArgs(e, parts));
+    for (let i: usize = 0; i < list.length; i++) this.spreadParts(list[i]!, tuples[i], parts);
+    return parts;
   }
 
   // An argument as `spreadTuples` passes it: itself, or a tuple's elements read from its variable.

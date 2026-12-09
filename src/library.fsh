@@ -684,6 +684,8 @@ export class Library<C extends Context> {
     if (x.kind === "unary" && x.op === "-" && x.operand.kind === "int" && x.operand.value <= I64_MAX) return this.ctx.tables().typing.literalType(-x.operand.value);
     if (x.kind === "bool") return this.ctx.tables().typing.literalType(x.value);
     if (x.kind === "array" && x.elements.length === 0) return this.ctx.tables().typing.tupleType([]);
+    const expanded = this.tupleSpreads(x);
+    if (expanded !== undefined) return this.constTypeNow(expanded);
     if (x.kind === "array") {
       let plain = true;
       for (const y of x.elements) if (y === undefined || y.kind === "spread") plain = false;
@@ -755,6 +757,9 @@ export class Library<C extends Context> {
   // the literal becomes the object of fields `0`, `1` and on that the tuple is laid out as.
   /** @throws {CompileError} */
   tupleLiteral(this: Mut<this>, e: Ref<Expr>, tuple: ObjectType): Type {
+    // `[...t, x]` spreads a tuple's elements where it is written, each read from its variable.
+    const expanded = this.tupleSpreads(e);
+    if (expanded !== undefined) return this.tupleLiteral(expanded, tuple);
     const elements = this.typing().elementsOf(tuple);
     // Once a literal became an object, its rest elements are its field `...`, checked again.
     let parts: Expr[] = [];
@@ -769,7 +774,7 @@ export class Library<C extends Context> {
     if (parts.length < least0 && tail.length > 0) throw new CompileError("E0117", `type '${this.typing().show(tuple)}' has at least ${least0} elements, but this literal has ${parts.length}`, e.start, e.end);
     let ending: Expr[] = [];
     for (let k: usize = 0; k < tail.length; k++) ending.unshift(parts.pop()!);
-    for (const x of ending) if (x.kind === "spread") throw unsupported("spread elements in tuple literals", x);
+    for (const x of ending) if (x.kind === "spread") throw fixedSpread(x);
     const restLast = this.typing().rec(tuple).rest !== undefined && e.kind === "object";
     let last: Expr[] = [];
     if (restLast && parts.length > 0) last.push(parts.pop()!);
@@ -782,7 +787,7 @@ export class Library<C extends Context> {
       else beyond.push(x);
     }
     const least = this.typing().rec(tuple).required ?? elements.length;
-    for (const x of fixed) if (x.kind === "spread") throw unsupported("spread elements in tuple literals", x);
+    for (const x of fixed) if (x.kind === "spread") throw fixedSpread(x);
     if (count < least || (count > elements.length && this.typing().rec(tuple).rest === undefined)) {
       const counted = this.typing().rec(tuple).rest !== undefined ? `at least ${least}` : least === elements.length ? `${least}` : `${least} to ${elements.length}`;
       throw new CompileError("E0117", `type '${this.typing().show(tuple)}' has ${counted} element${elements.length === 1 ? "" : "s"}, but this literal has ${count}`, e.start, e.end);
@@ -826,6 +831,24 @@ export class Library<C extends Context> {
       this.ctx.tables().tupleLiterals.addId(made.id);
     }
     return tuple;
+  }
+
+  // An array literal with its spreads of tuples named by variables replaced by their elements.
+  /** @throws {CompileError} */
+  private tupleSpreads(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const e = now !== undefined ? cloneExpr(now) : cloneExpr(given);
+    if (e.kind !== "array" || !e.elements.some((x) => x !== undefined && x.kind === "spread")) return undefined;
+    let list: Expr[] = [];
+    for (const x of e.elements) {
+      if (x === undefined) return undefined;
+      list.push(cloneExpr(x));
+    }
+    let parts = this.builtins().tupleSpreadParts(list);
+    if (parts === undefined) return undefined;
+    let elements: Elements = [];
+    while (parts.length > 0) elements.push(parts.shift()!);
+    return this.ctx.tables().rewrites.replace(e, { id: e.id, kind: "array", elements, start: e.start, end: e.end });
   }
 
   // The types a tuple literal's parts have, widened as a `let` widens them.
@@ -1709,4 +1732,10 @@ export class Library<C extends Context> {
     if (given.kind === "string" && !BUFFER_ENCODINGS.includes(given.value)) throw new CompileError("E0504", `Buffer has no encoding '${given.value}' here; use one of ${BUFFER_ENCODINGS.map((n) => `'${n}'`).join(", ")}`, given.start, given.end);
     return cloneExpr(given);
   }
+}
+
+// A spread where a tuple's element of its own is expected: only a tuple of known length named by
+// a variable spreads there, its elements read one by one.
+function fixedSpread(x: Ref<Expr>): CompileError {
+  return new CompileError("E0117", "a tuple literal's elements before its rest are known while compiling, so a spread there reads a tuple of known length from a variable, as in 'const t = pair(); [...t, x]'", x.start, x.end);
 }

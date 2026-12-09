@@ -742,3 +742,46 @@ function main(): void { let r: Readonly<[i64, string]> = [1, "x"]; r[0] = 2; }
 // case: tuple_mapped_partial_rest
 // error: 'Partial' of '[i64, ...string[]]' would make a tuple with both optional and rest elements, which aren't supported yet
 function main(): void { const p: Partial<[i64, ...string[]]> = [1]; }
+// case: tuple_spread_literal
+// expect: 1 a true
+// expect: false 1 a 9
+// expect: 1 a 1 a
+// expect: 0 1 2 3 4
+// expect: 1 a true
+function pair(): [i64, string] { return [1, "a"]; }
+function grow(t: [i64, string]): [i64, string, boolean] { return [...t, true]; }
+function main(): void {
+  const t = pair();
+  const u: [i64, string, boolean] = [...t, true];
+  console.log(u[0], u[1], u[2]);
+  const w: [boolean, i64, string, i64] = [false, ...t, 9];
+  console.log(w[0], w[1], w[2], w[3]);
+  const twice: [i64, string, i64, string] = [...t, ...t];
+  console.log(twice[0], twice[1], twice[2], twice[3]);
+  const head: [i64, ...i64[]] = [1, 2];
+  const xs = [4];
+  const all: [i64, ...i64[]] = [0, ...head, 3, ...xs];
+  console.log(all[0], all[1], all[2], all[3], all[4]);
+  const g = grow(t);
+  console.log(g[0], g[1], g[2]);
+}
+// case: tuple_spread_as_const
+// expect: 1 a true
+function main(): void {
+  const t: [i64, string] = [1, "a"];
+  const c = [...t, true] as const;
+  console.log(c[0], c[1], c[2]);
+}
+// case: tuple_spread_length_mismatch
+// error: type '[i64, string]' has 2 elements, but this literal has 3
+function main(): void { const t: [i64, string] = [1, "a"]; const u: [i64, string] = [...t, 2]; }
+// case: tuple_spread_element_type
+// error: type 'string' is not assignable to type 'i64'
+function main(): void { const t: [i64, string] = [1, "a"]; const u: [i64, i64, boolean] = [...t, true]; }
+// case: tuple_spread_call_result
+// error: a spread there reads a tuple of known length from a variable
+function pair(): [i64, string] { return [1, "a"]; }
+function main(): void { const u: [i64, string, boolean] = [...pair(), true]; }
+// case: tuple_spread_array_before_rest
+// error: a spread there reads a tuple of known length from a variable
+function main(): void { const xs = [1, 2]; const u: [i64, i64] = [...xs]; }
