@@ -53,6 +53,7 @@ import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
+import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
 import { formatNodeCoverage, nodeCoverage } from "./nodestd.fsh";
@@ -3960,6 +3961,7 @@ async function main(): Promise<void> {
           version: { type: "string" },
           rank: { type: "boolean" },
           "try": { type: "boolean" },
+          ownership: { type: "boolean" },
           "node-std": { type: "boolean" },
           module: { type: "string", multiple: true },
           all: { type: "boolean" },
@@ -4270,6 +4272,7 @@ async function main(): Promise<void> {
     if (values["fail-on-worse"] === true && values.compare === undefined) fail("fishc survey: --fail-on-worse gates on a comparison; give the baseline with --compare <old.json>");
     if (values.files === true && format === "md") fail("fishc survey: --files prints as text or json, not md");
     if (values["try"] === true && (values.compare !== undefined || values.files === true || format === "md")) fail("fishc survey: --try prints as text or json, alone or with --rank; leave out --compare, --files and --format md");
+    if (values.ownership === true && (values.rank === true || values["try"] === true || values.compare !== undefined || values.files === true || format === "md")) fail("fishc survey: --ownership sketches one project alone, as text or json; leave out --rank, --try, --compare, --files and --format md");
     // `--compare old.json new.json` compares two saved reports, surveying nothing.
     const saved = values.compare !== undefined && dirs.length === 1 && existsSync(dirs[0]!) && statSync(dirs[0]!).isFile();
     if (!saved) for (const dir of dirs) checkProject(dir);
@@ -4288,6 +4291,9 @@ async function main(): Promise<void> {
       const planned = plan !== undefined;
       const ranking = rank(dirs, values.self, plan, values["try"] === true);
       console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
+    } else if (values.ownership === true) {
+      const o = sketch(file!);
+      console.log(format === "json" ? indented(JSON.stringify(o)) : formatSketch(o));
     } else if (values["try"] === true) {
       const t = trial(file!);
       console.log(format === "json" ? indented(JSON.stringify(t)) : formatTrial(t));
