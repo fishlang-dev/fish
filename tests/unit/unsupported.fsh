@@ -47,7 +47,8 @@ const TYPES: [string, string][] = [
   ["readonly i64", "'readonly' types"],
   ["unique symbol", "'unique' types"],
   ["typeof x.y", "'typeof' types other than of a variable, a top-level function or const"],
-  ["new () => i64", "constructor types"],
+  ["abstract new () => i64", "abstract constructor types"],
+  ["new <T>() => T", "generic constructor types"],
   ["import('m').A", "import types"],
 ];
 
