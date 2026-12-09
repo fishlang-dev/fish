@@ -823,6 +823,14 @@ test("kysely-codegen is replaced by fishc db pull", () => {
   done(dir);
 });
 
+test("drizzle-kit is replaced by fishc db diff", () => {
+  const dir = project([["package.json", '{"dependencies":{"drizzle-kit":"0.30"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db diff, writing SQL migrations from changed table types false"], "the equivalents");
+  done(dir);
+});
+
 test("the OpenTelemetry packages are replaced by std's std:trace module", () => {
   const dir = project([["package.json", '{"dependencies":{"@opentelemetry/api":"1","@opentelemetry/sdk-node":"0.57","@opentelemetry/exporter-trace-otlp-http":"0.57","@opentelemetry/instrumentation-http":"0.57","@opentelemetry/instrumentation-pg":"0.50"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
