@@ -14,7 +14,7 @@ const SCHEMAS = "#/components/schemas/";
 const VERBS = ["get", "post", "put", "patch", "delete"];
 // Names the client's own code reads, or std's HTTP library declares, which a schema's type would
 // take from it; such a schema's type is named with `Schema` after.
-const TAKEN = new Set<string>(["Client", "ClientError", "Promise", "Map", "Json", "JSON", "String", "Error", "Response", "Request", "Headers", "File", "FormData", "Session", "URL", "Date", "Array", "Set", "Record", "Router", "fetch"]);
+const TAKEN = new Set<string>(["Client", "ClientError", "Promise", "Map", "Json", "JSON", "String", "Error", "Response", "Request", "Headers", "Blob", "File", "FormData", "Session", "URL", "Date", "Array", "Set", "Record", "Router", "fetch"]);
 const KEYWORDS = new Set<string>(["break", "case", "catch", "class", "const", "continue", "debugger", "default", "delete", "do", "else", "enum", "export", "extends", "false", "finally", "for", "function", "if", "import", "in", "instanceof", "new", "null", "return", "super", "switch", "this", "throw", "true", "try", "typeof", "var", "void", "while", "with", "yield", "let", "static", "await", "async", "type", "match", "comptime", "body", "query"]);
 
 type Field = { name: string; type: string; optional: boolean };
