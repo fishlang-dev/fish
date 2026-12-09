@@ -123,6 +123,21 @@ test("declaration and body messages choose between whole messages", () => {
   same(message("check.genericOuterName", ["the nested function 'f'", "x"]), "the nested function 'f' is generic, so it is made apart from the function around it and can't use 'x' from there; pass it as a parameter, or declare it at the top level", "a generic nested function");
 });
 
+test("type annotation messages choose between whole messages", () => {
+  same(message("resolve.interfaceOneTypeArg", ["Box", "1", "2"]), "interface 'Box' expects 1 type argument, but got 2", "one type argument");
+  same(message("resolve.aliasTypeArgs", ["Pair", "2", "1"]), "type 'Pair' expects 2 type arguments, but got 1", "many type arguments");
+  same(message("resolve.mapArgs", ["Map"]), "'Map' takes its key and value types, like 'Map<string, i64>'", "a map's type arguments");
+  same(message("resolve.lengthArgs", ["MinLength"]), "'MinLength' takes a length as an integer that isn't negative, like 'MinLength<64>'", "a length refinement");
+  same(message("resolve.indexSignatureIntegerKey", []), "an index signature is keyed by 'string' so far; for keys of another type use a 'Map', or an array for consecutive numbers", "an integer key");
+  same(message("resolve.sharedCounted", ["Rc<i64>"]), "a 'shared' value is used from many threads at once, so it can't hold a 'Rc<i64>', which counts its owners without atomics, so only one thread may use it; use a 'shared' value instead", "a counted value shared");
+  same(message("resolve.channelBorrow", ["Ref<i64>"]), "a 'Channel' carries values to other tasks, so it can't carry a 'Ref<i64>', which borrows from where it was made", "a borrow sent");
+  same(message("resolve.varianceIn", ["T"]), "type parameter 'T' is marked 'in', so it can only be used where values go in, such as a parameter's type, not in a field or a return type; drop 'in' or write 'in out'", "an 'in' parameter misplaced");
+  same(message("resolve.unionGenericFunction", []), "a union can't hold a generic function type: that would box it in a Dyn, whose table holds one function, and a generic function is a family made one per call; give it one type, as '(x: i64) => i64', or take it as a parameter", "a generic function in a union");
+  same(message("typefns.notFieldOfMember", ["x", "A", "A | B"]), "'x' isn't a field of 'A', a member of 'A | B'", "a field missing from a union's member");
+  same(message("typefns.setKeyCompound", ["Point"]), "a 'Set' holds strings or numbers, or unions of their literals, not 'Point'; a tuple, or a class or an enum with '@derive(Hash, Eq)', is a key when everything in it is, and a float never is", "a set of objects");
+  same(message("typefns.mapKey", ["f64"]), "a 'Map' is keyed by strings or numbers, or unions of their literals, not 'f64'", "a float key");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {
