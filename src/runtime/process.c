@@ -902,6 +902,19 @@ int64_t fsh_rt_set_rlimit(int64_t resource, int64_t soft, int64_t hard) {
 #endif
 }
 
+// process.exitCode: the status a normal end of main, or process.exit() with no code, exits with.
+static int fsh_exit_code_set = 0;
+static int64_t fsh_exit_code = 0;
+
+void fsh_rt_exit_code_set(int64_t set, int64_t code) {
+  fsh_exit_code_set = set != 0;
+  fsh_exit_code = set != 0 ? code : 0;
+}
+
+int64_t fsh_rt_exit_code_is_set(void) { return fsh_exit_code_set; }
+
+int32_t fsh_rt_exit_code(void) { return (int32_t)fsh_exit_code; }
+
 // process.exit: output flushed and the process ended at once, so what is still
 // alive isn't reported as leaked.
 _Noreturn void fsh_rt_exit(int64_t code) {

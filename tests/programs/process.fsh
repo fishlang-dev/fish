@@ -335,3 +335,63 @@ function main() {
   const b = process.build;
   console.log(/^[0-9a-f]{64}$/.test(b.hash), /^([0-9a-f]{40})?$/.test(b.commit), b.time === null || b.time!.endsWith("Z"));
 }
+// case: process_exit_code_set
+// Setting the code doesn't end the program; a normal end of main exits with it.
+// expect: unset
+// expect: 3
+// expect: after
+// exit: 3
+function main() {
+  console.log(process.exitCode === undefined ? "unset" : "set");
+  process.exitCode = 3;
+  console.log(process.exitCode ?? -1);
+  console.log("after");
+}
+// case: process_exit_code_async
+// expect: done
+// exit: 4
+async function main(): Promise<void> {
+  await Promise.resolve(0);
+  process.exitCode = 4;
+  console.log("done");
+}
+// case: process_exit_code_cleared
+// Setting undefined clears it, so the program exits with 0.
+// expect: -1
+// exit: 0
+function main() {
+  process.exitCode = 9;
+  process.exitCode = undefined;
+  console.log(process.exitCode ?? -1);
+}
+// case: process_exit_code_exit
+// process.exit() with no code exits with the code set.
+// expect: before
+// exit: 5
+function stop() { process.exit(); }
+function main() {
+  process.exitCode = 5;
+  console.log("before");
+  stop();
+  console.log("never");
+}
+// case: process_exit_code_main_returns
+// A main returning a code gives its own.
+// exit: 2
+function main(): i32 {
+  process.exitCode = 7;
+  return 2;
+}
+// case: process_exit_code_named
+// expect: 6
+// exit: 6
+import process, { exitCode } from "node:process";
+function main() {
+  process.exitCode = 6;
+  console.log(exitCode ?? -1);
+}
+// case: process_exit_code_compound
+// error: '+=' on 'process.exitCode' isn't supported yet; set it with '='
+function main() {
+  process.exitCode += 1;
+}

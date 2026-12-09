@@ -130,6 +130,9 @@ __attribute__((noreturn)) void fsh_rt_panic_assert(const char *at, const char *m
   fsh_rt_panic(at);
 }
 
+// process.exitCode: a board's program never exits.
+int32_t fsh_rt_exit_code(void) { return 0; }
+
 // A program's arguments: a board has none.
 void fsh_rt_args(int32_t argc, char **argv) {
   (void)argc;

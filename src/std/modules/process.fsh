@@ -3,6 +3,9 @@ declare function fsh_rt_argc(): i64;
 declare function fsh_rt_arg(i: i64): Ptr<u8>;
 declare function fsh_rt_getenv(name: Ptr<u8>): Ptr<u8>;
 declare function fsh_rt_exit(code: i64): void;
+declare function fsh_rt_exit_code_set(set: i64, code: i64): void;
+declare function fsh_rt_exit_code_is_set(): i64;
+declare function fsh_rt_exit_code(): i32;
 declare function fsh_rt_os_platform(): Ptr<u8>;
 declare function fsh_rt_os_arch(): Ptr<u8>;
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
@@ -405,7 +408,19 @@ export function shutdown(): AbortSignal {
   return shutdownSignal();
 }
 
-export function exit(code: i64 = 0): never {
+// Node's process.exitCode: what a normal end of main, or exit() with no code, exits with. Reading
+// it gives undefined until it is set; `process.exitCode = v`, which the loader turns into a call
+// of __exitCodeSet, sets it, and undefined clears it.
+export function exitCode(): i64 | undefined {
+  if (unsafe { fsh_rt_exit_code_is_set() } === 0) return undefined;
+  return unsafe { fsh_rt_exit_code() } as i64;
+}
+
+export function __exitCodeSet(code: i64 | undefined): void {
+  unsafe { fsh_rt_exit_code_set(code === undefined ? 0 : 1, code ?? 0) };
+}
+
+export function exit(code: i64 = unsafe { fsh_rt_exit_code() } as i64): never {
   unsafe { fsh_rt_exit(code) };
   // The C call never returns.
   while (true) {}
