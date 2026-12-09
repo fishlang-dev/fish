@@ -13,7 +13,7 @@ import { fishFiles } from "./fmt.fsh";
 import { MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
-import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
+import { bunOnly, CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
 import { lowerZod } from "./zod.fsh";
@@ -169,7 +169,7 @@ class Loader {
       return this.visit(cx, read, "std:build", buildModule(info), "std:build");
     }
     const text = STD_MODULES[name];
-    return this.visit(cx, read, `std:${name}`, text !== undefined ? text : "", name === "Bun" ? "bun" : `std:${name}`);
+    return this.visit(cx, read, `std:${name}`, text !== undefined ? text : "", name === "Bun" ? "bun" : name.startsWith("bun:") ? name : `std:${name}`);
   }
 
   /** @throws {CompileError | Error | IoError} */
@@ -900,7 +900,7 @@ function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: str
   // a bundler takes it.
   const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
   const node = specifier.startsWith("node:");
-  const near = node || found === undefined || "missing" in found ? nearest(node ? specifier.slice("node:".length as i64) : specifier, [...STD_NAMES].filter((n) => n !== "Bun")) : undefined;
+  const near = node || found === undefined || "missing" in found ? nearest(node ? specifier.slice("node:".length as i64) : specifier, [...STD_NAMES].filter((n) => !bunOnly(n))) : undefined;
   const meant = near === undefined ? "" : `; did you mean '${node ? "node:" : ""}${near}'?`;
   if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
     throw new CompileError("E0908", node && !NODE_MODULES.has(specifier.slice("node:".length as i64).split("/")[0]!) && near !== undefined ? `'${specifier}' isn't a Node module${meant}` : `'${specifier}' is a Node module Fish's std doesn't have yet`, s.start, s.end);

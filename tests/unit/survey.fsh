@@ -858,15 +858,19 @@ test("the OpenTelemetry packages are replaced by std's std:trace module", () => 
 });
 
 // Node's own sqlite is synchronous and names its classes otherwise, so an import of it is found
-// as a member std lacks, and the report says where std's is.
-test("node:sqlite is answered by std:sqlite, bun:sqlite still waits", () => {
+// as a member std lacks, and the report says where std's is. bun:sqlite's Database is std's, and
+// a name it lacks still waits.
+test("node:sqlite is answered by std:sqlite, bun:sqlite by its own module", () => {
   const dir = project([
     ["a.ts", 'import { DatabaseSync } from "node:sqlite";\n'],
-    ["b.ts", 'import { Database } from "bun:sqlite";\n'],
+    ["b.ts", 'import { Database, Statement, SQLiteError } from "bun:sqlite";\n'],
   ]);
-  same(features(dir), `[["Node built-ins"],["Bun's own modules"]]`, "the features");
+  same(features(dir), `[["Node built-ins"]]`, "the features");
   list(builtinsOf(survey(dir)), ["sqlite 1 std:sqlite's Database, each call awaited false"], "the built-ins");
   done(dir);
+  const lacking = project([["c.ts", 'import { constants } from "bun:sqlite";\n']]);
+  same(features(lacking), `[["Bun's own modules"]]`, "a name bun:sqlite lacks");
+  done(lacking);
 });
 
 test("ws and the frameworks' WebSocket helpers are replaced by Router.ws and the WebSocket client", () => {

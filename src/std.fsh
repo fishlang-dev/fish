@@ -437,6 +437,8 @@ export const STD_MODULES: Record<string, string> = {
   // each as Bun 1.4.3 gives it for the shapes here. Bun.build isn't here. spawnSync's stdout and
   // stderr are u8[], empty when not piped, where Bun gives a Buffer, or undefined.
   Bun: readText("src/std/modules/bun.fsh"),
+  // Bun's synchronous SQLite API over std:sqlite's binding, reached only as bun:sqlite.
+  "bun:sqlite": readText("src/std/modules/bun-sqlite.fsh"),
 };
 
 // Members of a std module read as values, each through a function of its: `argv` as
@@ -456,22 +458,28 @@ export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "zod", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
-// for code ported from Node, as `bun` names Bun's module.
+// for code ported from Node, as `bun` names Bun's module and `bun:sqlite` its SQLite one.
 export function stdModule(specifier: string): string | undefined {
   if (specifier.startsWith("std:")) {
     const own = specifier.slice("std:".length as i64);
-    return STD_MODULES[own] !== undefined && own !== "Bun" ? own : undefined;
+    return STD_MODULES[own] !== undefined && !bunOnly(own) ? own : undefined;
   }
+  if (specifier.startsWith("node:bun:")) return undefined;
   const bare = specifier.startsWith("node:") ? specifier.slice("node:".length as i64) : specifier;
   // "path/posix" is "path", which is POSIX's here.
   const name = bare === "path/posix" ? "path" : bare === "bun" ? "Bun" : bare;
   return STD_MODULES[name] !== undefined && !STD_ONLY.has(name) ? name : undefined;
 }
 
+// Bun's modules, reached by Bun's names and never through `std:`.
+export function bunOnly(name: string): boolean {
+  return name === "Bun" || name.startsWith("bun:");
+}
+
 // The names `std:` reaches, as an error lists them.
 export function stdModuleNames(): string[] {
   let names: string[] = [];
-  for (const name of Object.keys(STD_MODULES)) if (name !== "Bun") names.push(name);
+  for (const name of Object.keys(STD_MODULES)) if (!bunOnly(name)) names.push(name);
   names.sort();
   return names;
 }
