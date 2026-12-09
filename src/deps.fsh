@@ -50,6 +50,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
   m.set("kysely-codegen", IN_STD("fishc db pull, writing a DB type from a live Postgres or SQLite schema"));
+  m.set("drizzle-kit", IN_STD("fishc db diff, writing SQL migrations from changed table types"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
