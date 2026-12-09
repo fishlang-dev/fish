@@ -35,7 +35,7 @@ function show(v: Named): string {
 function main() {
   console.log(show(new C()));
 }
-// error: pipes over a field a getter provides are not supported yet
+// expect: cc
 // case: pipe_getter_field
 type Box = { size: i64 };
 
@@ -61,7 +61,39 @@ function show(v: HasBox): i64 {
 function main() {
   console.log(show(new C()));
 }
-// error: pipes over a field a getter provides are not supported yet
+// expect: 2
+// case: pipe_getter_runs_once
+class Circle {
+  r: i64;
+  constructor(r: i64) {
+    this.r = r;
+  }
+  get area(): i64 {
+    console.log("area");
+    return this.r * this.r * 3;
+  }
+}
+
+class Holder {
+  circle: Circle;
+  constructor(circle: Circle) {
+    this.circle = circle;
+  }
+}
+
+function main() {
+  const circle = new Circle(2);
+  console.log(circle.area |> % + %);
+  const h = new Holder(circle);
+  console.log(h.circle.area |> `${%} ${% * 2}`);
+  console.log(circle.area |> % * 10);
+}
+// expect: area
+// expect: 24
+// expect: area
+// expect: 12 24
+// expect: area
+// expect: 120
 // case: pipe_hides_in_arm
 function main() {
   const n = 3;

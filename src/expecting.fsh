@@ -700,7 +700,11 @@ export class Expecting<C extends Context> {
     if (hidden?.kind === "ident") {
       throw new CompileError("E0004", `this '${hidden.name}' hides the '${hidden.name}' the pipe reads for '%'; rename it`, hidden.start, hidden.end);
     }
-    if (!this.steady(e.value) || this.assigns(e.body, e.value)) {
+    // A getter run once per `%` would differ from JavaScript, which reads the value once; a field
+    // of a type parameter's or an interface's value may be a getter in an instance, which shares
+    // the choice made here, as it does a right side already rewritten for a held value.
+    const held = this.ctx.tables().rewrites.rewritten(e.body) !== undefined || (this.runsGetter(e.value, true) && this.topicCount(e.body) > 1);
+    if (!this.steady(e.value) || held || this.assigns(e.body, e.value)) {
       // A place the right side writes is read once, as JavaScript reads it: a copy, or else a
       // shared borrow, so the write must wait until the topic's last use.
       const borrowed = this.steady(e.value) && !this.typing().isCopy(type);
@@ -803,11 +807,33 @@ export class Expecting<C extends Context> {
 
   // A place reading it again reads the same value: no part of it runs code.
   private steady(this: Mut<this>, e: Ref<Expr>): boolean {
-    if (!this.ctx.place(e)) return false;
+    if (!this.ctx.place(e) || this.runsGetter(e, false)) return false;
     let steps: PlaceStep[] = [];
     this.placeRoot(e, steps);
     for (const step of steps) if (step.index !== "" && step.index !== "int" && step.index !== "ident") return false;
     return true;
+  }
+
+  // Whether reading a place runs a getter on its path, or, with `maybe`, reads a field of a type
+  // parameter's or an interface's value, which an instance may give with a getter.
+  private runsGetter(this: Mut<this>, given: Ref<Expr>, maybe: boolean): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const e: Ref<Expr> = now !== undefined ? now : given;
+    if (e.kind === "nonNull") return this.runsGetter(e.expr, maybe);
+    if (e.kind === "index") return this.runsGetter(e.object, maybe);
+    if (e.kind !== "member") return false;
+    if (this.ctx.calls().has(e)) return true;
+    const t = maybe ? this.ctx.instance().types.get(e.object) : undefined;
+    const object = t !== undefined && isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    if (object !== undefined && ["param", "interface"].includes(kindOf(this.typing(), object))) return true;
+    return this.runsGetter(e.object, maybe);
+  }
+
+  // How many times a pipe's right side reads `%`, nested pipes' left sides included.
+  private topicCount(this: Mut<this>, body: Ref<Expr>): usize {
+    let n: usize = 0;
+    for (const event of topicEvents(body, this.ctx.tables().rewrites)) n += event.walk ? this.topicCount(event.node) : 1;
+    return n;
   }
 
   // Replaces a pipe's every `%`, in its right side and in the left side of a pipe inside it, whose
