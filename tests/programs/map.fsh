@@ -329,3 +329,52 @@ function main() { let m = makeMap<string | i64>(); m.set("a", 1); console.log(m.
 // error: a 'Set' holds strings or numbers, or unions of their literals, not 'boolean'
 function makeSet<K>(): Set<K> { return new Set(); }
 function main() { let s: Set<boolean> = makeSet(); s.add(true); console.log(s.size); }
+// case: map_value_changed_in_place
+// expect: 3 2
+// expect: 7 a,b
+// expect: 4
+type Tally = { count: i64; tags: string[] };
+function main() {
+  let groups = new Map<string, i64[]>();
+  groups.set("a", [1]);
+  groups.get("a")!.push(2);
+  groups.get("a")!.push(3);
+  groups.get("a")![0] = 5;
+  let tallies = new Map<string, Tally>();
+  tallies.set("x", { count: 0, tags: [] });
+  tallies.get("x")!.count++;
+  tallies.get("x")!.count += 6;
+  const tag = "b";
+  tallies.get("x")!.tags.push("a");
+  tallies.get("x")!.tags.push(tag);
+  console.log(groups.get("a")!.length, tallies.get("x")!.tags.length);
+  console.log(tallies.get("x")!.count, tallies.get("x")!.tags.join(","));
+  console.log(groups.get("a")![0]! - 1);
+}
+// case: map_value_changed_in_place_through_a_field
+// expect: 2
+class Index {
+  byWord = new Map<string, i64[]>();
+  add(this: Mut<this>, word: string, at: i64): void {
+    if (!this.byWord.has(word)) this.byWord.set(word, []);
+    this.byWord.get(word)!.push(at);
+  }
+}
+function main() {
+  let index = new Index();
+  index.add("fish", 1);
+  index.add("fish", 4);
+  console.log(index.byWord.get("fish")!.length);
+}
+// case: map_value_changed_in_place_missing
+// panic: called `Option::unwrap()` on a `None` value
+function main() {
+  let groups = new Map<string, i64[]>();
+  groups.get("a")!.push(1);
+}
+// case: map_value_changed_in_place_constant
+// error: cannot update 'groups' because it is a constant
+function main() {
+  const groups = new Map<string, i64[]>();
+  groups.get("a")!.push(1);
+}

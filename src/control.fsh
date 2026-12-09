@@ -3,7 +3,7 @@ import { CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { bindings } from "./match.fsh";
-import { nextId, renumberExpr } from "./nodes.fsh";
+import { nextId, renumberExpr, someNode } from "./nodes.fsh";
 import { cloneDeclarator, cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 import { caseKey, covered, either, isPath, meet, type Facts } from "./narrow.fsh";
 import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
@@ -234,6 +234,35 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return this.host.joined(after, entry, branches);
   }
 
+  // `m.get(k)!.push(x)` or `m.get(k)!.count++` changes the value where the Map holds it: the
+  // statement runs on the entry `m.update(k, ...)` lends, the map mutably borrowed for it, and a
+  // missing key panics as the `!` would. Anything else is checked as written.
+  /** @throws {CompileError} */
+  private mapEntryChange(this: Mut<this>, s: Ref<Stmt>, e: Ref<Expr>): Stmt | undefined {
+    const entry = changedEntry(e);
+    if (entry === undefined || entry.kind !== "nonNull" || entry.expr.kind !== "call" || entry.expr.callee.kind !== "member") return undefined;
+    // The arrow the statement runs in can't wait or yield.
+    if (someNode({ of: "expr", node: e }, (n) => n.of === "expr" && (n.node.kind === "yield" || (n.node.kind === "unary" && n.node.op === "await")))) return undefined;
+    const object = cloneExpr(entry.expr.callee.object);
+    const key = cloneExpr(entry.expr.args[0]!);
+    const named = { start: entry.expr.callee.start, end: entry.expr.callee.end };
+    const held = this.exprs().value(object);
+    this.host.exprsState.once.add(object.id);
+    const map = isRefType(this.host.cx.tables.typing, held) ? this.host.cx.tables.typing.rec(held).to : held;
+    const r = recOf(this.host.cx.tables.typing, map);
+    if (r?.kind !== "map" || r.set || r.dict !== undefined || !this.exprs().place(object)) return undefined;
+    const at = { start: entry.start, end: entry.end };
+    const name = "map value";
+    const value: Expr = { id: nextId(this.host.cx.tables.ids), kind: "ident", name, ...at };
+    const changed: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: withEntry(e, entry.id, value, () => nextId(this.host.cx.tables.ids)), start: e.start, end: e.end };
+    const param: Param = { id: nextId(this.host.cx.tables.ids), pattern: { id: nextId(this.host.cx.tables.ids), kind: "ident", name, ...at }, type: undefined, optional: false, rest: false, default: undefined, modifiers: [], decorators: [], comptime: false, ...at };
+    const arrow: Expr = { id: nextId(this.host.cx.tables.ids), kind: "arrow", move: false, async: false, typeParams: [], params: [param], returnType: undefined, body: [changed], start: e.start, end: e.end };
+    const method: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: "update", optional: false, ...named };
+    const update: Expr = { id: nextId(this.host.cx.tables.ids), kind: "call", callee: method, typeArgs: [], args: [key, arrow], optional: false, ...at };
+    this.host.cx.tables.entryUpdates.addId(update.id);
+    return this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "expr", expr: update, start: s.start, end: s.end });
+  }
+
   // `x ??= y` as a statement is `if (x === null) x = y;`, so `y` runs only when `x` is empty and
   // `x` is left in place otherwise. The place is written twice, so finding it must do nothing.
   /** @throws {CompileError} */
@@ -283,6 +312,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.cx.tables.discarded.addId(run.id);
           return this.host.statement(run);
         }
+        const inPlace = this.mapEntryChange(s, s.expr);
+        if (inPlace !== undefined) return this.host.statement(inPlace);
         this.host.state.whole = s.expr.id;
         // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
         if (s.expr.kind === "yield" && s.expr.delegate && this.host.state.generatorType !== undefined && s.expr.value !== undefined) {
@@ -1032,5 +1063,44 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const name = target.name;
     const selfType = this.host.f().self!.type;
     return new Registry<X>(this.host.cx).classOf(selfType).fields.some((d) => d.name === name) || inherited ? { ...target } : undefined;
+  }
+}
+
+// The `m.get(k)!` a statement changes: the receiver of the method it calls, or what holds the
+// field or element it assigns or counts, reached through fields and elements.
+function changedEntry(e: Ref<Expr>): Expr | undefined {
+  if (e.kind === "call" && !e.optional && e.callee.kind === "member" && !e.callee.optional) return entryBelow(e.callee.object);
+  if (e.kind === "update" && (e.operand.kind === "member" || e.operand.kind === "index")) return entryBelow(e.operand);
+  if (e.kind === "assign" && (e.target.kind === "member" || e.target.kind === "index")) return entryBelow(e.target);
+  return undefined;
+}
+
+function entryBelow(at: Ref<Expr>): Expr | undefined {
+  if ((at.kind === "member" || at.kind === "index") && !at.optional) return entryBelow(at.object);
+  return isEntry(at) ? cloneExpr(at) : undefined;
+}
+
+// `m.get(k)!`, as written: one key, no type arguments, no optional links.
+function isEntry(at: Ref<Expr>): boolean {
+  if (at.kind !== "nonNull" || at.expr.kind !== "call" || at.expr.optional || at.expr.typeArgs.length > 0 || at.expr.args.length !== 1 || at.expr.args[0]!.kind === "spread") return false;
+  return at.expr.callee.kind === "member" && !at.expr.callee.optional && at.expr.callee.name === "get";
+}
+
+// `e` with `by` in place of the node `entry` names, each node above it numbered afresh.
+function withEntry(e: Ref<Expr>, entry: usize, by: Ref<Expr>, next: () => usize): Expr {
+  if (e.id === entry) return cloneExpr(by);
+  switch (e.kind) {
+    case "member":
+      return { id: next(), kind: "member", object: withEntry(e.object, entry, by, next), name: e.name, optional: e.optional, start: e.start, end: e.end };
+    case "index":
+      return { id: next(), kind: "index", object: withEntry(e.object, entry, by, next), index: cloneExpr(e.index), optional: e.optional, start: e.start, end: e.end };
+    case "call":
+      return { id: next(), kind: "call", callee: withEntry(e.callee, entry, by, next), typeArgs: e.typeArgs.map((t) => cloneTypeNode(t)), args: e.args.map((a) => cloneExpr(a)), optional: e.optional, start: e.start, end: e.end };
+    case "update":
+      return { id: next(), kind: "update", op: e.op, prefix: e.prefix, operand: withEntry(e.operand, entry, by, next), start: e.start, end: e.end };
+    case "assign":
+      return { id: next(), kind: "assign", op: e.op, target: withEntry(e.target, entry, by, next), value: cloneExpr(e.value), start: e.start, end: e.end };
+    default:
+      return cloneExpr(e);
   }
 }
