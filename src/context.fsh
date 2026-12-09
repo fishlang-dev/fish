@@ -784,6 +784,7 @@ export const CALLBACK_METHODS = new Set(["map", "filter", "find", "some", "every
 export const GENERATOR_HELPERS: Record<string, string> = {
   map: "iter map", filter: "iter filter", take: "iter take", drop: "iter drop", flatMap: "iter flat map",
   reduce: "iter reduce", toArray: "array collect", forEach: "iter for each", some: "iter some", every: "iter every", find: "iter find",
+  zip: "iter zip", chunk: "iter chunk", withIndex: "iter with index",
 };
 // The callback methods whose callback decides yes or no.
 export const PREDICATES = new Set(["filter", "find", "some", "every", "findIndex", "findLast", "findLastIndex"]);

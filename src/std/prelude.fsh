@@ -163,6 +163,41 @@ function __iterCount(n: i64): i64 | null {
   if (n < 0) return null;
   return n;
 }
+// The size 'chunk' was given, or nothing when it is below 1, which panics at the call.
+function __iterSize(n: i64): i64 | null {
+  if (n < 1) return null;
+  return n;
+}
+function* __iterWithIndex<T>(g: Generator<T>): Generator<[i64, T]> {
+  let i = 0;
+  for (const x of g) {
+    yield [i, x];
+    i++;
+  }
+}
+// Ends as soon as either ends; 'b' isn't pulled once 'a' has ended.
+function* __iterZip<T, U>(a: Generator<T>, b: Generator<U>): Generator<[T, U]> {
+  let other = b;
+  for (const x of a) {
+    const y = other.next();
+    if (y.done === true) return;
+    yield [x, y.value];
+  }
+}
+function* __iterChunk<T>(g: Generator<T>, n: i64): Generator<T[]> {
+  let out: T[] = [];
+  let k = 0;
+  for (const x of g) {
+    out.push(x);
+    k++;
+    if (k === n) {
+      yield out;
+      out = [];
+      k = 0;
+    }
+  }
+  if (k > 0) yield out;
+}
 function __arrayRange(n: i64): i64[] {
   let out: i64[] = [];
   for (let i = 0; i < n; i++) out.push(i);
