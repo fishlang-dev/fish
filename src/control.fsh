@@ -814,6 +814,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       }
       case "return": {
+        // `return void f();` runs f, drops what it gives on purpose, and returns nothing.
+        if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "void") {
+          const { start, end } = s.value;
+          const run: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: cloneExpr(s.value.operand), start, end };
+          this.host.cx.tables.discarded.addId(run.id);
+          const declared = this.host.state.declared;
+          const nothing: Expr | undefined = declared === undefined || declared === "void" ? undefined : { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "undefined", start, end };
+          const back: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "return", value: nothing, start: s.start, end: s.end };
+          const block = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "block", body: [run, back], start: s.start, end: s.end });
+          return this.host.statement(block);
+        }
         // A `return` in a match arm gives the arm its value, and never leaves the function.
         const armAt = this.host.state.targets.findLastIndex((t) => t.kind === "arm");
         if (this.host.state.floors.length > 0 && (armAt < 0 || armAt < (this.host.state.floors.at(-1)! as i64))) {

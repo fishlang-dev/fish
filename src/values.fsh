@@ -15,9 +15,9 @@ import { parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef } from "./ownership.fsh";
 import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
-import { literalValue } from "./narrow.fsh";
+import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, type Union } from "./unions.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
 import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
@@ -1132,6 +1132,8 @@ export class Expressions<C extends Context> implements Union<C> {
           const made = this.expecting().become(e, or);
           return this.typeOf(made);
         }
+        if (e.op === "typeof") return this.typeofValue(e);
+        if (e.op === "void") return this.voidValue(e);
         if (e.op !== "-" && e.op !== "!" && e.op !== "~") throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
         const operand = this.operand(e.operand);
         // A brand's operators work on its base; a unit negated keeps its unit.
@@ -1187,6 +1189,55 @@ export class Expressions<C extends Context> implements Union<C> {
       default:
         throw unsupported(expressionForm(e.kind), e);
     }
+  }
+
+  // `typeof x` as a value: the name its type gives, known while compiling, or for a union, a
+  // JsValue or a type parameter, the name of what it holds, tested as `typeof x === "name"` is.
+  /** @throws {CompileError} */
+  private typeofValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): Type {
+    if (!repeatable(e.operand)) throw new CompileError("E0801", "'typeof' as a value reads a name, 'this', a field or a literal; store this value in a variable and take 'typeof' of that", e.operand.start, e.operand.end);
+    const held = this.read(e.operand);
+    const names = this.typeofNames(held);
+    const at = { start: e.start, end: e.end };
+    let chain: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: names.at(-1)!, ...at };
+    let earlier = names.slice(0, -1);
+    earlier.reverse();
+    for (const name of earlier) {
+      // Each test reads the operand afresh, with ids of its own, as each is narrowed apart.
+      const tested: Expr = { id: nextId(this.ctx.tables().ids), kind: "unary", op: "typeof", operand: renumberExpr(cloneExpr(e.operand), () => nextId(this.ctx.tables().ids)), ...at };
+      const right: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: name, ...at };
+      const cond: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "===", left: tested, right, ...at };
+      const then: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: name, ...at };
+      chain = { id: nextId(this.ctx.tables().ids), kind: "conditional", cond, then, else: chain, ...at };
+    }
+    const made = this.expecting().become(e, chain);
+    return this.typeOf(made);
+  }
+
+  // The names `typeof` can give for a value of type `t`, one when its type settles it.
+  private typeofNames(this: Mut<this>, t: Type): string[] {
+    const typing = this.typing();
+    const ref = recOf(typing, t);
+    const held = typing.unfold(ref?.kind === "ref" ? ref.to : t);
+    if (typing.isPlainJs(held)) return [...JS_TYPEOF];
+    const r = recOf(typing, held);
+    if (r?.kind === "param") return ["number", "string", "boolean", "bigint", "undefined", "object"];
+    if (r?.kind === "closure" || r?.kind === "function") return ["function"];
+    if (r?.kind !== "union") return [category(typing, held)];
+    let out: string[] = [];
+    for (const m of r.members) for (const name of this.typeofNames(m)) if (!out.includes(name)) out.push(name);
+    return out;
+  }
+
+  // `void x` as a value gives `undefined`; one whose operand does something runs as a statement.
+  /** @throws {CompileError} */
+  private voidValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): Type {
+    const kind = e.operand.kind;
+    const inert = kind === "int" || kind === "float" || kind === "string" || kind === "bool" || kind === "null" || kind === "ident";
+    if (!inert) throw new CompileError("E0801", "'void' here would drop a value that does something; run it as a statement of its own, as in 'void f();', or 'return void f();' to return nothing", e.start, e.end);
+    const undef: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "undefined", start: e.start, end: e.end };
+    const made = this.expecting().become(e, undef);
+    return this.typeOf(made);
   }
 
   /** @throws {CompileError} */
@@ -1764,4 +1815,10 @@ export class Expressions<C extends Context> implements Union<C> {
       throw new CompileError("E0102", `condition must be a boolean, not '${this.typing().show(type)}'; compare explicitly, e.g. 'n !== 0'`, e.start, e.end);
     }
   }
+}
+
+// Whether reading `e` twice reads the same value and does nothing else.
+function repeatable(e: Ref<Expr>): boolean {
+  if (e.kind === "ident" || e.kind === "this" || e.kind === "int" || e.kind === "float" || e.kind === "string" || e.kind === "bool" || e.kind === "null") return true;
+  return e.kind === "member" && !e.optional && repeatable(e.object);
 }
