@@ -1015,6 +1015,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
 function decorated(s: Ref<Stmt>): boolean {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s.kind === "exportDefault" && s.declaration !== undefined ? s.declaration : s;
   if (d.kind === "function") return d.macro || (d.decorators !== undefined && d.decorators.length > 0);
+  if (d.kind === "declare" && d.body.kind === "function") return (d.body.decorators !== undefined && d.body.decorators.length > 0) || d.body.params.some((p) => p.decorators.length > 0);
   if (d.kind === "class") return d.decorators.length > 0 || d.members.some((m) => m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0);
   if (d.kind === "typeAlias") return d.decorators !== undefined && d.decorators.length > 0;
   if (d.kind === "interface") return d.decorators !== undefined && d.decorators.length > 0;
