@@ -1207,13 +1207,22 @@ class Response {
     return this.status >= 200 && this.status < 300;
   }
 
-  // A copy of the response. A streamed body runs its generator once, so it can't be copied.
+  // A copy of the response and its body. A streamed body is teed, as Fetch does: this response
+  // keeps one branch as a stream of bytes and the copy reads the other.
   clone(): Response {
-    const streamed = this.#stream.update((s) => s.length > 0) || this.#bytes.update((s) => s.length > 0);
     assert(this.#read.load() === 0, "this Response's streamed body was already read, so it can't be cloned; make each copy from the text it gave");
-    assert(!streamed, "a Response with a streamed body can't be cloned, since its generator runs once; read it with 'await res.text()' and make each copy from that text");
     let copy = new Response(null, { status: this.status, statusText: this.statusText, headers: this.headers.clone() });
     copy.#body = this.#body.clone();
+    const source = this.__bodyTaken();
+    if (source !== null) {
+      // A stream made here has no reader yet, so tee doesn't throw.
+      try {
+        const [kept, given] = source.tee();
+        const chunks = kept.__values();
+        this.#bytes.update((s) => { s.push(chunks); });
+        copy.__setBody(given);
+      } catch (_e) {}
+    }
     copy.url = this.url;
     copy.redirected = this.redirected;
     copy.cookies = this.cookies.clone();
@@ -1223,6 +1232,15 @@ class Response {
   // The streamed body, taken out for whoever sends or reads it, or null when there is none.
   __stream(): Dyn<AsyncGenerator<string>> | null {
     return this.#stream.update((s) => s.pop());
+  }
+
+  // A streamed body, of bytes or text pieces, taken out as a stream of bytes, or null.
+  __bodyTaken(): ReadableStream<u8[]> | null {
+    const given = this.__byteStream();
+    if (given !== null) return given;
+    const pieces = this.__stream();
+    if (pieces === null) return null;
+    return ReadableStream.from(__streamEncoded(pieces));
   }
 
   // A body given as a stream of bytes, taken out for whoever sends or reads it, or null.
