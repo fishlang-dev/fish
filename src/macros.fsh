@@ -5,7 +5,7 @@ import { AstValues, comptimeBody, comptimeCall, type ComptimeHost } from "./comp
 import { macroCompilation, type Compilation, type Tables, type Value, type Categories, type Free, type Hygiene, type Quote } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
-import { componentMark, importSource } from "./component.fsh";
+import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
@@ -120,7 +120,7 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
         const ready = prepared.get(pending.decorator);
         if (ready === undefined) break;
         let out: Stmt[] = [];
-        if (ready.builtin) out = derived(compilation, declOf(s), s.kind === "export", pending);
+        if (ready.builtin) out = derived(compilation, declOf(s), s.kind === "export", pending, loaded.modules[site.module]!.statements);
         else {
           const ran = run(declOf(s), s.kind === "export", pending, ready, macros, host, code, compilation, loaded, pins, library);
           pins = ran.pins;
@@ -182,7 +182,7 @@ function applyBuiltins(compilation: Mut<Compilation>, loaded: Mut<Loaded>, sites
       const s: Ref<Stmt> = loaded.modules[site.module]!.statements[site.index + (at as usize)]!;
       const pending = pendingOf(declOf(s));
       if (!prepared.has(pending.decorator)) break;
-      let out = derived(compilation, declOf(s), s.kind === "export", pending);
+      let out = derived(compilation, declOf(s), s.kind === "export", pending, loaded.modules[site.module]!.statements);
       count = count + out.length - 1;
       placeExpansion(loaded.modules[site.module]!.statements, (site.index as i64) + at, out);
     }
@@ -238,11 +238,11 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
 // `@derive(Eq, Json)`: a mark on the class or enum that `===` and `JSON` read, and on a class
 // with Eq, the `equals` comparing every field that `===` calls, unless the class has one.
 /** @throws {CompileError | Error} */
-function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>, file: Ref<Stmt[]>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
   const mark = componentMark(at);
   if (mark === "export") return componentExport(compilation, d, pending);
-  if (mark === "import") return componentImport(compilation, d, exported, pending);
+  if (mark === "import") return componentImport(compilation, d, exported, pending, file);
   if (at.kind === "ident" && at.name === "c") return cStruct(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
@@ -333,6 +333,7 @@ function cStruct(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
 function componentExport(compilation: Mut<Compilation>, d: Ref<Stmt>, pending: Ref<Pending>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
   if (pending.where !== "own" || d.kind !== "class") throw new CompileError("E1104", "'@component.export' marks a class implementing the interfaces a component exports", at.start, at.end);
+  if (at.kind === "call") throw new CompileError("E1104", "'@component.export' takes no arguments: the component's own package exports the interfaces its class implements", at.start, at.end);
   const decl: Stmt = { ...d, id: nextId(compilation.ids), decorators: withoutLast(d.decorators) };
   const start = decl.start;
   const end = decl.end;
@@ -340,12 +341,14 @@ function componentExport(compilation: Mut<Compilation>, d: Ref<Stmt>, pending: R
 }
 
 // `@component.import`: an interface a component imports, lowered in `src/component.fsh` to a class
-// of its name whose static methods call the imports.
+// of its name whose static methods call the imports. `file` holds the declarations its types name.
 /** @throws {CompileError} */
-function componentImport(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+function componentImport(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>, file: Ref<Stmt[]>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
   if (pending.where !== "own" || d.kind !== "interface") throw new CompileError("E1104", "'@component.import' marks an interface, as in '@component.import declare interface Host { ... }'", at.start, at.end);
-  let made = parse(importSource(d), compilation.ids);
+  // A package that isn't one is refused here, in every build, not only a component's.
+  importPackage(at);
+  let made = parse(importSource(d, file), compilation.ids);
   let out: Stmt[] = [];
   while (made.length > 0) {
     let s = respanStmt(made.shift()!, { start: d.start, end: d.end });
