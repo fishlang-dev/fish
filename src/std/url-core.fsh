@@ -175,15 +175,9 @@ function __urlHostOf(points: Ref<i64[]>, special: boolean): __urlHost {
   }
   if (!special) return { host: __urlText(raw), error: "" };
   const decoded = __urlPercentDecode(raw);
-  const domain = __urlText(decoded);
-  for (const c of __urlPoints(domain)) {
-    if (c > 127) return { host: "", error: "Invalid URL: international domain names aren't supported yet" };
-  }
-  const ascii = domain.toLowerCase();
-  for (const label of ascii.split(".")) {
-    if (label.startsWith("xn--")) return { host: "", error: "Invalid URL: international domain names aren't supported yet" };
-  }
-  if (ascii.length === 0) return failed;
+  const idna = __urlDomainToAscii(__urlText(decoded));
+  if (idna === null || idna.length === 0) return failed;
+  const ascii = idna;
   for (const c of __urlPoints(ascii)) {
     if (__urlForbiddenHost(c) || c <= 31 || c === 37 || c === 127) return failed;
   }
@@ -193,6 +187,183 @@ function __urlHostOf(points: Ref<i64[]>, special: boolean): __urlHost {
     return { host: __urlIpv4Text(v4), error: "" };
   }
   return { host: ascii, error: "" };
+}
+
+// A domain as UTS #46 processing gives it to ASCII for a URL host, or null when a label isn't
+// valid: each label mapped, then written as Punycode behind "xn--" unless already ASCII. The
+// mapping is approximated by NFKC and lowercasing, with UTS #46's ignored characters dropped
+// and its full stops read as '.'; its bidi and joiner rules aren't applied.
+function __urlDomainToAscii(domain: string): string | null {
+  let ascii = true;
+  for (const c of __urlPoints(domain)) if (c > 127) ascii = false;
+  const lower = domain.toLowerCase();
+  if (ascii && !lower.startsWith("xn--") && !lower.includes(".xn--")) return lower;
+  for (const c of __urlPoints(domain)) if (__urlIdnaDisallowed(c)) return null;
+  const mapped = __urlIdnaMap(domain);
+  for (const c of __urlPoints(mapped)) if (__urlIdnaDisallowed(c) || __urlForbiddenHost(c)) return null;
+  let out: string[] = [];
+  for (const label of mapped.split(".")) {
+    let plain = true;
+    const points = __urlPoints(label);
+    for (const c of points) if (c > 127) plain = false;
+    if (!plain) {
+      if (label.startsWith("xn--")) return null;
+      out.push("xn--" + __urlPunycode(points));
+      continue;
+    }
+    if (label.startsWith("xn--")) {
+      const decoded = __urlUnpunycode(label.slice(4));
+      if (decoded === null) return null;
+      // A label must already be as mapping leaves it, and need its Punycode.
+      const text = __urlPointsText(decoded);
+      let wide = false;
+      for (const c of decoded) if (c > 127) wide = true;
+      if (!wide || __urlIdnaMap(text) !== text) return null;
+    }
+    out.push(label);
+  }
+  return out.join(".");
+}
+
+// Code points UTS #46 disallows: controls, the no-break space it maps to a space, U+FFFD and
+// noncharacters.
+function __urlIdnaDisallowed(c: i64): boolean {
+  return c < 0x20 || (c >= 0x7F && c <= 0xA0) || c === 0xFFFD || (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) === 0xFFFE;
+}
+
+function __urlIdnaMap(domain: string): string {
+  let kept: u8[] = [];
+  for (const c of __urlPoints(domain)) {
+    if (c === 0xAD || c === 0x34F || c === 0x200B || c === 0x2060 || c === 0xFEFF || (c >= 0x180B && c <= 0x180D) || (c >= 0xFE00 && c <= 0xFE0F)) continue;
+    __urlPut(kept, c === 0x3002 || c === 0xFF0E || c === 0xFF61 ? 46 : c, "none");
+  }
+  return __urlText(kept).normalize("NFKC").toLowerCase().normalize("NFC");
+}
+
+function __urlPointsText(points: Ref<i64[]>): string {
+  let out: u8[] = [];
+  for (const c of points) __urlPut(out, c, "none");
+  return __urlText(out);
+}
+
+// RFC 3492's bias adaptation, with its parameters for IDNA: base 36, tmin 1, tmax 26, skew 38,
+// damp 700.
+function __urlPunyAdapt(delta: i64, count: i64, first: boolean): i64 {
+  let d = first ? delta / 700 : delta / 2;
+  d += d / count;
+  let k = 0;
+  while (d > 455) {
+    d = d / 35;
+    k += 36;
+  }
+  return k + (36 * d) / (d + 38);
+}
+
+function __urlPunyThreshold(k: i64, bias: i64): i64 {
+  return k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
+}
+
+// A label's code points as Punycode, without its "xn--".
+function __urlPunycode(input: Ref<i64[]>): string {
+  let out: u8[] = [];
+  for (const c of input) if (c < 128) out.push(c as u8);
+  const basic = out.length as i64;
+  if (basic > 0) out.push(45);
+  const total = input.length as i64;
+  let h = basic;
+  let n = 128;
+  let delta = 0;
+  let bias = 72;
+  while (h < total) {
+    let m = 0x10FFFF + 1;
+    for (const c of input) if (c >= n && c < m) m = c;
+    delta += (m - n) * (h + 1);
+    n = m;
+    for (const c of input) {
+      if (c < n) delta += 1;
+      if (c !== n) continue;
+      let q = delta;
+      let k = 36;
+      while (true) {
+        const t = __urlPunyThreshold(k, bias);
+        if (q < t) break;
+        const digit = t + (q - t) % (36 - t);
+        out.push((digit < 26 ? digit + 97 : digit + 22) as u8);
+        q = (q - t) / (36 - t);
+        k += 36;
+      }
+      out.push((q < 26 ? q + 97 : q + 22) as u8);
+      bias = __urlPunyAdapt(delta, h + 1, h === basic);
+      delta = 0;
+      h += 1;
+    }
+    delta += 1;
+    n += 1;
+  }
+  return __urlText(out);
+}
+
+// Punycode as code points, or null when it isn't valid Punycode.
+function __urlUnpunycode(input: string): i64[] | null {
+  const points = __urlPoints(input);
+  const len = points.length as i64;
+  let end = -1;
+  for (let j = 0; j < len; j++) if (points[j as usize] === 45) end = j;
+  let out: i64[] = [];
+  for (let j = 0; j < end; j++) {
+    if (points[j as usize] >= 128) return null;
+    out.push(points[j as usize]);
+  }
+  let pos = end > 0 ? end + 1 : 0;
+  let i = 0;
+  let n = 128;
+  let bias = 72;
+  while (pos < len) {
+    const old = i;
+    let w = 1;
+    let k = 36;
+    while (true) {
+      if (pos >= len) return null;
+      const c = points[pos as usize];
+      pos += 1;
+      const digit = c >= 48 && c <= 57 ? c - 22 : c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 97 : -1;
+      if (digit < 0) return null;
+      i += digit * w;
+      // Far past the largest code point, so the arithmetic can't overflow.
+      if (i > 0xFFFFFFFF || w > 0xFFFFFFFF) return null;
+      const t = __urlPunyThreshold(k, bias);
+      if (digit < t) break;
+      w *= 36 - t;
+      k += 36;
+    }
+    const count = (out.length as i64) + 1;
+    bias = __urlPunyAdapt(i - old, count, old === 0);
+    n += i / count;
+    i = i % count;
+    if (n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF)) return null;
+    out.push(0);
+    for (let j = (out.length as i64) - 1; j > i; j--) out[j as usize] = out[(j - 1) as usize];
+    out[i as usize] = n;
+    i += 1;
+  }
+  return out;
+}
+
+// node:url's domainToASCII: a domain as a URL's host would hold it, or "" when it can't be one.
+function __idnToAscii(domain: string): string {
+  const host = __urlHostOf(__urlPoints(domain), true);
+  return host.error.length > 0 || host.host.startsWith("[") ? "" : host.host;
+}
+
+// node:url's domainToUnicode: the same domain with each "xn--" label decoded.
+function __idnToUnicode(domain: string): string {
+  const ascii = __idnToAscii(domain);
+  let out: string[] = [];
+  for (const label of ascii.split(".")) {
+    const decoded = label.startsWith("xn--") ? __urlUnpunycode(label.slice(4)) : null;
+    out.push(decoded === null ? label : __urlPointsText(decoded));
+  }
+  return out.join(".");
 }
 
 function __urlForbiddenHost(c: i64): boolean {

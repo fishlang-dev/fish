@@ -2,6 +2,9 @@
 // of the program, and metrics() renders every one in the text exposition format. A program that
 // imports this and serves gets http_requests_total and http_request_duration_seconds, by method and
 // status, recorded by serve. Values come first and labels second, as in inc(2, { method: "GET" }).
+// While spans go to an OTLP collector, every metric also goes there with each batch, and every
+// OTEL_METRIC_EXPORT_INTERVAL milliseconds (60000) while serving, unless OTEL_METRICS_EXPORTER is
+// "none".
 export type MetricOptions = { name: string; help: string; labelNames?: string[] };
 // buckets are the upper bounds, increasing; Prometheus's defaults when not given.
 export type HistogramOptions = { name: string; help: string; labelNames?: string[]; buckets?: number[] };

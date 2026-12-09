@@ -24,9 +24,12 @@ function equivalents(): Map<string, Equivalent> {
   // async-mutex holds its lock across `await`, which a Semaphore's permit can and a Lock can't.
   m.set("async-mutex", IN_STD("Semaphore"));
   m.set("p-limit", IN_STD("Semaphore"));
-  // Both run a list of tasks and reject with the first to fail; a `concurrency` option still
-  // wants a Semaphore beside the group.
-  add(m, ["p-all", "p-map"], IN_STD("taskGroup, with { maxConcurrent: n } for a concurrency limit"));
+  // p-all runs a list of tasks and rejects with the first to fail.
+  m.set("p-all", IN_STD("taskGroup, with { maxConcurrent: n } for a concurrency limit"));
+  m.set("p-map", IN_STD("std:async's mapConcurrent"));
+  add(m, ["lodash.debounce", "debounce", "just-debounce-it"], IN_STD("std:async's debounce"));
+  add(m, ["lodash.throttle", "throttle-debounce"], IN_STD("std:async's throttle and debounce"));
+  m.set("dataloader", IN_STD("std:async's DataLoader"));
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
@@ -43,8 +46,11 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["dayjs", "date-fns", "moment", "luxon"], IN_STD("Date.parse for ISO 8601 and HTTP dates, and std:date's format(date, pattern)"));
   add(m, ["pino", "winston", "bunyan"], IN_STD("std:log"));
   add(m, ["prom-client", "express-prom-bundle"], IN_STD("std:metrics, with request metrics recorded by serve"));
+  add(m, ["@godaddy/terminus", "lightship"], IN_STD("std:health's /healthz and /readyz, with readiness failing while serve drains"));
+  add(m, ["@sentry/node", "@sentry/bun"], IN_STD("std:sentry's init, captureException and captureMessage, with handler panics reported by serve"));
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
+  add(m, ["mysql", "mysql2"], IN_STD("std:mysql's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
@@ -53,6 +59,11 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
   add(m, ["ioredis", "redis"], IN_STD("std:redis's createClient"));
+  m.set("kafkajs", IN_STD("std:kafka's Kafka, with consumers read through for await rather than run({ eachMessage })"));
+  add(m, ["nats", "@nats-io/transport-node"], IN_STD("std:nats's connect, with subscriptions read through for await over messages()"));
+  add(m, ["mqtt", "async-mqtt"], IN_STD("std:mqtt's connectAsync, with messages read through for await over messages()"));
+  m.set("mongodb", IN_STD("std:mongodb's MongoClient"));
+  m.set("amqplib", IN_STD("std:amqp's connect"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
   m.set("chokidar", PLANNED("File watching"));
@@ -68,6 +79,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["generic-pool", "tarn"], IN_STD("std:pool's Pool"));
   add(m, ["n-readlines", "line-reader"], IN_STD("std:io's BufReader"));
   m.set("connect-timeout", IN_STD("std:timeout's timeout"));
+  m.set("p-timeout", IN_STD("std:async's withTimeout"));
   add(m, ["@octokit/webhooks-methods", "svix", "standardwebhooks"], IN_STD("std:webhook's verifyWebhook and webhook"));
   add(m, ["express-session", "connect-redis", "hono-sessions"], IN_STD("std:session's session and req.session"));
   add(m, ["csurf", "csrf-csrf", "@fastify/csrf-protection"], IN_STD("std:csrf's csrf and csrfToken"));
@@ -94,10 +106,20 @@ function equivalents(): Map<string, Equivalent> {
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
   add(m, ["argon2", "jsonwebtoken", "jose"], IN_STD("std:auth's signJwt, verifyJwt, hashPassword and verifyPassword (and their Sync forms)"));
+  add(m, ["numeral", "format-number", "number-format.js"], IN_STD("std:math's formatNumber"));
+  add(m, ["simple-statistics", "stats-lite"], IN_STD("std:math's mean, median, percentile and stddev"));
   add(m, ["denque", "double-ended-queue"], IN_STD("std:collections's Deque"));
   add(m, ["heap-js", "tinyqueue", "js-priority-queue", "fastpriorityqueue", "@datastructures-js/priority-queue"], IN_STD("std:collections's PriorityQueue"));
   add(m, ["sorted-btree", "bintrees", "functional-red-black-tree", "@js-sdsl/ordered-map", "@js-sdsl/ordered-set"], IN_STD("std:collections's SortedMap and SortedSet"));
   add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
+  add(m, ["hi-base32", "base32-encode", "base32-decode", "rfc4648", "base32.js"], IN_STD("std:encoding's toBase32 and fromBase32"));
+  add(m, ["bs58", "base-x", "base58-js"], IN_STD("std:encoding's toBase58 and fromBase58"));
+  add(m, ["punycode", "tr46", "idna-uts46-hx"], IN_STD("std:text's domainToASCII and domainToUnicode, and URL hosts"));
+  add(m, ["slugify", "@sindresorhus/slugify", "slug", "url-slug"], IN_STD("std:text's slugify"));
+  add(m, ["escape-html", "he", "html-entities", "entities", "html-escaper", "lodash.escape", "lodash.unescape"], IN_STD("std:text's escapeHtml and unescapeHtml"));
+  add(m, ["leven", "fastest-levenshtein", "fast-levenshtein", "js-levenshtein", "damerau-levenshtein", "didyoumean", "closest-match"], IN_STD("std:text's levenshtein, damerauLevenshtein and closest"));
+  add(m, ["word-wrap", "wordwrap", "dedent", "ts-dedent", "split-lines"], IN_STD("std:text's wrap, dedent, displayWidth and splitLines"));
+  add(m, ["change-case", "camelcase", "decamelize", "snake-case", "param-case", "pascal-case", "constant-case", "lodash.camelcase", "lodash.snakecase", "lodash.kebabcase"], IN_STD("std:text's toCamelCase, toSnakeCase, toKebabCase, toPascalCase and toConstantCase, also while compiling"));
   add(m, ["bcryptjs", "bcrypt"], IN_STD("std:auth's hashPassword, which hashes with argon2id rather than bcrypt"));
   m.set("@noble/ciphers", IN_STD("crypto.encrypt and decrypt, with AES-256-GCM or ChaCha20-Poly1305"));
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));

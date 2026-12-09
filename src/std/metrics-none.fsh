@@ -4,3 +4,7 @@ function __metricsStart(): f64 {
 }
 
 function __metricsServed(_method: string, _status: i64, _began: f64): void {}
+
+function __metricsOtlp(_start: i64, _now: i64): string {
+  return "";
+}

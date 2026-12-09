@@ -568,3 +568,30 @@ test("fishc completions prints zsh's and fish's scripts, naming every command", 
   }
   removed(root);
 }, { timeout: 30_000 });
+
+test("process.build gives the package's version, a hash of the code, and the time only SOURCE_DATE_EPOCH sets", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "ident", [["fish.toml", `[package]\nname = "ident"\nversion = "2.3.4"\n`], ["src/main.fsh", `function main() {\n  const b = process.build;\n  console.log(b.version, b.commit === "", b.hash.length, b.time ?? "none");\n}\n`]]);
+  ran(fishcIn(p, ["build", "-o", "plain"]), 0, "", "", "the plain build");
+  same(ranOut(join(p, "plain")), "2.3.4 true 64 none\n", "the plain build's identity");
+  ran(fishcIn(p, ["build", "-o", "dated"], ["SOURCE_DATE_EPOCH=86400"]), 0, "", "", "the dated build");
+  same(ranOut(join(p, "dated")), "2.3.4 true 64 1970-01-02T00:00:00.000Z\n", "the dated build's identity");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--opt sets the optimization level a build compiles at, and takes only clang's levels", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "opt", [["main.fsh", `function sum(n: i64): i64 {\n  let s = 0;\n  for (let i = 0; i < n; i++) s += i * i;\n  return s;\n}\nfunction main() {\n  console.log(sum(1000));\n}\n`]]);
+  for (const level of ["0", "3", "z"]) {
+    ran(fishcIn(p, ["build", "main.fsh", `--opt=${level}`, "-o", `o${level}`]), 0, "", "", `--opt=${level}`);
+    same(ranOut(join(p, `o${level}`)), "332833500\n", `the --opt=${level} build`);
+  }
+  try {
+    assert(statSync(join(p, "o0")).size !== statSync(join(p, "o3")).size, "--opt=0 and --opt=3 built the same binary");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(fishcIn(p, ["build", "main.fsh", "--opt=4"]).err, "fishc build: '--opt' takes 0, 1, 2, 3, s or z, not '4'\n", "a level clang lacks");
+  same(fishcIn(p, ["run", "main.fsh", "--opt=2"]).err, "fishc run: '--opt' sets a build's optimization level; build with 'fishc build --opt=<level>'\n", "--opt on run");
+  removed(root);
+}, { timeout: 60_000 });

@@ -1530,9 +1530,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   call(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
     if (e.kind !== "call") return;
-    // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert` and the explicit
-    // panics read their arguments.
-    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e)) {
+    // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert`, std:math's bit
+    // operations and the explicit panics read their arguments.
+    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e)) {
       for (const a of e.args) this.expr(cx, a);
       return;
     }

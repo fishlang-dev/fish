@@ -21,7 +21,7 @@ const HTTP = HTTP2 + readText("src/std/http.fsh");
 // are sent to their collector over HTTP.
 const TRACE = readText("src/std/trace.fsh");
 
-// The spans fetch and std:postgres and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
+// The spans fetch and std:postgres, std:mysql and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
 // hook has a stub of the same name in TRACE_NONE, which every other program gets instead.
 const TRACE_SPANS = readText("src/std/trace-spans.fsh");
 
@@ -35,6 +35,13 @@ const METRICS = readText("src/std/metrics.fsh");
 
 // The hooks serve calls from METRICS, as stubs, in a program that serves without std:metrics.
 const METRICS_NONE = readText("src/std/metrics-none.fsh");
+
+// Error reports to a Sentry-compatible endpoint, in a program that imports std:sentry, whose
+// module wraps them; serve reports its handlers' panics and uncaught errors through them.
+const ERRORS = readText("src/std/errors.fsh");
+
+// The hooks serve calls from ERRORS, as stubs, in a program that serves without std:sentry.
+const ERRORS_NONE = readText("src/std/errors-none.fsh");
 
 // fetch, whose URLs the URL library's parser reads.
 const FETCH = readText("src/std/fetch.fsh");
@@ -239,6 +246,9 @@ export const STD_MODULES: Record<string, string> = {
   idempotency: readText("src/std/modules/idempotency.fsh"),
   // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
   timeout: readText("src/std/modules/timeout.fsh"),
+  // Helpers around futures, imported as std:async: withTimeout, mapConcurrent, debounce
+  // and throttle, Singleflight and DataLoader.
+  async: readText("src/std/modules/async.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
@@ -251,8 +261,18 @@ export const STD_MODULES: Record<string, string> = {
   // Seeded, explicitly insecure random numbers, imported as std:random: SplitMix64, the same
   // sequence for a seed everywhere.
   random: readText("src/std/modules/random.fsh"),
+  // Integer and float math beyond Math, imported as std:math: bit operations through LLVM's
+  // intrinsics, integer math, statistics on number arrays, float comparison and formatNumber.
+  math: readText("src/std/modules/math.fsh"),
+  // base32 (RFC 4648 and Crockford) and base58 text of bytes and back, imported as std:encoding.
+  encoding: readText("src/std/modules/encoding.fsh"),
+  // Text utilities, imported as std:text: international domain names, slugs, HTML escaping,
+  // string distance, wrapping and case conversion.
+  text: readText("src/std/modules/text.fsh") + readText("src/std/entities.fsh"),
   // ULIDs, imported as std:ulid: Crockford base32 IDs that sort by when they were made.
   ulid: readText("src/std/modules/ulid.fsh"),
+  // Secret<T>, a value that prints as [redacted] and is read only through expose(), as std:secret.
+  secret: readText("src/std/modules/secret.fsh"),
   // Dates written by a pattern, imported as std:date: date-fns's format and its Unicode tokens.
   date: readText("src/std/modules/date.fsh"),
   // CSV as RFC 4180 writes it, imported as std:csv: typed rows by the header's names, writing, and
@@ -287,16 +307,37 @@ export const STD_MODULES: Record<string, string> = {
   // Postgres over its wire protocol: a pool of connections, statements with parameters sent apart from
   // their text, and rows read by column name into a type.
   postgres: readText("src/std/modules/postgres.fsh"),
+  // MySQL over its wire protocol, imported as std:mysql: a pool of connections, prepared statements
+  // whose values travel in binary apart from their text, and rows read by column name into a type.
+  mysql: readText("src/std/modules/mysql.fsh"),
   // Redis over RESP2, as node-redis's createClient shapes it: commands on a pool of connections,
   // and publish and subscribe.
   // JSON Web Tokens and password hashes over OpenSSL, whose calls live in the TLS half of the
   // runtime: signJwt, verifyJwt, hashPassword and verifyPassword, with sync forms of the last two.
   auth: readText("src/std/modules/auth.fsh"),
   redis: readText("src/std/modules/redis.fsh"),
+  // Kafka over its binary protocol, as kafkajs shapes it: producers batching per partition, and
+  // consumer groups committing offsets, read with for await.
+  kafka: readText("src/std/modules/kafka.fsh"),
+  // NATS over its text protocol, as nats.js shapes it: publish, subscribe with queue groups, and
+  // request and reply through one inbox subscription.
+  nats: readText("src/std/modules/nats.fsh"),
+  // MQTT 3.1.1 and 5 over TCP or WebSockets, as mqtt.js's async API shapes it: QoS 0 and 1,
+  // retained messages, and every subscription's messages read with for await.
+  mqtt: readText("src/std/modules/mqtt.fsh"),
+  // MongoDB over OP_MSG, as the Node driver shapes it: collections typed through each document's
+  // JSON form, cursors read batch by batch, a pool of connections and SCRAM-SHA-256.
+  mongodb: readText("src/std/modules/mongodb.fsh"),
+  // AMQP 0-9-1 for RabbitMQ, as amqplib shapes it: channels over one connection, queues and
+  // exchanges declared, messages published, consumed and acknowledged.
+  amqp: readText("src/std/modules/amqp.fsh"),
   // SQLite through the system's library, which links into a program only when it imports this:
   // statements with parameters bound apart from their text, and rows read by column name into a
   // type, as the postgres module reads them.
   sqlite: readText("src/std/modules/sqlite.fsh"),
+  // A database whichever of std's drivers it is, imported as std:db: an interface std:postgres's
+  // and std:mysql's Pool and std:sqlite's Database implement, and query, execute and exec over it.
+  db: readText("src/std/modules/db.fsh"),
   // Numbered SQL files applied once in order, imported as std:migrations: read from a directory
   // at run time, or embedded with std:comptime's readText; Pool.migrate and Database.migrate
   // apply them.
@@ -326,6 +367,15 @@ export const STD_MODULES: Record<string, string> = {
   // Prometheus counters, gauges and histograms, imported as std:metrics, over METRICS's state.
   metrics: readText("src/std/modules/metrics.fsh"),
   trace: readText("src/std/modules/trace.fsh"),
+  // Error reports to a Sentry-compatible endpoint, as @sentry/node's init, captureException and
+  // captureMessage, imported as std:sentry.
+  sentry: readText("src/std/modules/sentry.fsh"),
+  // CPU and heap profiles served in pprof's format by a --profile or --heap-profile build, behind
+  // FISH_PPROF_TOKEN, imported as std:pprof.
+  pprof: readText("src/std/modules/pprof.fsh"),
+  // Liveness and readiness endpoints with per-check timeouts, readiness failing while serve
+  // drains, imported as std:health.
+  health: readText("src/std/modules/health.fsh"),
   // Data structures beyond Array, Map and Set, imported as std:collections.
   collections: readText("src/std/modules/collections.fsh"),
   // systemd's notify protocol and watchdog, imported as std:systemd; socket activation is in bind.
@@ -359,7 +409,7 @@ export const STD_MODULES: Record<string, string> = {
 // `process.argv`, called with nothing, and `env` as a table, `process.env.HOME` and
 // `process.env[name]` calling it with the key.
 export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
-  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", execPath: "value", pid: "value", ppid: "value", stdin: "value", stdout: "value", stderr: "value" },
+  process: { argv: "value", env: "table", shutdown: "value", platform: "value", arch: "value", build: "value", execPath: "value", pid: "value", ppid: "value", stdin: "value", stdout: "value", stderr: "value" },
   Bun: { argv: "value", env: "table", stdin: "value", version: "value" },
   os: { constants: "value" },
 };
@@ -369,7 +419,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -447,7 +497,7 @@ const PLATFORM_DEV = readText("src/std/platform-dev.fsh");
 // the handlers loaded last. The fishdev_host_* functions are the host's C glue.
 const DEV_HOST = readText("src/std/dev-host.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -462,7 +512,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -473,6 +523,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let noSpans = sections.shift()!;
   let metering = sections.shift()!;
   let noMetering = sections.shift()!;
+  let reporting = sections.shift()!;
+  let noReporting = sections.shift()!;
   let fetching = sections.shift()!;
   let served = sections.shift()!;
   let core = sections.shift()!;
@@ -535,14 +587,16 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest"]);
+  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logOn", "__errorsCapture"]);
   // std:metrics' module names __metricsRender, and its handler a Response.
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
-  const fetchUsed = httpUsed && (lambdaBuild || uses(compilation, seen, fetching, ["fetch"]));
+  // std:sentry's module names __errorsCapture, whose reports go out through fetch.
+  const reported = uses(compilation, seen, reporting, ["__errorsCapture"]);
+  const fetchUsed = httpUsed && (lambdaBuild || reported || uses(compilation, seen, fetching, ["fetch"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
-  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
+  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
   const jsonUsed = uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
@@ -580,9 +634,11 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   }
   if (metered) take(compilation, chosen, metering);
   else if (httpUsed) take(compilation, chosen, noMetering);
+  if (reported) take(compilation, chosen, reporting);
+  else if (httpUsed) take(compilation, chosen, noReporting);
   if (devHostUsed) take(compilation, chosen, devHost);
   if (fetchUsed) take(compilation, chosen, fetching);
-  // std:postgres and std:sqlite's code calls __traceQuery.
+  // std:postgres, std:mysql and std:sqlite's code calls __traceQuery.
   if (fetchUsed || seen.names.has("__traceQuery")) {
     if (traced) take(compilation, chosen, spans);
     else take(compilation, chosen, noSpans);

@@ -62,3 +62,14 @@ function hexDigit(b: u8): i64 {
   if (c >= 97 && c <= 102) return c - 87;
   return -1;
 }
+
+// A domain as a URL's host holds it, each label outside ASCII as Punycode, or "" when it can't be
+// a host.
+export function domainToASCII(domain: string): string {
+  return __idnToAscii(domain);
+}
+
+// A domain with each "xn--" label decoded from Punycode, or "" when it can't be a host.
+export function domainToUnicode(domain: string): string {
+  return __idnToUnicode(domain);
+}

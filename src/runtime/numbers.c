@@ -202,6 +202,104 @@ fsh_str *fsh_rt_int_to_fixed(__int128 v, int32_t is_signed, int64_t f) {
   }
   return fsh_str_done(s);
 }
+
+// The k significant digits of x > 0, finite, the nearest from its exact decimal value and the
+// larger of two equally near, as toPrecision and toExponential pick them, into digits; gives the
+// power of ten of the first. k of 0 gives the fewest digits that read back as x, as String(x)
+// writes them, and sets k.
+static int fsh_significant(double x, int *k, char *digits) {
+  char text[800];
+  if (*k == 0) {
+    for (*k = 1; *k < 17; (*k)++) {
+      snprintf(text, sizeof text, "%.*e", *k - 1, x);
+      if (strtod(text, NULL) == x) break;
+    }
+    snprintf(text, sizeof text, "%.*e", *k - 1, x);
+    digits[0] = text[0];
+    if (*k > 1) memcpy(digits + 1, text + 2, *k - 1);
+    return atoi(strchr(text, 'e') + 1);
+  }
+  // 780 places hold a double's whole exact expansion, so printf rounds nothing here.
+  snprintf(text, sizeof text, "%.780e", x);
+  int e = atoi(strchr(text, 'e') + 1);
+  char exact[790];
+  exact[0] = text[0];
+  memcpy(exact + 1, text + 2, 780);
+  memcpy(digits, exact, *k);
+  if (exact[*k] >= '5') {
+    int i = *k - 1;
+    for (; i >= 0 && digits[i] == '9'; i--) digits[i] = '0';
+    if (i < 0) {
+      digits[0] = '1';
+      e++;
+    } else digits[i]++;
+  }
+  return e;
+}
+
+// JavaScript's toExponential: f digits after the point, or as many as String(x) needs when f is
+// -1. NaN and the infinities print as String(x) does.
+fsh_str *fsh_rt_to_exponential(double x, int64_t f) {
+  if (!isfinite(x)) return fsh_rt_str_from_f64(x);
+  char out[128], digits[110];
+  int n = 0, k = (int)f + 1, e = 0;
+  if (x < 0) {
+    out[n++] = '-';
+    x = -x;
+  }
+  if (x == 0) {
+    if (k == 0) k = 1;
+    memset(digits, '0', k);
+  } else e = fsh_significant(x, &k, digits);
+  out[n++] = digits[0];
+  if (k > 1) {
+    out[n++] = '.';
+    memcpy(out + n, digits + 1, k - 1);
+    n += k - 1;
+  }
+  n += snprintf(out + n, sizeof out - n, "e%c%d", e < 0 ? '-' : '+', e < 0 ? -e : e);
+  return fsh_str_of(out, n);
+}
+
+// JavaScript's toPrecision: p significant digits, or String(x) when p is 0, written with an exponent when the first digit's
+// power of ten is below -6 or at least p. NaN and the infinities print as String(x) does.
+fsh_str *fsh_rt_to_precision(double x, int64_t p) {
+  if (p == 0 || !isfinite(x)) return fsh_rt_str_from_f64(x);
+  char out[256], digits[110];
+  int n = 0, k = (int)p, e = 0;
+  if (x < 0) {
+    out[n++] = '-';
+    x = -x;
+  }
+  if (x == 0) memset(digits, '0', k);
+  else e = fsh_significant(x, &k, digits);
+  if (e < -6 || e >= k) {
+    out[n++] = digits[0];
+    if (k > 1) {
+      out[n++] = '.';
+      memcpy(out + n, digits + 1, k - 1);
+      n += k - 1;
+    }
+    n += snprintf(out + n, sizeof out - n, "e%c%d", e < 0 ? '-' : '+', e < 0 ? -e : e);
+  } else if (e >= 0) {
+    memcpy(out + n, digits, e + 1);
+    n += e + 1;
+    if (e + 1 < k) {
+      out[n++] = '.';
+      memcpy(out + n, digits + e + 1, k - e - 1);
+      n += k - e - 1;
+    }
+  } else {
+    out[n++] = '0';
+    out[n++] = '.';
+    memset(out + n, '0', -(e + 1));
+    n += -(e + 1);
+    memcpy(out + n, digits, k);
+    n += k;
+  }
+  return fsh_str_of(out, n);
+}
+
 fsh_str *fsh_rt_str_from_f32(float x);
 
 // toString(radix) on an integer: its exact digits, as a bigint's.

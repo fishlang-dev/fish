@@ -1,7 +1,7 @@
 // `fishc build -g`, DWARF line tables mapping the program's instructions to `.fsh` lines and
 // variables describing its parameters and locals, each IR read from the native fishc's `--emit-llvm`.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fishc, fishcPath, ran, removed, same, scratch, text, type Ran } from "./support.fsh";
 
@@ -261,5 +261,27 @@ test("a -g build of the same program in two directories is byte-identical", () =
     const dwarf = (at: string) => `${at}.dSYM/Contents/Resources/DWARF/prog`;
     assert(spawnSync("cmp", [dwarf(binaries[0]!), dwarf(binaries[1]!)]).status === 0, "the .dSYMs differ");
   }
+  removed(root);
+}, { timeout: 120_000 });
+
+// The release binary shipped carries no DWARF: it is in a .dSYM beside it on macOS, and in a .debug
+// file its .gnu_debuglink names on Linux.
+test("a release -g build keeps its debug info in a file of its own", () => {
+  const root = scratch("fish-debuginfo-");
+  const file = place(root, "split", [["main.fsh", program()]]);
+  const dir = join(root, "split");
+  ran(fishc(dir, ["build", file, "--release", "-g", "-o", "prog"]), 0, "", "", "the release -g build");
+  try {
+    const files = readdirSync(dir);
+    if (process.platform === "darwin") assert(files.includes("prog.dSYM"), `no prog.dSYM: ${JSON.stringify(files)}`);
+    else {
+      assert(files.includes("prog.debug"), `no prog.debug: ${JSON.stringify(files)}`);
+      const binary = new TextDecoder().decode(readFileSync(join(dir, "prog")));
+      assert(binary.includes(".gnu_debuglink") && !binary.includes(".debug_info"), "the binary still holds its DWARF, or names no .debug file");
+    }
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(text(spawnSync(join(dir, "prog"), []).stdout), "3\n", "the split build's output");
   removed(root);
 }, { timeout: 120_000 });
