@@ -65,11 +65,11 @@ const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "WebSocket", "EventSource", "MessageEvent", "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session", "ClientError", "ident"];
+const HIDDEN_NAMES = [...URL_NAMES, "WebSocket", "EventSource", "MessageEvent", "TypeError", "Date", "RangeError", "Html", "Blob", "File", "FormData", "lastError", "Session", "ClientError", "ident"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "Blob", "File", "FormDataEntryValue", "CookieJar", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {

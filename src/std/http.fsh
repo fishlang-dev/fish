@@ -475,6 +475,72 @@ function __httpRequestBody(body: string | u8[] | FormData | URLSearchParams, hea
   return __httpBody(body);
 }
 
+// A blob, as the File API's: immutable bytes and their media type.
+class Blob {
+  type: string;
+  #bytes: u8[];
+
+  constructor(parts?: (string | u8[] | Blob)[], options?: { type?: string }) {
+    let bytes: u8[] = [];
+    if (parts !== null) {
+      for (const part of parts) {
+        if (typeof part === "string") {
+          for (const b of new TextEncoder().encode(part)) bytes.push(b);
+        } else if (part instanceof Blob) {
+          for (const b of part.#bytes) bytes.push(b);
+        } else for (const b of part) bytes.push(b);
+      }
+    }
+    this.type = __blobType(options?.type ?? "");
+    this.#bytes = bytes;
+  }
+
+  get size(): i64 {
+    return this.#bytes.length as i64;
+  }
+
+  async bytes(): Promise<u8[]> {
+    return this.#bytes.clone();
+  }
+
+  // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
+  async text(): Promise<string> {
+    return new TextDecoder().decode(this.#bytes);
+  }
+
+  // The bytes from start up to end, each counted from the end when negative and kept within the
+  // size, typed contentType or "".
+  slice(start?: i64, end?: i64, contentType?: string): Blob {
+    const size = this.#bytes.length as i64;
+    const from = __blobAt(start ?? 0, size);
+    const to = __blobAt(end ?? size, size);
+    let out = new Blob([], { type: contentType ?? "" });
+    for (let i = from; i < to; i++) out.#bytes.push(this.#bytes[i as usize]);
+    return out;
+  }
+
+  clone(): Blob {
+    let copy = new Blob([], { type: this.type });
+    copy.#bytes = this.#bytes.clone();
+    return copy;
+  }
+}
+
+// A Blob's type as the File API keeps one: lower case, or "" when it holds a character outside
+// U+0020 to U+007E.
+function __blobType(type: string): string {
+  for (let i = 0; i < type.length; i++) {
+    const c = type.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return "";
+  }
+  return type.toLowerCase();
+}
+
+function __blobAt(at: i64, size: i64): i64 {
+  if (at < 0) return Math.max(size + at, 0);
+  return Math.min(at, size);
+}
+
 // A file, as the File API's: its name, its media type in lower case, and its bytes.
 class File {
   name: string;
@@ -1004,6 +1070,12 @@ class Request {
     return this.#body.clone();
   }
 
+  // The body as a Blob typed by its Content-Type header; a streamed one read to its end, once.
+  async blob(): Promise<Blob> {
+    const bytes = await this.bytes();
+    return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
+  }
+
   // The body read as JSON into a T.
   async json<T>(): Promise<T> throws JsonError {
     const text = await this.text();
@@ -1406,6 +1478,12 @@ class Response {
     if (!this.#stream.update((s) => s.length > 0)) return this.#body.clone();
     const text = await this.text();
     return new TextEncoder().encode(text);
+  }
+
+  // The body as a Blob typed by its Content-Type header; a streamed one read as bytes() reads it.
+  async blob(): Promise<Blob> {
+    const bytes = await this.bytes();
+    return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
   }
 
   // The body read as JSON into a T, a streamed one read to its end first.
