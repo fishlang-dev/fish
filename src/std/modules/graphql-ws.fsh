@@ -41,7 +41,7 @@ export class GqlEvents {
   }
 
   async emit(this: Mut<this>, event: GqlOut): Promise<void> {
-    const body = await gqlLoading(gqlExecuteEvent(this.#state.clone(), this.#root.clone(), this.#rootType.clone(), this.#op.clone(), this.#doc.clone(), this.#state.types.clone(), this.#vars.clone(), event));
+    const body = await gqlLoading(this.#state.clone(), this.#root.clone(), this.#rootType.clone(), this.#op.clone(), this.#doc.clone(), this.#state.types.clone(), this.#vars.clone(), event);
     // The client may have completed the operation while the event ran.
     if (this.#stop.aborted) return;
     gqlWsSend(this.#sender, this.#id.clone(), "next", body);
@@ -293,7 +293,7 @@ async function gqlWsRun(state: shared<GqlState>, id: string, payload: Json, send
     const mutating = op.kind === "mutation";
     const root = mutating ? state.mutation[0].clone() : state.query.clone();
     const rootType = mutating ? state.mutationType.clone() : state.queryType.clone();
-    const body = await gqlLoading(gqlExecute(state.clone(), root, rootType, op, doc, state.types.clone(), vars));
+    const body = await gqlLoading(state.clone(), root, rootType, op, doc, state.types.clone(), vars, null);
     if (!stop.aborted) gqlWsSend(sender, id, "next", body);
     return true;
   }
