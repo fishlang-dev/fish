@@ -4337,6 +4337,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.locals().get(node)!;
   }
 
+  /** @throws {CompileError} */
+  alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void {
+    const local = this.innerScope().get(name);
+    if (local === undefined) throw new CompileError("E0607", `'${name}' isn't bound by the first alternative; every alternative of a pattern binds the same names`, node.start, node.end);
+    const first = this.cx.localOf(local).type;
+    if (first !== type) {
+      const show = (t: Type) => this.cx.tables.typing.show(t);
+      throw new CompileError("E0607", `'${name}' is a '${show(type)}' here but a '${show(first)}' in the first alternative; every alternative binds a name with one type`, node.start, node.end);
+    }
+    this.cx.tables.declarations.add(node.id);
+    this.locals().set(cloneExpr(node), local);
+  }
+
   captured(lId: LocalId): boolean {
     return this.capturesHas(lId);
   }

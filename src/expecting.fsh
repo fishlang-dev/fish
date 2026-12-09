@@ -19,6 +19,8 @@ import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LIT
 // results and effects, `match`, `|>` and patterns.
 export class Expecting<C extends Context> {
   ctx: Mut<C>;
+  // Above 0 while a pattern's later alternative is checked, whose names are the first's.
+  aliasing: usize = 0;
 
   constructor(ctx: Mut<C>) {
     this.ctx = ctx;
@@ -892,7 +894,9 @@ export class Expecting<C extends Context> {
         }, false, true);
         const mustBorrow = borrowing || (noMove && nonCopyable);
         const bound = mustBorrow && !this.typing().isCopy(type) ? this.ctx.tables().typing.refType(type, false) : type;
-        this.ctx.bind(p.name, bound, { id: p.id, kind: "ident", name: p.name, start: p.start, end: p.end });
+        const node: Expr = { id: p.id, kind: "ident", name: p.name, start: p.start, end: p.end };
+        if (this.aliasing > 0) this.ctx.alias(p.name, bound, node);
+        else this.ctx.bind(p.name, bound, node);
         { this.recordPattern(p, type, { kind: "any" }); return; }
       }
       case "literal": {
@@ -1026,9 +1030,23 @@ export class Expecting<C extends Context> {
         }
         { this.recordPattern(p, type, { kind: "array", element, items }); return; }
       }
+      // Every alternative binds the names the first does, which are the same bindings.
       case "or": {
-        for (const alt of p.patterns) this.pattern(alt, type, borrowing, noMove);
-        for (const alt of p.patterns) for (const b of bindings(alt)) if (this.ctx.held().locals.getById(b.id) !== undefined) throw unsupported("alternatives binding names", p);
+        this.pattern(p.patterns[0]!, type, borrowing, noMove);
+        const names = this.boundNames(p.patterns[0]!);
+        this.aliasing++;
+        try {
+          for (let i: usize = 1; i < p.patterns.length; i++) {
+            const alt: Ref<Pattern> = p.patterns[i]!;
+            this.pattern(alt, type, borrowing, noMove);
+            const own = this.boundNames(alt);
+            const lacking = names.find((n) => !own.includes(n));
+            if (lacking !== undefined) throw new CompileError("E0607", `this alternative doesn't bind '${lacking}', which the first does; every alternative of a pattern binds the same names`, alt.start, alt.end);
+            if (own.length !== names.length) throw new CompileError("E0607", "this alternative binds a name more than once; every alternative of a pattern binds the same names, once each", alt.start, alt.end);
+          }
+        } finally {
+          this.aliasing--;
+        }
         let alternatives: Pattern[] = [];
         for (const alt of p.patterns) alternatives.push(clonePattern(alt));
         { this.recordPattern(p, type, { kind: "or", alternatives }); return; }
@@ -1036,6 +1054,13 @@ export class Expecting<C extends Context> {
       default:
         throw unsupported(`${p.kind} patterns`, p);
     }
+  }
+
+  // The names a checked pattern binds; a bare name may be an enum's member instead.
+  private boundNames(this: Mut<this>, p: Ref<Pattern>): string[] {
+    let names: string[] = [];
+    for (const b of bindings(p)) if (this.ctx.held().locals.getById(b.id) !== undefined) names.push(b.name);
+    return names;
   }
 
   // A range's end: an integer, or a one-character string's code point.

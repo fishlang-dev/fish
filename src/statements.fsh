@@ -1370,11 +1370,12 @@ export class Statements<H extends CodegenHost> {
   // Binds the names a pattern gives, in the arm's scope: a pointer into where the value lives,
   // for a borrowing binding; otherwise the value, moved out of a temporary the match owns, or a
   // copy. A part with no place of its own to point at is pointed at in a copy of its bits.
-  bindAll(this: Mut<this>, p: Ref<Pattern>, v: string, at: string | undefined, move: boolean): void {
+  bindAll(this: Mut<this>, p: Ref<Pattern>, v: string, at: string | undefined, move: boolean, again = false): void {
     const info = this.host.cur().patterns.get(p)!;
     if (info.kind === "any" && p.kind === "ident") {
       const local = this.host.resolved(keyAt(p.id, p.start, p.end));
-      this.reserve(local);
+      // A later alternative's name is the first's binding, whose slot is already reserved.
+      if (!again) this.reserve(local);
       // A binding borrowing the part points where it lives; one of a part that is itself a
       // reference, like a `Mut` field, holds that reference.
       const part2 = this.host.loc(local).type;
@@ -1390,12 +1391,29 @@ export class Statements<H extends CodegenHost> {
       }
       const slot2 = this.slot(local);
       const part = this.host.loc(local).type;
-      this.transfers().own(slot2, part);
+      if (!again) this.transfers().own(slot2, part);
       const taken = move && (at !== undefined && at !== "") && this.host.needsDrop(info.type);
       if (taken) this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at!}`);
       const part3 = this.host.loc(local).type;
       const line2 = `store ${this.host.llvm(part3)} ${taken ? v : this.copied(v, info.type)}, ptr ${this.slot(local)}`;
       this.host.emit(line2);
+      return;
+    }
+    // Which alternative matched is tested again, and its parts bound to the names every
+    // alternative shares.
+    if (info.kind === "or") {
+      if (bindings(p).length === 0) return;
+      const done = this.host.label();
+      for (let i: usize = 0; i < info.alternatives.length; i++) {
+        const alt: Ref<Pattern> = info.alternatives[i]!;
+        const last = i + 1 === info.alternatives.length;
+        const next = last ? done : this.host.label();
+        if (!last) this.tested(alt, v, next);
+        this.bindAll(alt, v, at, move, again || i > 0);
+        this.host.emit(`br label %${done}`);
+        if (!last) this.host.startBlock(next);
+      }
+      this.host.startBlock(done);
       return;
     }
     if (info.kind === "variant") {
@@ -1409,7 +1427,7 @@ export class Statements<H extends CodegenHost> {
         const field = this.host.temp();
         this.host.emit(`${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`);
         const chosen = payloadAt !== undefined ? this.partAt(this.host.llvm(info.variant), payloadAt, i as usize) : undefined;
-        this.bindAll(arg, field, chosen, move);
+        this.bindAll(arg, field, chosen, move, again);
       }
       return;
     }
@@ -1428,18 +1446,18 @@ export class Statements<H extends CodegenHost> {
           this.host.emit(`${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing.fieldPath(single, key).map((i) => `i32 ${i}`).join(", ")}`);
         }
         const fieldOf2 = this.fieldOf(held, holder, key, type);
-        this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined);
+        this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined, again);
       }
       return;
     }
     if (info.kind === "at") {
-      this.bindAll(info.pattern, v, at, move);
-      this.bindAll(info.target, v, at, move);
+      this.bindAll(info.pattern, v, at, move, again);
+      this.bindAll(info.target, v, at, move, again);
       return;
     }
     if (info.kind === "typed") {
       if (info.inner === info.type) {
-        this.bindAll(info.arg, v, at, move);
+        this.bindAll(info.arg, v, at, move, again);
         return;
       }
       const converted = this.host.convert(v, info.type, info.inner);
@@ -1447,15 +1465,15 @@ export class Statements<H extends CodegenHost> {
       // their own, as a multi-member Option's are.
       if (info.held.length === 1) {
         const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
-        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined);
+        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined, again);
       } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
         const innerAt = this.host.alloca(this.host.llvm(info.inner));
         this.transfers().own(innerAt, info.inner);
         this.host.emit(`store ${this.host.llvm(info.inner)} ${converted}, ptr ${innerAt}`);
         this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
-        this.bindAll(info.arg, converted, innerAt, true);
+        this.bindAll(info.arg, converted, innerAt, true, again);
       } else {
-        this.bindAll(info.arg, converted, undefined, false);
+        this.bindAll(info.arg, converted, undefined, false, again);
       }
       return;
     }
@@ -1469,7 +1487,7 @@ export class Statements<H extends CodegenHost> {
         const [part, slot] = [this.host.temp(), this.host.alloca("ptr")];
         this.host.emit(`${part} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${bounds[k]![0]}, i64 ${bounds[k]![1]}, i32 1)`);
         this.host.emit(`store ptr ${part}, ptr ${slot}`);
-        this.bindAll(hole, part, slot, true);
+        this.bindAll(hole, part, slot, true, again);
       }
       return;
     }
@@ -1481,7 +1499,7 @@ export class Statements<H extends CodegenHost> {
         const i = iAt2;
         iAt2++;
         const { v: element, at: elementAt } = this.loadElement(data, info.element, i as usize);
-        this.bindAll(item, element, elementAt, move);
+        this.bindAll(item, element, elementAt, move, again);
       }
       return;
     }
@@ -1492,15 +1510,15 @@ export class Statements<H extends CodegenHost> {
       const convert2 = this.host.convert(v, info.type, info.inner);
       if (alone) {
         const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
-        this.bindAll(info.arg, convert2, innerAt, move && innerAt !== undefined);
+        this.bindAll(info.arg, convert2, innerAt, move && innerAt !== undefined, again);
       } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
         const innerAt = this.host.alloca(this.host.llvm(info.inner));
         this.transfers().own(innerAt, info.inner);
         this.host.emit(`store ${this.host.llvm(info.inner)} ${convert2}, ptr ${innerAt}`);
         this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
-        this.bindAll(info.arg, convert2, innerAt, true);
+        this.bindAll(info.arg, convert2, innerAt, true, again);
       } else {
-        this.bindAll(info.arg, convert2, undefined, false);
+        this.bindAll(info.arg, convert2, undefined, false, again);
       }
     }
   }

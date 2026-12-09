@@ -1993,6 +1993,15 @@ class Interpreter<H extends ComptimeHost> {
       return;
     }
     const subs = this.subPatterns(f, p);
+    // The alternative that matched binds the names every alternative shares.
+    if (kind === "or") {
+      for (const alt of subs) {
+        if (!this.tests(f, alt, copyValue(value))) continue;
+        this.bind(f, alt, value);
+        return;
+      }
+      return;
+    }
     const v = this.unwrap(value);
     if (kind === "some" || kind === "typed") {
       this.bind(f, subs[0]!, v);

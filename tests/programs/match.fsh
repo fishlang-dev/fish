@@ -2194,3 +2194,122 @@ function main() {
   console.log(x);
 }
 // error: cannot find name 'x'
+// case: match_alternatives_bind
+enum Shape {
+  Circle(f64),
+  Square(f64),
+  Rect(f64, f64),
+  Label(string),
+  Note(string),
+}
+
+type Tagged = { kind: "c"; r: i64 } | { kind: "s"; r: i64 } | { kind: "t"; w: i64 };
+
+function size(s: Ref<Shape>): f64 {
+  return match (s) {
+    case Circle(r) | Square(r) => r,
+    case Rect(w, _) => w,
+    case Label(_) | Note(_) => 0.0,
+  };
+}
+
+function text(s: Shape): string {
+  return match (s) {
+    case Label(t) | Note(t) => t,
+    case _ => "-",
+  };
+}
+
+function width(t: Tagged): i64 {
+  return match (t) {
+    case { kind: "c", r } | { kind: "s", r } => r,
+    case { kind: "t", w } => w * 10,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.5)), size(Shape.Square(2.5)), size(Shape.Rect(3.0, 4.0)));
+  console.log(text(Shape.Label("la" + "bel")), text(Shape.Note("no" + "te")), text(Shape.Circle(1.0)));
+  const notes = [Shape.Note("k" + 1), Shape.Label("kept" + 2)];
+  for (const n of notes) {
+    match (n) {
+      case Label(t) | Note(t) if t.length > 4 => console.log("long", t),
+      case Label(t) | Note(t) => console.log("short", t),
+      case _ => {},
+    }
+  }
+  console.log(width({ kind: "c", r: 1 }), width({ kind: "s", r: 2 }), width({ kind: "t", w: 3 }));
+  const tag: Tagged = { kind: "s", r: 7 };
+  if (tag matches { kind: "c", r } | { kind: "s", r }) console.log("round", r);
+  for (let i = 0; i < 3; i++) {
+    const taken = match (make(i)) {
+      case Label(t) | Note(t) => t,
+      case Circle(r) | Square(r) => `${r}`,
+      case _ => "rect",
+    };
+    console.log(taken);
+  }
+}
+
+function make(i: i64): Shape {
+  if (i === 0) return Shape.Note("moved" + i);
+  if (i === 1) return Shape.Square(0.5);
+  return Shape.Rect(1.0, 2.0);
+}
+// expect: 1.5 2.5 3
+// expect: label note -
+// expect: short k1
+// expect: long kept2
+// expect: 1 2 30
+// expect: round 7
+// expect: moved0
+// expect: 0.5
+// expect: rect
+// case: match_alternatives_missing_name
+enum Shape {
+  Circle(f64),
+  Square(f64),
+}
+
+function size(s: Shape): f64 {
+  return match (s) {
+    case Circle(r) | Square(_) => 1.0,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.0)));
+}
+// error: this alternative doesn't bind 'r', which the first does
+// case: match_alternatives_extra_name
+enum Shape {
+  Circle(f64),
+  Square(f64),
+}
+
+function size(s: Shape): f64 {
+  return match (s) {
+    case Circle(_) | Square(r) => r,
+  };
+}
+
+function main() {
+  console.log(size(Shape.Circle(1.0)));
+}
+// error: 'r' isn't bound by the first alternative
+// case: match_alternatives_other_type
+enum Value {
+  Int(i64),
+  Text(string),
+}
+
+function show(v: Value): string {
+  return match (v) {
+    case Int(x) | Text(x) => `${x}`,
+  };
+}
+
+function main() {
+  console.log(show(Value.Int(1)));
+}
+// error: here but a 'i64' in the first alternative

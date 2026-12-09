@@ -293,6 +293,9 @@ export interface Context {
   // Declares a name a pattern binds, read-only, in the arm's scope.
   /** @throws {CompileError} */
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId;
+  // Makes a name a later alternative of a pattern binds the binding the first one declared.
+  /** @throws {CompileError} */
+  alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void;
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
