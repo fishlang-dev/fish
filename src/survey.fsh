@@ -67,7 +67,7 @@ const RULES: Rule[] = [
   { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
   { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
   { id: "jsx", action: "guided", title: "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one" },
-  { id: "moduleForms", action: "unsupported", title: "namespace imports, 'import x = require()', 'export =' and dynamic import()", feature: "Namespace imports" },
+  { id: "moduleForms", action: "unsupported", title: "dynamic import(), 'import x = require()', 'export =' and re-exports of a whole package", feature: "Dynamic import with a literal path" },
   { id: "pathAliases", action: "guided", title: "imports through path aliases such as '@/lib' or '~/lib': list each under [paths] in fish.toml, as tsconfig's paths, as in \"@/*\" = \"src/*\"" },
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
   { id: "untypedPackages", action: "unsupported", title: "imports of installed npm packages with no TypeScript declarations", feature: "Calling JsValues" },
@@ -1032,7 +1032,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
     return;
   }
   if (specifier.startsWith(".")) {
-    if (u.form) note(s, "moduleForms", at);
+    if (u.form && !u.namespaced) note(s, "moduleForms", at);
     return;
   }
   if (stdHas(s, u, specifier)) return;

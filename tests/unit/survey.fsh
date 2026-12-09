@@ -466,17 +466,17 @@ test("unread files are left out of the steps but not the shares, and the self cu
 });
 
 test("imports wait on other files or Node built-ins by how they are written, and npm packages run", () => {
-  const first = project([["a.ts", 'import x from "./x";\n'], ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'], ["c.ts", 'import tty from "node:tty";\nimport crypto = require("crypto");\n']]);
-  same(features(first), '[[],[],["Node built-ins","Terminal detection and styled text"]]', "relative, npm and built-in imports");
+  const first = project([["a.ts", 'import x from "./x";\n'], ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'], ["c.ts", 'import tty from "node:tty";\nimport crypto = require("crypto");\n'], ["d.ts", 'import * as m from "./x";\n']]);
+  same(features(first), '[[],[],["Node built-ins","Terminal detection and styled text"],[]]', "relative, npm and built-in imports");
   done(first);
   const second = project([["a.ts", 'import w from "ws";\nimport { test } from "bun:test";\n'], ["b.ts", 'import x from "~/x";\nimport y from "@/y";\nimport z from "#z";\n'], ["c.ts", 'async function f() { return await import("pkg"); }\n']]);
-  same(features(second), `[["Bun's own modules"],[],["Namespace imports"]]`, "bun, aliases and dynamic imports");
+  same(features(second), `[["Bun's own modules"],[],["Dynamic import with a literal path"]]`, "bun, aliases and dynamic imports");
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
   assert(rules.includes("bunModules"), rules.join(", "));
   done(second);
   const third = project([["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'], ["b.ts", 'import q = require("ws");\n'], ["c.ts", 'export * from "ws";\n']]);
-  same(features(third), '[[],["Namespace imports"],["Namespace imports"]]', "namespace forms");
+  same(features(third), '[[],["Dynamic import with a literal path"],["Dynamic import with a literal path"]]', "namespace forms");
   done(third);
 });
 
