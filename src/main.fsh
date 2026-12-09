@@ -21,7 +21,7 @@ import { dist } from "./dist.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, parseToml, type PathAlias, readManifest, type Script, scriptsIn, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -4303,11 +4303,35 @@ function buildAndroid(fresh: () => BuildSession, entry: string, dir: string, out
 // Runs `binary` with `args` on this process's standard streams, giving its exit code, or 128 plus
 // the signal's number when a signal ended it, as a shell reports it.
 /** @throws {IoError} */
-function ranProgram(binary: string, args: Ref<string[]>): i64 {
-  const ran = Bun.spawnSync([binary, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+function ranProgram(binary: string, args: Ref<string[]>, cwd: string = process.cwd()): i64 {
+  const ran = Bun.spawnSync([binary, ...args], { cwd, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
   const signal = ran.signalCode;
   const found = signal === null ? undefined : Object.entries(constants.signals).find(([name]) => name === signal);
   return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
+}
+
+// The `[scripts]` entry called `name` in the manifest at or above the working directory, with the
+// directory it runs in. Only the TOML is read, so a workspace root with no [package] has scripts too.
+/** @throws {IoError} */
+function scriptCalled(name: string): { script: Script; dir: string } | undefined {
+  const found = findManifest(process.cwd());
+  if (found === undefined) return undefined;
+  const src = readFileSync(found!, "utf8");
+  try {
+    const script = scriptsIn(parseToml(src)).find((s) => s.name === name);
+    return script === undefined ? undefined : { script: script!.clone(), dir: dirname(found!) };
+  } catch (e) {
+    console.error(painted(e, relative(process.cwd(), found!), src));
+    return process.exit(1);
+  }
+}
+
+// Runs a script as npm does: by the shell, in the package's directory, with `args` appended, each
+// passed as one word through "$@" rather than quoted into the command.
+/** @throws {IoError} */
+function ranScript(called: Ref<{ script: Script; dir: string }>, args: Ref<string[]>): i64 {
+  console.error(`$ ${called.script.command}`);
+  return ranProgram("sh", ["-c", `${called.script.command} "$@"`, "sh", ...args], called.dir);
 }
 
 // The cached binary for `script` when the script, what it imports and fishc are all as they were
@@ -4728,8 +4752,13 @@ async function main(): Promise<void> {
   const command = positionals.length > 0 ? positionals[0] : undefined;
   if (command === "daemon" && positionals.length === 1) await serveDaemon(daemonBuild);
   const named = positionals.length > 1 ? positionals[1] : undefined;
-  const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
+  // `fishc run <name>`, the name before any `--`, runs the manifest's script of that name, unless
+  // `<name>.fsh` is here to run instead.
+  const dashes = given.indexOf("--");
+  const called = command === "run" && named !== undefined && !named.endsWith(".fsh") && (dashes === -1 || given.indexOf(named!) < dashes) ? scriptCalled(named!) : undefined;
+  const file = called !== undefined && existsSync(`${named!}.fsh`) ? `${named!}.fsh` : (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
+  if (called !== undefined && file === undefined) process.exit(ranScript(called!, positionals.slice(2)));
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
   const errorFormat = values["error-format"];
   if (errorFormat !== undefined) {

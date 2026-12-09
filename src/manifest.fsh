@@ -169,7 +169,7 @@ export function scriptsIn(tables: Ref<Map<string, Table | Table[]>>): Script[] {
   for (const e of table.keys.values()) {
     const command: Ref<TomlValue> = e.value.value;
     if (typeof command !== "string" || command.trim() === "") throw catalogued("E0905", "manifest.scriptForm", [], e.value.start, e.value.end);
-    out.push({ name: e.key.value, command });
+    out.push({ name: e.key.value, command: `${command}` });
   }
   return out;
 }
