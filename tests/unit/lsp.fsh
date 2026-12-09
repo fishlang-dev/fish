@@ -803,10 +803,70 @@ const none = await s.next(answering(broken));
 facts.set("broken", canon(at(none, "result")));
 const code = await finish(s);
 facts.set("exit", code);`);
-  const want = [hint(src, "  return risky(n)", ""), hint(src, "  return risky(1)", "becomes 'ApiError' through 'From'"), hint(src, "print(risky(2)", ""), hint(src, "await later(3)", "")];
+  const three = spot(src, "three", 5);
+  const want = [hint(src, "  return risky(n)", ""), hint(src, "  return risky(1)", "becomes 'ApiError' through 'From'"), hint(src, "print(risky(2)", ""), `{"label":": i64","paddingLeft":false,"position":${three}}`, hint(src, "await later(3)", "")];
   same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   same(fact(r, "some"), "[17]", "the lines hinted in the first lines");
   same(fact(r, "broken"), "[]", "the hints once broken");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
+function typedHints(): string {
+  return `const LIMIT = 10;
+const doubled = LIMIT * 2;
+class Point {
+  x: i64 = 0;
+}
+function pick<T>(items: T[]): T {
+  const first = items[0]!;
+  return first;
+}
+function main() {
+  let count = 1;
+  const name = "fish";
+  const point = new Point();
+  const pair: [i64, string] = [1, "a"];
+  let a = 1, b = "two";
+  const longer = { alpha: 1, beta: "b", gamma: true, delta: 2 };
+  const copy = longer;
+  for (const n of [1, 2]) print(n);
+  print(pick([count]), name, point.x, pair[0], a, b, copy.beta, doubled);
+}
+`;
+}
+
+// A type hint, as JSON with its keys sorted, where `text`, ending in the name, is first written.
+function typeHint(src: string, text: string, label: string, tooltip: string = ""): string {
+  const tip = tooltip === "" ? "" : `,"tooltip":${JSON.stringify(tooltip)}`;
+  return `{"label":${JSON.stringify(label)},"paddingLeft":false,"position":${spot(src, text, text.length)}${tip}}`;
+}
+
+test("an unannotated let or const is hinted with its type, as TypeScript hints it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = typedHints();
+  file(dir, "typed.fsh", src);
+  const r = run(dir, `const src = ${JSON.stringify(src)};
+const uri = uriOf(join(dir, "typed.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, src);
+const all = "{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":99,\\"character\\":0}}";
+const id = await s.request("textDocument/inlayHint", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":" + all + "}");
+const hinted = await s.next(answering(id));
+facts.set("all", canon(at(hinted, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const object = "{ alpha: i64; beta: string; delta: i64; gamma: boolean }";
+  const want = [
+    typeHint(src, "const doubled", ": i64"),
+    typeHint(src, "const first", ": T"),
+    typeHint(src, "let count", ": i64"),
+    typeHint(src, "let a", ": i64"),
+    typeHint(src, "1, b", ": string"),
+    typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
+    typeHint(src, "(const n", ": i64"),
+  ];
+  same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   exited(r, 0);
   removed(dir);
 }, { timeout: 20_000 });
