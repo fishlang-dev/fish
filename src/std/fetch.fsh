@@ -223,7 +223,8 @@ function __urlFetchRequest(input: string | Request | URL, init?: RequestInit): R
     const m = init.method;
     if (m !== null) req.method = m.toUpperCase();
     const h = init.headers;
-    if (h !== null) req.headers = h;
+    if (h instanceof Headers) req.headers = h;
+    else if (h !== null) req.headers = new Headers(h);
     const b = init.body;
     if (b !== null) req.__setBody(b);
     const s = init.signal;

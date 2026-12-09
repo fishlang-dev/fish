@@ -1,7 +1,22 @@
 
+// What a Headers can be made from, as the Fetch standard's HeadersInit: another Headers, name and
+// value pairs, or an object of names to values.
+type HeadersInit = Headers | [string, string][] | Record<string, string>;
+
 class Headers {
   names: string[] = [];
   __values: string[] = [];
+
+  constructor(init?: HeadersInit) {
+    if (init === null) return;
+    if (init instanceof Headers) {
+      for (let i = 0; i < init.names.length; i++) this.append(init.names[i], init.__values[i]);
+    } else if (Array.isArray(init)) {
+      for (const [name, value] of init) this.append(name, value);
+    } else {
+      for (const [name, value] of Object.entries(init)) this.append(name, value);
+    }
+  }
 
   get(name: string): string | null {
     const key = name.toLowerCase();
@@ -442,7 +457,7 @@ function __cookieAttribute(name: string, attribute: string, value: string): stri
 // PEM certificates an https: server's is verified against in place of the system's; tls.cert and
 // tls.key are the client's PEM certificate chain and unencrypted key, for mutual TLS; and
 // tls.insecure skips verifying the server at all, saying so on stderr.
-type RequestInit = { method?: string; headers?: Headers; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean; redirect?: "follow" | "manual" | "error"; cookieJar?: CookieJar };
+type RequestInit = { method?: string; headers?: HeadersInit; body?: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams; signal?: AbortSignal; unix?: string; tls?: { ca?: string; cert?: string; key?: string; insecure?: boolean }; keepalive?: boolean; redirect?: "follow" | "manual" | "error"; cookieJar?: CookieJar };
 
 // A body given as text or bytes, as the bytes sent.
 function __httpBody(body: string | u8[]): u8[] {
@@ -834,7 +849,8 @@ class Request {
       const m = init.method;
       if (m !== null) method = m.toUpperCase();
       const h = init.headers;
-      if (h !== null) headers = h;
+      if (h instanceof Headers) headers = h;
+      else if (h !== null) headers = new Headers(h);
       const b = init.body;
       if (b instanceof ReadableStream) streams.push(b.__values());
       else if (b !== null) bytes = __httpRequestBody(b, headers);
@@ -1081,7 +1097,7 @@ function __negotiateLanguage(range: string, tag: string): i64 {
   return -1;
 }
 
-type ResponseInit = { status?: i64; statusText?: string; headers?: Headers };
+type ResponseInit = { status?: i64; statusText?: string; headers?: HeadersInit };
 // A response's trailers, at most one set, filled by whatever makes its body.
 type __trailerBox = { fields: Lock<Headers[]> };
 // One server-sent event: its data, and the event type, ID and reconnection delay it may name.
@@ -1126,7 +1142,8 @@ class Response {
       const t = init.statusText;
       if (t !== null) statusText = t;
       const h = init.headers;
-      if (h !== null) headers = h;
+      if (h instanceof Headers) headers = h;
+      else if (h !== null) headers = new Headers(h);
     }
     let bytes: u8[] = [];
     let stream: Dyn<AsyncGenerator<string>>[] = [];
