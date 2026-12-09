@@ -2,6 +2,7 @@
 import { closeSync, openSync, writeSync } from "node:fs";
 import { basename, dirname, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Arenas, InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
 import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
@@ -184,6 +185,62 @@ export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: strin
   let out: Hint[] = [];
   for (const end of ends) out.push(found.get(end)!);
   return out;
+}
+
+// Each binding's name in `text`, as LSP's semantic tokens encode them: five numbers per name, its
+// line and start relative to the name before it, its length, its type and its modifiers' bits, by
+// their places in the legend `CAPABILITIES` sends. `mutable` marks a binding that can be assigned
+// again, `readonly` one that can't, and `mutableBorrow` one holding a `Mut` borrow.
+// A generic body's definition and its instances share nodes, so a name is marked once; a name the
+// compiler made up, or one written in another file, isn't marked at all.
+export function semanticTokens(checked: Ref<Checked>, sources: Ref<Source[]>, text: string): usize[] {
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  let found = new Map<usize, [usize, usize, usize]>();
+  for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+    const instance = arenas.instanceOf(i as InstanceId);
+    for (const [node, id] of instance.locals.entries()) {
+      const local = arenas.localOf(id);
+      if (!/^[A-Za-z_$][\w$]*$/.test(local.name)) continue;
+      const start = wordIn(text, here(sources, node.start), here(sources, node.end), local.name);
+      if (start === undefined || found.has(start!)) continue;
+      let bits: usize = checked.tables.declarations.has(node.id) ? 1 : 0;
+      bits |= local.mutable ? 4 : 2;
+      const r = checked.tables.typing.recOf(local.type);
+      if (r?.kind === "ref" && r.mutable) bits |= 8;
+      found.set(start!, [local.name.length, local.param ? 1 : 0, bits]);
+    }
+  }
+  let starts = [...found.keys()];
+  starts.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: usize[] = [];
+  let line: usize = 0;
+  let character: usize = 0;
+  for (const start of starts) {
+    const at = position(lines, "", text, start);
+    const [length, kind, bits] = found.get(start)!;
+    out.push(at.line - line);
+    out.push(at.line === line ? at.character - character : at.character);
+    out.push(length);
+    out.push(kind);
+    out.push(bits);
+    line = at.line;
+    character = at.character;
+  }
+  return out;
+}
+
+// Where `name` is first written as a whole word in `text` from `first` to `last`; none past the
+// text, which is another file's.
+function wordIn(text: string, first: usize, last: usize, name: string): usize | undefined {
+  const end = Math.min(last, text.length) as i64;
+  for (let at = first as i64; at + (name.length as i64) <= end; at++) {
+    if (!text.startsWith(name, at)) continue;
+    if (at > 0 && /[\w$#.]/.test(text.charAt(at - 1))) continue;
+    if (/[\w$]/.test(text.charAt(at + (name.length as i64)))) continue;
+    return at as usize;
+  }
+  return undefined;
 }
 
 // The layout of the type `shown` names in the document, as `fishc layout` prints it, in a block
@@ -552,6 +609,7 @@ const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
+  semanticTokensProvider: { legend: { tokenTypes: ["variable", "parameter"], tokenModifiers: ["declaration", "readonly", "mutable", "mutableBorrow"] }, full: true },
 };
 
 const EXTRACT = "Extract function";
@@ -871,6 +929,12 @@ class Server {
       if (!this.inlayHints || !this.current(uri) || range === undefined) return { result: "[]" };
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
+    }
+    if (method === "textDocument/semanticTokens/full") {
+      const uri = params.textDocument?.uri ?? "";
+      if (!this.current(uri)) return { result: "null" };
+      const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
+      return { result: JSON.stringify({ data: semanticTokens(h.kept.checked, h.kept.loaded.sources, h.text) }) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
