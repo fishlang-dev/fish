@@ -324,6 +324,8 @@ export type Func = Span & Id & {
   signature?: true;
   // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
   blocking?: true;
+  // `@probe` on a `declare function`: a call fires the USDT tracepoint of its name.
+  probe?: true;
   doc?: string;
 };
 
@@ -892,8 +894,8 @@ function typeAt(src: string, ids: Mut<Ids>, start: usize, end: usize): TypeNode 
   return t;
 }
 
-function isBlockingMark(d: Ref<Expr>): boolean {
-  return d.kind === "ident" && d.name === "blocking";
+function isMark(d: Ref<Expr>, name: string): boolean {
+  return d.kind === "ident" && d.name === name;
 }
 
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
@@ -901,9 +903,10 @@ function isBlockingMark(d: Ref<Expr>): boolean {
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking` is no macro: the checker reads it, so it costs no macro round.
-  const blocking = given.some((d) => isBlockingMark(d));
-  const decorators = given.filter((d) => !isBlockingMark(d));
+  // `@blocking` and `@probe` are no macros: the checker reads them, so they cost no macro round.
+  const blocking = given.some((d) => isMark(d, "blocking"));
+  const probe = given.some((d) => isMark(d, "probe"));
+  const decorators = given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe"));
   const foreign = c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
@@ -912,10 +915,12 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   if (s.kind === "declare" && s.body.kind === "function") {
     s.start = start;
     if (blocking) s.body.blocking = true;
+    if (probe) s.body.probe = true;
     // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.
     if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
+  if (probe) throw new CompileError("E1104", "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'", start, s.end);
   if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.

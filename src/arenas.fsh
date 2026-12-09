@@ -311,6 +311,8 @@ export type Body = Span & Id & {
   variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
+  // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.
+  probe?: true;
   // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
   // it warns.
   deprecated?: Deprecation;
