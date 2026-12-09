@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { featureOf, featuresOf, scanFiles, type FileScan } from "./survey.fsh";
+import { trial, type Tried } from "./trial.fsh";
 
 // `fishc survey --rank`: which Fish features to build first. A file is portable once every
 // feature it waits on exists; the curve picks, one at a time, the feature that makes the most
@@ -24,10 +25,31 @@ export type Unit = { lines: usize; waits: Set<string>; rules: [string, string][]
 export type PlanItem = { item: string; done: boolean; needs: string[] };
 export type Plan = Map<string, PlanItem>;
 
+// With `tried`, each function and class Fish's checker was tried on is a unit waiting on the
+// refusal that stopped it, and an untried one is left out.
 /** @throws {Error | IoError} */
-export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan): Ranking {
+export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, tried: boolean = false): Ranking {
   let repos: Repo[] = [];
   let all: FileScan[] = [];
+  if (tried) {
+    let units: Unit[] = [];
+    let total: usize = 0;
+    for (const dir of dirs) {
+      const t = trial(dir);
+      let lines: usize = 0;
+      for (const f of t.tried) {
+        if (f.result === "untried") continue;
+        lines += f.lines;
+        units.push(triedUnit(f));
+      }
+      total += lines;
+      repos.push({ dir, files: t.files - t.unparsed, lines, unread: { files: t.unparsed, lines: 0 } });
+    }
+    const { start, steps } = stepsOf(units, total, plan);
+    let ranking: Ranking = { repos, curve: { start, steps, unread: [] } };
+    if (self !== undefined) ranking.self = { dir: self, curve: curveOf(scanFiles(self, true), plan) };
+    return ranking;
+  }
   for (const dir of dirs) {
     let scans = scanFiles(dir);
     let read: { files: usize; lines: usize } = { files: 0, lines: 0 };
@@ -47,6 +69,17 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan): Ranking {
   let ranking: Ranking = { repos, curve: curveOf(all, plan) };
   if (self !== undefined) ranking.self = { dir: self, curve: curveOf(scanFiles(self, true), plan) };
   return ranking;
+}
+
+function triedUnit(f: Ref<Tried>): Unit {
+  let waits = new Set<string>();
+  let rules: [string, string][] = [];
+  const refusal = f.refusal;
+  if (refusal !== undefined) {
+    waits.add(refusal);
+    rules.push([refusal.split(" ")[0]!, refusal]);
+  }
+  return { lines: f.lines, waits, rules };
 }
 
 function unit(f: Ref<FileScan>): Unit {

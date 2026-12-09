@@ -53,6 +53,7 @@ import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
+import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
 import { formatNodeCoverage, nodeCoverage } from "./nodestd.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
@@ -3958,6 +3959,7 @@ async function main(): Promise<void> {
           title: { type: "string" },
           version: { type: "string" },
           rank: { type: "boolean" },
+          "try": { type: "boolean" },
           "node-std": { type: "boolean" },
           module: { type: "string", multiple: true },
           all: { type: "boolean" },
@@ -4267,6 +4269,7 @@ async function main(): Promise<void> {
     if (values.files === true && (values.rank === true || values.compare !== undefined)) fail("fishc survey: --files lists one project's files by readiness; leave out --rank and --compare");
     if (values["fail-on-worse"] === true && values.compare === undefined) fail("fishc survey: --fail-on-worse gates on a comparison; give the baseline with --compare <old.json>");
     if (values.files === true && format === "md") fail("fishc survey: --files prints as text or json, not md");
+    if (values["try"] === true && (values.compare !== undefined || values.files === true || format === "md")) fail("fishc survey: --try prints as text or json, alone or with --rank; leave out --compare, --files and --format md");
     // `--compare old.json new.json` compares two saved reports, surveying nothing.
     const saved = values.compare !== undefined && dirs.length === 1 && existsSync(dirs[0]!) && statSync(dirs[0]!).isFile();
     if (!saved) for (const dir of dirs) checkProject(dir);
@@ -4283,8 +4286,11 @@ async function main(): Promise<void> {
         fail(`fishc survey: the plan '${values.plan ?? ""}' can't be read: ${(e as { message: string }).message}`);
       }
       const planned = plan !== undefined;
-      const ranking = rank(dirs, values.self, plan);
+      const ranking = rank(dirs, values.self, plan, values["try"] === true);
       console.log(format === "json" ? indented(JSON.stringify(ranking)) : formatRanking(ranking, planned));
+    } else if (values["try"] === true) {
+      const t = trial(file!);
+      console.log(format === "json" ? indented(JSON.stringify(t)) : formatTrial(t));
     } else if (values.files === true) {
       const files = readiness(file!);
       console.log(format === "json" ? indented(JSON.stringify({ files })) : formatReadiness(files));
