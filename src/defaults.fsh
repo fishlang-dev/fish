@@ -84,18 +84,19 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
       continue;
     }
     if (p.default === undefined) continue;
-    if (p.pattern.kind !== "ident") throw new CompileError("E0801", "a destructured parameter can't have a default yet; give the default to the parts, as in '{ a = 1 }: T'", p.start, p.end);
     for (let j = i + 1; j < params.length; j++) {
       const q: Ref<Param> = params[j]!;
       if (q.default === undefined && !q.optional && !q.rest) throw new CompileError("E0408", "a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments", p.start, p.end);
     }
     if (p.optional) throw new CompileError("E0408", "a parameter can't be both optional and have a default; the default already lets callers leave it out", p.start, p.end);
     if (kind === "set") throw new CompileError("E0408", "a setter's parameter can't have a default; an assignment always gives it a value", p.start, p.end);
-    if (p.modifiers.length > 0) throw new CompileError("E0801", "defaults on parameter properties are not supported yet", p.start, p.end);
     if (p.rest) throw new CompileError("E0408", "a rest parameter can't have a default; it is an empty array when nothing is passed", p.start, p.end);
     if (p.comptime) throw new CompileError("E0801", "comptime parameters can't have defaults yet", p.start, p.end);
     const type = p.type !== undefined ? cloneTypeNode(p.type) : literalType(tables.ids, p.default);
-    const name = p.pattern.name;
+    // A destructured parameter with a default is a defaulted one under a hidden name, destructured next.
+    const destructured = p.pattern.kind !== "ident";
+    const name = p.pattern.kind === "ident" ? p.pattern.name : `argument ${i}`;
+    if (type === undefined && destructured) throw new CompileError("E0408", "a destructured parameter with a default needs its type written, as in '{ a, b }: T = ...'", p.start, p.end);
     if (type === undefined) throw new CompileError("E0408", `parameter '${name}' needs a type: its default isn't a literal that says one, so write it, as in '${name}: T = ...'`, p.start, p.end);
     const empty = p.default.kind === "null" || (p.default.kind === "ident" && p.default.name === "undefined");
     const at = { start: p.start, end: p.end };
@@ -106,8 +107,13 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
     const binding: Stmt = { id: nextId(tables.ids), kind: "let", keyword: "let", declarations: [{ id: nextId(tables.ids), target: { id: nextId(tables.ids), kind: "ident", name, ...at }, type: cloneTypeNode(type), init, ...at }], ...at };
     tables.prologues.add(cloneStmt(binding));
     firsts.push(binding);
-    rewrites.replaceParam(p, { ...p, pattern: { ...p.pattern, id: nextId(tables.ids), name: hidden }, type, optional: true, default: undefined });
-    tables.defaulted.set(cloneParam(p), { name, empty });
+    if (destructured) {
+      const parts: Stmt = { id: nextId(tables.ids), kind: "let", keyword: "let", declarations: [{ id: nextId(tables.ids), target: clonePattern(p.pattern), type: undefined, init: { id: nextId(tables.ids), kind: "ident", name, ...at }, ...at }], ...at };
+      tables.prologues.add(cloneStmt(parts));
+      firsts.push(parts);
+    }
+    rewrites.replaceParam(p, { ...p, pattern: { id: nextId(tables.ids), kind: "ident", name: hidden, start: p.pattern.start, end: p.pattern.end }, type, optional: true, default: undefined });
+    tables.defaulted.set(cloneParam(p), { name: destructured ? "_" : name, empty });
   }
   if (firsts.length === 0) return undefined;
   if (Array.isArray(value)) {

@@ -10,6 +10,7 @@ import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Arenas, BodyId, ClassId, Body, ClassInfo, FieldDecl, Overridden, AbstractMember } from "./arenas.fsh";
 import { deprecation, unstability } from "./docs.fsh";
+import { writtenName } from "./defaults.fsh";
 import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStmts, renumberTypeNode, Rewrites, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 
 // A type parameter bounded by `Lifetime` names a lifetime, which is checked and erased rather
@@ -118,9 +119,11 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     for (const p of ctor.params) {
       if (p.modifiers.length === 0) continue;
       if (p.pattern.kind !== "ident") throw unsupported("destructuring patterns", { start: p.pattern.start, end: p.pattern.end });
-      const access = modifiers(p.modifiers, { start: p.start, end: p.end }, p.pattern.name);
+      // A defaulted one is lowered to an optional parameter under a hidden name; its field isn't.
+      const field = writtenName(tables, p);
+      const access = modifiers(p.modifiers, { start: p.start, end: p.end }, field);
       // An optional parameter property is an Option, as the parameter is.
-      const f = fieldOf(tables.ids, p.pattern.name, p.type !== undefined ? cloneTypeNode(p.type) : undefined, p.optional, undefined, access, p.modifiers.includes("readonly"), { start: p.start, end: p.end });
+      const f = fieldOf(tables.ids, field, p.type !== undefined ? cloneTypeNode(p.type) : undefined, p.optional && !tables.defaulted.has(p), undefined, access, p.modifiers.includes("readonly"), { start: p.start, end: p.end });
       add(d, cloneFieldDecl(f));
       properties.push(f);
     }
@@ -159,8 +162,15 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     prelude.push(assignField(tables.ids, f.name, value, f));
   }
   for (const s of initializers) prelude.push(cloneStmt(s));
-  let body: Stmt[] = prelude.map((s) => cloneStmt(s));
-  if (ctor !== undefined && ctor.body !== undefined) for (const s of ctor.body) body.push(cloneStmt(s));
+  // A class extending nothing binds its parameters' defaults first, since the prelude may read
+  // them; a derived one moves its prelude after `super(...)` when it is linked.
+  let body: Stmt[] = [];
+  let from: usize = 0;
+  if (node.extends === undefined && ctor !== undefined && ctor.body !== undefined) {
+    while (from < ctor.body.length && tables.prologues.has(ctor.body[from]!)) body.push(cloneStmt(ctor.body[from++]!));
+  }
+  for (const s of prelude) body.push(cloneStmt(s));
+  if (ctor !== undefined && ctor.body !== undefined) for (let i = from; i < ctor.body.length; i++) body.push(cloneStmt(ctor.body[i]!));
   const at = ctor !== undefined ? { start: ctor.start, end: ctor.end } : { start: node.start, end: node.end };
   const rustName = ctor !== undefined ? tables.rust.names.get(ctor) : undefined;
   let ctorParams: Param[] = [];
@@ -195,7 +205,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     if (written !== undefined && m.modifiers.includes("override")) overrides.push({ name: written, static: m.modifiers.includes("static"), start: m.start, end: m.end });
   }
   if (ctor !== undefined) {
-    for (const p of ctor.params) if (p.modifiers.includes("override") && p.pattern.kind === "ident") overrides.push({ name: p.pattern.name, static: false, start: p.start, end: p.end });
+    for (const p of ctor.params) if (p.modifiers.includes("override") && p.pattern.kind === "ident") overrides.push({ name: writtenName(tables, p), static: false, start: p.start, end: p.end });
   }
   const baseName = node.extends !== undefined ? extendedName(node.extends) : undefined;
   return tables.arenas.addClass({ type, abstracts: d.abstracts, copies: new Map<BodyId, BodyId>(), fields: d.fields, constructor, required, initializers: new NodeSet(initializers), scope, overrides, methods: d.methods, statics: d.statics, staticFields: d.staticFields, getters: d.getters, setters: d.setters, baseName, prelude, node: cloneClassNode(node), wraps: [] }).classId;
