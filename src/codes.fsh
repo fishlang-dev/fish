@@ -1012,6 +1012,54 @@ async function main() throws IoError {
 }`,
     },
   },
+  W0012: {
+    title: "state left half-changed if a future is cancelled at an await",
+    long: {
+      text: `An async function changes state that outlives its future, through 'this' or a parameter it
+borrows or shares, before an 'await', and changes it again after. A future is cancelled by being
+dropped at the await it waits on, as 'Promise.race', a timeout or an aborted task drops it, and
+then only the first change happens: a connection taken from a pool and never put back, a count
+raised and never lowered. It is a warning, so the program still builds.
+
+A change after the await that uses what the await gave, such as appending the bytes a read
+returned, doesn't warn: it consumes the result rather than completing the first change. Nor does
+a change in a branch that returns before the await.
+
+Rust's async code has the same hazard, which its documentation calls cancel safety; Node and Bun
+don't cancel promises.
+
+To fix it, make both changes on one side of the await, or undo the first with a 'using' guard,
+whose disposal runs when the future is dropped.`,
+      example: `async function work(gauge: shared<{ inside: Atomic<i64> }>): Promise<void> {
+  gauge.inside.add(1);
+  await sleep(10);
+  gauge.inside.sub(1);
+}
+
+async function main() {
+  await work(shared({ inside: new Atomic(0) }));
+}`,
+      fixed: `class Inside {
+  gauge: shared<{ inside: Atomic<i64> }>;
+  constructor(gauge: shared<{ inside: Atomic<i64> }>) {
+    this.gauge = gauge;
+    this.gauge.inside.add(1);
+  }
+  [Symbol.dispose](): void {
+    this.gauge.inside.sub(1);
+  }
+}
+
+async function work(gauge: shared<{ inside: Atomic<i64> }>): Promise<void> {
+  using _inside = new Inside(gauge.clone());
+  await sleep(10);
+}
+
+async function main() {
+  await work(shared({ inside: new Atomic(0) }));
+}`,
+    },
+  },
 };
 
 // What 'fishc explain' prints for `code`, or undefined when no code is that.

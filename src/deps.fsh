@@ -102,6 +102,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
   add(m, ["testcontainers", "@testcontainers/postgresql", "@testcontainers/redis"], IN_STD("std:services's postgres, redis and container, torn down with the test"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
+  add(m, ["http-proxy", "http-proxy-middleware", "express-http-proxy", "@fastify/http-proxy"], IN_STD("std:proxy's proxyTo, forwarding a Router's other requests to a service"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
   add(m, ["@react-email/components", "@react-email/render", "react-email", "html-to-text"], IN_STD("std:email's components, renderEmail and plainText"));
   add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
