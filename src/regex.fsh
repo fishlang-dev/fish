@@ -75,7 +75,7 @@ export function complement(ranges: Ref<Ranges>, top: u32): Ranges {
   return out;
 }
 
-function intersect(a: Ref<Ranges>, b: Ref<Ranges>): Ranges {
+export function intersect(a: Ref<Ranges>, b: Ref<Ranges>): Ranges {
   let out: Ranges = [];
   for (const [alo, ahi] of a) for (const [blo, bhi] of b) if (Math.max(alo, blo) <= Math.min(ahi, bhi)) out.push([Math.max(alo, blo), Math.min(ahi, bhi)]);
   return normalize(out);

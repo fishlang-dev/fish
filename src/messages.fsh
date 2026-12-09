@@ -2399,6 +2399,8 @@ export const ENGLISH: Record<string, string> = {
   "warnings.unreachableAfterTry": "unreachable code after a 'try' every path of which leaves",
   "warnings.unusedParameter": "unused parameter '{0}'; if it's intentional, name it '_{0}'",
   "warnings.unusedVariable": "unused variable '{0}'; if it's intentional, name it '_{0}'",
+  "warnings.regexNested": "this regex nests a repeat inside a repeat that can match the same text, as '(a+)+' does, so a failing match can backtrack exponentially; match each character one way",
+  "warnings.regexOverlap": "this regex has quantifiers whose characters overlap, as '(\\w|\\d)+' or '\\d+\\d+' do, so a failing match can backtrack through every way of splitting the text; match each character one way",
   "warnings.deadStore": "the value assigned to '{0}' here is overwritten before anything reads it; remove the assignment",
   "warnings.couldBeConst": "'{0}' is never reassigned or changed; declare it with 'const'",
   "warnings.unusedDeclaration": "{0} '{1}' is never used; remove it, export it, or name it '_{1}'",

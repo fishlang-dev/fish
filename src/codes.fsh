@@ -1051,6 +1051,30 @@ To fix it, remove the first assignment, or read the value before assigning again
 }`,
     },
   },
+  W0017: {
+    title: "a regex whose quantifiers nest or overlap",
+    long: {
+      text: `A regex literal repeats a part that itself repeats, as '(a+)+', or has quantifiers that can
+match the same characters one after the other or as two options of one repeat, as '\\d+\\d+'
+and '(\\w|\\d)+'. The same text then has many ways to match, and when a match fails a
+backtracking matcher tries every one of them: exponentially many for a nested repeat, so a few
+dozen characters can hang the program. Fish's own matcher backtracks only for a pattern with a
+backreference or lookaround, but JavaScript's always does, and the literal means the same in both.
+It is a warning, so the program still builds.
+
+ESLint's 'regexp/no-super-linear-backtracking' and the 'safe-regex' check are the same lint; turn
+it off as 'regex-blowup'.
+
+To fix it, write the pattern so each character has one way to match: '(a+)+' is 'a+', and
+'(\\w|\\d)+' is '\\w+'.`,
+      example: `function main() {
+  console.log(/^(a+)+$/.test("aaab"));
+}`,
+      fixed: `function main() {
+  console.log(/^a+$/.test("aaab"));
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1156,7 +1180,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'prefer-const', 'dead-code' or 'dead-store', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'prefer-const', 'dead-code', 'dead-store' or 'regex-blowup', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
