@@ -233,3 +233,213 @@ function main(): void throws IoError {
   }
   rmSync(dir, { recursive: true });
 }
+// case: kv_reuse
+// Pages an overwritten or deleted value held are freed and reused, so rewriting the same values
+// again and again leaves the file the size it was.
+// expect: true
+// expect: 100000 20
+// expect: 200 vvvv
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function big(n: i64): u8[] {
+  let v: u8[] = [];
+  for (let i = 0; i < 100000; i++) v.push(((i + n) % 251) as u8);
+  return v;
+}
+
+function key(i: i64): string {
+  return "key" + String(i).padStart(4, "0");
+}
+
+function rewrite(path: string, round: i64): void throws IoError {
+  using store = KvStore.open(path);
+  store.put("big", big(round));
+  store.update((tx) => {
+    for (let i = 0; i < 200; i++) tx.delete(key(i));
+  });
+  store.update((tx) => {
+    for (let i = 0; i < 200; i++) tx.put(key(i), (round % 2 === 0 ? "v" : "w").repeat(1500));
+  });
+}
+
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  rewrite(path, 0);
+  rewrite(path, 1);
+  const first = statSync(path).size;
+  for (let round = 2; round < 21; round++) rewrite(path, round);
+  console.log(statSync(path).size === first);
+  using store = KvStore.open(path);
+  const b = store.get("big");
+  if (b !== null && typeof b !== "string") console.log(b.length, b[0]);
+  const last = store.get(key(199));
+  console.log(store.range().length - 1, typeof last === "string" ? last.slice(0, 4) : "?");
+  rmSync(dir, { recursive: true });
+}
+// case: kv_checkpoint
+// A commit goes to the log alone and is read back from it; a checkpoint writes the log into the
+// file and empties it, on its own once the log holds checkpointPages pages, and when closing.
+// expect: true true one
+// expect: 0 one
+// expect: true
+// expect: 0 30
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  {
+    using store = KvStore.open(path);
+    const size = statSync(path).size;
+    store.put("k", "one");
+    console.log(statSync(path).size === size, statSync(path + "-wal").size > 0, store.get("k"));
+    store.checkpoint();
+    console.log(statSync(path + "-wal").size, store.get("k"));
+  }
+  using store = KvStore.open(path, { checkpointPages: 8 });
+  let bounded = true;
+  for (let i = 0; i < 30; i++) {
+    store.put("n" + String(i), String(i));
+    if (statSync(path + "-wal").size > 12 * (4096 + 16)) bounded = false;
+  }
+  console.log(bounded);
+  store.close();
+  console.log(statSync(path + "-wal").size, KvStore.open(path).range({ prefix: "n" }).length);
+  rmSync(dir, { recursive: true });
+}
+// case: kv_checkpoint_interrupted
+// A checkpoint stopped partway leaves the file holding some pages of the log and not others, one
+// of them torn; opening the store writes the log's commits into it again.
+// expect: torn true
+// expect: new x 302 0
+import { KvStore } from "std:kv";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  let before: u8[] = [];
+  let log: u8[] = [];
+  {
+    using store = KvStore.open(path);
+    store.put("a", "old");
+    store.checkpoint();
+    before = readFileSync(path);
+    store.update((tx) => {
+      for (let i = 0; i < 300; i++) tx.put("key" + String(i).padStart(4, "0"), "new".repeat(100));
+      tx.put("a", "new");
+    });
+    store.put("b", "x");
+    log = readFileSync(path + "-wal");
+  }
+  const after = readFileSync(path);
+  const half = (after.length as i64) / 2 + 100;
+  let torn = after.slice(0, half);
+  if ((before.length as i64) > half) torn = torn.concat(before.slice(half));
+  console.log("torn", torn.length !== after.length || torn.some((b, i) => b !== after[i as usize]));
+  writeFileSync(path, torn);
+  writeFileSync(path + "-wal", log);
+  using store = KvStore.open(path);
+  console.log(store.get("a"), store.get("b"), store.range().length, statSync(path + "-wal").size);
+  rmSync(dir, { recursive: true });
+}
+// case: kv_crash_reuse
+// A writer killed with SIGKILL while it frees and reuses pages, and while frequent checkpoints run,
+// leaves a store whose keys all hold one transaction's value, in a file that did not keep growing.
+// expect: consistent 6 of 6
+// expect: bounded true
+import { KvStore } from "std:kv";
+import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+
+function text(v: Ref<string | u8[] | null>): string {
+  return v === null ? "" : typeof v === "string" ? v.clone() : "bytes";
+}
+
+function writer(path: string): void throws IoError {
+  using store = KvStore.open(path, { checkpointPages: 16 });
+  for (let n = 1; ; n++) {
+    store.update((tx) => {
+      const v = String(n).padStart(8, "0");
+      for (const k of ["a", "b", "c", "d"]) {
+        if (n % 3 === 0) tx.delete(k);
+        tx.put(k, v.repeat(300));
+      }
+      for (let i = 0; i < 20; i++) {
+        const f = "f" + String((n * 31 + i) % 500).padStart(5, "0");
+        if (n % 2 === 0) tx.delete(f);
+        else tx.put(f, v.repeat((i * 10) as usize));
+      }
+    });
+  }
+}
+
+function main(): void throws IoError {
+  if (process.argv.length > 2) {
+    writer(process.argv[2]);
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  let consistent = 0;
+  for (let run = 0; run < 6; run++) {
+    const delay = "0." + String(20 + run * 7);
+    spawnSync("sh", ["-c", "\"$0\" \"$1\" & sleep " + delay + "; kill -9 $!; wait $! 2>/dev/null", process.execPath, path]);
+    using store = KvStore.open(path);
+    const a = text(store.get("a"));
+    let same = a.length === 2400;
+    for (const k of ["b", "c", "d"]) if (text(store.get(k)) !== a) same = false;
+    if (same) consistent++;
+  }
+  console.log("consistent", consistent, "of 6");
+  console.log("bounded", statSync(path).size < 400 * 4096);
+  rmSync(dir, { recursive: true });
+}
+// case: kv_compact
+// compact rewrites the store into as few pages as its keys need, keeping every entry, and leaves
+// nothing beside it.
+// expect: true
+// expect: 100 value-30 true
+// expect: false 100
+import { KvStore } from "std:kv";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+function key(i: i64): string {
+  return "key" + String(i).padStart(5, "0");
+}
+
+function main(): void throws IoError {
+  const dir = mkdtempSync(join(tmpdir(), "fish-kv-"));
+  const path = join(dir, "store");
+  {
+    using store = KvStore.open(path);
+    store.update((tx) => {
+      for (let i = 0; i < 3000; i++) tx.put(key(i), "value-" + String(i).repeat(i % 50 === 0 ? 400 : 1));
+    });
+    store.update((tx) => {
+      for (let i = 0; i < 3000; i++) if (i % 30 !== 0) tx.delete(key(i));
+    });
+    store.checkpoint();
+    const before = statSync(path).size;
+    store.compact();
+    console.log(statSync(path).size * 4 < before);
+    const v = store.get(key(1500));
+    console.log(store.range().length, store.get(key(30)), typeof v === "string" && v.length === 1606);
+  }
+  using store = KvStore.open(path);
+  console.log(existsSync(path + ".compact"), store.range({ prefix: "key" }).length);
+  rmSync(dir, { recursive: true });
+}
