@@ -2810,7 +2810,7 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.unionsHoldingGenerators": "unions holding generators are not supported yet",
   "unsupported.unionsHoldingInfer": "unions holding 'infer' are not supported yet",
   "unsupported.unionsHoldingPromises": "unions holding promises are not supported yet",
-  "unsupported.valuesSentIntoAsyncGeneratorNext": "values sent into an async generator's 'next' are not supported yet",
+  "unsupported.valuesSentThroughDynAsyncGeneratorNext": "values sent through a 'Dyn' async generator's 'next' are not supported yet",
   "unsupported.yieldInsideMatchArms": "'yield' inside match arms are not supported yet",
   "unsupported.yieldStar": "'yield*' are not supported yet",
   "unsupported.yieldStatementsInFinally": "'yield' statements in a 'finally' are not supported yet",

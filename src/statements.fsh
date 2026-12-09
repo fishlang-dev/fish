@@ -7,7 +7,7 @@ import { cloneExpr } from "./rebuild.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
 import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
@@ -427,16 +427,17 @@ export class Statements<H extends CodegenHost> {
       this.dropSent();
       return "";
     }
+    const [sent, has] = this.sentValue();
     // JavaScript gives `undefined` when nothing was sent, which no Fish type holds.
     const [fail, ok] = [this.host.label(), this.host.label()];
-    this.host.emit(`br i1 %sent.has, label %${ok}, label %${fail}`);
+    this.host.emit(`br i1 ${has}, label %${ok}, label %${fail}`);
     this.host.startBlock(fail);
     const panicPlace = this.host.where({ start: e.start, end: e.end });
     const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\ngenerator resumed without a value\n`)})`;
     this.transfers().unwinding(line2);
     this.host.emit("unreachable");
     this.host.startBlock(ok);
-    return "%sent";
+    return sent;
   }
 
   // Whether the generator being emitted can be ended early by `return()`: a synchronous one.
@@ -556,13 +557,48 @@ export class Statements<H extends CodegenHost> {
   dropSent(this: Mut<this>) {
     const generator = this.host.cur().generator;
     const sends = generator === undefined ? undefined : this.host.tables.typing.rec(generator).sends;
-    if (sends === undefined || !this.host.needsDrop(sends)) return;
+    if (sends === undefined) return;
+    // An async generator's is taken out of its frame even when it needs no drop, so a later
+    // resume finds none.
+    const [sent, has] = this.sentValue();
+    if (!this.host.needsDrop(sends)) return;
+    this.droppedIf(has, sent, sends);
+  }
+
+  // Drops `v` when `has` holds.
+  private droppedIf(this: Mut<this>, has: string, v: string, type: Type) {
     const [drop, on] = [this.host.label(), this.host.label()];
-    this.host.emit(`br i1 %sent.has, label %${drop}, label %${on}`);
+    this.host.emit(`br i1 ${has}, label %${drop}, label %${on}`);
     this.host.startBlock(drop);
-    this.dispose("%sent", sends);
+    this.dispose(v, type);
     this.host.emit(`br label %${on}`);
     this.host.startBlock(on);
+  }
+
+  // What `next(x)` sent the generator being emitted, and whether it sent one: a synchronous
+  // one's resume is given them, and an async one's are moved out of its frame.
+  sentValue(this: Mut<this>): [string, string] {
+    const generator = this.host.cur().generator!;
+    const g = this.host.tables.typing.rec(generator);
+    if (g.async !== true) return ["%sent", "%sent.has"];
+    const has = this.taken("%given.sent.has", "boolean");
+    return [this.taken("%given.sent", g.sends!), has];
+  }
+
+  // An async generator's `next(x)`, or `next()`, leaves what it sends in the frame at `at` for
+  // the resume reaching its `yield`. One a cancelled `next` left there, the generator having gone
+  // on from an `await` rather than a `yield`, drops first.
+  sendInto(this: Mut<this>, generator: GeneratorType, at: string, sent?: string) {
+    const sends = this.host.tables.typing.rec(generator).sends!;
+    const [value, has] = [this.givenField(generator, at, GIVEN_SENT), this.givenField(generator, at, GIVEN_SENT_HAS)];
+    if (this.host.needsDrop(sends)) {
+      const [was, old] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${was} = load i1, ptr ${has}`);
+      this.host.emit(`${old} = load ${this.host.llvm(sends)}, ptr ${value}`);
+      this.droppedIf(was, old, sends);
+    }
+    this.host.emit(`store ${this.host.llvm(sends)} ${sent ?? "zeroinitializer"}, ptr ${value}`);
+    this.host.emit(`store i1 ${sent !== undefined}, ptr ${has}`);
   }
 
   // A variable's slot: an alloca, or in a generator, the frame's field, reached on entry.

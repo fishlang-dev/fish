@@ -1115,10 +1115,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         }
       }
       const sends = t.args.length > 2 ? this.resolveType(t.args[2]!) : undefined;
-      if (sends !== undefined && t.name === "AsyncGenerator") throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", t.args[2]!);
       if (sends !== undefined && this.host.tables.typing.holdsRef(sends)) throw unsupported("unsupported.referencesSentIntoGenerators", t.args[2]!);
       const yields = this.resolveType(t.args[0]!);
-      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields);
+      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields, sends);
     }
     if (t.name === "Option") {
       if (t.args.length !== 1) throw catalogued("E0116", "resolve.optionArgs", [], t.start, t.end);

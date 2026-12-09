@@ -2274,7 +2274,11 @@ export class Interop<C extends Context> {
     if ((rustClassOf(this.ctx.tables().typing, t) !== undefined)) return undefined;
     let parts: Type[] = [];
     if (r.kind === "interior") parts.push(r.of);
-    else if (r.kind === "future" || r.kind === "generator") for (const f of r.params) parts.push(f.type);
+    else if (r.kind === "future" || r.kind === "generator") {
+      for (const f of r.params) parts.push(f.type);
+      // What an async generator's `next(x)` sends waits in its frame for the `yield` to take it.
+      if (r.kind === "generator" && r.sends !== undefined) parts.push(r.sends);
+    }
     else if (r.kind === "union") for (const m of r.members) parts.push(m);
     else if (r.kind === "array" || r.kind === "fixed") parts.push(r.element);
     else if (r.kind === "map") {
@@ -2303,7 +2307,6 @@ export class Interop<C extends Context> {
     if (async && !this.ctx.view().awaitedNow.has(e)) throw catalogued("E0305", "expr.asyncNextAwaited", [], e.start, e.end);
     if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethods", callee);
     const sends = this.typing().generatorSends(generator);
-    if (e.args.length > 0 && async) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e.args[0]!);
     if (e.args.length > 0 && sends === undefined) throw catalogued("E0606", "expr.generatorTakesNothing", [this.typing().show(yields)], e.args[0]!.start, e.args[0]!.end);
     if (e.args.length > 1) throw catalogued("E0606", "expr.nextArgs", [], e.args[1]!.start, e.args[1]!.end);
     // Like JavaScript, `next()` with nothing sent is allowed; a `yield` whose value is used panics.

@@ -1436,6 +1436,8 @@ export class Coercion<C extends Context> {
       throw catalogued("E0115", "expr.dynCallInterface", [m.name, mr.name, this.typing().rec(this.typing().rec(t).of).name], callee.start, callee.end);
     }
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [m.name], e.start, e.end);
+    // A boxed async generator's vtable only polls it, so it has nowhere to put a value.
+    if (m.name === "next" && e.args.length > 0 && this.typing().generatorSends(this.typing().rec(t).of) !== undefined) throw unsupported("unsupported.valuesSentThroughDynAsyncGeneratorNext", e.args[0]!);
     if (e.args.length !== m.params.length) throw catalogued("E0501", m.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${m.params.length}`, `${e.args.length}`], e.start, e.end);
     // A reference it gives borrows the Dyn, unless the call frees the Dyn's block.
     if (this.typing().holdsRef(m.returns)) {
