@@ -7,11 +7,12 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames, outline, workspaceSymbols } from "../../src/lsp.fsh";
+import { diagnose, frames, outline, packageDiagnostics, workspaceSymbols } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -83,6 +84,35 @@ test("a document checked again from the last check checks nothing again, and aft
   let third = diagnosed(path, src, edited, second.kept);
   assert(third.checks > second.checks, "the check after an unsaved edit checked nothing again");
   assert(third.checks < second.checks * 2, `the check after an edit checked ${third.checks - second.checks} instances, which is not only what changed`);
+  removed(dir);
+}, { timeout: 120_000 });
+
+// The diagnostics a check of the program at `entry` gives the file at `path`, as codes, or why there
+// are none.
+function codesIn(entry: string, open: Map<string, string>, path: string): string {
+  try {
+    const found = packageDiagnostics(cachedSession(), entry, open, undefined);
+    const ds = found.files.get(pathToFileURL(path).href);
+    if (ds === undefined) return "(not read)";
+    return ds.map((d) => `${d.code}@${d.range.start.line}`).join(" ");
+  } catch (e) {
+    return `(failed: ${(e as { message: string }).message})`;
+  }
+}
+
+test("a package's check gives each file it read the problems found in it, unsaved text included", () => {
+  const dir = scratch("fishc-lsp-package-");
+  const lib = "export function twice(n: i64): i64 {\n  const spare = n;\n  return n * 2;\n}\n";
+  const src = 'import { twice } from "./lib.fsh";\n\nfunction main() {\n  console.log(twice(21));\n}\n';
+  const libPath = file(dir, "lib.fsh", lib);
+  const path = file(dir, "main.fsh", src);
+  same(codesIn(path, new Map<string, string>(), libPath), "W0001@1", "the imported file's warning");
+  same(codesIn(path, new Map<string, string>(), path), "", "the entry's diagnostics");
+  // An unsaved edit making the imported file fail: its error is in it, and the entry is clean.
+  let open = new Map<string, string>();
+  open.set(libPath, "export function twice(n: i64): i64 {\n  return true;\n}\n");
+  same(codesIn(path, open.clone(), path), "", "the entry's diagnostics after the edit");
+  assert(codesIn(path, open, libPath).endsWith("@1"), "the imported file's error is not on its line");
   removed(dir);
 }, { timeout: 120_000 });
 

@@ -1,17 +1,17 @@
 // `fishc lsp`: the Language Server Protocol's JSON-RPC over stdin and stdout.
-import { closeSync, lstatSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Checked } from "./check.fsh";
 import { newCompilation, type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
-import { unchanged, type Kept } from "./incremental.fsh";
+import { textIn, unchanged, type Kept } from "./incremental.fsh";
 import { declaredFor, here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { isReserved, parse, type ClassMember, type Declarator, type Expr, type Param, type Span, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
 import { format } from "./printer.fsh";
-import { findManifest } from "./manifest.fsh";
-import { loadManifest } from "./workspace.fsh";
+import { findManifest, MANIFEST } from "./manifest.fsh";
+import { loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
@@ -137,9 +137,52 @@ export function diagnose(session: Session, path: string, text: string, open: Map
   }
 }
 
+// Every diagnostic checking the program at `entry` gives, by the URI of the file it is in, every
+// `.fsh` file the check read given an entry so a file whose problems are gone is cleared. Open files
+// are read as they are now. `kept` is the program's last clean check, which this one starts from.
+// None carries a quick fix: code actions are asked of open documents, whose own check gives them.
+/** @throws {Error | IoError} */
+export function packageDiagnostics(session: Session, entry: string, open: Map<string, string>, kept: Kept | undefined): { files: Map<string, Diagnostic[]>; kept?: Kept; read: Map<string, string | undefined> } {
+  const text = textIn(open, entry) ?? "";
+  let queries = new Queries(entry, undefined, open.clone(), true);
+  let looked: string[] = [];
+  let files = new Map<string, Diagnostic[]>();
+  let lines = new Lines();
+  try {
+    let made = queries.checked(session, looked, kept);
+    for (const f of made.contents.keys()) if (f.endsWith(".fsh")) files.set(pathToFileURL(f).href, []);
+    for (const w of made.checked.warnings) {
+      const at = located(lines, entry, text, made.loaded.sources, w.start, w.end);
+      if (at !== undefined) filed(files, at.uri, { range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
+    }
+    const read = made.contents.clone();
+    return { files, kept: made, read };
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    let read = new Map<string, string | undefined>();
+    for (const f of looked) {
+      read.set(f, textIn(open, f));
+      if (f.endsWith(".fsh")) files.set(pathToFileURL(f).href, []);
+    }
+    for (const x of errorsOf(e)) {
+      const at = located(lines, entry, text, x.sources, x.start, x.end);
+      filed(files, at === undefined ? pathToFileURL(entry).href : at.uri, diagnostic(lines, x, entry, text, true));
+    }
+    return { files, read };
+  }
+}
+
+function filed(files: Mut<Map<string, Diagnostic[]>>, uri: string, d: Diagnostic) {
+  let list: Diagnostic[] = [];
+  const had = files.get(uri);
+  if (had !== undefined) list = had!.clone();
+  list.push(d);
+  files.set(uri, list);
+}
+
 // An error as a diagnostic of the document at `path`; one in another file is shown at its start,
-// naming where it is.
-function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text: string): Diagnostic {
+// naming where it is, unless `anywhere`, when it is shown where it is, with no quick fix.
+function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text: string, anywhere = false): Diagnostic {
   const uri = pathToFileURL(path).href;
   const at = located(lines, path, text, e.sources, e.start, e.end);
   let related: Related[] = [];
@@ -147,9 +190,9 @@ function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text:
     const there = located(lines, path, text, e.sources, e.note.start, e.note.end);
     if (there !== undefined) related.push({ location: there, message: shown(e.note.message, e.names) });
   }
-  if (at !== undefined && at.uri === uri) {
+  if (at !== undefined && (anywhere || at.uri === uri)) {
     let d: Diagnostic = { range: at.range, severity: 1, code: e.code, source: "fish", message: shown(e.message, e.names) };
-    const fix = quickFix(lines, text, d);
+    const fix = anywhere ? undefined : quickFix(lines, text, d);
     if (fix !== undefined) d.data = fix;
     return withRelated(d, related);
   }
@@ -1192,6 +1235,32 @@ function failed(message: string) {
 function notify(method: string, params: string) {
   send(`{"jsonrpc":"2.0","method":${JSON.stringify(method)},"params":${params}}`);
 }
+// The programs the package at `root` builds, or each package of the workspace there: each one's
+// `entry` and `lib`, those that exist. A manifest that doesn't load gives nothing; checking one of
+// its files reports it.
+function programsUnder(root: string): string[] {
+  let dirs: string[] = [];
+  try {
+    const workspace = readWorkspace(join(root, MANIFEST));
+    for (const m of workspace.members) dirs.push(m.dir);
+  } catch (_e) {
+    const found = findManifest(root);
+    if (found !== undefined) dirs.push(dirname(found!));
+  }
+  let out: string[] = [];
+  for (const dir of dirs) {
+    try {
+      const m = loadManifest(join(dir, MANIFEST));
+      for (const f of [m.entry, m.lib]) {
+        const path = resolve(m.dir, f);
+        if (existsSync(path) && !out.includes(path)) out.push(path);
+      }
+    } catch (_e) {
+      continue;
+    }
+  }
+  return out;
+}
 
 // What a request gives: its result's JSON, or an error with its code.
 type Reply = { result: string } | { code: i64; message: string };
@@ -1214,6 +1283,10 @@ type Published = { text: string; diagnostics: Diagnostic[] };
 // next check of the same document starts from, and the index hover, definition and references read
 // from it, made when one first asks, in an array since it is made after the check is held.
 type Held = { uri: string; text: string; kept: Kept; index: Index[] };
+
+// A program of the workspace's packages: its entry, its last clean check, the files its last check
+// read as they read then, and what that check found, by file URI.
+type Program = { entry: string; kept?: Kept; read?: Map<string, string | undefined>; files: Map<string, Diagnostic[]> };
 
 // How many documents' checks are held, the least recently checked dropped first, so editing across
 // a few open files keeps each one's check incremental while memory stays bounded.
@@ -1240,9 +1313,15 @@ class Server {
   refreshes: i64;
   // The folders of the workspace, whose `.fsh` files `workspace/symbol` searches.
   roots: string[];
+  // The programs of the packages in those folders, checked whole so closed files get diagnostics,
+  // and the diagnostics last published from them, as JSON by the URI of a file no document has open.
+  programs: Program[];
+  fromPrograms: Map<string, string>;
 
   constructor() {
     this.roots = [];
+    this.programs = [];
+    this.fromPrograms = new Map<string, string>();
     this.shutdown = false;
     this.documents = new Map<string, string>();
     this.held = [];
@@ -1339,6 +1418,56 @@ class Server {
     this.changed = false;
     const uris = [...this.documents.keys()];
     for (const uri of uris) this.check(uri, true);
+    this.checkPrograms();
+  }
+
+  // Checks each program of the workspace's packages that a file it read changed in, and publishes
+  // what they found in the files no document has open, when it differs from what was published.
+  checkPrograms(this: Mut<this>) {
+    let open = new Map<string, string>();
+    // The open documents by the URI a check names their files with, which may spell it otherwise.
+    let shownAs = new Set<string>();
+    for (const [u, t] of this.documents) {
+      const path = pathOf(u);
+      if (path === undefined) continue;
+      open.set(resolve(path!), t);
+      shownAs.add(pathToFileURL(resolve(path!)).href);
+    }
+    let merged = new Map<string, Diagnostic[]>();
+    let rest: Program[] = [];
+    while (this.programs.length > 0) {
+      let p = this.programs.shift()!;
+      let stale = true;
+      try {
+        stale = p.read === undefined || !unchanged(p.read!, open);
+      } catch (_e) {
+        stale = true;
+      }
+      if (stale) {
+        try {
+          const found = packageDiagnostics(cachedSession(), p.entry, open.clone(), p.kept);
+          p = { entry: p.entry, kept: found.kept, read: found.read, files: found.files };
+        } catch (e) {
+          failed(`fishc couldn't check ${p.entry}: ${(e as { message: string }).message}`);
+          p = { entry: p.entry, files: new Map<string, Diagnostic[]>() };
+        }
+      }
+      // A file two programs read shows the problems either found, not both.
+      for (const [uri, ds] of p.files) if (!merged.has(uri) || (merged.get(uri)!.length === 0 && ds.length > 0)) merged.set(uri, ds.clone());
+      rest.push(p);
+    }
+    this.programs = rest;
+    for (const uri of [...this.fromPrograms.keys()]) if (!merged.has(uri) || shownAs.has(uri)) {
+      if (!shownAs.has(uri)) notify("textDocument/publishDiagnostics", `{"uri":${JSON.stringify(uri)},"diagnostics":[]}`);
+      this.fromPrograms.delete(uri);
+    }
+    for (const [uri, ds] of merged) {
+      if (shownAs.has(uri)) continue;
+      const json = JSON.stringify(ds);
+      if (this.fromPrograms.get(uri) === json) continue;
+      notify("textDocument/publishDiagnostics", `{"uri":${JSON.stringify(uri)},"diagnostics":${json}}`);
+      this.fromPrograms.set(uri, json);
+    }
   }
 
   /** @throws {Error} */
@@ -1557,6 +1686,8 @@ class Server {
       if (Array.isArray(folders)) for (const f of folders) this.root(f.uri);
       const root = params.rootUri;
       if (this.roots.length === 0 && root !== undefined && root !== null) this.root(root!);
+      for (const r of this.roots) for (const entry of programsUnder(r)) if (!this.programs.some((p) => p.entry === entry)) this.programs.push({ entry, files: new Map<string, Diagnostic[]>() });
+      this.changed = this.programs.length > 0;
       return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };
     }
     if (method === "shutdown") {
