@@ -652,7 +652,7 @@ function processEnv(e: Ref<Expr>): boolean {
 const literalString = (e: Ref<Expr>): boolean => knownText(e) !== undefined;
 // The members of Bun's global that std's Bun module has.
 const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSync", "which", "spawn", "spawnSync", "serve", "version", "hash", "randomUUIDv7", "CryptoHasher"];
-const PROCESS_MEMBERS = ["argv", "env", "exit", "nextTick", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
+const PROCESS_MEMBERS = ["argv", "env", "exit", "exitCode", "nextTick", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
 // The process members Fish takes only for their write and isTTY, as in `process.stdout.write(text)`.
 const STREAMS = ["stdout", "stderr"];
 // The array methods that give a new array, as in `for await (const r of urls.map(fetch))`.
