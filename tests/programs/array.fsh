@@ -1623,3 +1623,64 @@ async function main() throws TaskPanic {
     console.log("caught");
   }
 }
+// case: array_from_async_generator
+async function* ticks(n: i64): AsyncGenerator<i64> {
+  for (let i = 0; i < n; i++) {
+    await sleep(1);
+    yield i * 10;
+  }
+}
+async function* words(): AsyncGenerator<string> {
+  yield "a" + 1;
+  yield "b";
+}
+async function main() {
+  const xs = await Array.fromAsync(ticks(3));
+  console.log(xs);
+  const ws = await Array.fromAsync(words());
+  console.log(ws.join("-"), ws.length);
+  const none = await Array.fromAsync(ticks(0));
+  console.log(none.length);
+}
+// expect: [ 0, 10, 20 ]
+// expect: a1-b 2
+// expect: 0
+// case: array_from_async_promises
+async function after(ms: i64, n: i64): Promise<i64> {
+  await sleep(ms);
+  return n;
+}
+async function main() {
+  const xs = await Array.fromAsync([after(5, 1), after(1, 2), after(3, 3)]);
+  console.log(xs);
+  const ps: Promise<i64>[] = [after(2, 4), after(1, 5)];
+  const ys = await Array.fromAsync(ps);
+  console.log(ys);
+}
+// expect: [ 1, 2, 3 ]
+// expect: [ 4, 5 ]
+// case: array_from_async_sync_source
+async function main() {
+  const xs = await Array.fromAsync([1, 2].map((x) => x + 1).slice(0));
+  console.log(xs);
+}
+// error: 'Array.fromAsync' collects an async generator or an array of Promises, not 'i64[]'
+// case: array_from_async_map
+async function* one(): AsyncGenerator<i64> {
+  yield 1;
+}
+async function main() {
+  const xs = await Array.fromAsync(one(), (x: i64) => x * 2);
+  console.log(xs);
+}
+// error: 'Array.fromAsync' takes what to collect
+// case: array_from_async_not_awaited
+async function after(n: i64): Promise<i64> {
+  return n;
+}
+async function main() {
+  const p = Array.fromAsync([after(1)]);
+  const xs = await p;
+  console.log(xs);
+}
+// error: 'Array.fromAsync' over Promises is awaited where it is called
