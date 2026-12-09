@@ -956,6 +956,38 @@ function main() {
 }`,
     },
   },
+  W0010: {
+    title: "a binding shadowing an outer one",
+    long: {
+      text: `A binding is declared with the name of one from an outer scope that is still in reach, so the
+inner one hides it until its scope ends. It warns only where the program turns it on: a
+'// fish-warn shadow' comment turns it on for the rest of the file, and '@warn("shadow")' on a
+function, a method or a class for the whole declaration. A name starting with '_' never warns.
+It is a warning, so the program still builds.
+
+ESLint's 'no-shadow' and Clippy's 'shadow_unrelated' are the same lint.
+
+To fix it, rename one of the two.`,
+      example: `// fish-warn shadow
+function main() {
+  const total = 3;
+  for (let i = 0; i < 2; i++) {
+    const total = i * 2;
+    console.log(total);
+  }
+  console.log(total);
+}`,
+      fixed: `// fish-warn shadow
+function main() {
+  const total = 3;
+  for (let i = 0; i < 2; i++) {
+    const doubled = i * 2;
+    console.log(doubled);
+  }
+  console.log(total);
+}`,
+    },
+  },
   W0009: {
     title: "a suppression that turns nothing off",
     long: {

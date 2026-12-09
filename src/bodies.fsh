@@ -151,7 +151,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   /** @throws {CompileError} */
   scoped(this: Mut<this>, owner: usize, field: string, stmts: Ref<Stmt[]>): Facts;
   /** @throws {CompileError} */
-  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt: usize | undefined): void;
+  declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt: usize | undefined, at: usize | undefined): void;
   // A generic function written in a body, or a generic arrow a const holds, is a generic
   // function of its own, instantiated per call, so it can use nothing of the body around it.
   /** @throws {CompileError} */

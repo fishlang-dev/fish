@@ -714,8 +714,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (isRefType(this.host.cx.tables.typing, whole) && !this.host.cx.tables.typing.isCopy(type)) {
       const lent = this.host.cx.tables.typing.refType(type, false);
       this.exprs().coerce(init, type, lent, "");
-      this.host.declare(name, lent, s.keyword === "let", false, { ...s }, undefined);
-    } else this.host.declare(name, type, s.keyword === "let", false, { ...s }, undefined);
+      this.host.declare(name, lent, s.keyword === "let", false, { ...s }, undefined, undefined);
+    } else this.host.declare(name, type, s.keyword === "let", false, { ...s }, undefined, undefined);
     return undefined;
   }
 
