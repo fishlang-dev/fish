@@ -1374,6 +1374,16 @@ export function explain(code: string): string | undefined {
   return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}`;
 }
 
+// The explanation of `code` without its examples, in markdown, as an editor's hover shows it, or
+// undefined for a code 'fishc explain' doesn't know.
+export function explainShort(code: string): string | undefined {
+  const name = code.toUpperCase();
+  const found = CODES[name];
+  if (found === undefined) return undefined;
+  const head = `**${name}**: ${found.title}`;
+  return found.long === undefined ? head : `${head}\n\n${found.long.text}`;
+}
+
 // What 'fishc explain' prints with no code: every code and its title, one per line, in order.
 export function explainAll(): string {
   let codes = Object.keys(CODES);
