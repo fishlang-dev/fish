@@ -365,7 +365,7 @@ class Loader {
   /** @throws {CompileError | IoError} */
   packageModule(this: Mut<this>, cx: Mut<Compilation>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>): Module {
     let reader = new DeclarationReader();
-    const exports = packageExports(cx.ids, reader, from, specifier, s, this.entry);
+    const exports = this.untypedExports(cx, reader, from, specifier, s, importing) ?? packageExports(cx.ids, reader, from, specifier, s, this.entry);
     const dir = dirname(realpathSync(from));
     let found: usize | undefined = undefined;
     for (let i: usize = 0; i < this.packages.length; i++) {
@@ -430,6 +430,41 @@ class Loader {
     this.byPath.set(path, handleOf(made));
     this.modules.push(made);
     return handle;
+  }
+
+  // The exports of a package installed with no declarations at all: each name the import asks
+  // for, declared as an `any`, a JsValue, in a declaration file written for it. Which names the
+  // package has is known only once its JS runs, which gives undefined for one it lacks.
+  /** @throws {CompileError | IoError} */
+  untypedExports(this: Mut<this>, cx: Mut<Compilation>, reader: Mut<DeclarationReader>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>): Exports | undefined {
+    if (specifier.startsWith("node:") || specifier.startsWith("std:") || NODE_MODULES.has(specifier.split("/")[0]!)) return undefined;
+    const found = findTypings(from, specifier);
+    if (!("missing" in found) || found.untyped === undefined) return undefined;
+    let names: string[] = [];
+    if (s.kind === "import") {
+      if (s.default !== undefined) names.push("default");
+      if (s.named !== undefined) for (const sp of s.named) names.push(sp.name);
+      if (s.namespace !== undefined) for (const m of membersUsed(importing, s.namespace)) names.push(m.name);
+    } else if (s.kind === "exportNamed") for (const sp of s.specifiers) names.push(sp.name);
+    let text = "export {};\n";
+    let seen = new Set<string>();
+    for (const n of names) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+      text += n === "default" ? "declare const __default: any;\nexport default __default;\n" : `export declare const ${n}: any;\n`;
+    }
+    // A file of its own each time, as two imports of the package may ask for different names.
+    const file = join(found.untyped!, `(untyped ${this.modules.length}).d.ts`);
+    try {
+      reader.given(cx.ids, file, text);
+    } catch (e) {
+      if (!(e instanceof CompileError)) throw e;
+      throw new CompileError("E0902", `'${specifier}' has no declarations, so what it exports is imported as JsValues, but one of these names can't be: ${names.join(", ")}`, s.start, s.end);
+    }
+    this.declarationFile(file, text);
+    const exports = reader.exportsOf(cx.ids, file, specifier);
+    if (typeof exports === "string") throw new CompileError("E0902", exports, s.start, s.end);
+    return exports;
   }
 
   // Declares `name` in the package's module, as the declaration `declared` the package has.

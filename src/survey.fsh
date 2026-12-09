@@ -7,7 +7,6 @@ import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
 import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
-import { findTypings } from "./typings.fsh";
 import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 
 // `fishc survey`: how hard an existing TypeScript project is to port, read from its syntax alone.
@@ -70,7 +69,6 @@ const RULES: Rule[] = [
   { id: "moduleForms", action: "unsupported", title: "namespace imports, 'import x = require()', 'export =' and dynamic import()", feature: "Namespace imports" },
   { id: "pathAliases", action: "unsupported", title: "imports through path aliases such as '@/lib' or '~/lib'", feature: "Path aliases" },
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
-  { id: "untypedPackages", action: "unsupported", title: "imports of installed npm packages with no TypeScript declarations", feature: "Calling JsValues" },
   { id: "nodeBuiltins", action: "unsupported", title: "imports of Node built-in modules such as node:fs", feature: "Node built-ins" },
   { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, or a default on a whole destructured parameter; name the parts, or destructure in the body" },
   { id: "localCaptures", action: "guided", title: "a class or enum declared inside a function that uses the function's variables: pass them to its constructor" },
@@ -1035,15 +1033,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   let rule: string | undefined = undefined;
   if (specifier === "bun" || specifier.startsWith("bun:")) rule = "bunModules";
   else if ((u.form && !u.namespaced) || u.exportAll) rule = "moduleForms";
-  else if (untyped(s.path, specifier)) rule = "untypedPackages";
   if (rule !== undefined) note(s, rule, at);
-}
-
-// Whether a package is installed with no declarations, which Fish types it from; one not
-// installed is the dependency report's to note.
-function untyped(from: string, specifier: string): boolean {
-  const found = findTypings(from, specifier);
-  return "missing" in found && !found.missing.startsWith("can't find the package");
 }
 
 // Whether an import of a Node built-in is one Fish's std module answers: the module whole, or

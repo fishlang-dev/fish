@@ -333,6 +333,9 @@ export interface CodegenHost extends PrintHost {
   // A method of a JS object called with it as `this`, its result read as `gives` says, or
   // dropped when the call's value goes unused.
   jsMethod(this: Mut<this>, object: string, name: string, args: Ref<Expr[]>, gives: Type | undefined, what: string, at: Ref<Expr>): string | undefined;
+  // `v.call(...)` or `v.invoke("m", ...)` on the JsValue box `handle`, raising a JsError when JS
+  // throws.
+  jsInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, handle: string, invoking: boolean): string;
   // A JsValue read as the type its declaration gives it, checked, giving up its box: `what` says
   // what gave it, as "'f' from 'pkg' gave". A union takes the first member the JS value is.
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string;

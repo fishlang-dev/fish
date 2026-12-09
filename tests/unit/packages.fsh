@@ -160,6 +160,8 @@ export declare class Box {
     ["node_modules/cjs/package.json", "{\"name\":\"cjs\",\"main\":\"lib.js\",\"types\":\"lib.d.ts\"}"],
     ["node_modules/cjs/lib.js", "exports.n = 3;\nexports.name = 'cjs';\n"],
     ["node_modules/cjs/lib.d.ts", "export declare const n: number;\nexport declare const name: string;\n"],
+    ["node_modules/plain/package.json", "{\"name\":\"plain\",\"main\":\"i.js\"}"],
+    ["node_modules/plain/i.js", "exports.greet = (who) => 'hi ' + who;\nexports.counter = { n: 0, bump(by) { this.n += by; return this.n; } };\nexports.boom = () => { throw new RangeError('too far'); };\n"],
     ["node_modules/needsfs/package.json", "{\"name\":\"needsfs\",\"main\":\"i.js\",\"types\":\"i.d.ts\"}"],
     ["node_modules/needsfs/i.js", "const fs = require('fs');\nexports.size = fs.statSync('.').size;\n"],
     ["node_modules/needsfs/i.d.ts", "export declare const size: number;\n"],
@@ -263,6 +265,30 @@ function sanitized(dir: string, main: string): Out {
 function ok(stdout: string): Out {
   return { stdout, stderr: "", exitCode: 0 };
 }
+
+test("a package with no declarations imports as JsValues, called and invoked, a throw caught as a JsError", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { greet, counter, boom } from "plain";
+import * as plain from "plain";
+function main() {
+  try {
+    const g = greet.call("fish");
+    if (typeof g === "string") console.log(g);
+    const again = plain.greet.call("again");
+    if (typeof again === "string") console.log(again);
+    counter.invoke("bump", 2);
+    const n = counter.invoke("bump", 3);
+    if (typeof n === "number") console.log(n);
+    boom.call();
+    console.log("not reached");
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("hi fish\nhi again\n5\nJsError too far\n"), "the program");
+  removed(root);
+}, { timeout: 30_000 });
 
 test("a package's consts are read from its JS, ESM and CommonJS alike", () => {
   const root = scratch("fish-packages-");

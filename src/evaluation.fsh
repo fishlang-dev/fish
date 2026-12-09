@@ -424,7 +424,7 @@ export class Evaluation<H extends CodegenHost> {
         if (made !== undefined) {
           const c = this.jsValues().jsExport(made, { start: e.start, end: e.end });
           const none: Expr[] = [];
-          const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e)), this.host.temp()];
+          const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e), 0), this.host.temp()];
           const line6 = `call ptr @fsh_rt_js_new(ptr ${c}, i64 ${e.args !== undefined ? e.args.length : 0}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
           this.transfers().unwinding(line6, box);
           const get12 = this.host.cur().types.get(e)!;

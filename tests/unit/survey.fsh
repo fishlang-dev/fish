@@ -480,14 +480,14 @@ test("imports wait on other files or Node built-ins by how they are written, and
   done(third);
 });
 
-test("an installed package with no declarations waits on calling JsValues; a typed or missing one doesn't", () => {
+test("an installed package with no declarations imports as JsValues, as a typed one imports; a missing one is the dependency report's", () => {
   const dir = project([
     ["a.ts", 'import u from "untyped";\n'], ["b.ts", 'import t from "typed";\n'], ["c.ts", 'import m from "missing";\n'],
     ["node_modules/untyped/package.json", '{"name":"untyped","main":"i.js"}'], ["node_modules/untyped/i.js", "module.exports = 1;\n"],
     ["node_modules/typed/package.json", '{"name":"typed","main":"i.js","types":"i.d.ts"}'], ["node_modules/typed/i.js", "module.exports = 1;\n"],
     ["node_modules/typed/i.d.ts", "declare const t: number;\nexport default t;\n"],
   ]);
-  same(features(dir), '[["Calling JsValues"],[],[]]', "the features");
+  same(features(dir), '[[],[],[]]', "the features");
   done(dir);
 });
 
