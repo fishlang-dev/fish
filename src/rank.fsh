@@ -48,7 +48,7 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: s
 function unit(f: Ref<FileScan>): Unit {
   let rules: [string, string][] = [];
   for (const [id, example] of f.findings) {
-    const feature = featureOf(id, example.module);
+    const feature = featureOf(id, example.module, example.member);
     rules.push([id, feature !== undefined ? feature : ""]);
   }
   let waits = new Set(featuresOf(f));

@@ -18,8 +18,9 @@ import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 export type Action = "reject" | "unsupported" | "guided" | "auto";
 // `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet.
 type Rule = { id: string; action: Action; title: string; feature?: string };
-// `module` names the Node built-in an import of one brings in, or the member a `process` finding reads.
-type Example = { file: string; line: usize; col: usize; note?: string; module?: string };
+// `module` names the Node built-in an import of one brings in, or the member a `process` finding
+// reads; `member` the member of a built-in std lacks, for those whose members are found one by one.
+type Example = { file: string; line: usize; col: usize; note?: string; module?: string; member?: string };
 export type RuleCount = { id: string; action: Action; title: string; feature?: string; count: usize; examples: Example[] };
 export type Report = {
   files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64;
@@ -174,10 +175,11 @@ function messageOf(e: Ref<unknown>, otherwise: string): string {
   return e instanceof Error ? e.message : otherwise;
 }
 
-function example(file: string, src: string, offset: usize, module: string | undefined): Example {
+function example(file: string, src: string, offset: usize, module: string | undefined, member?: string): Example {
   const { line, col } = locate(src, offset);
   let e: Example = { file, line, col };
   if (module !== undefined) e.module = module;
+  if (member !== undefined) e.member = member;
   return e;
 }
 
@@ -199,7 +201,7 @@ function scanFile(path: string, file: string): FileScan {
     let found = scan(path, program, uses, packages);
     while (found.length > 0) {
       const f = found.shift()!;
-      findings.push([f.id, example(file, src, f.at, f.module)]);
+      findings.push([f.id, example(file, src, f.at, f.module, f.member)]);
     }
     // The reject and guided rules, A1, A3 and A8 come from the migration lint's detector. Its A2, A4 and A9
     // find only what they can fix, so the survey counts those its own wider way.
@@ -230,7 +232,7 @@ function scanFile(path: string, file: string): FileScan {
 export function featuresOf(f: Ref<FileScan>): string[] {
   let features = new Set<string>();
   for (const [id, example] of f.findings) {
-    const feature = featureOf(id, example.module);
+    const feature = featureOf(id, example.module, example.member);
     if (feature !== undefined) features.add(feature);
   }
   let sorted = [...features];
@@ -240,10 +242,12 @@ export function featuresOf(f: Ref<FileScan>): string[] {
 
 // The feature a finding waits on: its rule's, or for a Node built-in, the planned feature that
 // replaces that module, none when std already does, and "Node built-ins" when nothing will. An
-// import of a Fish std module is found only for a member std lacks, which nothing plans.
-export function featureOf(id: string, module?: string): string | undefined {
+// import of a Fish std module is found only for a member std lacks, which waits on the plan item
+// providing that member when it is one whose members are found one by one, else on nothing planned.
+export function featureOf(id: string, module?: string, member?: string): string | undefined {
   if (id === "process" && module !== undefined) return processFeature(module);
   if (id !== "nodeBuiltins" || module === undefined) return FEATURES.get(id);
+  if (member !== undefined) return memberFeature(module, member);
   const equivalent = BUILTINS.get(module);
   if (equivalent === undefined) return FEATURES.get(id);
   if (!equivalent.planned && stdModule(module) !== undefined) return FEATURES.get(id);
@@ -262,8 +266,24 @@ function processFeature(member: string): string {
   return planned !== undefined ? planned : `process.${member}`;
 }
 
+// The built-ins whose members std lacks are found one by one, each waiting on its own plan item,
+// and whose std counterpart is described by what it exports.
+const MEMBER_MODULES = ["fs", "fs/promises", "path", "util", "os"];
+
+// The plan titles that provide members of those built-ins std lacks; any other member waits on
+// itself, which no plan item names.
+const MEMBERS_PLANNED = new Map<string, string>([
+  ["path.posix", "path.posix, sep and delimiter"], ["util.promisify", "Survey guidance for modules Fish replaces by design"],
+]);
+
+function memberFeature(module: string, member: string): string {
+  const planned = MEMBERS_PLANNED.get(`${module}.${member}`);
+  return planned !== undefined ? planned : `${module}.${member}`;
+}
+
 // What replaces each Node built-in in Fish: std, only where std covers what the module is used
-// for, or a planned feature by its title. A subpath is looked up before its module.
+// for, or a planned feature by its title. A subpath is looked up before its module. Those in
+// MEMBER_MODULES are named alone here; the report lists what they have from std's exports.
 type Equivalent = { name: string; planned: boolean };
 const STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
@@ -273,12 +293,12 @@ const BUILTINS = new Map<string, Equivalent>([
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
   ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
-  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, appendFile, writeFileAtomic, readdir with withFileTypes and recursive, mkdir, rm, rename, copyFile, cp, open, mkdtemp, mkdtempDisposable, access, utimes, lutimes, chmod, symlink, link, readlink, realpath, watch and glob with cwd and exclude patterns")], ["fs", STD("std:fs, for readFileSync, writeFileSync, appendFileSync, writeFileAtomicSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes and recursive, realpathSync, mkdtempSync, mkdtempDisposableSync, tempFile, rmSync, mkdirSync, renameSync, copyFileSync, cpSync with recursive, force, errorOnExist and preserveTimestamps, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync, fdatasyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual, parseArgs, stripVTControlCharacters and styleText")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse, format and matchesGlob")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync")],
+  ["fs/promises", STD("std:fs/promises")], ["fs", STD("std:fs")], ["util", STD("std:util")], ["path", STD("std:path")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomInt, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync")],
   // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
   // as `http`, and `tls` Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode")], ["punycode", STD("std:text's domainToASCII and domainToUnicode")], ["querystring", PLANNED("node:querystring")],
-  ["os", STD("std:os, for hostname, tmpdir, homedir, platform, arch, type, release, availableParallelism, cpus, totalmem, freemem, uptime, userInfo, constants, devNull, EOL, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
+  ["os", STD("std:os")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
   ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws")], ["timers", STD("the setTimeout and setInterval globals")],
   // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
@@ -387,7 +407,7 @@ function builtinsOf(scans: Ref<FileScan[]>): Builtin[] {
     const count = waiting !== undefined ? waiting.size : 0;
     let b: Builtin = { module, files: count, used: set.size > count ? set.size : count, functions: list };
     const equivalent = BUILTINS.get(module);
-    if (equivalent !== undefined) b.equivalent = equivalent;
+    if (equivalent !== undefined) b.equivalent = MEMBER_MODULES.includes(module) ? STD(`${equivalent.name}, for ${andList(exportList(module))}`) : equivalent;
     out.push(b);
   }
   out.sort((a, b) => (a.files !== b.files ? (b.files as i64) - (a.files as i64) : a.used !== b.used ? (b.used as i64) - (a.used as i64) : a.module < b.module ? -1 : 1));
@@ -410,7 +430,7 @@ export function readiness(dir: string, exclude: string[] = []): Readiness[] {
       const action = ACTIONS.get(id);
       if (action === "reject" || action === "guided") rewrites++;
       if (action !== "unsupported") continue;
-      const name = blockerOf(id, example.module);
+      const name = blockerOf(id, example.module, example.member);
       if (name === undefined) continue;
       const had = counts.get(name);
       counts.set(name, (had !== undefined ? had : 0) + 1);
@@ -438,9 +458,9 @@ function total(blockers: Ref<Blocker[]>): usize {
 
 // What an unsupported finding waits on: the planned feature that lifts it, the Node built-in by its
 // name when nothing replaces it, or else its rule; none for a built-in std replaces.
-function blockerOf(id: string, module: string | undefined): string | undefined {
+function blockerOf(id: string, module: string | undefined, member?: string): string | undefined {
   if (id === "nodeBuiltins") {
-    const feature = featureOf(id, module);
+    const feature = featureOf(id, module, member);
     if (feature === undefined) return undefined;
     return feature === FEATURES.get(id) && module !== undefined ? `node:${module}` : feature;
   }
@@ -514,6 +534,7 @@ function copied(e: Ref<Example>): Example {
   let c: Example = { file: e.file, line: e.line, col: e.col };
   if (e.note !== undefined) c.note = e.note;
   if (e.module !== undefined) c.module = e.module;
+  if (e.member !== undefined) c.member = e.member;
   return c;
 }
 
@@ -535,8 +556,8 @@ function captures(program: Mut<Stmt[]>, last: usize): usize[] {
 }
 
 // A rule a file shows, at an offset, with the Node built-in a `nodeBuiltins` finding brings in or
-// the member a `process` finding reads.
-type Hit = { id: string; at: usize; module: string | undefined };
+// the member a `process` finding reads, and the member of one std lacks, for MEMBER_MODULES.
+type Hit = { id: string; at: usize; module: string | undefined; member?: string };
 
 // A std module imported whole, by its local name, with what it exports: a member it doesn't
 // have still waits, though the import is portable.
@@ -790,7 +811,8 @@ function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   const whole = s.wholes.get(object.name);
   if (whole === undefined || whole.has.has(e.name)) return;
   const filed = whole.names.get(e.name);
-  s.hits.push({ id: "nodeBuiltins", at: e.start, module: filed !== undefined ? filed : whole.module });
+  if (filed === undefined && MEMBER_MODULES.includes(whole.module)) s.hits.push({ id: "nodeBuiltins", at: e.start, module: whole.module, member: e.name });
+  else s.hits.push({ id: "nodeBuiltins", at: e.start, module: filed !== undefined ? filed : whole.module });
 }
 
 function stmtRules(st: Ref<Stmt>, s: Mut<Scan>) {
@@ -1061,8 +1083,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   }
   if (stdHas(s, u, specifier)) return;
   if (specifier.startsWith("node:") || NODE_MODULES.has(specifier.split("/")[0]!)) {
-    const modules = waitingModules(s, u.names, specifier);
-    for (const module of modules) s.hits.push({ id: "nodeBuiltins", at, module });
+    waiting(s, u.names, specifier, at);
     return;
   }
   let rule: string | undefined = undefined;
@@ -1154,8 +1175,14 @@ function nameModules(name: string): Map<string, string> {
 function stdExports(s: Mut<Scan>, name: string): Set<string> {
   const known = s.exports.get(name);
   if (known !== undefined) return known;
+  s.exports.set(name, new Set(exportList(name)));
+  return s.exports.get(name)!;
+}
+
+// A std module's exports that port as written, in the order it declares them, each once.
+function exportList(name: string): string[] {
   const filed = nameModules(name);
-  let has = new Set<string>();
+  let has: string[] = [];
   let ids: { last: usize } = { last: 0 };
   let program: Stmt[] = [];
   // Std's modules always parse; one that didn't would export nothing.
@@ -1170,28 +1197,44 @@ function stdExports(s: Mut<Scan>, name: string): Set<string> {
     if (st.kind === "export" && st.body.kind === "function") names.push(st.body.name);
     if (st.kind === "export" && st.body.kind === "class" && st.body.name !== undefined) names.push(st.body.name);
     if (st.kind === "export" && st.body.kind === "let") for (const d of st.body.declarations) if (d.target.kind === "ident") names.push(d.target.name);
-    for (const n of names) if (!filed.has(n)) has.add(n);
+    for (const n of names) if (!filed.has(n) && !has.includes(n)) has.push(n);
   }
-  s.exports.set(name, has);
-  return s.exports.get(name)!;
+  return has;
 }
 
-// The built-ins an import waits on, one for each that a name std lacks is filed under, so a file
-// importing names that wait on different features waits on all of them.
-function waitingModules(s: Mut<Scan>, names: Ref<string[]>, specifier: string): string[] {
+// Names as prose: "a", "a and b", "a, b and c".
+function andList(names: Ref<string[]>): string {
+  if (names.length < 2) return names.join("");
+  return `${names.slice(0, (names.length - 1) as i64).join(", ")} and ${names[names.length - 1]!}`;
+}
+
+// What an import of a built-in waits on: one finding for each built-in a name std lacks is filed
+// under, so a file importing names that wait on different features waits on all of them, and for
+// MEMBER_MODULES one for each name std lacks.
+function waiting(s: Mut<Scan>, names: Ref<string[]>, specifier: string, at: usize) {
   const name = stdModule(specifier);
   const module = builtinModule(specifier);
-  if (name === undefined) return [module];
+  if (name === undefined) {
+    s.hits.push({ id: "nodeBuiltins", at, module });
+    return;
+  }
   const has = stdExports(s, name);
   const filed = nameModules(name);
+  const byMember = MEMBER_MODULES.includes(module);
+  const before = s.hits.length;
   let modules: string[] = [];
   for (const n of names) {
     if (has.has(n)) continue;
     const other = filed.get(n);
+    if (other === undefined && byMember) {
+      s.hits.push({ id: "nodeBuiltins", at, module, member: n });
+      continue;
+    }
     const m = other !== undefined ? other : module;
     if (!modules.includes(m)) modules.push(m);
   }
-  return modules.length > 0 ? modules : [module];
+  for (const m of modules) s.hits.push({ id: "nodeBuiltins", at, module: m });
+  if (s.hits.length === before) s.hits.push({ id: "nodeBuiltins", at, module });
 }
 
 // The built-in an import names: its subpath when that has its own equivalent, else its module.
