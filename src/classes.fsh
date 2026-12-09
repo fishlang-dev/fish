@@ -1189,6 +1189,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
     for (const [n, t] of f.scope) scope.set(n, t);
     out.scope = scope;
   }
+  if (f.env !== undefined) out.env = [...f.env];
   if (f.self !== undefined) out.self = receiverFor(f.self, f.self.type);
   if (f.overloads !== undefined) out.overloads = [...f.overloads];
   if (f.overloadNames !== undefined) out.overloadNames = [...f.overloadNames];

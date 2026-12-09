@@ -90,7 +90,6 @@ const RULES: Rule[] = [
   { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
   { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace" },
   { id: "json", action: "unsupported", title: "JSON.parse revivers, and JSON.stringify's replacer and indent arguments" },
-  { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
   { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
 ];
 
@@ -441,7 +440,7 @@ function scan(path: string, program: Ref<Stmt[]>): Hit[] {
     s.wholes.set(whole, { module: builtinModule(st.module), has, names: nameModules(name) });
   }
   for (const st of program) if (declaresBun(st)) s.ownBun = true;
-  visit({ of: "stmts", node: program }, s, 0, false);
+  visit({ of: "stmts", node: program }, s, false);
   let late: Hit[] = [];
   for (const loop of s.loops) if (loop.array || (loop.name !== undefined && s.arrays.has(loop.name))) late.push({ id: "forAwaitArrays", at: loop.at, module: undefined });
   for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
@@ -449,36 +448,24 @@ function scan(path: string, program: Ref<Stmt[]>): Hit[] {
   return s.hits;
 }
 
-// Walks a tree, judging each node before those it holds. `depth` counts the functions a node
-// sits in, and `ambient` marks declarations under `declare`.
-function visit(n: AnyNode, s: Mut<Scan>, depth: usize, ambient: boolean): void {
-  if (n.of !== "stmts") judge(reborrowNode(n), s, depth, ambient);
-  const inner = deepens(reborrowNode(n)) ? depth + 1 : depth;
+// Walks a tree, judging each node before those it holds. `ambient` marks declarations under
+// `declare`.
+function visit(n: AnyNode, s: Mut<Scan>, ambient: boolean): void {
+  if (n.of !== "stmts") judge(reborrowNode(n), s, ambient);
   const under = ambient || (n.of === "stmt" && n.node.kind === "declare");
-  forEachChild(n, (c) => visit(c, s, inner, under));
+  forEachChild(n, (c) => visit(c, s, under));
 }
 
-// Whether a node is a function whose body its descendants sit in.
-function deepens(n: AnyNode): boolean {
-  if (n.of === "expr") return n.node.kind === "function" || n.node.kind === "arrow";
-  if (n.of === "stmt") return n.node.kind === "function";
-  if (n.of === "func") return true;
-  if (n.of === "objectProp") return n.node.kind === "method" || n.node.kind === "get" || n.node.kind === "set";
-  if (n.of === "classMember") return n.node.kind === "method" || n.node.kind === "constructor" || n.node.kind === "get" || n.node.kind === "set";
-  return false;
-}
-
-function judge(n: AnyNode, s: Mut<Scan>, depth: usize, ambient: boolean) {
+function judge(n: AnyNode, s: Mut<Scan>, ambient: boolean) {
   switch (n.of) {
     case "expr":
       exprRules(n.node, s);
       break;
     case "stmt":
-      stmtRules(n.node, s, depth, ambient);
+      stmtRules(n.node, s, ambient);
       break;
     case "func":
       decorators(s, n.node.decorators);
-      if (depth > 0 && (n.node.typeParams.length > 0 || n.node.generator)) note(s, "nestedFunctions", n.node.start);
       params(s, n.node.params, false);
       break;
     case "typeNode":
@@ -637,7 +624,7 @@ function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   s.hits.push({ id: "nodeBuiltins", at: e.start, module: filed !== undefined ? filed : whole.module });
 }
 
-function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, depth: usize, ambient: boolean) {
+function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
   switch (st.kind) {
     case "let":
       for (const d of st.declarations) {
@@ -670,8 +657,6 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, depth: usize, ambient: boolean) 
       break;
     case "function":
       decorators(s, st.decorators);
-      // Nested functions work, except generic and generator ones.
-      if (depth > 0 && (st.typeParams.length > 0 || st.generator)) note(s, "nestedFunctions", st.start);
       params(s, st.params, false);
       break;
     case "class":
