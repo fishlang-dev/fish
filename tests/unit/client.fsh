@@ -3,6 +3,7 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { clientOf, typesOf } from "../../src/client.fsh";
+import { leftOutWarning } from "../../src/openapi.fsh";
 import { analyze } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { parse } from "../../src/parser.fsh";
@@ -36,7 +37,7 @@ function clientText(src: string): { code: string; left: string[] } {
     const made = analyze(cachedSession(), src, file);
     const got = clientOf(made.checked.tables, "main.fsh");
     out.code = got.code;
-    for (const l of got.left) out.left.push(l.why);
+    for (const l of got.left) out.left.push(leftOutWarning(l, true).message);
   } catch (e) {
     assert(false, `the check failed: ${e.message}`);
   }
@@ -66,7 +67,7 @@ test(
       );
     same(
       made.left.join("\n"),
-      "its path isn't written as a string",
+      "this route is left out of the client: its path isn't written as a string",
       "the route left out",
     );
   },
