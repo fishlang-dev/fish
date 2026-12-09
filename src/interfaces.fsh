@@ -300,14 +300,25 @@ function staticsUnsatisfied(type: Type, trait: InterfaceType, c: ClassId | undef
     if (method === undefined || members.arenas().bodyOf(method).access !== "public") return missing(members.typing(), type, trait, "static method", m.name);
     if (ownTypeParams(members.arenas().bodyOf(method)).length > 0) return `static method '${m.name}' is generic, where '${wanted.name}' declares it with no type parameters`;
     const written = members.paramTypesOf(method);
-    const given = members.returnOf(method, { start: at.start, end: at.end });
-    const thrown = members.throwsOf(method);
+    const returned = members.returnOf(method, { start: at.start, end: at.end });
+    // std's FromRequest is made per request inside a route's async wrapper, which awaits it and
+    // answers what it throws, so its fromRequest may be async and may throw anything.
+    const lenient = wanted.name === "FromRequest";
+    const given = lenient ? settled(members, returned) : returned;
+    const thrown = lenient ? undefined : members.throwsOf(method);
     if (written.length !== params.length || written.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, given, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) {
       return `types of static method '${m.name}' are incompatible`;
     }
   }
   return undefined;
 }
+// What a value gives once awaited: a future's or a Promise's element, or the value itself.
+function settled(members: Mut<Members>, t: Type): Type {
+  const r = typeof t === "string" ? undefined : members.typingView().rec(t);
+  if (r !== undefined && r.kind === "future") return r.gives;
+  return members.typing().promiseElement(t) ?? t;
+}
+
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.
 /** @throws {CompileError} */
 function returnsFit(members: Mut<Members>, at: Span, actual: Type, expected: Type): boolean {

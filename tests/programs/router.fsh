@@ -824,7 +824,7 @@ async function main(): Promise<void> {
   app.post("/users", async (_req, body) => new Response("x"));
 }
 // case: router_typed_three_parameters
-// error: a route's handler takes the request and, to have its body read as JSON, a parameter of the body's type, not 3 parameters
+// error: a route's handler can't be given a 'i64': it isn't the request, the router's state, a field of the state by its type, or a class implementing FromRequest, and the body, read as JSON, is already the 'NewUser'
 type NewUser = { name: string };
 async function main(): Promise<void> {
   let app = new Router();
@@ -1217,4 +1217,89 @@ async function main(): Promise<void> {
   await show(app, "GET", "/users/");
   await show(app, "PUT", "/users/7");
   await show(app, "GET", "/other/x");
+}
+// case: router_inject
+// expect: 200 [hello ann, 3 left]
+// expect: 401 [no user]
+// expect: 200 [{"by":"ann","item":"pen"}]
+// expect: 401 [no user]
+// A handler's parameters are given by their types, in any order: a class implementing FromRequest
+// is made from each request, what its fromRequest throws answered as the handler's own errors are,
+// and a type one field of the state has is given that field.
+class Unauthorized extends Error implements IntoResponse {
+  intoResponse(): Response {
+    return new Response(this.message, { status: 401 });
+  }
+}
+class CurrentUser implements FromRequest {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  static async fromRequest(req: Request): Promise<CurrentUser> throws Unauthorized {
+    const name = req.headers.get("x-user") ?? "";
+    if (name === "") throw new Unauthorized("no user");
+    return new CurrentUser(name);
+  }
+}
+type Config = { greeting: string; limit: i64 };
+type NewItem = { item: string };
+type Made = { by: string; item: string };
+async function make(user: CurrentUser, body: NewItem): Promise<Made> {
+  return { by: user.name, item: body.item };
+}
+async function show(app: Ref<StateRouter<Config>>, method: string, user: string, body: string): Promise<void> {
+  let headers = new Headers();
+  if (user !== "") headers.set("x-user", user);
+  const res = await app.handle(new Request("http://h/items", { method, headers, body }));
+  const text = await res.text();
+  console.log(res.status, "[" + text.trim() + "]");
+}
+async function main(): Promise<void> {
+  const config: Config = { greeting: "hello", limit: 3 };
+  let app = new Router().state(config);
+  app.get("/items", async (greeting: string, user: CurrentUser, limit: i64) => new Response(`${greeting} ${user.name}, ${limit} left`));
+  app.post("/items", make);
+  await show(app, "GET", "ann", "");
+  await show(app, "GET", "", "");
+  await show(app, "POST", "ann", "{\"item\":\"pen\"}");
+  await show(app, "POST", "", "{\"item\":\"pen\"}");
+}
+// case: router_inject_sync
+// expect: 200 [tenant acme for /t]
+// expect: 200 [tenant none for /t]
+// A FromRequest whose fromRequest isn't async is called as it is, and the request may come after
+// what is made from it.
+class Tenant implements FromRequest {
+  id: string;
+  constructor(id: string) { this.id = id; }
+  static fromRequest(req: Request): Tenant {
+    return new Tenant(req.headers.get("x-tenant") ?? "none");
+  }
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/t", async (tenant: Tenant, req: Request) => new Response(`tenant ${tenant.id} for ${req.path}`));
+  for (const tenant of ["acme", ""]) {
+    let headers = new Headers();
+    if (tenant !== "") headers.set("x-tenant", tenant);
+    const res = await app.handle(new Request("http://h/t", { headers }));
+    const text = await res.text();
+    console.log(res.status, "[" + text + "]");
+  }
+}
+// case: router_inject_two_fields
+// error: a route's handler's parameter of type 'string' could be the router state's field 'from' or 'to'; give the one it means a type of its own
+async function main(): Promise<void> {
+  let app = new Router().state({ from: "a", to: "b" });
+  app.get("/x", async (name: string) => new Response(name));
+}
+// case: router_inject_unresolved
+// error: a route's handler can't be given a 'Clock'
+class Clock {
+  now: i64;
+  constructor(now: i64) { this.now = now; }
+}
+type Note = { text: string };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/x", async (_req: Request, note: Note, clock: Clock) => new Response(note.text + String(clock.now)));
 }
