@@ -17,6 +17,7 @@ import { localDependency, updateLock, type Package as FishPackage } from "./depe
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
+import { dist } from "./dist.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
@@ -5272,6 +5273,28 @@ async function main(): Promise<void> {
       fail(`fishc publish: ${(e as { message: string }).message}`);
     }
     process.exit(0);
+  }
+  if (command === "dist") {
+    if (positionals.length > 1 || flags.some((k) => k !== "panic" && k !== "out" && k !== "locked" && k !== "offline")) fail(usageOf("dist"));
+    const found = findManifest(process.cwd()) ?? fail(`fishc dist: no ${MANIFEST} here or in any directory above; dist runs inside a package`);
+    let code: i64 = 0;
+    try {
+      const manifest = loadManifest(found, "entry");
+      const targets: string[] = manifest.distTargets === undefined ? [] : [...manifest.distTargets];
+      if (targets.length === 0) fail(`fishc dist: ${relative(process.cwd(), found)} lists no targets; add them as [dist] targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]`);
+      let passed: string[] = [];
+      if (locked) passed.push("--locked");
+      if (offline) passed.push("--offline");
+      const out = values.out !== undefined ? resolve(values.out) : join(manifest.dir, "target", "dist");
+      code = dist(process.execPath, manifest, targets, out, passed, (w) => console.log(`wrote ${relative(process.cwd(), w.file)}, sha256 ${w.sha256}`));
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc dist: ${(e as { message: string }).message}`);
+    }
+    process.exit(code);
   }
   if (command === "audit-unsafe") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "since" && k !== "offline" && k !== "locked")) fail(usageOf("audit-unsafe"));

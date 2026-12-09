@@ -29,6 +29,7 @@ export const COMMANDS: Command[] = [
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
   { name: "audit-unsafe", summary: "list the unsafe code, C calls and capabilities in a program and its dependencies, and what changed since the last fish.lock", usage: ["fishc audit-unsafe [<file.fsh>] [--since <fish.lock>] [--offline] [--locked]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
+  { name: "dist", summary: "build release binaries for the targets fish.toml lists, each packed as a .tar.gz with its sha256", usage: ["fishc dist [-p <member>] [-o <dir>] [--locked] [--offline]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...", "fishc fmt - [--check]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish, and needless clones and borrows", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"] },
   { name: "fix", summary: "apply the fixes the compiler suggests for borrow, move and mutability errors", usage: ["fishc fix [<file.fsh>] [--dry-run] [--check]"] },
