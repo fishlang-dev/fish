@@ -1,4 +1,4 @@
-import { inherited, isLifetime, selfTyped } from "./classes.fsh";
+import { inherited, instantiated, selfTyped } from "./classes.fsh";
 import { CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
@@ -356,7 +356,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const peeked = this.host.cx.tables.rewrites.rewrittenDeclarator(first);
         const d: Ref<Declarator> = peeked !== undefined ? peeked : first;
         if (isUsing(s.keyword)) this.host.usingDeclared(s, d);
-        if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && d.init.typeParams.some((p) => !isLifetime(p))) {
+        if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && instantiated(d.init)) {
           const fn = arrowFunction(this.host.cx.tables.ids, d.target.name, { ...d.init }, d);
           return this.host.lift(s, d.target.name, fn, false);
         }
@@ -422,8 +422,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // is, so its calls choose among its signatures' functions as a top-level one's do.
         if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
         if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
-        // So is a generator, whose generator holds what it is lent for as long as it runs.
-        if ((s.typeParams.some((p) => !isLifetime(p)) || s.generator) && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
+        // So is a generator, whose generator holds what it is lent for as long as it runs, and one
+        // taking a comptime parameter, made per value.
+        if ((instantiated(s) || s.generator) && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
         if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
         if (s.macro) throw unsupported("nested macros", s);
         const at = { start: s.start, end: s.end };

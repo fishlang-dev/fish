@@ -18,6 +18,12 @@ export function isLifetime(p: Ref<TypeParam>): boolean {
   return p.constraint !== undefined && p.constraint.kind === "ref" && p.constraint.name === "Lifetime" && p.constraint.args.length === 0;
 }
 
+// A function or arrow written in a body that is a family of instances, one per call's type
+// arguments or comptime values, lifted out of the body around it.
+export function instantiated(f: Ref<{ typeParams: TypeParam[]; params: Param[] }>): boolean {
+  return f.typeParams.some((p) => !isLifetime(p)) || f.params.some((p) => p.comptime);
+}
+
 // Collects a class declaration's fields and builds the constructor it compiles to. A generic
 // class is declared once per set of type arguments, under a name like `Box<i64>`, with
 // `scope` saying what its type parameters stand for.

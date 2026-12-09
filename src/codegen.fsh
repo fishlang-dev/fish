@@ -700,17 +700,18 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const part3 = this.loc(local).type;
         // A lent one is the caller's to release.
         if (pointers.lent.length === 0 || !pointers.lent[k as usize]!) this.transfers().own(slot2, part3);
-        if (this.resuming !== undefined) return [""];
-        if (pointed !== "") {
-          return [`ptr noalias ${slot2}`];
-        }
-        // A comptime parameter isn't passed: its instance knows its value.
+        // A comptime parameter isn't passed: its instance knows its value, and a generator's or
+        // future's stores it in its frame as it starts.
         if (p.comptime) {
           const part4 = this.loc(local).type;
           const part5 = this.loc(local).type;
           const line3 = `store ${this.llvm(part5)} ${this.constants().bake(p.value, part4)}, ptr ${this.statements().slot(local)}`;
           this.emit(line3);
-          return [];
+          return this.resuming !== undefined ? [""] : [];
+        }
+        if (this.resuming !== undefined) return [""];
+        if (pointed !== "") {
+          return [`ptr noalias ${slot2}`];
         }
         const part6 = this.loc(local).type;
         const line4 = `store ${this.llvm(part6)} %"${this.loc(local).name}.arg", ptr ${this.statements().slot(local)}`;

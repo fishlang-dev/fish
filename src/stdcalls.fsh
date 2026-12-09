@@ -914,13 +914,14 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(line23);
         frame = next;
       }
-      let iAt3: usize = 0;
+      // A comptime parameter's field is left for the body, which knows its value, to fill.
+      let field: usize = 0;
       for (const v of values) {
-        const i = iAt3;
-        iAt3++;
+        while (field < this.host.bodyAt(target).params.length && this.host.bodyAt(target).params[field]!.comptime) field++;
         const next = this.host.temp();
-        this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${i + (first as usize)}`);
+        this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${field + (first as usize)}`);
         frame = next;
+        field++;
       }
       // An async nested function calling itself gives its new frame boxed, as the checker typed it.
       if (this.host.tables.selfCalls.has(e) && generator === undefined) return this.dynamic().box(frame, machine, this.host.cur().types.get(e)! as DynType);
