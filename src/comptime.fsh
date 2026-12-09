@@ -918,6 +918,7 @@ class Interpreter<H extends ComptimeHost> {
         this.attempt(f, s);
         return;
       case "empty":
+      case "debugger":
         return;
       default:
         return this.unsupported(`a '${s.kind}' statement`, s);

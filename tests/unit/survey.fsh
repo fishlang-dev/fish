@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { formatSketch, sketch, type Sketch } from "../../src/sketch.fsh";
 import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
 
@@ -1369,3 +1370,46 @@ function ranked2(dirs: Ref<string[]>): Ranking {
     return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };
   }
 }
+
+test("fishc survey --ownership suggests each parameter's mode from writes, mutating calls and stores", () => {
+  const dir = project([
+    ["a.ts", "export class Store {\n  items: Item[] = [];\n  count = 0;\n  constructor(private readonly name: string, private log: Log) {}\n  add(item: Item): void {\n    this.items.push(item);\n    this.count++;\n  }\n  size(): number {\n    return this.items.length;\n  }\n}\n\nexport function rename(user: User, name: string): void {\n  user.name = name;\n}\n\nexport function total(order: Order): number {\n  let sum = 0;\n  for (const line of order.lines) sum += line.price;\n  return sum;\n}\n\nexport function index(users: User[], byId: Map<string, User>, extra: User): void {\n  for (const u of users) byId.set(u.id, u);\n  users.push(extra);\n  const pair = { first: extra, second: extra };\n}\n"],
+  ]);
+  const s = sketch(dir);
+  const text = formatSketch(s);
+  list(text.split("\n"), [
+    "fishc survey --ownership: 6 functions; 7 parameters: 1 Ref, 3 Mut, 3 owned; 1 value stored twice",
+    "suggested from each body's writes, mutating calls and stores, apart from the grade; the checker decides",
+    "",
+    "a.ts:4 Store.constructor",
+    "    log: owned - kept as a field",
+    "",
+    "a.ts:5 Store.add",
+    "    this: Mut<this> - line 6 changes it in place",
+    "    item: owned - line 6 stores it",
+    "",
+    "a.ts:14 rename",
+    "    user: Mut - line 15 writes through it",
+    "",
+    "a.ts:18 total",
+    "    order: Ref - only read",
+    "",
+    "a.ts:24 index",
+    "    users: Mut - line 26 changes it in place",
+    "    byId: Mut - line 25 changes it in place",
+    "    extra: owned - line 26 stores it",
+    "    extra stored twice - line 27; one place needs a clone or a shared value",
+  ], "the sketch");
+  same(cli(["survey", dir, "--ownership"]).out.trimEnd(), text, "the CLI's text");
+  const json = cli(["survey", dir, "--ownership", "--json"]).out;
+  try {
+    same(JSON.stringify(JSON.parse<Sketch>(json)), JSON.stringify(s), "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse as a sketch: ${e.message}\n${json}`);
+  }
+  const graded = cli(["survey", dir]).out;
+  assert(!graded.includes("Mut"), graded);
+  const mixed = cli(["survey", dir, "--ownership", "--try"]);
+  assert(mixed.code === 2 && mixed.err.includes("--ownership sketches one project alone"), mixed.err);
+  done(dir);
+});

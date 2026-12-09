@@ -235,7 +235,6 @@ test("(1, 2)", () => {
 
 // Statements that parse but have no meaning yet, inside main().
 const STATEMENTS: [string, string][] = [
-  ["debugger", "'debugger' statements"],
   ["namespace N {}", "namespaces"],
   ["declare const x: i64", "ambient declarations"],
 ];

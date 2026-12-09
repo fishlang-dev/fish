@@ -661,13 +661,48 @@ function main() {}
 type Px = `${number}px`;
 function main() { const c = new Cell<Px>("1px"); }
 // case: types_pattern_channel
-// error: template literal pattern types in channels are not supported yet
+// expect: 1px 2px
+// A Channel carries pattern-typed values and gives them back as the pattern.
 type Px = `${number}px`;
-async function main() { const ch = new Channel<Px>(2); }
+function width(p: Px): string { return p; }
+async function main() {
+  const ch = new Channel<Px>(2);
+  await ch.send("1px");
+  await ch.send("2px");
+  ch.close();
+  const a = await ch.receive();
+  const b = await ch.receive();
+  console.log(a !== null ? width(a) : "none", b !== null ? width(b) : "none");
+}
+// case: types_pattern_channel_send_string
+// error: argument of type 'string' is not assignable to parameter of type '`${number}px`'
+type Px = `${number}px`;
+async function f(ch: Ref<Channel<Px>>, s: string) { await ch.send(s); }
+async function main() {}
 // case: types_pattern_class_field
-// error: template literal pattern types in class fields are not supported yet
+// expect: 1px 3px 2 true false
+// A class field keeps its pattern type, laid out as a string, in arrays and unions too.
+type Px = `${number}px`;
+class Box {
+  w: Px = "1px";
+  all: Px[];
+  h: Px | null;
+  constructor(h: Px | null) {
+    this.all = ["2px", "3px"];
+    this.h = h;
+  }
+}
+function main() {
+  let b = new Box("4px");
+  const c = b.clone();
+  b.w = "5px";
+  console.log(c.w, c.all[1], c.all.length, c.h === "4px", b.w === c.w);
+}
+// case: types_pattern_class_field_write
+// error: type 'string' is not assignable to type '`${number}px`'
 type Px = `${number}px`;
 class C { w: Px = "1px"; }
+function f(c: Mut<C>, s: string) { c.w = s; }
 function main() {}
 // case: types_pattern_compare
 // expect: true false false true
@@ -677,10 +712,17 @@ function auto(l: Px | "auto"): boolean { return l === "auto"; }
 function sized(l: Px | "auto"): boolean { return "auto" !== l; }
 function main() { console.log(auto("auto"), auto("1px"), sized("auto"), sized("1px")); }
 // case: types_pattern_enum
-// error: template literal pattern types in enum members are not supported yet
+// expect: 12px auto
+// An enum member holds a pattern-typed value.
 type Px = `${number}px`;
 enum Size { Fixed(Px), Auto }
-function main() {}
+function show(s: Size): string {
+  return match (s) {
+    case Size.Fixed(p) => p,
+    case Size.Auto => "auto",
+  }
+}
+function main() { console.log(show(Size.Fixed("12px")), show(Size.Auto)); }
 // case: types_pattern_field_write
 // error: type 'string' is not assignable to type '`${number}px`'
 // Writing a field declared with a pattern asks the value to match it.
@@ -688,9 +730,21 @@ type Px = `${number}px`;
 function f(s: string): i64 { let o: { w: Px } = { w: "1px" }; o.w = s; return 1; }
 function main() {}
 // case: types_pattern_function_type
-// error: template literal pattern types in function types are not supported yet
+// expect: 3px! 7px
+// Function types and closures take and give pattern types.
 type Px = `${number}px`;
 type F = (s: Px) => string;
+function call(f: F, p: Px): string { return f(p); }
+function make(): () => Px { return (): Px => "7px"; }
+function main() {
+  const loud = (p: Px): string => p + "!";
+  console.log(call(loud, "3px"), make()());
+}
+// case: types_pattern_function_type_string
+// error: argument of type 'string' is not assignable to parameter of type '`${number}px`'
+type Px = `${number}px`;
+type F = (s: Px) => string;
+function call(f: F, s: string): string { return f(s); }
 function main() {}
 // case: types_pattern_generic
 // error: argument of type 'string' is not assignable to parameter of type '`${number}px`'
@@ -704,10 +758,20 @@ function main() {}
 type Id = `id-${i64}`;
 function main() { const x: Id = "id-1.5"; }
 // case: types_pattern_interface
-// error: template literal pattern types in interface methods are not supported yet
+// expect: 10px 2px
+// Interface methods and fields give pattern types, through a generic bound and a Dyn alike.
 type Px = `${number}px`;
-interface Sized { size(): Px; }
-function main() {}
+interface Sized { gap: Px; size(): Px; }
+class Square {
+  gap: Px = "2px";
+  size(): Px { return "10px"; }
+}
+function measure<T extends Sized>(s: Ref<T>): Px { return s.size(); }
+function main() {
+  const q = new Square();
+  const d: Dyn<Sized> = new Square();
+  console.log(measure(q), d.gap);
+}
 // case: types_pattern_nested
 // error: is not assignable to type '{ a: `${number}px` }'
 // A pattern inside an object still asks its fields to match.
@@ -715,10 +779,15 @@ type Px = `${number}px`;
 function f(o: { a: string }): i64 { const p: { a: Px } = o; return 1; }
 function main() {}
 // case: types_pattern_promise
-// error: template literal pattern types in promises are not supported yet
+// expect: 1px
+// An async function's result keeps its pattern type once awaited.
 type Px = `${number}px`;
 async function s(): Promise<Px> { return "1px"; }
-async function main() {}
+function width(p: Px): string { return p; }
+async function main() {
+  const p: Px = await s();
+  console.log(width(p));
+}
 // case: types_pattern_refused
 // error: type '"px"' is not assignable to type '`${number}px`'
 type Px = `${number}px`;

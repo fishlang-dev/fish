@@ -4755,12 +4755,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.tables.typing.setRec(generatorType, r);
     }
     const gives = this.state.declared ?? this.state.inferred ?? "void";
-    // A closure's signature and an async result are kept as written, so a pattern in one would
-    // reach the binary.
-    if (this.cx.tables.typing.holdsPattern(gives) && (this.state.future !== undefined || this.f().closure !== undefined)) throw unsupported(`template literal pattern types in ${this.state.future !== undefined ? "async results" : "closure results"}`, this.returnSpan());
-    let patterned = false;
-    for (const t of this.state.params) if (this.cx.tables.typing.holdsPattern(t)) patterned = true;
-    if (this.f().closure !== undefined && patterned) throw unsupported("template literal pattern types in closure parameters", this.f());
     const future = this.state.future;
     if (future !== undefined) {
       if (this.cx.tables.typing.holdsRef(gives)) throw unsupported("async functions giving references", this.returnSpan());
@@ -4768,7 +4762,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       // An inferred result widens as a `let` does: an async `return "x"` gives a string.
       const given = this.f().returnType !== undefined ? gives : this.cx.tables.typing.widenLet(gives);
       let r = { ...this.cx.tables.typing.rec(future) };
-      r.gives = this.instance().concrete ? this.cx.tables.typing.lowerKeepingBrands(given) : given;
+      r.gives = this.instance().concrete ? this.cx.tables.typing.lowerKeepingBrands(given, true) : given;
       const errorType = this.state.errorType;
       r.throws = errorType === undefined ? undefined : this.laidOut(layConcrete, errorType);
       r.params = this.f().params.map((p, i): Field => ({ name: paramName(p), type: this.state.params[i as usize]! }));

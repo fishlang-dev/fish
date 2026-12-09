@@ -29,6 +29,12 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
     case "let": {
       const found = d.declarations.findIndex((x) => x.target.kind === "ident" && x.target.name === name);
       const one: Ref<Declarator> = d.declarations[found >= 0 ? (found as usize) : 0]!;
+      // An untyped const of a .ts source holding a function is that function.
+      const init: Ref<Expr | undefined> = one.init;
+      if (one.type === undefined && init !== undefined && (init.kind === "arrow" || init.kind === "function")) {
+        const returns: Ref<TypeNode | undefined> = init.returnType;
+        return { id: nextId(ids), kind: "function", name, async: init.async, generator: init.kind === "function" ? init.generator : false, macro: false, typeParams: init.typeParams.map((t) => cloneTypeParam(t)), params: init.params.map((p) => cloneParam(p)), returnType: returns !== undefined ? cloneTypeNode(returns) : undefined, body: undefined, js, start: one.start, end: one.end };
+      }
       const type: TypeNode = one.type !== undefined ? cloneTypeNode(one.type) : { id: nextId(ids), kind: "ref", name: "JsValue", args: [], start: d.start, end: d.end };
       const read: JsName = { module: specifier, package: pkg, name: exported, const: true };
       return { id: nextId(ids), kind: "function", name, async: false, generator: false, macro: false, typeParams: [], params: [], returnType: type, body: undefined, js: read, start: one.start, end: one.end };
@@ -70,7 +76,8 @@ export function jsOverloads(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<S
   let signatures: Func[] = [];
   for (const s of scope) {
     const u = unwrapped(s);
-    if (u.id === firstId || u.kind !== "function" || u.name !== firstName) continue;
+    // A .ts source's implementation, after its overloads, isn't one a caller can choose.
+    if (u.id === firstId || u.kind !== "function" || u.name !== firstName || u.body !== undefined) continue;
     const d = lowerTypes(copied(ids, s));
     if (d.kind !== "function") continue;
     signatures.push({ ...d, name: `${name} signature ${signatures.length + 2}`, body: undefined, js: { module: specifier, package: pkg, name: exported } });

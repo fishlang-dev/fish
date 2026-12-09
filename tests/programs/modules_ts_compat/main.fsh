@@ -1,6 +1,9 @@
-// error: this file is in the TS-compat edition
-// A .ts file with no edition directive is TypeScript not yet migrated, and isn't compiled.
-import { two } from "./two.ts";
+// expect: 4
+// expect: TWO
+// A .ts file with no edition directive is TypeScript not yet migrated: it isn't compiled, and
+// runs in the JS engine, typed from its source.
+import { two, loud } from "./two.ts";
 function main() {
-  console.log(two());
+  console.log(two() * 2);
+  console.log(loud("two"));
 }

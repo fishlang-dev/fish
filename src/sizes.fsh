@@ -41,6 +41,7 @@ function size(typing: Ref<Typing>, t: Type, memo: Mut<Sizes>): [usize, usize] {
 function measured(typing: Ref<Typing>, t: Type, memo: Mut<Sizes>): [usize, usize] {
   const r = typeof t === "string" ? undefined : typing.rec(t);
   if (r?.kind === "brand") return size(typing, r.base, memo);
+  if (r?.kind === "pattern") return [8, 8];
   if (r?.kind === "array") return [24, 8];
   if (r?.kind === "fixed") {
     const [bytes, align] = size(typing, r.element, memo);
