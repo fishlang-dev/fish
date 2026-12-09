@@ -1399,13 +1399,18 @@ type ServeInfo = { hostname: string; port: i64 };
 // place of port and hostname, all with the one handler, options and tls, as one server: onListen
 // runs once per address, and stopping stops them all. serverTiming: false leaves out the
 // Server-Timing header res.timing adds, which tells clients how the server spends its time; it
-// is on unless NODE_ENV is production, as Express treats that variable.
-type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; maxHeaderSize?: i64; headerTimeout?: i64; idleTimeout?: i64; writeTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean };
+// is on unless NODE_ENV is production, as Express treats that variable. error builds the
+// response for a handler that panicked, given the panic, as Bun's does, in place of an empty 500;
+// it runs as a task of its own, and if it panics too the client gets the empty 500.
+type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; maxHeaderSize?: i64; headerTimeout?: i64; idleTimeout?: i64; writeTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean; error?: ServeErrorHandler };
 type ServeHandler = (req: Request) => Promise<Response>;
+type ServeErrorHandler = (e: TaskPanic) => Response;
 // What serve's options settle for each connection, under a name no program can write.
 // peer is the connection's peer address, set as each connection starts. A request budget's
 // limits, and maxConnections, are 0 for none.
-type __serveLimits = { maxBodySize: i64; maxHeaderSize: i64; headerTimeout: i64; idleTimeout: i64; writeTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64; serverTiming: boolean };
+type __serveLimits = { maxBodySize: i64; maxHeaderSize: i64; headerTimeout: i64; idleTimeout: i64; writeTimeout: i64; secure: boolean; trace: boolean; trustProxy: __ipRange[]; peer: string; server: string; requestBytes: i64; requestTasks: i64; requestCpuMs: i64; maxConnections: i64; serverTiming: boolean; error: __serveError };
+// serve's error option, none or one, shared since a closure can't be cloned inside a record.
+type __serveError = shared<{ build: ServeErrorHandler[] }>;
 // A router's internal names take forms no program can write, so a program's own never hides
 // the HTTP library.
 type __routerNext = (req: Request) => Promise<Response>;
@@ -1524,6 +1529,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     requestCpuMs: requestCpuMs,
     maxConnections: most ?? 0,
     serverTiming: options.serverTiming ?? !__serveProduction(),
+    error: __serveErrorOf(options.error),
   };
   if (Http1.hasBreak(limits.server)) throw new IoError("serve's server option holds a line break, which can't go in a header");
   const restart = options.restart === true;
@@ -1589,6 +1595,12 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     socket = null;
   }
   return new HttpServer(bound, stopper, ended);
+}
+
+function __serveErrorOf(given: ServeErrorHandler | null): __serveError {
+  let build: ServeErrorHandler[] = [];
+  if (given !== null) build.push(given);
+  return shared({ build: build });
 }
 
 // Whether NODE_ENV says the program runs in production.
@@ -1909,7 +1921,8 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         traced.push(__traceRequest(req));
       }
       // The handler runs as a task of its own, so a panic in it ends only that task: its client
-      // gets a bare 500 and the connection closes, and the server goes on serving.
+      // gets serve's error response, or a bare 500, the connection closes, and the server goes on
+      // serving.
       // The budget is entered only while the handler's task is made, which so holds it and hands
       // it to every task it spawns; the budget's own count is released once the handler answers.
       let res: Response;
@@ -1922,10 +1935,11 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
         if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
-        __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
+        const failed = spent > 0 ? Http1.overBudget(spent) : await Http1.panicked(limits.error, e);
+        __traceServed(traced, failed.status);
         done.abort();
         await watching;
-        await Http1.send(conn, spent > 0 ? Http1.overBudget(spent) : new Response("", { status: 500 }), false, true, version, limits.writeTimeout);
+        await Http1.send(conn, failed, method === "HEAD", true, version, limits.writeTimeout);
         return;
       }
       const spent = Http1.budgetSpent(budget);
@@ -3565,6 +3579,23 @@ class Http1 {
     if (a === 0) return b;
     if (b === 0 || a < b) return a;
     return b;
+  }
+
+  // The response for a handler that panicked: what serve's error option builds from the panic,
+  // or an empty 500 without one, when it panics too, or when what it builds can't be sent.
+  // ponytail: a streamed body it builds goes out empty, since send writes bytes bodies alone;
+  // stream it as a handler's response is if that matters.
+  static async panicked(error: Ref<__serveError>, e: TaskPanic): Promise<Response> {
+    if (error.build.length === 0) return new Response("", { status: 500 });
+    try {
+      const res = await spawn(Http1.buildError(error.build[0].clone(), e)).join();
+      if (Http1.sendable(res)) return res;
+    } catch (e) {}
+    return new Response("", { status: 500 });
+  }
+
+  static async buildError(error: ServeErrorHandler, e: TaskPanic): Promise<Response> {
+    return error(e);
   }
 
   // The handler's task is the request's, so the request ID it sets here is what std:log's entries
