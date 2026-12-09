@@ -1,5 +1,7 @@
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, renameSync, unlinkSync, writeSync } from "std:fs";
+import { closeSync, constants, existsSync, FileLock, fstatSync, fsyncSync, ftruncateSync, lockFileSync, openSync, readSync, renameSync, unlinkSync, writeSync } from "std:fs";
 import { crc32 } from "std:zlib";
+
+declare function usleep(microseconds: u32): i32;
 
 // The data file is pages of PAGE bytes: page 0 the header, the rest B-tree nodes, the pages
 // holding large values and free pages. A commit appends each page it changed to the log beside
@@ -7,6 +9,15 @@ import { crc32 } from "std:zlib";
 // a page's latest image is read from the log. A crash anywhere leaves a log whose committed
 // transactions can be written into the file again, in order, up to the first record that is short
 // or fails its checksum; the rest is dropped.
+//
+// Since commits only append to the log and the file changes only at a checkpoint, a snapshot (the
+// log's positions of the pages committed so far, over the file) stays true while the writer
+// commits, frees and reuses pages. A snapshot holds a shared flock on the log for its life, and a
+// checkpoint, which writes the file and empties the log, runs only when it can lock the log
+// exclusively. So that snapshots following one another can't hold checkpoints off for ever, a
+// snapshot first passes a gate, a shared flock on the file itself, which a checkpoint closes while
+// it waits a little for the open ones. One process writes at a time: a store open for writing
+// holds <path>-lock.
 const PAGE: i64 = 4096;
 const MAGIC = "fishkv01";
 const LEAF: u8 = 1;
@@ -28,10 +39,16 @@ const VALUE_TEXT: i64 = 2;
 const VALUE_CHAINED: i64 = 4;
 // How many entries compact copies per transaction.
 const BATCH: i64 = 1000;
+// How many milliseconds a checkpoint waits for open snapshots to close. A commit waits only once
+// the log has doubled since its last try that gave up, so a snapshot held open for long costs the
+// writer this wait a few times, not at every commit.
+const PATIENCE: i64 = 200;
 
 // checkpointPages: how many pages the log holds before a commit writes them into the file, as
-// SQLite's wal_autocheckpoint counts them.
-export type KvOptions = { create?: boolean; checkpointPages?: i64 };
+// SQLite's wal_autocheckpoint counts them. readOnly: only read, beside a writer in this process or
+// another, each read seeing the last commit. wait: when another writer has the store open, wait
+// for it to close rather than throw EAGAIN.
+export type KvOptions = { create?: boolean; checkpointPages?: i64; readOnly?: boolean; wait?: boolean };
 
 // Which keys range gives, compared by their bytes: from start, before end, beginning with prefix,
 // last first when reverse, and at most limit of them.
@@ -343,9 +360,7 @@ export class KvTx {
   #page(this: Ref<this>, at: i64): u8[] throws IoError {
     const dirty = this.#dirty.get(at);
     if (dirty !== undefined) return dirty.clone();
-    const logged = this.#logged.get(at);
-    if (logged !== undefined) return readPage(this.#log, logged);
-    return readPage(this.#fd, at * PAGE);
+    return committed(this.#fd, this.#log, this.#logged, at);
   }
 
   // Starts an empty tree in a new file.
@@ -365,31 +380,131 @@ export class KvTx {
   }
 }
 
+// A read-only view of one commit, from KvStore's snapshot(), that stays as it is while the store
+// goes on writing, in this process or another, until it is closed. While one is open the log is
+// not written into the file, so it grows: close a snapshot when done with it.
+export class KvSnapshot {
+  #lock: FileLock | null = null;
+  #fd: i64 = -1;
+  #log: i64 = -1;
+  #logged: Map<i64, i64> = new Map();
+  #head: u8[] = [];
+
+  // A snapshot of the store at path: over the writer's own index of its log when given one, else
+  // over the log's committed pages as they are read now.
+  static __open(path: string, logged: Ref<Map<i64, i64>> | null, head: Ref<u8[]>): KvSnapshot throws IoError {
+    let snap = new KvSnapshot();
+    // Locked first, so no checkpoint or compaction changes the files between the reads below. The
+    // writer's own snapshots skip the gate: its checkpoints never wait while they are taken.
+    if (logged === null) {
+      using gate = lockFileSync(path, { shared: true });
+      snap.#lock = lockFileSync(path + "-wal", { shared: true });
+    } else {
+      snap.#lock = lockFileSync(path + "-wal", { shared: true });
+    }
+    snap.#fd = openSync(path, constants.O_RDONLY);
+    snap.#log = openSync(path + "-wal", constants.O_RDONLY);
+    if (logged !== null) {
+      snap.#logged = logged.clone();
+      snap.#head = head.clone();
+      return snap;
+    }
+    const [found, _end] = scan(snap.#log);
+    snap.#head = committed(snap.#fd, snap.#log, found, 0);
+    snap.#logged = found;
+    if (new TextDecoder().decode(snap.#head.slice(0, 8)) !== MAGIC) throw invalid(path + " is not a key-value store");
+    return snap;
+  }
+
+  get(this: Ref<this>, key: string | u8[]): string | u8[] | null throws IoError {
+    return this.view((tx) => tx.get(key));
+  }
+
+  has(this: Ref<this>, key: string | u8[]): boolean throws IoError {
+    return this.view((tx) => tx.has(key));
+  }
+
+  range(this: Ref<this>, options: KvRange = {}): KvEntry[] throws IoError {
+    return this.view((tx) => tx.range(options));
+  }
+
+  view<T = void, E = never>(this: Ref<this>, fn: (tx: Ref<KvTx>) => T throws E): T throws E | IoError {
+    const tx = this.__tx();
+    return fn(tx);
+  }
+
+  // A transaction reading the snapshot.
+  __tx(this: Ref<this>): KvTx throws IoError {
+    if (this.#fd < 0) throw invalid("the snapshot is closed");
+    return new KvTx(this.#fd, this.#log, this.#logged, this.#head);
+  }
+
+  close(this: Mut<this>): void throws IoError {
+    const fd = this.#fd;
+    const log = this.#log;
+    this.#fd = -1;
+    this.#log = -1;
+    try {
+      if (log >= 0) closeSync(log);
+      if (fd >= 0) closeSync(fd);
+    } finally {
+      this.#lock = null;
+    }
+  }
+
+  [Symbol.dispose](this: Mut<this>): void {
+    try {
+      this.close();
+    } catch (e) {
+    }
+  }
+}
+
 // A durable, transactional key-value store in one file, as bbolt and LMDB keep one: a B-tree of
 // keys sorted by their bytes, changed in transactions that a crash either keeps whole or loses
-// whole. One writer at a time, which update's Mut borrow holds; a reader sees the last commit.
-// Its calls block, as std:sqlite's synchronous ones do: async code runs them in spawnBlocking.
+// whole. One writer at a time, in this process or any other, and update's Mut borrow holds the
+// writer to one transaction at a time; a reader sees the last commit, and a snapshot keeps seeing
+// the commit it was taken at. Its calls block, as std:sqlite's synchronous ones do: async code
+// runs them in spawnBlocking.
 export class KvStore {
   #path: string = "";
   #fd: i64 = -1;
   #log: i64 = -1;
+  #readOnly: boolean = false;
+  #closed: boolean = false;
+  // Held while the store is open for writing.
+  #writer: FileLock | null = null;
   // The last commit's header page: its root, page count and free list.
   #head: u8[] = [];
   // Where in the log each page's latest image starts, and where the log ends.
   #logged: Map<i64, i64> = new Map();
   #logEnd: i64 = 0;
   #checkpointPages: i64 = 1000;
+  // How long the log grows before a commit's checkpoint waits for snapshots to close.
+  #patientAt: i64 = 0;
   // Why the store can no longer be used: a commit or checkpoint that failed partway, which
   // opening the file again finishes or drops.
   #broken: string | null = null;
 
-  // Opens the store at path, creating it unless options.create is false, and finishes any commit
-  // or checkpoint a crash interrupted. The log is path with "-wal" added.
+  // Opens the store at path, creating it unless options.create is false or options.readOnly is
+  // true, and finishes any commit or checkpoint a crash interrupted. The log is path with "-wal"
+  // added. A store open for writing throws EAGAIN while another one, in this process or another,
+  // has it open for writing, or with options.wait waits for that one to close.
   static open(path: string, options: KvOptions = {}): KvStore throws IoError {
     let store = new KvStore();
     store.#path = path;
     store.#checkpointPages = Math.max(1, options.checkpointPages ?? 1000);
-    store.#load(options.create ?? true);
+    store.#readOnly = options.readOnly ?? false;
+    const create = (options.create ?? true) && !store.#readOnly;
+    // Missing is reported before any lock file is made beside it.
+    if (!create) closeSync(openSync(path, constants.O_RDONLY));
+    if (store.#readOnly) {
+      let first = store.snapshot();
+      first.close();
+      return store;
+    }
+    store.#writer = lockWriter(path, options.wait ?? false);
+    store.#load(create);
     return store;
   }
 
@@ -406,7 +521,7 @@ export class KvStore {
   }
 
   put(this: Mut<this>, key: string | u8[], value: string | u8[]): void throws IoError {
-    this.#usable();
+    this.#writable();
     let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
     tx.put(key, value);
     const changes = tx.__changes();
@@ -414,7 +529,7 @@ export class KvStore {
   }
 
   delete(this: Mut<this>, key: string | u8[]): boolean throws IoError {
-    this.#usable();
+    this.#writable();
     let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
     const had = tx.delete(key);
     const changes = tx.__changes();
@@ -425,7 +540,7 @@ export class KvStore {
   // Runs fn in a transaction and commits what it changed when it returns. If it throws, nothing it
   // did is kept and the error passes on.
   update<E = never>(this: Mut<this>, fn: (tx: Mut<KvTx>) => void throws E): void throws E | IoError {
-    this.#usable();
+    this.#writable();
     let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
     fn(tx);
     const changes = tx.__changes();
@@ -435,15 +550,34 @@ export class KvStore {
   // Runs fn over the last commit, giving what it returns.
   view<T = void, E = never>(this: Ref<this>, fn: (tx: Ref<KvTx>) => T throws E): T throws E | IoError {
     this.#usable();
-    const tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
+    // A read-only store reads a snapshot taken for the call.
+    const snap = this.#readOnly ? this.snapshot() : null;
+    const tx = snap === null ? new KvTx(this.#fd, this.#log, this.#logged, this.#head) : snap.__tx();
     return fn(tx);
   }
 
-  // Writes the pages the log holds into the file and empties the log. Commits run one when the log
-  // holds checkpointPages pages, and close runs one.
-  checkpoint(this: Mut<this>): void throws IoError {
+  // The last commit, kept readable as it is until the snapshot is closed, whatever is written
+  // after it. On a read-only store this reads the log, so a snapshot read many times is cheaper
+  // than as many calls on the store.
+  snapshot(this: Ref<this>): KvSnapshot throws IoError {
     this.#usable();
-    if (this.#logEnd === 0) return;
+    if (this.#readOnly) return KvSnapshot.__open(this.#path, null, this.#head);
+    return KvSnapshot.__open(this.#path, this.#logged, this.#head);
+  }
+
+  // Writes the pages the log holds into the file and empties the log, giving whether it could: it
+  // can't while a snapshot, in this process or another, reads them where they are, and it waits a
+  // little for those to close. Commits run one when the log holds checkpointPages pages, until one
+  // can, and close runs one.
+  checkpoint(this: Mut<this>): boolean throws IoError {
+    return this.#checkpoint(PATIENCE);
+  }
+
+  #checkpoint(this: Mut<this>, patience: i64): boolean throws IoError {
+    this.#writable();
+    if (this.#logEnd === 0) return true;
+    const readers = lockReaders(this.#path, patience);
+    if (readers === null) return false;
     try {
       for (const [at, position] of this.#logged) writeAll(this.#fd, readPage(this.#log, position), at * PAGE);
       fsyncSync(this.#fd);
@@ -454,15 +588,22 @@ export class KvStore {
     }
     this.#logged = new Map();
     this.#logEnd = 0;
+    this.#patientAt = this.#checkpointPages * (RECORD + PAGE);
+    return true;
   }
 
   // Rewrites the store into as few pages as its keys need, dropping the free ones: every entry is
   // copied in key order into a new file beside it, which then replaces it. A crash before the
-  // replacement leaves the store as it was.
+  // replacement leaves the store as it was. It throws EBUSY while a snapshot is open, since the log
+  // must be empty for the file to be replaced under it.
   compact(this: Mut<this>): void throws IoError {
-    this.checkpoint();
+    if (!this.checkpoint()) {
+      let busy = new IoError("the key-value store can't be compacted while a snapshot of it is open");
+      busy.code = "EBUSY";
+      throw busy;
+    }
     const temp = this.#path + ".compact";
-    for (const leftover of [temp, temp + "-wal"]) if (existsSync(leftover)) unlinkSync(leftover);
+    for (const leftover of [temp, temp + "-wal", temp + "-lock"]) if (existsSync(leftover)) unlinkSync(leftover);
     {
       using copy = KvStore.open(temp);
       let after: u8[] | null = null;
@@ -479,21 +620,25 @@ export class KvStore {
       copy.close();
     }
     unlinkSync(temp + "-wal");
+    unlinkSync(temp + "-lock");
     renameSync(temp, this.#path);
-    this.close();
+    // The writer lock stays held throughout, so no other writer opens the file in between.
+    this.#closeFiles();
     this.#load(false);
   }
 
+  // Checkpoints, unless a snapshot is still open, which leaves the log for the next open, and
+  // releases the store to other writers.
   close(this: Mut<this>): void throws IoError {
     try {
-      if (this.#fd >= 0 && this.#broken === null) this.checkpoint();
+      if (this.#fd >= 0 && this.#broken === null) this.#checkpoint(0);
     } finally {
-      const fd = this.#fd;
-      const log = this.#log;
-      this.#fd = -1;
-      this.#log = -1;
-      if (log >= 0) closeSync(log);
-      if (fd >= 0) closeSync(fd);
+      this.#closed = true;
+      try {
+        this.#closeFiles();
+      } finally {
+        this.#writer = null;
+      }
     }
   }
 
@@ -504,36 +649,59 @@ export class KvStore {
     }
   }
 
+  #closeFiles(this: Mut<this>): void throws IoError {
+    const fd = this.#fd;
+    const log = this.#log;
+    this.#fd = -1;
+    this.#log = -1;
+    if (log >= 0) closeSync(log);
+    if (fd >= 0) closeSync(fd);
+  }
+
   #load(this: Mut<this>, create: boolean): void throws IoError {
-    this.#fd = openSync(this.#path, constants.O_RDWR | (create ? constants.O_CREAT : 0), 0o644);
-    this.#logged = new Map();
-    this.#logEnd = 0;
     this.#broken = null;
     try {
+      this.#fd = openSync(this.#path, constants.O_RDWR | (create ? constants.O_CREAT : 0), 0o644);
       this.#log = openSync(this.#path + "-wal", constants.O_RDWR | constants.O_CREAT, 0o644);
-      replay(this.#fd, this.#log);
-      if (fstatSync(this.#fd).size === 0) {
+      // The log's committed transactions are kept and what follows the last commit record cut off;
+      // a snapshot open in another process reads nothing past it.
+      const [found, end] = scan(this.#log);
+      const length = fstatSync(this.#log).size;
+      if (length > end) ftruncateSync(this.#log, end);
+      if (length > 0) fsyncSync(this.#log);
+      this.#logged = found;
+      this.#logEnd = end;
+      this.#patientAt = this.#checkpointPages * (RECORD + PAGE);
+      if (end === 0 && fstatSync(this.#fd).size === 0) {
         this.#head = header(0, 1, 0, 0);
         let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
         tx.__fresh();
         const changes = tx.__changes();
         this.#commit(changes);
-        this.checkpoint();
+        this.#checkpoint(0);
       } else {
-        const head = readPage(this.#fd, 0);
+        const head = committed(this.#fd, this.#log, this.#logged, 0);
         if (new TextDecoder().decode(head.slice(0, 8)) !== MAGIC) throw invalid(this.#path + " is not a key-value store");
         this.#head = head;
+        this.#checkpoint(0);
       }
     } catch (e) {
+      // Closed without a checkpoint: what failed may be that the file is not a store.
+      this.#broken = e.message.clone();
       this.close();
       throw e;
     }
   }
 
   #usable(this: Ref<this>): void throws IoError {
-    if (this.#fd < 0) throw invalid("the key-value store is closed");
+    if (this.#closed) throw invalid("the key-value store is closed");
     const broken = this.#broken;
     if (broken !== null) throw invalid(broken);
+  }
+
+  #writable(this: Ref<this>): void throws IoError {
+    this.#usable();
+    if (this.#readOnly) throw invalid("the key-value store was opened read-only");
   }
 
   // Appends changes to the log as one transaction and syncs it, then checkpoints when the log has
@@ -570,16 +738,48 @@ export class KvStore {
     for (const [at, start] of placed) this.#logged.set(at, start);
     const head = changes.get(0);
     if (head !== undefined) this.#head = head.clone();
-    if (this.#logEnd >= this.#checkpointPages * (RECORD + PAGE)) this.checkpoint();
+    const due = this.#checkpointPages * (RECORD + PAGE);
+    if (this.#logEnd < due) return;
+    const patient = this.#logEnd >= this.#patientAt;
+    if (!this.#checkpoint(patient ? PATIENCE : 0) && patient) this.#patientAt = this.#logEnd * 2;
   }
 }
 
-// Writes the log's committed transactions into the file in order, then empties the log. Reading
-// stops at the first record that is short or fails its checksum, as a crash leaves the end of the
-// log, and drops the pages after the last commit record.
-function replay(fd: i64, log: i64): void throws IoError {
+function lockWriter(path: string, wait: boolean): FileLock throws IoError {
+  try {
+    return lockFileSync(path + "-lock", { wait });
+  } catch (e) {
+    if (e.code !== "EAGAIN") throw e;
+    let busy = new IoError(path + " is open for writing elsewhere; open it with readOnly to read beside that writer, or with wait to wait for it");
+    busy.code = "EAGAIN";
+    throw busy;
+  }
+}
+
+// The log locked against snapshots, for a checkpoint to change what they read, or null when the
+// open ones have not closed after patience milliseconds. The gate is shut meanwhile, so no new one
+// opens; a snapshot only holds the gate while it locks the log, so shutting it waits little.
+function lockReaders(path: string, patience: i64): FileLock | null throws IoError {
+  using gate = lockFileSync(path);
+  for (let waited: i64 = 0; ; waited++) {
+    try {
+      return lockFileSync(path + "-wal", { wait: false });
+    } catch (e) {
+      if (e.code !== "EAGAIN") throw e;
+    }
+    if (waited >= patience) return null;
+    unsafe { usleep(1000) };
+  }
+  return null;
+}
+
+// Where each page's latest committed image starts in the log, and where the last commit record
+// ends. Reading stops at the first record that is short or fails its checksum, as a crash leaves
+// the end of the log, and the pages after the last commit record are left out.
+function scan(log: i64): [Map<i64, i64>, i64] throws IoError {
+  let logged: Map<i64, i64> = new Map();
   const length = fstatSync(log).size;
-  if (length === 0) return;
+  if (length === 0) return [logged, 0];
   let bytes: u8[] = new Array(length).fill(0 as u8);
   let got: i64 = 0;
   while (got < length) {
@@ -588,7 +788,7 @@ function replay(fd: i64, log: i64): void throws IoError {
     got = got + n;
   }
   let pending: i64[] = [];
-  let applied = false;
+  let end: i64 = 0;
   let at: i64 = 0;
   while (at + RECORD <= got) {
     const kind = bytes[at as usize];
@@ -602,13 +802,18 @@ function replay(fd: i64, log: i64): void throws IoError {
       continue;
     }
     if (getInt(record, 8, 8) !== pending.length as i64) break;
-    for (const p of pending) writeAll(fd, bytes.slice(p + RECORD, p + RECORD + PAGE), getInt(bytes, p + 8, 8) * PAGE);
+    for (const p of pending) logged.set(getInt(bytes, p + 8, 8), p + RECORD);
     pending = [];
-    applied = true;
+    end = at;
   }
-  if (applied) fsyncSync(fd);
-  ftruncateSync(log, 0);
-  fsyncSync(log);
+  return [logged, end];
+}
+
+// Page at as the last commit left it: its latest image in the log, else the file's.
+function committed(fd: i64, log: i64, logged: Ref<Map<i64, i64>>, at: i64): u8[] throws IoError {
+  const position = logged.get(at);
+  if (position !== undefined) return readPage(log, position);
+  return readPage(fd, at * PAGE);
 }
 
 // The page at a byte position of fd, zeros past its end.
