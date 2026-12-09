@@ -19,6 +19,7 @@ import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest 
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
+import { TEMPLATES, templateFor } from "./templates.fsh";
 import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
@@ -4215,6 +4216,7 @@ async function main(): Promise<void> {
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
+          template: { type: "string" },
         },
       });
     } catch (e) {
@@ -4864,7 +4866,7 @@ async function main(): Promise<void> {
   }
   if (command === "new" || command === "init") {
     const usage = usageOf(command!);
-    const extra = flags.some((k) => k !== "panic");
+    const extra = flags.some((k) => k !== "panic" && k !== "template");
     if (positionals.length > 2 || extra || (command === "new" && file === undefined)) fail(usage);
     const dir = command === "new" ? join(process.cwd(), file!) : process.cwd();
     const name = file ?? basename(dir);
@@ -4873,7 +4875,10 @@ async function main(): Promise<void> {
     }
     if (command === "new" && !vacant(dir)) fail(`fishc new: '${file ?? ""}' already exists and isn't empty; choose another name, or run 'fishc init' inside it`);
     if (command === "init" && existsSync(join(dir, MANIFEST))) fail(`fishc init: there is already a ${MANIFEST} here`);
-    createPackage(dir, name);
+    const chosen = values.template;
+    const template = chosen !== undefined ? templateFor(chosen, name) : undefined;
+    if (chosen !== undefined && template === undefined) fail(`fishc ${command ?? ""}: there is no template '${chosen}'; the templates are ${TEMPLATES.join(", ")}`);
+    createPackage(dir, name, template);
     console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
     process.exit(0);
   }
