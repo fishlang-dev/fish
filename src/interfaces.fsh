@@ -16,6 +16,9 @@ export type Members = {
   returnOf(f: BodyId, at: Span): Type;
   /** @throws {CompileError} */
   throwsOf(f: BodyId): Type | undefined;
+  // The T a method's `this is T` names.
+  /** @throws {CompileError} */
+  thisPredicateOf(f: BodyId): Type | undefined;
   // A method's parameter types, resolved with its class's type arguments.
   /** @throws {CompileError} */
   paramTypesOf(f: BodyId): Type[];
@@ -127,7 +130,8 @@ function implicitBound(typing: Ref<Typing>, t: Type): Type {
   return r?.kind === "param" && typing.kindOf(r.bound) === "function" ? r.bound! : t;
 }
 
-function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
+// Whether two types are the same, function types compared by their parts.
+export function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const left = implicitBound(typing, a);
   const right = implicitBound(typing, b);
   const x = typeof left === "string" ? undefined : typing.rec(left);

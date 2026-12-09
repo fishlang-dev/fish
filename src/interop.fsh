@@ -1052,7 +1052,13 @@ export class Interop<C extends Context> {
   promiseTry(this: Mut<this>, e: Ref<Call>): Call {
     if (e.typeArgs.length > 0) throw new CompileError("E0305", "'Promise.try' takes no type arguments; it gives what its function gives", e.start, e.end);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0305", "'Promise.try' takes the function it runs, as in 'Promise.try(() => parse(text))', with any arguments given inside it", e.start, e.end);
-    const f: Ref<Expr> = e.args[0]!;
+    const named = this.throwingByName(e.args[0]!);
+    if (named !== undefined) return this.promiseTryOf(e, named);
+    return this.promiseTryOf(e, e.args[0]!);
+  }
+
+  /** @throws {CompileError} */
+  private promiseTryOf(this: Mut<this>, e: Ref<Call>, f: Ref<Expr>): Call {
     const t = this.ctx.value(f);
     const held = this.expecting().heldBy(t);
     const r = recOf(this.typing(), held);
@@ -1073,6 +1079,21 @@ export class Interop<C extends Context> {
     const tables = this.ctx.tables();
     if (gives !== "void") tables.promiseVariants.setId(made.id, { name, typeArgs: cloneTypeNodes(made.typeArgs) });
     return made;
+  }
+
+  // A declared function that can throw, named for 'Promise.try', is the arrow calling it, which
+  // throws what it throws; a function value that can throw isn't supported elsewhere yet.
+  /** @throws {CompileError} */
+  private throwingByName(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
+    if (given.kind !== "ident" || this.ctx.lookup(given.name, undefined) !== undefined || this.ctx.peek(given.name) !== undefined) return undefined;
+    const declared = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(given.name));
+    if (declared === undefined || declared.throws === undefined || declared.params.length > 0 || declared.foreign === true || declared.comptime !== undefined || genericIn(declared)) return undefined;
+    const at = { start: given.start, end: given.end };
+    const call: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: given.name, ...at }, typeArgs: [], args: [], optional: false, ...at };
+    const made: Extract<Expr, { kind: "arrow" }> = { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params: [], returnType: undefined, throws: undefined, body: call, ...at };
+    const arrow = this.ctx.tables().rewrites.replace(given, made);
+    this.ctx.tables().madeArrows.addId(arrow.id);
+    return arrow;
   }
 
   // The std `AbortError` class, which aborted work throws.

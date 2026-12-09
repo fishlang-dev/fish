@@ -335,7 +335,7 @@ class ParseError {
 }
 function parse(s: string): i64 throws ParseError {
   if (s === "") throw new ParseError(0);
-  return s.length;
+  return s.length as i64;
 }
 function main() {
   assert.throws(() => parse(""));
@@ -348,7 +348,7 @@ function main() {
 import { throws } from "node:assert";
 function parse(s: string): i64 throws string {
   if (s === "") throw "empty";
-  return s.length;
+  return s.length as i64;
 }
 function main() {
   throws(() => parse("fish"));

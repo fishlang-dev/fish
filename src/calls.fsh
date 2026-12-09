@@ -213,7 +213,8 @@ export class Calls<C extends Context> {
     }
     const asserting = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (asserting === "ok") return this.assertion(e);
-    if (asserting !== undefined) return this.assertionOf(e, asserting, target!.name);
+    // `__threw`, the helper `throws` is lowered to, is an ordinary call.
+    if (asserting !== undefined && asserting !== "__threw") return this.assertionOf(e, asserting, target!.name);
     const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
     if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
@@ -816,14 +817,22 @@ export class Calls<C extends Context> {
   expectFrom(this: Mut<this>, target: BodyId, list: Ref<Expr[]>): void {
     const bounds = this.ctx.implicitOf(target);
     const f = this.ctx.view().arenas.bodyOf(target);
-    let generic = (f.typeParams?.length ?? 0) > 0 || (f.scope?.size ?? 0) > 0 || bounds.size > 0;
-    for (const p of f.params) if (p.comptime) generic = true;
+    let own = (f.typeParams?.length ?? 0) > 0 || bounds.size > 0;
+    for (const p of f.params) if (p.comptime) own = true;
+    const generic = own || (f.scope?.size ?? 0) > 0;
+    // A method of a generic class's instance whose type arguments are all decided has its
+    // parameter types too, which an object literal given for a dictionary needs to become one,
+    // alone or among rest arguments packed into an array.
+    let scoped = !own && f.scope !== undefined && f.scope.size > 0;
+    if (scoped) for (const t of f.scope!.values()) if (this.typing().holdsPart(t, (u) => kindOf(this.typing(), u) === "param")) scoped = false;
+    const literal = (a: Ref<Expr>) => a.kind === "object" || a.kind === "array";
+    if (scoped && !list.some((a) => literal(a))) scoped = false;
     let known: Type[] = [];
-    if (!generic) {
+    if (!generic || scoped) {
       const instance = this.ctx.instanceOf(target, undefined);
       known = this.ctx.paramTypes(instance);
     }
-    for (let i: usize = 0; i < list.length; i++) this.expectArg(target, list[i]!, i, bounds, known, !generic);
+    for (let i: usize = 0; i < list.length; i++) this.expectArg(target, list[i]!, i, bounds, known, !generic || (scoped && literal(list[i]!)));
   }
 
   // What `expectFrom` expects of the argument at `i`.
@@ -1285,7 +1294,7 @@ export class Calls<C extends Context> {
         const lowered = this.ctx.tables().typing.lower(read);
         const t = literalBase(this.typing(), lowered);
         const fits = isNumeric(t) || (key === "depth" && t === "null") || (key === "compact" && t === "boolean");
-        if (!fits) throw new CompileError("E0101", `the inspect option '${key}' takes ${key === "depth" ? "a number, or null for no limit" : key === "compact" ? "a boolean or a number" : "a number"}, not '${this.typing().show(t)}'`, p.value.start, p.value.end);
+        if (!fits) throw new CompileError("E0101", `the inspect option '${key}' takes ${key === "depth" ? "a number, or null for no limit" : key === "compact" ? "a boolean or a number" : "a number"}, not '${this.typing().show(this.typing().widenLet(t))}'`, p.value.start, p.value.end);
       }
     }
   }
@@ -1301,7 +1310,7 @@ export class Calls<C extends Context> {
       for (let i: usize = 0; i < specs.length; i++) {
         const a: Ref<Expr> = args[from + 1 + i]!;
         if (specs[i] !== "j" || a.kind === "string") continue;
-        const t = this.ctx.read(a);
+        const t = this.printedType(a);
         this.interop().jsonable(t, { start: a.start, end: a.end }, "written as");
       }
       return;
@@ -1309,9 +1318,16 @@ export class Calls<C extends Context> {
     for (let i = from + 1; i < args.length; i++) {
       const a: Ref<Expr> = args[i]!;
       if (a.kind === "string") continue;
-      const t = this.ctx.read(a);
+      const t = this.printedType(a);
       if (this.interop().writable(t)) this.ctx.tables().jsonArgs.addId(a.id);
     }
+  }
+
+  // The type `shown` read for a printed argument. Reading it again would check it a second time,
+  // without the expected types its first check had.
+  private printedType(this: Mut<this>, a: Ref<Expr>): Type {
+    const t = this.ctx.held().types.get(a)!;
+    return isRefType(this.typing(), t) ? this.typing().rec(t as RefType).to : t;
   }
 
   // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's

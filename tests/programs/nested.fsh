@@ -543,7 +543,7 @@ function main() {
   console.log([1, 2, 3].map(add).join(","));
   function even(x: i64): boolean { return x % 2 === 0; }
   console.log([1, 2, 3, 4].filter(even).join(","));
-  const names = ["c", "a", "b"];
+  let names = ["c", "a", "b"];
   function cmp(a: string, b: string): i64 { return a < b ? -1 : a > b ? 1 : 0; }
   names.sort(cmp);
   console.log(names.join(","));

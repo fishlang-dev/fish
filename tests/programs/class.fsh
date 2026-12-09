@@ -362,7 +362,7 @@ class Conn {
 function main() {
   let c = new Conn()
   c.open("localhost", 8080)
-  c.tags.push("db")
+  c.tags = [...c.tags, "db"]
   c.port = c.port + 1
   print(`${c.host}:${c.port} ${c.tags.length}`)
 }

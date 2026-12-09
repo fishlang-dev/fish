@@ -84,7 +84,7 @@ class Holder {
 function main() {
   const circle = new Circle(2);
   console.log(circle.area |> % + %);
-  const h = new Holder(circle);
+  const h = new Holder(new Circle(2));
   console.log(h.circle.area |> `${%} ${% * 2}`);
   console.log(circle.area |> % * 10);
 }

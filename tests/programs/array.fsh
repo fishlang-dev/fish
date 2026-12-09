@@ -699,7 +699,8 @@ function main() {
 async function main() {
   const xs = [1, 2];
   const ps = xs.map(async (x) => x + 1);
-  console.log(ps.length, await Promise.all(ps));
+  const n = ps.length;
+  console.log(n, await Promise.all(ps));
 }
 // case: array_filter_async
 // error: 'filter' with a callback giving a Promise isn't supported yet

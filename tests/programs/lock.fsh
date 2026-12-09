@@ -57,7 +57,7 @@ function main() {
   const n = new Lock(0);
   n.update(bump);
   const ran = n.tryLock(bump);
-  console.log(n.update((v) => v), ran);
+  console.log(n.update((v) => v + 0), ran);
 }
 // case: lock_callback_moves_capture
 // expect: 2

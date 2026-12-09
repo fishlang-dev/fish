@@ -328,7 +328,7 @@ function main() {
   groups.getOrInsert("x", ["unused"]).push("2");
   console.log(groups.get("x")!.join());
   groups.getOrInsertComputed("y", (k) => { console.log("made", k); return [k + "!"]; });
-  groups.getOrInsertComputed("y", (k) => { console.log("made again", k); return []; });
+  groups.getOrInsertComputed("y", (k): string[] => { console.log("made again", k); return []; });
   console.log(groups.get("y")!.join(), groups.size);
 }
 // case: map_get_or_insert_computed_throws

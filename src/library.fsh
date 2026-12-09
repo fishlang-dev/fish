@@ -361,8 +361,11 @@ export class Library<C extends Context> {
     if (CHANGING_METHODS.has(callee.name)) return this.changingCall(e, callee, array);
     const count: usize = callee.name === "push" ? 1 : 0;
     if (e.args.length !== count) throw new CompileError("E0504", `'${callee.name}' takes ${count === 1 ? "1 argument" : "no arguments"}`, e.start, e.end);
-    if (!this.ctx.place(callee.object)) throw new CompileError("E0212", `'${callee.name}' changes its array, so call it on a variable or a field`, callee.start, callee.end);
-    this.ctx.changeable(callee.object, callee.name === "push" ? "push to" : "pop from", false);
+    // A call lending its array mutably, as Map's getOrInsert does, changes it where it lives.
+    const place = this.ctx.place(callee.object);
+    const lent = !place && isRefType(this.typing(), held) && this.typing().rec(held).mutable;
+    if (!place && !lent) throw new CompileError("E0212", `'${callee.name}' changes its array, so call it on a variable or a field`, callee.start, callee.end);
+    if (!lent) this.ctx.changeable(callee.object, callee.name === "push" ? "push to" : "pop from", false);
     const element = this.typing().rec(array).element;
     if (callee.name === "pop") return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'pop'" };
     this.ctx.expect(e.args[0]!, element);
