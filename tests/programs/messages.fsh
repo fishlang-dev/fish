@@ -356,3 +356,14 @@ import { parseArgs } from "node:util";
 function main(): void throws ParseArgsError {
   parseArgs({ options: { v: { [`type`]: "boolean" } } });
 }
+// case: messages_macro_argument_range
+// error: error[E1103]: the macro 'pick' takes 1 to 2 arguments after what it is applied to, but this gives 0
+macro function pick(input: Ast, a: string, b: string = "b"): Ast {
+  return input;
+}
+@pick function f() {}
+function main() {}
+// case: messages_test_each_no_values
+// error: error[E1106]: this case gives 0 values but the test takes 2; give each parameter a value, or a default
+test.each([[]])("%#", (a: i64, b: i64) => {});
+function main() {}
