@@ -370,12 +370,12 @@ export function runtimeNames(): Set<string> {
 }
 
 // Builds `file` into a library at `out`'s directory, `lib<name>.a` or a shared one, with
-// `<name>.h` declaring its exports beside it. Gives the warnings.
+// `<name>.h` declaring its exports beside it. Gives the warnings and the files the build read.
 /** @throws {CompileError | Error | IoError | JsonError} */
 // `glue` is C compiled into the library, a Node addon's, a Python module's or a mobile module's,
 // with `glueFlags` such as its include paths, whose caller writes any header itself. A shared library with glue is built at `out` itself, finding what the glue
 // leaves undefined, such as N-API's functions, in the process that loads it.
-export function buildLibrary(session: BuildSession, file: string, out: string, kind: Library, release = false, panic: Panic = "unwind", links: string[] = [], target: Target = hostTarget(), debug = false, glue?: string, glueFlags: string[] = []): CompileError[] {
+export function buildLibrary(session: BuildSession, file: string, out: string, kind: Library, release = false, panic: Panic = "unwind", links: string[] = [], target: Target = hostTarget(), debug = false, glue?: string, glueFlags: string[] = []): { warnings: CompileError[]; looked: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
@@ -437,7 +437,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return made.checked.warnings;
+  return { warnings: made.checked.warnings, looked };
 }
 
 // `fishc dev`'s builds: with `handlers`, the program as a shared library its host loads, its serve
@@ -4034,21 +4034,43 @@ function docSite(file: string | undefined, out: string | undefined): i64 {
 }
 
 // `fishc build --addon`: the file's exports as a Node and Bun addon, `<name>.node` beside it unless
-// `out` says where, with the `.d.ts` declaring them beside that. Gives the exit code.
+// `out` says where, with the `.d.ts` declaring them beside that. With `cache`, as a Bun plugin
+// importing the file runs it: the addon is kept in fishc's cache and built only when something it
+// was built from changed, its path is printed on stdout, and the declarations go beside the file as
+// `<name>.d.fsh.ts`, where TypeScript looks for those of an import of `<name>.fsh`. Gives the exit code.
 /** @throws {IoError} */
-function buildAddon(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean): i64 {
+function buildAddon(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean, cache: boolean): i64 {
   const src = readFileSync(file, "utf8");
-  const output = out ?? join(dirname(file), `${basename(file, ".fsh")}.node`);
+  const kind = `addons/${release ? "release" : "dev"}`;
   const dir = mkdtempSync(join(tmpdir(), "fishc-addon-"));
   const entry = join(dir, "addon.fsh");
+  let output = out ?? join(dirname(file), `${basename(file, ".fsh")}.node`);
+  let building = "";
   try {
     const from = relative(dir, resolve(file));
     const made = addonOf(src, from.startsWith(".") ? from : `./${from}`);
+    if (cache) {
+      const declared = join(dirname(file), `${basename(file, ".fsh")}.d.fsh.ts`);
+      // Written only when changed, so a watcher on the project doesn't see every import touch it.
+      if (!existsSync(declared) || readFileSync(declared, "utf8") !== made.dts) writeFileSync(declared, made.dts);
+      const kept = cachedScript(file, kind, "addon.node");
+      if (kept !== undefined) {
+        console.log(kept);
+        return 0;
+      }
+      building = scriptBuildPath(file, kind, "addon.node");
+      output = building;
+    }
     writeFileSync(entry, made.fish);
     writeFileSync(join(dir, "glue.c"), made.glue);
-    const warnings = buildLibrary(session, entry, resolve(output), "shared", release, "unwind", [], hostTarget(), debug, join(dir, "glue.c"));
-    for (const w of warnings) console.error(painted(w, file, src, "warning"));
-    writeFileSync(`${output.replace(/\.node$/, "")}.d.ts`, made.dts);
+    const built = buildLibrary(session, entry, resolve(output), "shared", release, "unwind", [], hostTarget(), debug, join(dir, "glue.c"));
+    for (const w of built.warnings) console.error(painted(w, file, src, "warning"));
+    if (cache) {
+      // The generated entry is gone once this returns, so the record leaves it out.
+      const real = realpathSync(dir);
+      const read = built.looked.filter((p) => !p.startsWith(dir) && !p.startsWith(real));
+      console.log(keepScript(file, building, read, kind, "addon.node"));
+    } else writeFileSync(`${output.replace(/\.node$/, "")}.d.ts`, made.dts);
     return 0;
   } catch (e) {
     // An error in the generated entry is shown against it; every other names its own file.
@@ -4057,6 +4079,7 @@ function buildAddon(session: BuildSession, file: string, out: string | undefined
     return 1;
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    if (building !== "") rmSync(building, { force: true });
   }
 }
 
@@ -4080,7 +4103,7 @@ function buildPython(session: BuildSession, file: string, out: string | undefine
     const made = pythonOf(src, from.startsWith(".") ? from : `./${from}`, module);
     writeFileSync(entry, made.fish);
     writeFileSync(join(dir, "glue.c"), made.glue);
-    const warnings = buildLibrary(session, entry, resolve(output), "shared", release, "unwind", [], hostTarget(), debug, join(dir, "glue.c"), [...includes, "-DPy_LIMITED_API=0x030A0000"]);
+    const warnings = buildLibrary(session, entry, resolve(output), "shared", release, "unwind", [], hostTarget(), debug, join(dir, "glue.c"), [...includes, "-DPy_LIMITED_API=0x030A0000"]).warnings;
     for (const w of warnings) console.error(painted(w, file, src, "warning"));
     writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
     return 0;
@@ -4248,7 +4271,7 @@ function buildIos(fresh: () => BuildSession, entry: string, dir: string, output:
     const root = iosSdk(sdk);
     mkdirSync(join(dir, slice));
     const target: Target = { triple, compile: ["-target", triple, "-isysroot", root, "-Wno-override-module"], link: [], ar: "ar" };
-    warnings = buildLibrary(fresh(), entry, join(dir, slice, lib), "static", release, "abort", [], target, debug, glue);
+    warnings = buildLibrary(fresh(), entry, join(dir, slice, lib), "static", release, "abort", [], target, debug, glue).warnings;
   }
   mkdirSync(join(dir, "sim"));
   run(["lipo", "-create", join(dir, "sim-arm64", lib), join(dir, "sim-x86_64", lib), "-output", join(dir, "sim", lib)]);
@@ -4306,7 +4329,7 @@ function buildAndroid(fresh: () => BuildSession, entry: string, dir: string, out
     let session = fresh();
     session.cc = clang;
     const target: Target = { triple, compile: ["-target", triple, "-Wno-override-module", ...extra], link: [], ar: "ar", cc: clang };
-    warnings = buildLibrary(session, entry, join(at, `lib${made.name}.so`), "shared", release, "abort", [], target, debug, glue);
+    warnings = buildLibrary(session, entry, join(at, `lib${made.name}.so`), "shared", release, "abort", [], target, debug, glue).warnings;
   }
   writeFileSync(join(output, `${typeName(made.name)}.kt`), made.kotlin);
   return warnings;
@@ -4620,6 +4643,7 @@ async function main(): Promise<void> {
           expose: { type: "string", multiple: true },
           "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
+          cache: { type: "boolean" },
           python: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
@@ -5704,9 +5728,10 @@ async function main(): Promise<void> {
     if (file === undefined || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
     process.exit(buildPython(sessionFor(), file!, values.out, release, values.debug === true));
   }
+  if (values.cache === true && (command !== "build" || values.addon !== true || values.out !== undefined || values.debug === true)) fail(usageOf("build"));
   if (command === "build" && values.addon === true) {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
-    process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true));
+    process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true, values.cache === true));
   }
   if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.files === true || values["fail-on-worse"] === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
     if (command !== undefined && command!.endsWith(".fsh")) fail(`fishc: can't find '${command!}'`);
@@ -5822,7 +5847,7 @@ async function main(): Promise<void> {
       const image = values.dockerfile === true ? dockerfilePath(binary, container) : undefined;
       try {
         let warnings: CompileError[] = [];
-        if (lib !== undefined) warnings = buildLibrary(sessionFor(), target!, binary, lib, release, panic, [...links], copyTarget(platform), debug);
+        if (lib !== undefined) warnings = buildLibrary(sessionFor(), target!, binary, lib, release, panic, [...links], copyTarget(platform), debug).warnings;
         else if (bare) warnings = buildBareMetal(sessionFor(), target!, binary, release, copyTarget(platform), arenaBytes, debug);
         else {
           const start = performance.now();
