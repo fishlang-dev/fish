@@ -817,6 +817,13 @@ class Http2 {
     } catch (e) {
       res = new Response("", { status: 500 });
     }
+    if (res.__dropped()) {
+      if (traced.length > 0) __traceServed(traced, 0);
+      await Http2.queue(out, Http2.reset(id, 2), gone);
+      state.windows.update((w) => { w.delete(id); });
+      state.active.sub(1);
+      return;
+    }
     Http1.identify(res, server);
     Http1.ranged(res, range, ifRange);
     // A response HTTP/2 can't carry, a 101 among them, goes out as a 500.
