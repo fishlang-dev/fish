@@ -57,6 +57,9 @@ const URL_CORE = readText("src/std/url-core.fsh");
 // The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
 
+// URLPattern, which parses its string inputs with the URL library.
+const URL_PATTERN = readText("src/std/urlpattern.fsh");
+
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
@@ -578,7 +581,7 @@ const PROXY_FORWARD = readText("src/std/proxy-forward.fsh");
 const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + URL_PATTERN + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -593,7 +596,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, URL_PATTERN, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -610,6 +613,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let served = sections.shift()!;
   let core = sections.shift()!;
   let url = sections.shift()!;
+  let urlPatterns = sections.shift()!;
   let json = sections.shift()!;
   let jsonName = sections.shift()!;
   let ast = sections.shift()!;
@@ -693,7 +697,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
-  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
+  const urlPatternUsed = uses(compilation, seen, urlPatterns, ["URLPattern"]);
+  const urlWanted = fetchUsed || urlPatternUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
   // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
   const fuzzed = httpUsed && (fuzzBuild || uses(compilation, seen, fuzzing, ["__fuzzRoutes"]));
@@ -751,6 +756,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (httpUsed && !urlWanted) take(compilation, chosen, served);
   if (httpUsed || urlWanted) take(compilation, chosen, core);
   if (urlWanted) take(compilation, chosen, url);
+  if (urlPatternUsed) take(compilation, chosen, urlPatterns);
   if (jsonUsed) take(compilation, chosen, json);
   if (jsonNameUsed) take(compilation, chosen, jsonName);
   if (astUsed) take(compilation, chosen, ast);
