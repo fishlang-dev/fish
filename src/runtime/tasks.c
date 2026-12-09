@@ -555,7 +555,7 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
     if (outcome == 4) {
       const char reason[] = "a task this awaited was aborted";
       fsh_panic_at(at);
-      fputs(reason, stderr);
+      fsh_panic_write(reason, strlen(reason));
       fsh_panic_reason(reason, sizeof reason - 1);
       fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
@@ -565,7 +565,7 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
       FSH_OPEN(panic);
       int n = snprintf(reason, sizeof reason, "a task this awaited panicked: %.*s", (int)panic->length, panic->bytes);
       fsh_panic_at(at);
-      fputs(reason, stderr);
+      fsh_panic_write(reason, strlen(reason));
       fsh_panic_reason(reason, n < (int)sizeof reason ? (size_t)n : sizeof reason - 1);
       fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
