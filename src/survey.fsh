@@ -590,6 +590,15 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   return s.hits;
 }
 
+// Where each `const` declaration of the file at `path` the survey counts as changed later starts,
+// its keyword there.
+export function changedConsts(path: string, program: Ref<Stmt[]>): usize[] {
+  let uses: BuiltinUse[] = [];
+  let out: usize[] = [];
+  for (const h of scan(path, program, uses)) if (h.id === "constMutation") out.push(h.at);
+  return out;
+}
+
 // Walks a tree, judging each node before those it holds. `ambient` marks declarations under
 // `declare`.
 function visit(n: AnyNode, s: Mut<Scan>, ambient: boolean): void {
