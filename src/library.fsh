@@ -5,7 +5,7 @@ import { parseExpression, type Expr, type ObjectProp, type Span, type TypeNode }
 import { made } from "./match.fsh";
 import { fields, counted } from "./resolve.fsh";
 import { integerInfo, isFloat, isInteger, isNumeric, range, typedSize, type TypedName, type Typing } from "./typing.fsh";
-import type { ArrayType, LiteralType, Integer, ClosureType, Field, ObjectType, RegexType, Type } from "./typing.fsh";
+import type { ArrayType, LiteralType, Integer, ClosureType, Field, FutureType, ObjectType, RegexType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { knownText, parsePattern } from "./regex.fsh";
 import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
@@ -393,7 +393,9 @@ export class Library<C extends Context> {
     if (callback.kind !== "arrow") throw new CompileError("E0506", `'${name}' takes an arrow function written in place, or a function by name`, callback.start, callback.end);
     const init = e.args.length > 1 ? this.ctx.value(e.args[1]!) : undefined;
     const arg3102_1 = this.typing().rec(array).element;
-    const element = this.typing().isCopy(this.typing().rec(array).element) ? this.typing().rec(array).element : this.ctx.tables().typing.refType(arg3102_1, false);
+    // An async callback's future outlives the call making it, so it takes each element as a copy of its own.
+    const owns = name === "map" && callback.async;
+    const element = owns || this.typing().isCopy(this.typing().rec(array).element) ? this.typing().rec(array).element : this.ctx.tables().typing.refType(arg3102_1, false);
     const acc = !reducing ? undefined : init !== undefined ? this.typing().widenLet(init) : this.typing().rec(array).element;
     const params: Type[] = acc !== undefined ? [acc, element, "i64"] : [element, "i64"];
     if (callback.params.length > params.length) {
@@ -413,6 +415,16 @@ export class Library<C extends Context> {
     for (let i: usize = 0; i < c.params.length; i++) {
       if (i < callback.params.length) this.interop().passedExactly(name, params[i]!, c.params[i]!, callback.params[i]!, { start: callback.params[i]!.start, end: callback.params[i]!.end }, i + 1 !== params.length);
       else this.interop().passedExactly(name, params[i]!, c.params[i]!, undefined, { start: callback.start, end: callback.end }, i + 1 !== params.length);
+    }
+    // `map`'s callback giving a future gives a `Promise<T>[]`, each future boxed as it is made,
+    // for `Promise.all` and the others to await together.
+    if (name === "map" && recOf(this.typing(), c.returns)?.kind === "future") {
+      const settled = this.typing().rec(c.returns as FutureType).gives;
+      const promise = this.ctx.tables().typing.promiseInterface(settled);
+      const promised = this.ctx.tables().typing.dynType(promise);
+      this.coercion().storedFuture(c.returns, promised, `'map''s callback gives a '${this.typing().show(c.returns)}', which can't be kept as a '${this.typing().show(promised)}'`, { start: callback.start, end: callback.end });
+      if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
+      return { type: this.ctx.tables().typing.arrayType(promised), what: "'map'" };
     }
     const gives = c.returns;
     if (this.expecting().holdsFuture(gives)) throw new CompileError("E0801", `'${name}' with a callback giving a Promise isn't supported yet; await each value in a 'for...of' loop instead`, callback.start, callback.end);

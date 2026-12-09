@@ -1129,17 +1129,24 @@ export class Coercion<C extends Context> {
       this.ctx.coercions().set(e, to);
       return;
     }
+    this.storedFuture(type, to, message, { start: e.start, end: e.end });
+    this.ctx.coercions().set(e, to);
+  }
+
+  // A future boxed as a `Promise<T>` where `at` makes it, as each call of `map`'s async callback does.
+  /** @throws {CompileError} */
+  storedFuture(this: Mut<this>, type: Type, to: DynType, message: string, at: Ref<Span>) {
+    const r = recOf(this.typing(), type);
     if (r?.kind !== "future" || type === YIELD_NOW || type === SLEEP || this.ctx.tables().typing.leafOf.has(type as FutureType)) {
       const what = r?.kind === "future" ? "; store the async function's call instead" : "";
-      throw new CompileError("E0101", `${message}${what}`, e.start, e.end);
+      throw new CompileError("E0101", `${message}${what}`, at.start, at.end);
     }
-    if (this.ctx.tables().typing.lower(r.gives) !== this.ctx.tables().typing.lower(this.typing().promiseElement(this.typing().rec(to).of)!)) throw new CompileError("E0101", message, e.start, e.end);
-    if (r.throws !== undefined) throw new CompileError("E0602", `a stored '${this.typing().show(to)}' can't throw yet, and this one can throw '${this.typing().show(r.throws)}'; await it where it is made, or catch inside the async function`, e.start, e.end);
+    if (this.ctx.tables().typing.lower(r.gives) !== this.ctx.tables().typing.lower(this.typing().promiseElement(this.typing().rec(to).of)!)) throw new CompileError("E0101", message, at.start, at.end);
+    if (r.throws !== undefined) throw new CompileError("E0602", `a stored '${this.typing().show(to)}' can't throw yet, and this one can throw '${this.typing().show(r.throws)}'; await it where it is made, or catch inside the async function`, at.start, at.end);
     const blocker = this.interop().unsent(type);
-    if ((blocker !== undefined)) throw new CompileError("E0303", `a stored '${this.typing().show(to)}' may be awaited on any thread, so its future can't hold a '${this.typing().show(blocker)}'`, e.start, e.end);
+    if ((blocker !== undefined)) throw new CompileError("E0303", `a stored '${this.typing().show(to)}' may be awaited on any thread, so its future can't hold a '${this.typing().show(blocker)}'`, at.start, at.end);
     // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
-    for (const at of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.typing().keyId(type)} ${this.typing().keyId(at)}`, { methods: [], fields: [], clone: undefined });
-    this.ctx.coercions().set(e, to);
+    for (const key of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.typing().keyId(type)} ${this.typing().keyId(key)}`, { methods: [], fields: [], clone: undefined });
   }
 
   // A closure stored as a callable: it fits the function type, owns what it captures, changes
