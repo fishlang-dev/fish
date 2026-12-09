@@ -651,7 +651,7 @@ export class Operations<C extends Context> {
       throw new CompileError(err.code, `type '${this.typing().show(type)}' is not assignable to type '${shown}', which '${placeName(place)}' took from its first assignment; to hold both, declare it as 'let ${placeName(place)}: ${shown} | ${this.typing().show(type)}'`, err.start, err.end);
     }
     // A handle's property is written in JS, with the value converted.
-    if (this.ctx.view().jsMembers.has(place)) {
+    if (op === "=" && this.ctx.view().jsMembers.has(place)) {
       this.interop().givenToJs(e.value, assigned);
       // What JS is given is JS's to keep, so nothing is left to be the assignment's value.
       if (this.typing().keptByJs(target) && this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E1005", `a callback or a Promise written to property '${placeName(place)}' goes to JS, so the assignment has no value to use; write it as a statement of its own`, e.start, e.end);

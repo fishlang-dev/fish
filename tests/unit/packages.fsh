@@ -72,7 +72,7 @@ export function mode() { return "slow"; }
 export function badColor() { return 7; }
 let made = 0;
 export class Box {
-  constructor(size, name) { this.size = size; this.id = (name ?? "box") + (++made); }
+  constructor(size, name) { this.size = size; this.open = true; this.id = (name ?? "box") + (++made); }
   grow(by) { this.size += by; return this.size; }
   describe() { return this.id + ":" + this.size; }
   static make() { return new Box(1, "made"); }
@@ -150,6 +150,7 @@ export declare class Store {
 export declare class Box {
   constructor(size: number, name?: string);
   size: number;
+  open: boolean;
   readonly id: string;
   grow(by: number): number;
   describe(): string;
@@ -421,9 +422,37 @@ function main() {
   removed(root);
 }, { timeout: 90_000 });
 
-test("a compound assignment to a handle's property waits", () => {
+test("compound assignments and updates read a handle's property from JS and write it back", () => {
   const root = scratch("fish-packages-");
-  same(refusal(root, "p", `import { Box } from "esm";\nfunction main() {\n  const b = new Box(1);\n  b.size += 1;\n}\n`), "main.fsh:4:3: error[E0801]: compound assignments to a package's properties are not supported yet", "the refusal");
+  const main = `import { Box, make } from "esm";
+function main() {
+  const b = new Box(3);
+  b.size += 2;
+  b.size -= 1;
+  b.size *= 3;
+  b.size /= 4;
+  console.log(b.size, b.size++, ++b.size, b.size--, b.size);
+  const grown = (b.size += 6);
+  console.log(grown, b.describe());
+  b.open &&= false;
+  const was = b.open;
+  b.open ||= true;
+  console.log(was, b.open);
+  const r = make(5);
+  r.label += "!";
+  r.label += r.count;
+  r.count %= 3;
+  r.count **= 3;
+  console.log(r.label, r.count);
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("3 3 5 5 4\n10 box1:10\nfalse true\nmade!5 8\n"), "the program");
+  removed(root);
+}, { timeout: 90_000 });
+
+test("a compound assignment to a read-only property of a package's object is refused", () => {
+  const root = scratch("fish-packages-");
+  same(refusal(root, "p", `import { Box } from "esm";\nfunction main() {\n  const b = new Box(1);\n  b.id += "x";\n}\n`), "main.fsh:4:3: error[E0208]: 'id' is read-only in its declaration", "the refusal");
   removed(root);
 }, { timeout: 30_000 });
 
