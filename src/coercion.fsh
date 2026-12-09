@@ -742,7 +742,6 @@ export class Coercion<C extends Context> {
         return kept;
       }
       this.ctx.instance().narrowedFields?.delete(place);
-      if (reads && this.ctx.view().jsMembers.has(target)) throw unsupported("compound assignments to a package's properties", target);
       return type;
     } finally {
       this.ctx.exprsState.writing = outer;

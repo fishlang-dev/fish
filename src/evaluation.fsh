@@ -525,7 +525,18 @@ export class Evaluation<H extends CodegenHost> {
         return this.host.value(e.expr, true);
       case "pipe":
         return this.statements().lowerPipe(e, true)!;
-      case "update":
+      case "update": {
+        const operand = bare(e.operand);
+        // A handle's property is read from JS and the new value written back.
+        if (operand.kind === "member" && this.host.tables.jsMembers.has(operand)) {
+          const [handle, old] = this.invocation().jsRead(operand);
+          const type = this.host.cur().types.get(e)!;
+          const one = type === "bigint" ? new Constants(this.host).bigConstant(1n) : isFloat(type) ? floatConstant(1, type) : "1";
+          const result = this.numbers().numeric(e.op === "++" ? "+" : "-", old, one, { start: e.start, end: e.end }, type);
+          if (this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+          this.invocation().jsWrite(handle, operand, result, type, { start: e.start, end: e.end });
+          return e.prefix ? result : old;
+        }
         return this.invocation().fixing(e.operand, (cg) => {
           const old = cg.value(e.operand, false);
           const type = cg.cur().types.get(e)!;
@@ -543,6 +554,7 @@ export class Evaluation<H extends CodegenHost> {
           cg.store(e.operand, result);
           return e.prefix ? result : old;
         });
+      }
       case "conditional": {
         const cond = this.host.value(e.cond, false);
         const get20 = this.host.cur().types.get(e)!;
