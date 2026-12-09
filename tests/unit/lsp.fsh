@@ -516,7 +516,7 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
-test("a document's warnings are published with warning severity, and an error replaces them", () => {
+test("a document's warnings are published with warning severity and unused or unreachable code tagged unnecessary, and an error replaces them", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main() {\n  const unused = 1;\n  return;\n  print(2);\n}\n";
   file(dir, "warned.fsh", src);
@@ -526,7 +526,7 @@ let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
 const first = await s.next(published(uri));
 let found: string[] = [];
-for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(d, "message")) + "," + canon(at(at(d, "range"), "start")) + "]");
+for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(d, "message")) + "," + canon(at(at(d, "range"), "start")) + "," + canon(at(d, "tags")) + "]");
 facts.set("found", "[" + found.join(",") + "]");
 await changed(s, uri, 2, src.replace("= 1", "= true + 1"));
 const broken = await s.next(published(uri));
@@ -535,7 +535,7 @@ for (const d of diagnostics(broken)) severities.push(canon(at(d, "severity")));
 facts.set("broken", "[" + severities.join(",") + "]");
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1}],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3}]]`, "the warnings");
+  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1},[1]],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3},[1]]]`, "the warnings");
   same(fact(r, "broken"), "[1]", "the severities once broken");
   exited(r, 0);
   removed(dir);

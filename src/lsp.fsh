@@ -41,7 +41,8 @@ type Position = { line: usize; character: usize };
 type Range = { start: Position; end: Position };
 type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
-type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; relatedInformation?: Related[] };
+// `tags` holds 1, LSP's `Unnecessary`, on unused and unreachable code, which editors fade.
+type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; tags?: i64[]; relatedInformation?: Related[] };
 type Hint = { position: Position; label: string; paddingLeft: boolean; tooltip?: string };
 
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
@@ -118,7 +119,10 @@ export function diagnose(session: Session, path: string, text: string, open: Map
     let warnings: Diagnostic[] = [];
     for (const w of made.checked.warnings) {
       const at = located(lines, path, text, made.loaded.sources, w.start, w.end);
-      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: said(w, w.names) });
+      if (at === undefined || at.uri !== uri) continue;
+      let d: Diagnostic = { range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: said(w, w.names) };
+      if (w.code === "W0001" || w.code === "W0002") d.tags = [1];
+      warnings.push(d);
     }
     return { diagnostics: warnings, kept: made };
   } catch (e) {
