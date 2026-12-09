@@ -44,6 +44,7 @@ export const COMMANDS: Command[] = [
   { name: "bind", summary: "write Fish declarations for a C header", usage: ["fishc bind c <header.h> [-o <out.fsh>] [-- <clang flags>...]"] },
   { name: "bloat", summary: "list a program's functions and generic instances by code size", usage: ["fishc bloat <file.fsh> [--release] [--top <n>] [--json]", "fishc bloat <binary> [--top <n>] [--json]", "fishc bloat --diff <before.json> <after.json> [--top <n>]"] },
   { name: "allocs", summary: "list where a program allocates on the heap, by function", usage: ["fishc allocs <file.fsh> [--release] [--top <n>] [--json]", "fishc allocs --diff <before.json> <after.json> [--top <n>]"] },
+  { name: "db", summary: "plan a program's sql queries with EXPLAIN and warn on full scans", usage: ["fishc db check <file.fsh> [--url <postgres url>] [--strict]"] },
   { name: "sandbox", summary: "write an OS sandbox profile allowing only what a program uses", usage: ["fishc sandbox <file.fsh> [--os macos|linux] [-o <profile>]", "fishc sandbox --learn [--os macos|linux] [-o <profile>] -- <program> [args...]"] },
   { name: "layout", summary: "print a type's size, alignment and field offsets", usage: ["fishc layout <file.fsh> <type> [--json]"] },
   { name: "demangle", summary: "rewrite the compiler's symbols in a tool's output as Fish names", usage: ["fishc demangle [<binary>] [--names <file.fshnames>]"] },
