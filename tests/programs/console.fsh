@@ -162,3 +162,25 @@ function main() {
 function main() {
   console.log(nowhere.nope());
 }
+// case: console_dir
+// expect: 'hi'
+// expect: { a: { b: { c: [Object] } }, n: 5 }
+// expect: { a: [Object], n: 5 }
+// expect: g
+// expect:   { a: 1 }
+// expect: 42
+function main() {
+  const v = { a: { b: { c: { d: 1 } } }, n: 5 };
+  console.dir("hi");
+  console.dir(v);
+  console.dir(v, { depth: 0 });
+  console.group("g");
+  console.dir({ a: 1 });
+  console.groupEnd();
+  console.dir(42);
+}
+// case: console_dir_arguments
+// error: 'console.dir' takes a value, then its options, as in 'console.dir(x, { depth: 4 })'
+function main() {
+  console.dir();
+}

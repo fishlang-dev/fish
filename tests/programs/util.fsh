@@ -38,11 +38,120 @@ function format(a: string, b: i64): string {
 function main() {
   console.log(format("%d", 2));
 }
-// case: util_inspect_options
-// error: 'inspect' takes the value alone; its options aren't supported yet
+// case: util_inspect_depth
+// expect: { a: { b: { c: [Object] } }, n: 5 }
+// expect: { a: [Object], n: 5 }
+// expect: { a: { b: [Object] }, n: 5 }
+// expect: {
+// expect:   a: { b: { c: { d: 1 } } },
+// expect:   n: 5
+// expect: }
+// expect: {
+// expect:   a: { b: { c: { d: 1 } } },
+// expect:   n: 5
+// expect: }
+// expect: [ [ [Array] ] ]
+// expect: [Object]
 import { inspect } from "node:util";
 function main() {
-  console.log(inspect([1], { depth: 0 }));
+  const v = { a: { b: { c: { d: 1 } } }, n: 5 };
+  console.log(inspect(v));
+  console.log(inspect(v, { depth: 0 }));
+  console.log(inspect(v, { depth: 1 }));
+  console.log(inspect(v, { depth: null }));
+  console.log(inspect(v, { depth: Infinity }));
+  const d = 1.5;
+  console.log(inspect([[[[1, 2]]]], { depth: d }));
+  console.log(inspect(v, { depth: -1 }));
+}
+// case: util_inspect_compact_numbers
+// expect: {
+// expect:   a: 1,
+// expect:   b: [
+// expect:     1,
+// expect:     2
+// expect:   ]
+// expect: }
+// expect: {
+// expect:   a: 1,
+// expect:   b: [ 1, 2 ]
+// expect: }
+// expect: {
+// expect:   a: {
+// expect:     b: { c: 1 }
+// expect:   }
+// expect: }
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect({ a: 1, b: [1, 2] }, { compact: false }));
+  console.log(inspect({ a: 1, b: [1, 2] }, { compact: 1 }));
+  console.log(inspect({ a: { b: { c: 1 } } }, { compact: 1 }));
+}
+// case: util_inspect_compact_true
+// expect: { a: 1, b: [ 1, 2 ] }
+// expect: { alpha: 'aaaaaaaa',
+// expect:   beta: 'bbbbbbbb',
+// expect:   gamma: [ 1, 2, 3 ] }
+// expect: [ 'aaaaaaaaaa',
+// expect:   'bbbbbbbbbb',
+// expect:   'cccccccccc' ]
+// expect: { text:
+// expect:    'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' }
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect({ a: 1, b: [1, 2] }, { compact: true }));
+  console.log(inspect({ alpha: "aaaaaaaa", beta: "bbbbbbbb", gamma: [1, 2, 3] }, { compact: true, breakLength: 30 }));
+  console.log(inspect(["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"], { compact: true, breakLength: 20 }));
+  console.log(inspect({ text: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }, { compact: true, breakLength: 20 }));
+}
+// case: util_inspect_break_length
+// expect: {
+// expect:   alpha: 'aaaa',
+// expect:   beta: 'bbbb',
+// expect:   gamma: 'cccc'
+// expect: }
+// expect: [
+// expect:     0,   7,  14,  21,  28,  35,  42,  49,
+// expect:    56,  63,  70,  77,  84,  91,  98, 105,
+// expect:   112, 119, 126, 133, 140, 147, 154, 161,
+// expect:   168, 175, 182, 189, 196, 203
+// expect: ]
+// expect: [
+// expect:     0,   7,  14,  21,
+// expect:    28,  35,  42,  49,
+// expect:    56,  63,  70,  77,
+// expect:    84,  91,  98, 105,
+// expect:   112, 119, 126, 133,
+// expect:   140, 147, 154, 161,
+// expect:   168, 175, 182, 189,
+// expect:   196, 203
+// expect: ]
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect({ alpha: "aaaa", beta: "bbbb", gamma: "cccc" }, { breakLength: 20 }));
+  let xs: i64[] = [];
+  for (let i = 0; i < 30; i++) xs.push(i * 7);
+  console.log(inspect(xs, { breakLength: Infinity }));
+  console.log(inspect(xs, { compact: 1 }));
+}
+// case: util_inspect_option_unsupported
+// error: the inspect option 'colors' isn't supported yet; 'inspect' takes 'depth', 'compact' and 'breakLength'
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect([1], { colors: true }));
+}
+// case: util_inspect_options_variable
+// error: 'inspect' takes its options written in place, as in '{ depth: 4 }'; options held elsewhere aren't supported yet
+import { inspect } from "node:util";
+function main() {
+  const options = { depth: 0 };
+  console.log(inspect([1], options));
+}
+// case: util_inspect_option_type
+// error: the inspect option 'depth' takes a number, or null for no limit, not 'string'
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect([1], { depth: "0" }));
 }
 // case: util_equal_unrelated
 // error: have no overlap
