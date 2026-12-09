@@ -25,7 +25,9 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // which std:query's `sql` templates are checked against.
 // `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
 // classes are checked against and `Html.stylesheet()` shakes.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; unstable?: string[]; dir: string };
+// `description`, `license` (an SPDX expression), `repository` and `authors` describe the package
+// to the registry; `fishc publish` needs the first two.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -62,7 +64,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -143,7 +145,73 @@ export function readManifest(src: string, dir: string): Manifest {
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
+  const description = textIn(pkg.keys, "description", true);
+  if (description !== undefined) {
+    if (description.value.trim() === "") throw new CompileError("E0905", "the description is empty; say in a sentence what the package does", description.start, description.end);
+    made.description = description.value;
+  }
+  const license = textIn(pkg.keys, "license", true);
+  if (license !== undefined) {
+    if (!spdxExpression(license.value)) throw new CompileError("E0905", `'${license.value}' isn't an SPDX license expression, such as "MIT", "Apache-2.0 OR MIT" or "GPL-2.0-or-later WITH Classpath-exception-2.0"`, license.start, license.end);
+    made.license = license.value;
+  }
+  const repository = textIn(pkg.keys, "repository", true);
+  if (repository !== undefined) {
+    if (!/^[a-z][a-z0-9+.-]*:\/\/[^\s/]+\S*$/i.test(repository.value)) throw new CompileError("E0905", `'${repository.value}' isn't a URL; name the repository as in repository = "https://github.com/owner/name"`, repository.start, repository.end);
+    made.repository = repository.value;
+  }
+  const authors = authorList(pkg.keys);
+  if (authors !== undefined) made.authors = authors;
   return made;
+}
+
+// `authors = ["Ada <ada@example.com>", ...]` under [package].
+/** @throws {CompileError} */
+function authorList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("authors");
+  if (found === undefined) return undefined;
+  const form = `'authors' is a list of names, each with an optional email, as in authors = ["Ada Lovelace <ada@example.com>"]`;
+  const list = found.value.value;
+  if (!Array.isArray(list)) throw new CompileError("E0905", form, found.value.start, found.value.end);
+  let out: string[] = [];
+  for (const a of list) {
+    const author: Ref<TomlValue> = a.value;
+    if (typeof author !== "string" || author.trim() === "") throw new CompileError("E0905", form, a.start, a.end);
+    out.push(author);
+  }
+  return out;
+}
+
+// Whether `text` is an SPDX license expression by its grammar: license ids (`MIT`, `GPL-2.0+`,
+// `LicenseRef-x`) joined by AND and OR, an id optionally followed by WITH and an exception, and
+// parentheses. The ids aren't checked against SPDX's list.
+export function spdxExpression(text: string): boolean {
+  const tokens = text.match(/\(|\)|[^\s()]+/g);
+  if (tokens === null) return false;
+  const id = /^[A-Za-z0-9][A-Za-z0-9.-]*\+?$/;
+  // Whether a term has just ended, so an operator or ')' may follow; whether that term is a bare
+  // license id, which alone takes WITH; and how many '(' are open.
+  let ended = false;
+  let bare = false;
+  let depth = 0;
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]!;
+    const named = t !== "AND" && t !== "OR" && t !== "WITH" && id.test(t);
+    if (!ended && t === "(") depth++;
+    else if (!ended && named) bare = true;
+    else if (ended && t === ")" && depth > 0) {
+      depth--;
+      bare = false;
+    } else if (ended && (t === "AND" || t === "OR")) {
+      ended = false;
+      continue;
+    } else if (ended && bare && t === "WITH" && i + 1 < tokens.length && id.test(tokens[i + 1]!)) {
+      i++;
+      bare = false;
+    } else return false;
+    ended = t !== "(";
+  }
+  return ended && depth === 0;
 }
 
 // `unstable = ["fast-io", ...]` under [package]: the features whose `@unstable` APIs of other
