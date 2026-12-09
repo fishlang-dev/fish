@@ -3969,6 +3969,7 @@ async function main(): Promise<void> {
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
           "error-format": { type: "string" },
+          "deny-warnings": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
@@ -4714,6 +4715,9 @@ async function main(): Promise<void> {
   const asJson = values.json === true;
   if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile and addon builds don't report through yet; leave it out");
   if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
+  const deny = values["deny-warnings"] === true;
+  if (deny && command !== "build") fail(`fishc ${command ?? ""}: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'`);
+  if (deny && (values.mobile !== undefined || values.addon === true)) fail("fishc build: '--deny-warnings' fails a build that reports a warning, and mobile and addon builds don't report through it yet; leave it out");
   const asm = values["emit-asm"] === true;
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
@@ -4889,8 +4893,7 @@ async function main(): Promise<void> {
       fail("fishc build: a js build is a JavaScript module and its .d.ts, so '--emit-llvm', '--static', '--dockerfile', '--sanitize', '--pgo-instrument', '--pgo', '--leaks', '--profile', '--heap-profile', '--link', '--sysroot', '-g' and '--timings' don't apply; leave them out");
     }
     try {
-      const warnings = buildJs(sessionFor(), target!, out, release, lib !== undefined);
-      for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
+      reportWarnings(buildJs(sessionFor(), target!, out, release, lib !== undefined), target!, false, deny);
     } catch (e) {
       if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
       else console.error((e as { message: string }).message);
@@ -4936,6 +4939,8 @@ async function main(): Promise<void> {
       let looked: string[] = [];
       const made = compiledIn(newCompilation(plain(sessionFor())), readFileSync(target!, "utf8"), target!, release, panicking, lib !== undefined, leaks, values.debug === true, looked, profile);
       reportTimings(made.checked.tables.session, [...FRONT_END, "codegen"], start);
+      // The IR is written only when the build passes, and a plain one has never printed its warnings.
+      if (deny) reportWarnings(made.checked.warnings, target!, false, true);
       writePieces(made.ir);
     } else {
       // FISH_SYSROOT is for building for another target, never the host's own plain builds.
@@ -4980,8 +4985,7 @@ async function main(): Promise<void> {
         }
         if (image !== undefined) writeFileSync(image, dockerfile(binary, container));
         if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
-        if (asJson) console.log(diagnosticsJson(warnings, "warning", target!, readFileSync(target!, "utf8")));
-        else for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
+        reportWarnings(warnings, target!, asJson, deny);
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (e instanceof Error && platform.compile.includes("-target") && e.message.startsWith("clang failed")) throw new Error(`${e.message}\nfishc build: building for ${platform.triple} needs its headers and libraries; check that --sysroot or FISH_SYSROOT names a complete sysroot for it`);
@@ -4994,6 +4998,18 @@ async function main(): Promise<void> {
     else console.error((e as { message: string }).message);
     process.exit(1);
   }
+}
+
+// A build's warnings on stderr, or as JSON on stdout. With `--deny-warnings` each is shown as an
+// error and any one fails the build, for CI; what the build wrote is left in place.
+function reportWarnings(warnings: Ref<CompileError[]>, file: string, asJson: boolean, deny: boolean): void throws IoError {
+  const src = readFileSync(file, "utf8");
+  const kind = deny ? "error" : "warning";
+  if (asJson) console.log(diagnosticsJson(warnings, kind, file, src));
+  else for (const w of warnings) console.error(painted(w, file, src, kind));
+  if (!deny || warnings.length === 0) return;
+  if (!asJson) console.error(`fishc build: ${warnings.length} warning${warnings.length === 1 ? "" : "s"} denied by '--deny-warnings'`);
+  process.exit(1);
 }
 
 if (import.meta.main) main();
