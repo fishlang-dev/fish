@@ -1351,6 +1351,92 @@ export class Arrays<H extends CodegenHost> {
     return result;
   }
 
+  // `Array.from(fixed)`: clones of a fixed array's elements, read where it is, onto a new array.
+  fromFixed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const source: Ref<Expr> = e.args[0]!;
+    const held = this.host.cur().types.get(source)!;
+    const type = this.host.referent(held) as FixedType;
+    let data: string;
+    if (this.host.isRef(held)) data = this.host.evaluate(source);
+    else if (this.host.lendable(source, false)) data = this.host.address(source);
+    else {
+      const v = this.host.value(source, false);
+      data = this.host.alloca(this.host.llvm(type));
+      this.host.emit(`store ${this.host.llvm(type)} ${v}, ptr ${data}`);
+    }
+    // The fixed array seen as an array of its length, which owns nothing, to clone from.
+    const [p, n, view] = [this.host.temp(), this.host.temp(), this.host.alloca(ARRAY)];
+    this.host.emit(`${p} = insertvalue ${ARRAY} undef, ptr ${data}, 0`);
+    this.host.emit(`${n} = insertvalue ${ARRAY} ${p}, i64 ${this.host.tables.typing.rec(type).size}, 1`);
+    this.host.emit(`store ${ARRAY} ${n}, ptr ${view}`);
+    const out = this.host.alloca(ARRAY);
+    this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
+    this.host.cloneAll(out, view, this.host.tables.typing.rec(type).element, undefined);
+    const result = this.host.temp();
+    this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: this.host.tables.typing.arrayType(this.host.tables.typing.rec(type).element) });
+    return result;
+  }
+
+  // `FixedArray.from(xs)`: clones of an array's elements as a fixed array when it holds exactly
+  // as many as the fixed array does, and empty when it doesn't.
+  fixedFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const result = this.host.cur().types.get(e)!;
+    const type = this.host.tables.typing.rec(result as UnionType).members.find((m) => m !== "null") as FixedType;
+    const element = this.host.tables.typing.rec(type).element;
+    const size = this.host.tables.typing.rec(type).size;
+    const given = this.host.cur().types.get(e.args[0]!)!;
+    let array: string;
+    if (this.host.isRef(given)) {
+      const at = this.host.evaluate(e.args[0]!);
+      array = this.host.temp();
+      this.host.emit(`${array} = load ${ARRAY}, ptr ${at}`);
+    } else array = this.host.value(e.args[0]!, false);
+    const [length, data, same] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
+    this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+    this.host.emit(`${same} = icmp eq i64 ${length}, ${size}`);
+    const slot = this.host.alloca(this.host.llvm(result));
+    const [yes, no, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${same}, label %${yes}, label %${no}`);
+    this.host.startBlock(yes);
+    const at = this.host.alloca(this.host.llvm(type));
+    const index = this.host.alloca("i64");
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, filled] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp ult i64 ${i}, ${size}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${filled}`);
+    this.host.startBlock(body);
+    const [from, x, to, after] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${from} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${x} = load ${this.host.llvm(element)}, ptr ${from}`);
+    this.host.emit(`${to} = getelementptr ${this.host.llvm(type)}, ptr ${at}, i64 0, i64 ${i}`);
+    const copied = this.host.copied(x, element);
+    this.host.emit(`store ${this.host.llvm(element)} ${copied}, ptr ${to}`);
+    this.host.emit(`${after} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${after}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(filled);
+    const made = this.host.temp();
+    this.host.emit(`${made} = load ${this.host.llvm(type)}, ptr ${at}`);
+    const some = this.host.convert(made, type, result);
+    this.host.emit(`store ${this.host.llvm(result)} ${some}, ptr ${slot}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(no);
+    const none = this.host.convert("zeroinitializer", "null", result);
+    this.host.emit(`store ${this.host.llvm(result)} ${none}, ptr ${slot}`);
+    this.host.emit(`br label %${done}`);
+    this.host.startBlock(done);
+    const out = this.host.temp();
+    this.host.emit(`${out} = load ${this.host.llvm(result)}, ptr ${slot}`);
+    if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v: out, type: result });
+    return out;
+  }
+
   // A pointer to a fixed array's element, after the bounds check against its known length: the
   // array is where it lives, through a reference, or a temporary spilled to a slot.
   fixedElement(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, type: FixedType): string {

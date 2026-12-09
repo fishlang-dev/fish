@@ -816,6 +816,9 @@ export const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYT
 // borrow nothing.
 export const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
 export const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
+// The array methods a FixedArray has, those that neither change its length nor reorder it in
+// place nor lend it out past the call: each runs on an array of clones of its elements.
+export const FIXED_METHODS = new Set(["at", "toBase64", "toHex", ...Object.keys(SEARCHES), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS]);
 export const ARRAY_METHODS = new Set(["push", "pop", "sort", "at", ...Object.keys(ITERATORS), ...Object.keys(SEARCHES), ...Object.keys(BYTE_METHODS), ...CALLBACK_METHODS, ...READING_METHODS, ...COPYING_METHODS, ...CHANGING_METHODS]);
 
 // The properties and methods a string, an array, or a Map or Set has, read from the sets the

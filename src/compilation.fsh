@@ -294,6 +294,10 @@ export type Tables = {
   pairs: NodeSet<Expr>;
   // The `FixedArray.filled` calls, by the fixed array each makes.
   fixedFills: NodeSet<Expr>;
+  // `Array.from(fixed)` calls, an array of clones of a fixed array's elements.
+  fixedArrays: NodeSet<Expr>;
+  // `FixedArray.from(xs)` calls, a fixed array of clones of an array's elements when the length is right.
+  fixedFroms: NodeSet<Expr>;
   // SIMD constructors and methods, by the operation each lowers to: make, splat, a reduction,
   // a lane comparison, select, any, all or toArray.
   simdCalls: NodeMap<Expr, string>;
@@ -583,6 +587,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     packed: new NodeSet<Expr>(),
     pairs: new NodeSet<Expr>(),
     fixedFills: new NodeSet<Expr>(),
+    fixedArrays: new NodeSet<Expr>(),
+    fixedFroms: new NodeSet<Expr>(),
     simdCalls: new NodeMap<Expr, string>(),
     stringBuilds: new NodeMap<Expr, "units" | "points">(),
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
