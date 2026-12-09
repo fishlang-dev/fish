@@ -59,6 +59,7 @@ import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
 import { formatNodeCoverage, nodeCoverage } from "./nodestd.fsh";
 import { dependencyApis, formatDependencyApis } from "./depapi.fsh";
+import { compareRuns } from "./compare.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
@@ -4249,6 +4250,10 @@ async function main(): Promise<void> {
   if (command === "bind") {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
     bindFile(positionals[2]!, values.out, positionals.slice(3));
+  }
+  if (command === "compare") {
+    if (positionals.length < 3 || !positionals[2]!.endsWith(".fsh") || flags.some((k) => k !== "panic")) fail(usageOf("compare"));
+    process.exit(compareRuns(positionals[1]!, positionals[2]!, positionals.slice(3)));
   }
   if (command === "unused") {
     if (positionals.length > 2 || flags.some((k) => k !== "json" && k !== "panic")) fail(usageOf("unused"));
