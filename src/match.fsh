@@ -474,6 +474,13 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
     case "variant":
       return fields.length > 0 ? `${typing.rec(c.variant).name}(${fields.join(", ")})` : typing.rec(c.variant).name;
     case "object": {
+      // A tuple reads as its elements in order, its fields' names being their positions.
+      if (typing.isTuple(c.type)) {
+        const own = objectFields(typing, c.type);
+        let shown: string[] = [];
+        for (let k: usize = 0; k < own.length; k++) shown.push(fields[own.findIndex((f) => f.name === String(k)) as usize]!);
+        return shown.every((s) => s === "_") ? "_" : `[${shown.join(", ")}]`;
+      }
       // A field left out of an object pattern matches anything, so only the telling ones show.
       const shown = objectFields(typing, c.type).flatMap((f, i): string[] => (fields[i as usize] === "_" ? [] : [`${f.name}: ${fields[i as usize]}`]));
       // An instance is named by its class, as a class pattern names it.

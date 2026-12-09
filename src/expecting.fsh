@@ -1,7 +1,7 @@
 import { abstractIn, cloneSignature, inherited, shownName, isLifetime } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt } from "./parser.fsh";
+import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, PatternProp, Span, Stmt } from "./parser.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -1060,10 +1060,15 @@ export class Expecting<C extends Context> {
       }
       case "array": {
         if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
+        let tuple = false;
+        for (const t of members) if (this.typing().isTuple(t)) tuple = true;
+        if (tuple) {
+          const test = this.tupleTest(p, members, type, borrowing, noMove);
+          { this.recordPattern(p, type, test); return; }
+        }
         for (const x of p.elements) if (x === undefined) throw unsupported("holes in array patterns", p);
         let array: ArrayType | undefined = undefined;
         for (const m of members) if (array === undefined && isArray(this.typing(), m)) array = m as ArrayType;
-        for (const t of members) if (this.typing().isTuple(t)) throw new CompileError("E0801", "array patterns over tuples in 'match' are not supported yet; take the tuple apart first, as in 'const [a, b] = t'", p.start, p.end);
         if (array === undefined || members.length > 1) throw this.neverMatches(p, type);
         const element = this.typing().rec(array).element;
         let items: Pattern[] = [];
@@ -1115,6 +1120,31 @@ export class Expecting<C extends Context> {
     if (!text && e.kind === "unary" && e.op === "-" && e.operand.kind === "int") return -e.operand.value;
     const wanted = text ? "a string of one character, as in 'a'..='z'" : "an integer, as in 0..=9";
     throw new CompileError("E0607", `each end of this range must be ${wanted}`, e.start, e.end);
+  }
+
+  // `[0, y]` over tuples: an object test of fields `0`, `1`, ... over the tuples of exactly that
+  // many elements, since an object test alone would let a longer tuple match. A hole leaves its
+  // position untested.
+  /** @throws {CompileError} */
+  private tupleTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "array" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
+    let tuples: Type[] = [];
+    for (const m of members) {
+      if (!this.typing().isTuple(m)) continue;
+      const r = this.typing().rec(m as ObjectType);
+      const fixed = r.required === undefined && r.rest === undefined && this.typing().tailOf(m as ObjectType).length === 0;
+      if (fixed && this.typing().elementsOf(m as ObjectType).length === p.elements.length) tuples.push(m);
+    }
+    if (tuples.length === 0) throw this.neverMatches(p, type);
+    let props: PatternProp[] = [];
+    let i: usize = 0;
+    for (const item of p.elements) {
+      const key = String(i);
+      i++;
+      if (item === undefined) continue;
+      props.push({ id: nextId(this.ctx.tables().ids), key, value: clonePattern(item), start: item.start, end: item.end });
+    }
+    const shape: Extract<Pattern, { kind: "object" }> = { id: nextId(this.ctx.tables().ids), kind: "object", props, rest: undefined, start: p.start, end: p.end };
+    return this.objectTest(shape, tuples, type, borrowing, noMove);
   }
 
   // What an object pattern tests among the members it may meet: those that hold every field it

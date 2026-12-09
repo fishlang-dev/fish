@@ -132,7 +132,7 @@ function main() { const t: [i64, i64] = [1, 2, 3]; }
 // error: tuple type '[i64, i64]' of length 2 has no element at index 2
 function main() { const t: [i64, i64] = [1, 2]; const [a, b, c] = t; }
 // case: tuple_match_pattern
-// error: array patterns over tuples in 'match'
+// expect: m1
 function main() {
   const t: [i64, string] = [1, "m" + 1];
   const r = match (t) {
