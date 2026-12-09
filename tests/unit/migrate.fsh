@@ -606,7 +606,7 @@ test("A11 gives a dictionary read '!' with noUncheckedIndexedAccess off, but not
 test("A12 makes an import through a tsconfig alias the relative path it names", () => {
   const src = 'import { db } from "@/lib/db";\nexport * from "~/util";\nimport { x } from "react";\nimport { y } from "./y.ts";\n';
   const ts = tsOf(true, false, [["@/lib/db", "./lib/db"], ["~/util", "../shared/util.ts"]]);
-  list(configuredHits(src, ts), ['auto A12 "@/lib/db"', 'auto A12 "~/util"'], "hits");
+  list(configuredHits(src, ts.clone()), ['auto A12 "@/lib/db"', 'auto A12 "~/util"'], "hits");
   let text = "";
   try {
     text = fix(src, (_s: string): "rename" => "rename", undefined, ts).text;

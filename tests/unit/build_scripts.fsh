@@ -33,7 +33,7 @@ reads = ["VERSION", "data/*.txt"]
 const SCRIPT = `import { readText } from "std:comptime";
 
 function quoted(s: string): string {
-  return JSON.stringify(s.trim());
+  return \`"\${s.trim()}"\`;
 }
 
 export function build(): string {

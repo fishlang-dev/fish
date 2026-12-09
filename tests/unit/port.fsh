@@ -2,7 +2,18 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatPort, skeleton } from "../../src/port.fsh";
-import { fishc, removed, root, scratch } from "./support.fsh";
+import { fishc, removed, root, scratch, type Ran } from "./support.fsh";
+
+// A skeleton checked as a program, since fishc check wants a main and a skeleton is a module.
+function checkedAsProgram(dir: string, name: string): Ran {
+  const program = join(dir, `${name.slice(0, -4)}_main.fsh`);
+  try {
+    writeFileSync(program, `${readFileSync(join(dir, name), "utf8")}\nfunction main() {\n}\n`);
+  } catch (e) {
+    assert(false, `can't write ${program}: ${e.message}`);
+  }
+  return fishc(root(), ["check", program]);
+}
 
 const A = `export type User = { name: string; nick?: string };
 
@@ -11,7 +22,7 @@ export function rename(user: User, name: string): void {
 }
 
 export function count(xs: number[]): number {
-  var n = 0;
+  var n: number = 0;
   for (const x of xs) n += x;
   return n;
 }
@@ -52,7 +63,7 @@ test("fishc port --skeleton writes .fsh files that check, with the fixes, borrow
     assert(b.includes(`from "./a.fsh"`), b);
     assert(report.includes("a.fsh") && report.includes("todo() later"), report);
     for (const s of p.skeletons) assert(s.unchecked === undefined, `${s.file}: ${s.unchecked ?? ""}`);
-    const checked = fishc(root(), ["check", join(dir, "b.fsh")]);
+    const checked = checkedAsProgram(dir, "b.fsh");
     assert(checked.code === 0, checked.err);
     // A second run would overwrite the skeleton, so it writes nothing.
     const again = fishc(root(), ["port", "--skeleton", dir]);
@@ -119,7 +130,7 @@ test("fishc port --skeleton writes Hono, Express and Fastify routes as Router ha
     const fastify = readFileSync(join(dir, "fastify.fsh"), "utf8");
     assert(fastify.includes(`f.get("/", async (request) => Response.json({ hello: new URL(request.url).searchParams.get("name") }));`), fastify);
     for (const name of ["hono.fsh", "express.fsh", "fastify.fsh"]) {
-      const checked = fishc(root(), ["check", join(dir, name)]);
+      const checked = checkedAsProgram(dir, name);
       assert(checked.code === 0, checked.err);
     }
   } catch (e) {

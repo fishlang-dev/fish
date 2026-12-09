@@ -36,7 +36,7 @@ test("fishc compare runs both with the same arguments and stdin", () => {
     Bun.spawnSync(["chmod", "+x", join(bin, "bun")]);
     writeFileSync(join(dir, "same.ts"), "printf '%s\\n' \"$@\"\ncat\n");
     writeFileSync(join(dir, "other.ts"), "echo nope >&2\nexit 3\n");
-    writeFileSync(join(dir, "port.fsh"), 'import { readFileSync } from "node:fs";\nfunction main() {\n  for (const a of process.argv.slice(2)) console.log(a);\n  process.stdout.write(new TextDecoder().decode(readFileSync(0)));\n}\n');
+    writeFileSync(join(dir, "port.fsh"), 'import { readFileSync } from "node:fs";\nfunction main(): void throws IoError {\n  for (const a of process.argv.slice(2)) console.log(a);\n  process.stdout.write(new TextDecoder().decode(readFileSync(0)));\n}\n');
   } catch (e) {
     assert(false, `can't write the programs: ${e.message}`);
   }

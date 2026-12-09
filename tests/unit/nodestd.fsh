@@ -100,7 +100,7 @@ test("the text names what isn't present, and every module @types/node declares",
 test("fishc survey --node-std says why it has nothing to read", () => {
   const dir = scratch("fish-nodestd-");
   const run = fishc(dir, ["survey", "--node-std", "--module", "fs"]);
-  same(`${run.code}`, "1", "exit code");
+  same(`${run.code}`, "2", "exit code");
   assert(run.err.includes("@types/node"), run.err);
   const named = fishc(dir, ["survey", "--node-std", "--module", "nope"]);
   assert(named.code !== 0, "an unknown module is refused");

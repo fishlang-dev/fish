@@ -562,7 +562,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
   same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
-  same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
+  same(bashOffers(file, at, ["help", "comp"]), "compare\ncompletions\n", "help's command");
   same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");
   same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
   same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");
