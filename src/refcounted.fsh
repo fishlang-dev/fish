@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { forEachChild, nextId, reborrowNode, renumberExpr, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import type { AssignOp, ClassMember, Expr, Param, Pattern, Stmt, TypeNode } from "./parser.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, rebuiltStmts, withIdExpr } from "./rebuild.fsh";
@@ -571,7 +571,7 @@ function cycles(cx: Ref<Lowering>): CompileError[] {
     for (const [field, f] of shape.fields) {
       const to = heldType(typed(f.type, cx));
       if (to === undefined || !reaches(to, name, cx, new Set<string>())) continue;
-      out.push(new CompileError("W0005", `'${name}.${field}' can lead back to a '${name}', and reference-counted objects that hold each other in a cycle are never freed; make one link of the cycle a 'Weak'`, f.start, f.end));
+      out.push(catalogued("W0005", "refcounted.cycle", [name, field], f.start, f.end));
     }
   }
   return out;

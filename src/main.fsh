@@ -55,7 +55,7 @@ import { compare, formatComparison, formatComparisonMarkdown, formatReport, form
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
-import { infoOf, jsonSchemaOf, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
+import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
@@ -3168,7 +3168,7 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
       }
     }
     for (const l of left) {
-      const skipped = sourced(new CompileError("W0003", `this route is left out of the ${client ? "client" : "document"}: ${l.why}`, l.start, l.end), undefined, kept.loaded.sources);
+      const skipped = sourced(leftOutWarning(l, client), undefined, kept.loaded.sources);
       console.error(painted(skipped, file, src, "warning"));
     }
     if (out !== undefined) writeFileSync(out!, `${text}\n`);

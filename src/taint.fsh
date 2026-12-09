@@ -1,6 +1,6 @@
 import { bodyOf, type InstanceId, type LocalId } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
-import { CompileError, compileErrors } from "./diag.fsh";
+import { catalogued, compileErrors, noted, type CompileError } from "./diag.fsh";
 import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -531,14 +531,9 @@ function reach(st: Mut<State>, kind: SinkKind, at: Ref<Span>, t: Ref<Taint>): vo
 }
 
 function refusal(kind: SinkKind, at: Ref<Span>, from: Span | undefined): CompileError {
-  const trusted = "or wrap a value the program has checked in 'trusted(value, reason)'";
-  const message =
-    kind === "sql"
-      ? `request data reaches the text of an SQL query, where it can change what the query does; pass it as a bound parameter instead, '?' or '$1' with the value in the parameters, ${trusted}`
-      : kind === "shell"
-        ? `request data reaches a shell command, where it can run commands of its own; pass it as an argument of 'execFileSync(file, args)', which runs no shell, ${trusted}`
-        : `request data reaches 'Html.raw' unescaped, where it can add markup and scripts to the page; escape it with std:xml's 'escapeXml' or write it in JSX, which escapes it, ${trusted}`;
-  return new CompileError("E0514", message, at.start, at.end, from !== undefined ? { message: "the request data comes from here", start: from.start, end: from.end } : undefined);
+  let e = catalogued("E0514", kind === "sql" ? "taint.sql" : kind === "shell" ? "taint.shell" : "taint.html", [], at.start, at.end);
+  if (from !== undefined) e.note = noted("taint.source", [], from.start, from.end);
+  return e;
 }
 
 // Whether a type is std's Request, or a reference to one.

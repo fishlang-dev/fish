@@ -241,11 +241,10 @@ export class Operations<C extends Context> {
       const made = this.interop().functionValue(e, bodyId);
       return made !== undefined ? this.ctx.typeOf(made) : this.ctx.typeOf(e);
     }
-    const message = this.ctx.byName().has(e.name) ? "functions can't be used as values yet"
-      : this.ctx.classes().has(e.name) ? "classes can't be used as values yet; construct one with 'new'"
-      : this.ctx.enums().has(e.name) ? "an enum can't be used as a value; name one of its members"
-      : `cannot find name '${e.name}'${didYouMean(e.name, this.ctx.names(e.start))}`;
-    throw new CompileError("E0401", message, e.start, e.end);
+    if (this.ctx.byName().has(e.name)) throw catalogued("E0401", "expr.functionValue", [], e.start, e.end);
+    if (this.ctx.classes().has(e.name)) throw catalogued("E0401", "expr.classValue", [], e.start, e.end);
+    if (this.ctx.enums().has(e.name)) throw catalogued("E0401", "expr.enumValue", [], e.start, e.end);
+    throw catalogued("E0401", "expr.cannotFindName", [e.name, didYouMean(e.name, this.ctx.names(e.start))], e.start, e.end);
   }
 
   /** @throws {CompileError} */

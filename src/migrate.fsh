@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken, type Comment, type Token } from "./lexer.fsh";
 import type { Edition } from "./manifest.fsh";
 import { forEachChild, nodeIdOf, reborrowNode, type AnyNode, type Ids } from "./nodes.fsh";
@@ -22,7 +22,7 @@ export function directive(src: string): { edition: Edition; start: usize; end: u
   if (line === "// @fish-edition native") edition = "native";
   else if (line === "// @fish-edition ts-compat") edition = "ts-compat";
   else if (line === "// @fish-edition rc") edition = "rc";
-  if (edition === undefined) throw new CompileError("E0005", "an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'", start, end);
+  if (edition === undefined) throw catalogued("E0005", "migrate.directive", [], start, end);
   return { edition, start, end };
 }
 
@@ -40,11 +40,10 @@ export function refuseCompat(src: string, packaged: Edition | undefined) {
   const declared = directive(src);
   const edition = declared !== undefined ? declared.edition : packaged;
   if (edition !== "ts-compat") return;
-  const message = "this file is in the TS-compat edition, which Fish doesn't compile; run 'fishc lint' to find what to change, then mark it '// @fish-edition native'";
-  if (declared !== undefined) throw new CompileError("E0006", message, declared.start, declared.end);
+  if (declared !== undefined) throw catalogued("E0006", "migrate.compat", [], declared.start, declared.end);
   const newline = src.indexOf("\n");
   const first: usize = newline < 0 ? src.length : (newline as usize);
-  throw new CompileError("E0006", message, 0, first > 1 ? first : 1);
+  throw catalogued("E0006", "migrate.compat", [], 0, first > 1 ? first : 1);
 }
 
 // A construct a migration rule finds, by the rule's id, over a file's text. An auto rule's hit

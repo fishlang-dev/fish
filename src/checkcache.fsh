@@ -6,11 +6,11 @@ import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync }
 import { join } from "node:path";
 import { partial, type Unit } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
-import { CompileError, shown } from "./diag.fsh";
+import { CompileError, shown, type Names, type Note } from "./diag.fsh";
 
 // The format the envelope and the state after it are written in. A file in another format is a
 // miss, never an error: the cache only ever saves work, so an older one is simply not this one.
-export const CHECK_FORMAT: usize = 2;
+export const CHECK_FORMAT: usize = 3;
 
 const MAGIC = "fshcheck";
 
@@ -117,7 +117,7 @@ export function readCheck(path: string, key: string): { envelope: Envelope; stat
 // every input only ever matches an unchanged program, whose output is all a build needs.
 export type Output = { units: Unit[]; program: string; marks: string; names: string; warnings: CompileError[] };
 
-const OUTPUT_FORMAT: usize = 2;
+const OUTPUT_FORMAT: usize = 3;
 const OUTPUT_MAGIC = "fshout";
 
 // The key of a build's output: its check's key and every flag that changes the IR, the split or the
@@ -229,17 +229,44 @@ export function readOutput(key: string): Output | undefined {
   return { units, program: program!, marks: marks!, names: names!, warnings: warnings! };
 }
 
-// A check's warnings as kept beside its output: each one's code, message and note, with the names
-// its compilation made up already put back, since a hit has no compilation to look them up in,
-// and their program offsets, which the same sources give again.
+// A check's warnings as kept beside its output: each one's code, message and note, with the
+// catalog's key and arguments of each raised by key, so a hit shows it in the language `FISH_LANG`
+// names then. The names its compilation made up are already put back, in the message and in each
+// argument, since a hit has no compilation to look them up in, and their program offsets, which
+// the same sources give again.
 export function writtenWarnings(warnings: Ref<CompileError[]>): string {
   let out: string[] = [field(`${warnings.length}`)];
   for (const w of warnings) {
-    out.push(`${field(w.code)}${field(shown(w.message, w.names))}${field(`${w.start}`)}${field(`${w.end}`)}`);
+    out.push(`${field(w.code)}${field(shown(w.message, w.names))}${keyed(w.key, w.args, w.names)}${field(`${w.start}`)}${field(`${w.end}`)}`);
     if (w.note === undefined) out.push(field(""));
-    else out.push(`${field("note")}${field(shown(w.note!.message, w.names))}${field(`${w.note!.start}`)}${field(`${w.note!.end}`)}`);
+    else {
+      const n: Ref<Note> = w.note!;
+      let args: string[] = n.args !== undefined ? [...n.args!] : [];
+      out.push(`${field("note")}${field(shown(n.message, w.names))}${keyed(n.key ?? "", args, w.names)}${field(`${n.start}`)}${field(`${n.end}`)}`);
+    }
   }
   return out.join("");
+}
+
+// A message's key, empty for one raised as text, then how many arguments it has and each of them.
+function keyed(key: string, args: Ref<string[]>, names: Ref<Names>): string {
+  let out = `${field(key)}${field(`${args.length}`)}`;
+  for (const a of args) out += field(shown(a, names));
+  return out;
+}
+
+// The key and arguments `keyed` wrote, or undefined when the text stops short of them.
+function readKeyed(c: Mut<Cursor>): { key: string; args: string[] } | undefined {
+  const key = nextField(c);
+  const count = offset(nextField(c));
+  if (key === undefined || count === undefined) return undefined;
+  let args: string[] = [];
+  for (let k: usize = 0; k < count!; k++) {
+    const a = nextField(c);
+    if (a === undefined) return undefined;
+    args.push(a!);
+  }
+  return { key: key!, args };
 }
 
 // The warnings `writtenWarnings` wrote, or undefined when the text is not a whole list of them.
@@ -253,19 +280,23 @@ export function readWarnings(text: string): CompileError[] | undefined {
   for (let i: i64 = 0; i < n!; i++) {
     const code = nextField(c);
     const message = nextField(c);
+    const by = readKeyed(c);
     const start = offset(nextField(c));
     const end = offset(nextField(c));
     const noted = nextField(c);
-    if (code === undefined || message === undefined || start === undefined || end === undefined || noted === undefined) return undefined;
+    if (code === undefined || message === undefined || by === undefined || start === undefined || end === undefined || noted === undefined) return undefined;
     // The code is the kept warning's own, passed on as an error's is.
     const kept = { code: code! };
     let w = new CompileError(kept.code, message!, start!, end!);
+    w.key = by!.key;
+    w.args = [...by!.args];
     if (noted! === "note") {
       const said = nextField(c);
+      const noteBy = readKeyed(c);
       const from = offset(nextField(c));
       const to = offset(nextField(c));
-      if (said === undefined || from === undefined || to === undefined) return undefined;
-      w.note = { message: said!, start: from!, end: to! };
+      if (said === undefined || noteBy === undefined || from === undefined || to === undefined) return undefined;
+      w.note = noteBy!.key === "" ? { message: said!, start: from!, end: to! } : { message: said!, start: from!, end: to!, key: noteBy!.key, args: [...noteBy!.args] };
     }
     out.push(w);
   }

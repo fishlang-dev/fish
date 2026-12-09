@@ -1,5 +1,5 @@
 import type { Arenas, Instance } from "./arenas.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import type { NodeMap } from "./nodes.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";
@@ -12,7 +12,7 @@ import { bare, isLock, isNumeric, redundantBang, type ArrayType, type ClassType,
 // A field read through a type parameter in a holder stored as one of several types, where the
 // bound's one layout does not say where the field is.
 export function heldAsSeveral(name: string, at: Ref<Expr>): CompileError {
-  return new CompileError("E0801", `reaching the field '${name}' through a type parameter, in a value held as one of several types, is not supported yet; use it where the value has its own type, not a type parameter's`, at.start, at.end);
+  return catalogued("E0801", "places.heldAsSeveral", [name], at.start, at.end);
 }
 
 // The first field a `Places` could not place. The move check leaves it be: codegen asks about the

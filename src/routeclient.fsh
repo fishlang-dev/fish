@@ -5,7 +5,7 @@
 // route's types are those its handler writes, as the router reads them.
 import { ident, methodName } from "./client.fsh";
 import type { RouteRow } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, noted, type CompileError } from "./diag.fsh";
 import { bodyOwner, ObjectClasses } from "./locals.fsh";
 import { nextId, nodeIdOf, renumberTypeNode, respanClassMember, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { templated } from "./openapi.fsh";
@@ -130,7 +130,7 @@ class RouterClients {
       if (router === undefined) continue;
       this.lowered.add(call.id);
       if (call.kind !== "call" || call.args.length !== 1 || call.args[0]!.kind === "spread") {
-        this.errors.push(new CompileError("E0512", `'client<typeof ${target}>' takes the base URL its requests go to, as in 'client<typeof ${target}>("http://localhost:3000")'`, call.start, call.end));
+        this.errors.push(catalogued("E0512", "routeclient.baseUrl", [target], call.start, call.end));
         continue;
       }
       let routes: ClientRoute[] = [];
@@ -385,9 +385,15 @@ function conflictIn(table: Ref<Added[]>, calls: Ref<Expr[]>): CompileError | und
       if (!pathsMeet(a.segments, b.segments)) continue;
       const earlier: Ref<Expr> = calls[a.call]!;
       const later: Ref<Expr> = calls[b.call]!;
-      if (methodCovers(a.method, b.method) && pathCovers(a.segments, b.segments)) return new CompileError("E0513", `this route never runs: the route for '${routeText(a)}' is tried first and takes every request it would; add the more specific route first`, later.start, later.end, { message: "the route taking its requests", start: earlier.start, end: earlier.end });
+      if (methodCovers(a.method, b.method) && pathCovers(a.segments, b.segments)) {
+        let never = catalogued("E0513", "routeclient.neverRuns", [routeText(a)], later.start, later.end);
+        never.note = noted("routeclient.takingItsRequests", [], earlier.start, earlier.end);
+        return never;
+      }
       if (methodCovers(b.method, a.method) && pathCovers(b.segments, a.segments)) continue;
-      return new CompileError("E0513", `this route and the route for '${routeText(a)}' tried before it both take some requests, and neither takes every request of the other, so only their order decides which runs; change a path so one takes all of the other's requests and add that one last, or so they share none`, later.start, later.end, { message: "the route tried first", start: earlier.start, end: earlier.end });
+      let ordered = catalogued("E0513", "routeclient.orderDecides", [routeText(a)], later.start, later.end);
+      ordered.note = noted("routeclient.triedFirst", [], earlier.start, earlier.end);
+      return ordered;
     }
   }
   return undefined;
@@ -452,7 +458,7 @@ export function lowerRouterClients(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
   walk({ of: "stmts", node: program }, (n) => {
     if (n.of !== "expr" || l.errors.length > 0) return;
     const target = clientTarget(n.node);
-    if (target !== undefined && !l.lowered.has(n.node.id)) l.errors.push(new CompileError("E0512", `'client<typeof ${target}>' makes a client of a router declared in this function, as 'new Router()', from the routes added to it before; '${target}' isn't one`, n.node.start, n.node.end));
+    if (target !== undefined && !l.lowered.has(n.node.id)) l.errors.push(catalogued("E0512", "routeclient.notRouter", [target!], n.node.start, n.node.end));
   });
   if (l.errors.length > 0) throw l.errors.shift()!;
   ids.last = l.c.ids.last;

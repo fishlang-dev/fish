@@ -4,6 +4,7 @@
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
 import { basename, dirname, resolve } from "node:path";
 import type { LocalId } from "./arenas.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";
 import type { Route, Tables } from "./compilation.fsh";
 import {
@@ -18,8 +19,14 @@ import {
 } from "./typing.fsh";
 import { loadManifest } from "./workspace.fsh";
 
-// A route the document leaves out, and why.
-export type LeftOut = { start: usize; end: usize; why: string };
+// A route the document leaves out, and why: the end of the key of the warning saying so, and its
+// arguments.
+export type LeftOut = { start: usize; end: usize; reason: string; args: string[] };
+
+// The warning that a route is left out of a generated client, or else of the OpenAPI document.
+export function leftOutWarning(l: Ref<LeftOut>, client: boolean): CompileError {
+  return catalogued("W0003", `openapi.leftOut${client ? "Client" : "Document"}${l.reason}`, [...l.args], l.start, l.end);
+}
 
 // The operations an OpenAPI path has, and those a route for every method stands for.
 const OPERATIONS = [
@@ -346,17 +353,21 @@ export function operationsOf(tables: Ref<Tables>): {
         : undefined;
     const why =
       route.path === undefined
-        ? "its path isn't written as a string"
+        ? "Path"
         : method === undefined
-          ? "its method isn't written as a string"
+          ? "Method"
           : route.router === undefined
-            ? "its router isn't held in a local variable"
+            ? "Router"
             : prefixes === undefined
-              ? "its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable"
+              ? "Prefix"
               : method !== "ALL" && !OPERATIONS.includes(method.toLowerCase())
-                ? `OpenAPI has no operation for the method '${method}'`
+                ? "Operation"
                 : undefined;
-    if (why !== undefined) left.push({ start: r.start, end: r.end, why });
+    if (why !== undefined) {
+      let args: string[] = [];
+      if (why === "Operation") args.push(method!);
+      left.push({ start: r.start, end: r.end, reason: why, args });
+    }
     if (why !== undefined || method === undefined || prefixes === undefined)
       continue;
     const methods = method === "ALL" ? EVERY.slice() : [method.toLowerCase()];
