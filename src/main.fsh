@@ -7,8 +7,8 @@ import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
 import { codegenChecked } from "./codegen.fsh";
 import { demangled, helperName, namesFrom, namesText, plainName } from "./demangle.fsh";
+import { analyze, expanded, sourced } from "./analysis.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type BuildInfo, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
-import { expanded, sourced } from "./analysis.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
@@ -36,6 +36,7 @@ import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
 import { EXERCISES, exerciseText, FOLDER } from "./learn.fsh";
 import { derivedOf, describe, hostOs, learnRun, profileFor, type Allowed, type SandboxOs } from "./sandbox.fsh";
+import { planAll, queriesOf, type PlannedQuery } from "./dbcheck.fsh";
 import { commandNamed, completionScript, helpOf, overview, usageOf, VERSION } from "./commands.fsh";
 import { documented, indexPage, modulePage, pageName, type Documented } from "./docs.fsh";
 import { displayFixPath, fixProgram } from "./fix.fsh";
@@ -3323,6 +3324,47 @@ function expandReport(file: string): never {
   return process.exit(0);
 }
 
+// `fishc db check`: the program at `file` checked, then each of its sql templates planned by the
+// Postgres at `url`, its warnings and errors printed; 1 when Postgres couldn't plan one, or with
+// `strict` when any warned.
+async function dbCheck(file: string, url: string | undefined, strict: boolean): Promise<i64> {
+  if (url === undefined || url === "") fail("fishc db check: give the database to plan against with --url <postgres url>, or set DATABASE_URL");
+  if (!file.endsWith(".fsh")) fail(`fishc db check: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc db check: '${file}' doesn't exist`);
+  let src = "";
+  let queries: PlannedQuery[] = [];
+  let sources: Source[] = [];
+  try {
+    src = readFileSync(file, "utf8");
+    analyze(cachedSession(), src, file);
+    const found = queriesOf(newSession(), file, src);
+    queries = found.queries;
+    sources = found.sources;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc db check: ${(e as { message: string }).message}`);
+    return 1;
+  }
+  let found: CompileError[] = [];
+  try {
+    found = await planAll(url!, queries);
+  } catch (e) {
+    console.error(`fishc db check: ${(e as { message: string }).message}`);
+    return 1;
+  }
+  let errors = 0;
+  for (let i: usize = 0; i < found.length; i++) {
+    found[i]!.sources = sources.clone();
+    const f: Ref<CompileError> = found[i]!;
+    const warning = f.code.startsWith("W");
+    if (!warning) errors++;
+    console.error(painted(f, file, src, warning ? "warning" : "error") + "\n");
+  }
+  const warned = (found.length as i64) - errors;
+  console.error(`fishc db check: planned ${queries.length} ${queries.length === 1 ? "query" : "queries"}: ${warned} ${warned === 1 ? "warning" : "warnings"}, ${errors} ${errors === 1 ? "error" : "errors"}`);
+  return errors > 0 || (strict && warned > 0) ? 1 : 0;
+}
+
 // `fishc sandbox`: the profile allowing what the program at `args[0]` uses, from its source or with
 // `learn` from a run of the built program with the rest of `args`, written to `out` or printed.
 function sandboxReport(args: string[], learn: boolean, osName: string | undefined, out: string | undefined): never {
@@ -3954,6 +3996,7 @@ async function main(): Promise<void> {
           package: { type: "string", short: "p" },
           learn: { type: "boolean" },
           os: { type: "string" },
+          url: { type: "string" },
         },
       });
     } catch (e) {
@@ -4118,6 +4161,11 @@ async function main(): Promise<void> {
   if (command === "allocs") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("allocs"));
     allocsReport(named!, values.release === true, values.top, values.json === true);
+  }
+  if (command === "db") {
+    if (positionals.length !== 3 || positionals[1] !== "check" || flags.some((k) => k !== "panic" && k !== "url" && k !== "strict")) fail(usageOf("db"));
+    const code = await dbCheck(positionals[2]!, values.url ?? process.env.DATABASE_URL, values.strict === true);
+    process.exit(code);
   }
   if (command === "sandbox") {
     if (flags.some((k) => k !== "panic" && k !== "out" && k !== "learn" && k !== "os") || positionals.length < 2 || (values.learn !== true && positionals.length !== 2)) fail(usageOf("sandbox"));
