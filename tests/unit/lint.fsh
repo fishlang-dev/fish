@@ -596,4 +596,5 @@ test("every rule has an explanation with an example", () => {
     assert(r.title !== "" && r.text !== "" && r.example !== "" && r.fixed !== "", `${r.id} is missing a part`);
     assert(explainRule(r.id) !== undefined, `${r.id} has no explanation`);
   }
+  same(LINT_RULES.map((r) => r.id).join(" "), RULES.join(" "), "the suppressible rule ids are the catalog's");
 });
