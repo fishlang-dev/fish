@@ -3658,20 +3658,27 @@ function ranProgram(binary: string, args: Ref<string[]>): i64 {
 // the runs and seed in its environment. Its exit code is the report's: 1 when a route failed.
 /** @throws {IoError} */
 function fuzzRoutesOf(session: BuildSession, entry: string, runs: usize | undefined, seed: u64 | undefined): i64 {
-  if (!existsSync(entry) || !statSync(entry).isFile()) fail(`fishc fuzz routes: can't find file '${entry}'`);
-  const scratch = mkdtempSync(join(tmpdir(), "fishc-fuzz-routes-"));
+  let env: string[] = [];
+  if (runs !== undefined) env.push(`FISH_FUZZ_RUNS=${runs}`);
+  if (seed !== undefined) env.push(`FISH_FUZZ_SEED=${seed}`);
+  return builtAndRun(session, entry, { triple: "", release: false, flags: [], fuzzRoutes: true }, env, "fuzz routes");
+}
+
+// The program at `entry` built as `info` says, in a scratch directory, and run there with `env`'s
+// NAME=value pairs added to its environment; its exit code, or 1 when it doesn't build.
+/** @throws {IoError} */
+function builtAndRun(session: BuildSession, entry: string, info: BuildInfo, env: Ref<string[]>, command: string): i64 {
+  if (!existsSync(entry) || !statSync(entry).isFile()) fail(`fishc ${command}: can't find file '${entry}'`);
+  const scratch = mkdtempSync(join(tmpdir(), "fishc-run-"));
   const binary = join(scratch, basename(entry, ".fsh"));
-  let fuzzing = session;
-  const flags: BuildFlag[] = fuzzing.build === undefined ? [] : flagsCopy(fuzzing.build!.flags);
-  const info: BuildInfo = { triple: "", release: false, flags, fuzzRoutes: true };
-  fuzzing.build = info;
-  // A check or build kept from an ordinary build has serve listening, so none is read or kept.
-  fuzzing.checkCache = false;
+  let building = session;
+  let made = info;
+  if (building.build !== undefined) made.flags = flagsCopy(building.build!.flags);
+  building.build = made;
+  // A check or build kept from an ordinary build has the ordinary serve, so none is read or kept.
+  building.checkCache = false;
   try {
-    for (const w of build(fuzzing, entry, binary)) console.error(painted(w, entry, readFileSync(entry, "utf8"), "warning"));
-    let env: string[] = [];
-    if (runs !== undefined) env.push(`FISH_FUZZ_RUNS=${runs}`);
-    if (seed !== undefined) env.push(`FISH_FUZZ_SEED=${seed}`);
+    for (const w of build(building, entry, binary)) console.error(painted(w, entry, readFileSync(entry, "utf8"), "warning"));
     return ranProgram("/usr/bin/env", [...env, binary]);
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, entry, readFileSync(entry, "utf8")));
@@ -3680,6 +3687,25 @@ function fuzzRoutesOf(session: BuildSession, entry: string, runs: usize | undefi
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+// The file a command names, or the entry of the package it runs in.
+function entryOf(named: string | undefined, command: string): string {
+  if (named !== undefined) return named!;
+  const found = findManifest(process.cwd()) ?? fail(`fishc ${command}: no ${MANIFEST} here or in any directory above; give the program's .fsh file`);
+  try {
+    const manifest = loadManifest(found!, "entry");
+    return relative(process.cwd(), join(manifest.dir, manifest.entry));
+  } catch (e) {
+    return fail(`fishc ${command}: ${(e as { message: string }).message}`);
+  }
+}
+
+// `fishc proxy`: the program served with its routers forwarding every request no route takes to
+// the service at `fallback`, so a port can take over that service one route at a time.
+/** @throws {IoError} */
+function proxyOf(session: BuildSession, entry: string, fallback: string): i64 {
+  return builtAndRun(session, entry, { triple: "", release: false, flags: [], proxy: true }, [`FISH_PROXY_FALLBACK=${fallback}`], "proxy");
 }
 
 // `fishc script.fsh args...`: the cached binary when the script, what it imports and fishc are all
@@ -3814,6 +3840,7 @@ async function main(): Promise<void> {
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
+          fallback: { type: "string" },
           sanitize: { type: "string", multiple: true },
           rule: { type: "string", multiple: true },
           "pgo-instrument": { type: "boolean" },
@@ -3968,6 +3995,12 @@ async function main(): Promise<void> {
     if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
     if (values.json === true && values.html === true) fail("fishc explain-borrows: give '--json' or '--html', not both");
     explainFile(named!, values.fn, values.line, values.json === true ? "json" : values.html === true ? "html" : "text");
+  }
+  if (command === "proxy") {
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "fallback") || values.panic !== "unwind" || values.fallback === undefined) fail(usageOf("proxy"));
+    const fallback = values.fallback!;
+    if (!/^https?:\/\/[^\/]/.test(fallback)) fail(`fishc proxy: '--fallback ${fallback}' isn't an http:// or https:// URL`);
+    process.exit(proxyOf(sessionFor(), entryOf(positionals.length > 1 ? positionals[1] : undefined, "proxy"), fallback));
   }
   if (command === "mock") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "port" && k !== "seed")) fail(usageOf("mock"));
@@ -4252,17 +4285,8 @@ async function main(): Promise<void> {
       if (positionals.length > 3 || flags.some((k) => k !== "panic" && k !== "runs" && k !== "seed") || values.panic !== "unwind") fail(usage);
       const runs = values.runs === undefined ? undefined : wholeNumber(values.runs) ?? fail(`fishc fuzz routes: --runs takes a whole number above 0, not '${values.runs}'`);
       const seed = values.seed === undefined ? undefined : parseSimSeed(values.seed) ?? fail(`fishc fuzz routes: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
-      let entry = positionals.length > 2 ? positionals[2] : undefined;
-      if (entry === undefined) {
-        const found = findManifest(process.cwd()) ?? fail(`fishc fuzz routes: no ${MANIFEST} here or in any directory above; give the program's .fsh file`);
-        try {
-          const manifest = loadManifest(found!, "entry");
-          entry = relative(process.cwd(), join(manifest.dir, manifest.entry));
-        } catch (e) {
-          fail(`fishc fuzz routes: ${(e as { message: string }).message}`);
-        }
-      }
-      process.exit(fuzzRoutesOf(sessionFor(), entry!, runs, seed));
+      const entry = entryOf(positionals.length > 2 ? positionals[2] : undefined, "fuzz routes");
+      process.exit(fuzzRoutesOf(sessionFor(), entry, runs, seed));
     }
     const allowed = new Set(["panic", "runs", "max-time", "corpus", "artifacts", "replay", "no-asan", "list"]);
     if (positionals.length > 3 || flags.some((k) => !allowed.has(k)) || values.panic !== "unwind") fail(usage);
