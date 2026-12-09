@@ -98,7 +98,7 @@ const RULES: Rule[] = [
   { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, hrtime, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
-  { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
+  { id: "timerForms", action: "unsupported", title: "setImmediate, and more than two arguments passed on to a timer's function" },
   { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace and table" },
   { id: "json", action: "unsupported", title: "JSON.parse revivers and JSON.stringify replacer functions" },
   { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
@@ -775,7 +775,6 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   }
   if (callee.kind !== "member") return;
   const name = callee.name;
-  if (name === "unref") note(s, "timerForms", at);
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
   // Fish's parse takes no reviver, and its stringify a list of keys but no replacer function.
   const replacer = e.args.length > 1 && (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");

@@ -21,7 +21,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, TIMER_METHODS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -422,6 +422,12 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().numberText(e);
     if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toFixed(e);
     if (callee.kind === "member" && (callee.name === "toPrecision" || callee.name === "toExponential") && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toPrecision(e, callee.name === "toPrecision" ? "toPrecision" : "toExponential");
+    // A timer's id is an i64, and TypeScript's number has none of Node's Timeout methods, so on
+    // an i64 they are the timer's.
+    if (callee.kind === "member" && TIMER_METHODS.has(callee.name) && e.args.length === 0 && e.typeArgs.length === 0 && !this.receivers().linked(callee) && receiver !== undefined && this.ctx.tables().typing.lower(receiver) === "i64") {
+      const timer = this.interop().timerMethod(e, callee);
+      return this.call(timer);
+    }
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.library().integerCall(e, callee, lowered as Integer);

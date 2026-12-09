@@ -718,6 +718,22 @@ async function __timerRun(running: Promise<void>): Promise<void> {
 function __timeoutClear(id: Timeout | null): void {
   if (id !== null) timerClear(id);
 }
+// A timer's unref(), ref() and hasRef(), as Node's Timeout has them: an unref'd timer still runs
+// while the program does, but doesn't keep it running.
+declare function fsh_rt_timeout_unref(id: i64): void;
+declare function fsh_rt_timeout_ref(id: i64): void;
+declare function fsh_rt_timeout_has_ref(id: i64): i32;
+function __timeoutUnref(id: Timeout): Timeout {
+  unsafe { fsh_rt_timeout_unref(id) };
+  return id;
+}
+function __timeoutRef(id: Timeout): Timeout {
+  unsafe { fsh_rt_timeout_ref(id) };
+  return id;
+}
+function __timeoutHasRef(id: Timeout): boolean {
+  return unsafe { fsh_rt_timeout_has_ref(id) } !== 0;
+}
 // Promise.resolve(v) and Promise.reject(e).
 async function __promiseResolve<T>(value: T): Promise<T> { return value; }
 async function __promiseResolveVoid(): Promise<void> {}

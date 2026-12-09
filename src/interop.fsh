@@ -620,6 +620,16 @@ export class Interop<C extends Context> {
     return this.timerHelper(e, "timerSet", [wrapper, ms, interval, loop]);
   }
 
+  // `t.unref()`, `t.ref()` and `t.hasRef()` on a timer's id, calls of the prelude's helpers.
+  timerMethod(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): Call {
+    const helper = callee.name === "unref" ? "timeout unref" : callee.name === "ref" ? "timeout ref" : "timeout has ref";
+    const named: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: helper, start: callee.start, end: callee.end };
+    const made = this.replacedCall(e, { ...callNode(e), callee: named, args: [cloneExpr(callee.object)], typeArgs: [] });
+    // The receiver was checked already; its check as the argument reads the type it gave.
+    this.ctx.exprsState.once.add(callee.object.id);
+    return made;
+  }
+
   // A call of the std's timer helper `named` in place of `e`.
   private timerHelper(this: Mut<this>, e: Ref<Call>, named: string, args: Expr[]): Call {
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: named, start: e.callee.start, end: e.callee.end };
