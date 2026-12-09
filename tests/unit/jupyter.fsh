@@ -203,6 +203,8 @@ test("fishc jupyter answers a client's kernel_info, heartbeat and cells, keeping
   } catch (e) {
     failed = `the client failed: ${e.message}`;
   }
+  // A session that stopped early never asked the kernel to shut down.
+  if (failed !== "") child!.kill("SIGTERM");
   const code = await child!.exited;
   spawnSync("pkill", ["-9", "-f", root]);
   assert(failed === "", failed);

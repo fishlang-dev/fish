@@ -69,6 +69,7 @@ test("a Postgres column's type changed, and nothing for matching tables", () => 
 
 test("SQLite remakes a table whose column changes in a way it can't alter", () => {
   same(diffSql("sqlite", tables("sqlite", OLD), tables("sqlite", NEW), (_q: string) => true), [
+    "PRAGMA legacy_alter_table=OFF;",
     'ALTER TABLE "posts" RENAME TO "articles";',
     'CREATE TABLE "tags" (',
     '  "label" TEXT NOT NULL,',
@@ -81,8 +82,10 @@ test("SQLite remakes a table whose column changes in a way it can't alter", () =
     '  "age" INTEGER',
     ");",
     'INSERT INTO "__new_users" ("id", "full_name", "email") SELECT "id", "name", "email" FROM "users";',
+    "PRAGMA legacy_alter_table=ON;",
     'DROP TABLE "users";',
     'ALTER TABLE "__new_users" RENAME TO "users";',
+    "PRAGMA legacy_alter_table=OFF;",
     "",
   ].join("\n"), "sqlite");
 });
