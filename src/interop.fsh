@@ -2309,6 +2309,10 @@ export class Interop<C extends Context> {
     // A field holding it is read as any field is.
     if (!this.ctx.held().types.has(callee)) this.ctx.value(callee);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", "a stored function takes no type arguments", e.start, e.end);
+    if (this.typing().rec(fn).rest === true) {
+      const packed = this.expecting().packRestOf(e, this.typing().rec(fn).params.length);
+      if (packed !== undefined && packed.kind === "call") return this.callableCall(packed, packed.callee, t);
+    }
     if (e.args.length !== this.typing().rec(fn).params.length) throw new CompileError("E0501", `expected ${this.typing().rec(fn).params.length} argument${this.typing().rec(fn).params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
     for (let i: usize = 0; i < e.args.length; i++) {
       const want = this.typing().rec(fn).params[i]!;

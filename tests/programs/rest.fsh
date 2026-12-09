@@ -1,6 +1,26 @@
 // case: rest_arrow
-// error: rest parameters on arrow functions are not supported yet
-function main() { const f = (...xs: i64[]) => xs.length; }
+// expect: 0 3 6
+// expect: a:x,y b:
+// A rest parameter on an arrow gathers a call's trailing arguments, spread ones too.
+function main() {
+  const count = (...xs: i64[]) => xs.length;
+  const sum = (...xs: i64[]): i64 => { let t = 0; for (const x of xs) t += x; return t; };
+  const ys = [1, 2];
+  console.log(count(), count(1, ...ys), sum(1, 2, 3));
+  const tag = (label: string, ...rest: string[]) => label + ":" + rest.join(",");
+  console.log(tag("a", "x", "y"), tag("b"));
+}
+// case: rest_arrow_gathers
+// error: '(...xs: i64[]) => usize' gathers its last arguments into an array, so this closure takes them as '...xs'
+function apply(f: (...xs: i64[]) => usize): usize { return f(1); }
+function main() { console.log(apply((xs) => xs.length)); }
+// case: rest_arrow_one_by_one
+// error: '(x: i64) => usize' passes its arguments one by one, so this closure can't gather them into '...xs'
+function apply(f: (x: i64) => usize): usize { return f(1); }
+function main() { console.log(apply((...xs) => xs.length)); }
+// case: rest_arrow_too_few
+// error: expected at least 1 argument, but got 0
+function main() { const f = (a: i64, ...xs: i64[]) => xs.length + 1; console.log(f()); }
 // case: rest_forms
 // expect: 1 4
 // expect: 0 0 2
@@ -26,11 +46,32 @@ function main() {
   console.log(new Bag<string>("a" + 1, "b").items.length);
 }
 // case: rest_function_type
-// error: rest parameters in function types are not supported yet
-type F = (...xs: i64[]) => usize; function main() {}
+// expect: 6 a:x,y 2
+// A function type's rest parameter: an arrow given as one gathers, and a call of it, stored or
+// passed, packs the trailing arguments.
+type Sum = (...xs: i64[]) => i64;
+function apply(f: Sum): i64 { return f(1, 2, 3); }
+function label(f: (head: string, ...rest: string[]) => string): string { return f("a", "x", "y"); }
+class Holder { f: Sum; constructor(f: Sum) { this.f = f; } }
+function main() {
+  const h = new Holder((...xs) => xs.length as i64);
+  console.log(apply((...xs) => { let t = 0; for (const x of xs) t += x; return t; }), label((h, ...r) => h + ":" + r.join(",")), h.f(4, 5));
+}
+// case: rest_function_type_mismatch
+// error: is not assignable to parameter of type '(...xs: i64[]) => usize'
+function apply(f: (...xs: i64[]) => usize): usize { return f(1); }
+function main() { const g = (xs: i64[]) => xs.length; console.log(apply(g)); }
 // case: rest_interface
-// error: rest parameters in interface methods are not supported yet
-interface Sum { add(...xs: i64[]): i64; } function main() {}
+// expect: 6 2
+// An interface method's rest parameter: a call through a bound or a Dyn packs the trailing arguments.
+interface Sum { add(...xs: i64[]): i64; }
+class Adder implements Sum { add(...xs: i64[]): i64 { let t = 0; for (const x of xs) t += x; return t; } }
+class Counter implements Sum { add(...xs: i64[]): i64 { return xs.length as i64; } }
+function total<S extends Sum>(s: Ref<S>): i64 { return s.add(1, 2, 3); }
+function main() {
+  const d: Dyn<Sum> = new Counter();
+  console.log(total(new Adder()), d.add(4, 5));
+}
 // case: rest_not_last
 // error: a rest parameter has to be the last one, since it takes every argument after those before it
 function f(...xs: i64[], y: i64): i64 { return y; } function main() {}

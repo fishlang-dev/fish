@@ -981,6 +981,10 @@ export class Calls<C extends Context> {
       return got;
     }
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `${name} takes no type arguments`, e.start, e.end);
+    if (type.rest === true) {
+      const packed = this.expecting().packRestOf(e, type.params.length);
+      if (packed !== undefined && packed.kind === "call") return this.closureCall(packed, packed.callee, held);
+    }
     const params: Type[] = type.params.slice();
     const declaredThrows = type.throws;
     const declaredReturns = type.returns;

@@ -11,7 +11,7 @@ import { STD_BASE } from "./std.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
-import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
+import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -501,21 +501,7 @@ export class Builtins<C extends Context> {
   // checked again for each instance.
   /** @throws {CompileError} */
   packRest(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, list: Ref<Expr[]>, params: Ref<Param[]>): Expr | undefined {
-    if (this.ctx.view().packed.has(e)) return undefined;
-    const fixed: usize = params.length - 1;
-    this.refuseSpread(list.slice(0, fixed as i64));
-    if (list.length < fixed) return undefined;
-    let args: Expr[] = [];
-    let rest: Elements = [];
-    for (let i: usize = 0; i < list.length; i++) {
-      if (i < fixed) args.push(cloneExpr(list[i]!));
-      else rest.push(cloneExpr(list[i]!));
-    }
-    const at = fixed < list.length ? { start: list[fixed]!.start, end: list[list.length - 1]!.end } : { start: e.end - 1, end: e.end - 1 };
-    args.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: rest, ...at });
-    const made = e.kind === "call" ? this.ctx.tables().rewrites.replace(e, { ...callNode(e), args }) : this.ctx.tables().rewrites.replace(e, { ...newNode(e), args });
-    this.ctx.tables().packed.addId(made.id);
-    return made;
+    return this.expecting().packRestAfter(e, list, params.length - 1);
   }
 
   // `f(...t)` over a tuple named by a variable passes its elements, as `f(t[0], t[1])` would,
@@ -578,16 +564,9 @@ export class Builtins<C extends Context> {
     return this.typing().isTuple(held) && this.typing().rec(held as ObjectType).match !== true ? (held as ObjectType) : undefined;
   }
 
-  // A spread argument fills only a rest parameter, since an array's length isn't known while compiling.
   /** @throws {CompileError} */
   refuseSpread(this: Mut<this>, list: Ref<Expr[]>) {
-    const spread = list.find((a) => a.kind === "spread");
-    if (spread?.kind !== "spread") return;
-    // A tuple reached any other way than by a variable would be read again for each element.
-    const t = this.ctx.value(spread.value);
-    const held = this.expecting().heldBy(t)!;
-    if (this.typing().isTuple(held)) throw new CompileError("E0408", "a tuple spreads into parameters from a variable, since each element reads it again; name it first, as in 'const t = pair(); f(...t)'", spread.start, spread.end);
-    throw new CompileError("E0408", "a spread argument fills only a rest parameter, as in 'function f(...xs: T[])', since an array's length isn't known while compiling; a tuple spreads into parameters from a variable, as in 'const t = pair(); f(...t)'", spread.start, spread.end);
+    this.expecting().refuseSpread(list);
   }
 
   // `includes` and `indexOf` compare elements by value, as `===` does; `join` writes each as

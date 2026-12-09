@@ -12,7 +12,7 @@ import type { Facts } from "./narrow.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import { cloneExpr, clonePattern, idOfExpr, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
+import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, callNode, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, newNode, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
@@ -73,6 +73,48 @@ export class Expecting<C extends Context> {
     } finally {
       this.ctx.forgetFacts();
     }
+  }
+
+  // A call of a function value or an interface's method taking `count` parameters, the last a
+  // rest parameter, packed as `packRest` packs a declared function's.
+  /** @throws {CompileError} */
+  packRestOf(this: Mut<this>, e: Ref<Call>, count: usize): Expr | undefined {
+    const packed = this.packRestAfter(e, e.args, count - 1);
+    const fixed = count - 1;
+    if (packed === undefined && !this.ctx.view().packed.has(e) && e.args.length < fixed) {
+      throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    return packed;
+  }
+
+  /** @throws {CompileError} */
+  packRestAfter(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, list: Ref<Expr[]>, fixed: usize): Expr | undefined {
+    if (this.ctx.view().packed.has(e)) return undefined;
+    this.refuseSpread(list.slice(0, fixed as i64));
+    if (list.length < fixed) return undefined;
+    let args: Expr[] = [];
+    let rest: Elements = [];
+    for (let i: usize = 0; i < list.length; i++) {
+      if (i < fixed) args.push(cloneExpr(list[i]!));
+      else rest.push(cloneExpr(list[i]!));
+    }
+    const at = fixed < list.length ? { start: list[fixed]!.start, end: list[list.length - 1]!.end } : { start: e.end - 1, end: e.end - 1 };
+    args.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: rest, ...at });
+    const made = e.kind === "call" ? this.ctx.tables().rewrites.replace(e, { ...callNode(e), args }) : this.ctx.tables().rewrites.replace(e, { ...newNode(e), args });
+    this.ctx.tables().packed.addId(made.id);
+    return made;
+  }
+
+  // A spread argument fills only a rest parameter, since an array's length isn't known while compiling.
+  /** @throws {CompileError} */
+  refuseSpread(this: Mut<this>, list: Ref<Expr[]>) {
+    const spread = list.find((a) => a.kind === "spread");
+    if (spread?.kind !== "spread") return;
+    // A tuple reached any other way than by a variable would be read again for each element.
+    const t = this.ctx.value(spread.value);
+    const held = this.heldBy(t)!;
+    if (this.typing().isTuple(held)) throw new CompileError("E0408", "a tuple spreads into parameters from a variable, since each element reads it again; name it first, as in 'const t = pair(); f(...t)'", spread.start, spread.end);
+    throw new CompileError("E0408", "a spread argument fills only a rest parameter, as in 'function f(...xs: T[])', since an array's length isn't known while compiling; a tuple spreads into parameters from a variable, as in 'const t = pair(); f(...t)'", spread.start, spread.end);
   }
 
   // What a value is, through a reference to it, lowered.

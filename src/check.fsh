@@ -2557,7 +2557,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     let names: string[] = [];
     for (const p of f.params) names.push(p.pattern.kind === "ident" ? writtenName(this.tables, p) : "_");
     const params = this.instancing().declaredParams(f);
-    return this.tables.typing.functionType(names, params, result);
+    return this.tables.typing.functionType(names, params, result, undefined, f.params.length > 0 && f.params[f.params.length - 1]!.rest);
   }
 
   // A comptime parameter's argument: its value, computed in the calling instance, as a literal
@@ -5435,7 +5435,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     const returns: Type = futureOf !== undefined ? futureOf : brandedReturns !== undefined ? brandedReturns : this.cx.tables.arenas.instanceOf(innerId).returns;
     const movedName = moved.length > 0 ? moved[0]!.name : undefined;
-    const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws);
+    const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
+    const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws, rest);
     const type = madeBy(this.cx.tables.typing, closureType, this.cx.tables.arenas.instanceOf(innerId).symbol);
     // One throwing what the function type it is given as doesn't take can't be given as it.
     const given = expected !== undefined ? this.cx.tables.typing.rec(expected) : undefined;
@@ -5497,8 +5498,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       throw new CompileError("E0506", `'${this.cx.tables.typing.show(expected)}' passes ${n} argument${n === 1 ? "" : "s"}, so this closure can't take '${paramName(p)}'`, p.start, p.end);
     }
     if (p.comptime) throw unsupported("comptime parameters on closures", p);
-    if (p.rest) throw unsupported("rest parameters on arrow functions", p);
-    const plain = !p.rest && !p.optional && p.default === undefined && p.modifiers.length === 0 && p.decorators.length === 0 && paramName(p) !== "this";
+    // A function type gathering its last arguments into an array is met by a closure that gathers them too.
+    const gathers = expected !== undefined && takes !== undefined && this.cx.tables.typing.rec(expected).rest === true && i + 1 === takes.length;
+    if (gathers && !p.rest) throw new CompileError("E0506", `'${this.cx.tables.typing.show(expected!)}' gathers its last arguments into an array, so this closure takes them as '...${paramName(p)}'`, p.start, p.end);
+    if (p.rest && expected !== undefined && !gathers) throw new CompileError("E0506", `'${this.cx.tables.typing.show(expected)}' passes its arguments one by one, so this closure can't gather them into '...${paramName(p)}'`, p.start, p.end);
+    const plain = !p.optional && p.default === undefined && p.modifiers.length === 0 && p.decorators.length === 0 && paramName(p) !== "this";
     // A declared function's parameter, named as a value, is typed where the function is declared.
     // A closure is one compiled function, so a function it takes is a stored callable.
     const written = this.cx.tables.presetParams.get(p) ?? (p.type === undefined && given !== undefined && plain ? given : this.cx.resolver().paramType(p));

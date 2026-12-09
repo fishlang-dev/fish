@@ -80,7 +80,7 @@ const RULES: Rule[] = [
   { id: "defaults", action: "guided", title: "a default Fish can't take as written: before a required parameter, on a parameter that may be null, or neither typed nor a literal; move it last, use '?' and default in the body, or write the type" },
   { id: "declarators", action: "guided", title: "a let with neither a type nor a value: write its type, as in 'let x: string', since Fish doesn't work it out from later assignments" },
   { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
-  { id: "spread", action: "guided", title: "rest parameters on arrow functions, and spread arguments: Fish takes rest parameters on declared functions and methods, and spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
+  { id: "spread", action: "guided", title: "spread arguments: Fish spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
@@ -608,7 +608,7 @@ function judge(n: AnyNode, s: Mut<Scan>, ambient: boolean) {
       break;
     case "func":
       decorators(s, n.node.decorators);
-      params(s, n.node.params, false);
+      params(s, n.node.params);
       break;
     case "typeNode":
       typeRules(n.node, s);
@@ -727,8 +727,8 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     if (object.kind === "meta" && index.kind === "string" && IMPORT_META_MEMBERS.includes(index.value)) s.metaRead.add(object.id);
   } else if (e.kind === "function") {
     note(s, e.generator ? "generatorExpressions" : "A9", e.start);
-    params(s, e.params, false);
-  } else if (e.kind === "arrow") params(s, e.params, true);
+    params(s, e.params);
+  } else if (e.kind === "arrow") params(s, e.params);
   // A destructuring assignment ports as a statement of its own.
   else if (e.kind === "destructure") {
     if (!s.statements.has(e.id)) note(s, "destructuringAssignment", e.start);
@@ -855,7 +855,7 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
       break;
     case "function":
       decorators(s, st.decorators);
-      params(s, st.params, false);
+      params(s, st.params);
       break;
     case "class":
     case "enum":
@@ -906,7 +906,7 @@ function typeRules(t: Ref<TypeNode>, s: Mut<Scan>) {
       if (t.types.some(genericFunctionType)) note(s, "genericFunctionsHeld", t.start);
       break;
     case "function":
-      params(s, t.params, false);
+      params(s, t.params);
       break;
     case "import":
       moduleRule(s, t.start, { specifier: t.module, form: false, namespaced: false, exportAll: false, std: true, names: [] });
@@ -921,12 +921,12 @@ function typeMemberRules(m: Ref<TypeMember>, s: Mut<Scan>) {
     if (m.optional) note(s, "A2", m.start);
   } else if (m.kind === "method") {
     if (m.optional) note(s, "A2", m.start);
-    params(s, m.params, false);
-  } else params(s, m.params, false);
+    params(s, m.params);
+  } else params(s, m.params);
 }
 
 function objectPropRules(p: Ref<ObjectProp>, s: Mut<Scan>) {
-  if (p.kind === "method" || p.kind === "get" || p.kind === "set") params(s, p.params, false);
+  if (p.kind === "method" || p.kind === "get" || p.kind === "set") params(s, p.params);
 }
 
 function classMemberRules(m: Ref<ClassMember>, s: Mut<Scan>) {
@@ -938,8 +938,8 @@ function classMemberRules(m: Ref<ClassMember>, s: Mut<Scan>) {
     if (type !== undefined && genericFunctionType(type)) note(s, "genericFunctionsHeld", m.start);
   } else if (m.kind === "method") {
     if (m.optional) note(s, "A2", m.start);
-    params(s, m.params, false);
-  } else if (m.kind !== "staticBlock") params(s, m.params, false);
+    params(s, m.params);
+  } else if (m.kind !== "staticBlock") params(s, m.params);
 }
 
 // Whether a tuple's first rest element is before its end, or beside optional elements.
@@ -985,7 +985,7 @@ function nullable(t: Ref<TypeNode>): boolean {
 }
 
 // The rules a parameter list shows, and the names it gives arrays and tuples.
-function params(s: Mut<Scan>, list: Ref<Param[]>, arrow: boolean) {
+function params(s: Mut<Scan>, list: Ref<Param[]>) {
   for (let i: usize = 0; i < list.length; i++) {
     const p: Ref<Param> = list[i]!;
     const name = p.pattern.kind === "ident" ? p.pattern.name : undefined;
@@ -994,7 +994,6 @@ function params(s: Mut<Scan>, list: Ref<Param[]>, arrow: boolean) {
     if (name !== undefined && type !== undefined && tupleType(type)) s.tuples.add(name);
     const d: Ref<Expr | undefined> = p.default;
     if (d !== undefined && !takesDefault(p, d, list, i + 1)) note(s, "defaults", d.start);
-    if (p.rest && arrow) note(s, "spread", p.start);
     if (p.pattern.kind !== "ident" && (d !== undefined || !fishPattern(p.pattern))) note(s, "destructuring", p.pattern.start);
     if (p.optional) note(s, "A2", p.start);
   }
