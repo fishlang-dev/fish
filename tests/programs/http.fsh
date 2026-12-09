@@ -1134,12 +1134,33 @@ async function main() {
   console.log(inspect(streamed) === inspect(new Response("", { status: 201 })));
 }
 // case: http_response_clone_streamed
-// panic: a Response with a streamed body can't be cloned, since its generator runs once; read it with 'await res.text()' and make each copy from that text
-async function* one(): AsyncGenerator<string> { yield "x"; }
+// expect: streamed streamed
+// expect: text/plain;charset=UTF-8
+// expect: [ 1, 2 ] [ 1, 2 ]
+// A streamed body, of text pieces or bytes, is teed, so the response and its clone each read all of it.
+async function* pieces(): AsyncGenerator<string> {
+  yield "str";
+  yield "eamed";
+}
+async function* chunks(): AsyncGenerator<u8[]> {
+  const a: u8[] = [1];
+  yield a;
+  const b: u8[] = [2];
+  yield b;
+}
 
 async function main() {
-  const res = new Response(one());
+  const res = new Response(pieces());
   const copy = res.clone();
+  const copied = await copy.text();
+  const kept = await res.text();
+  console.log(copied, kept);
+  console.log(copy.headers.get("content-type"));
+  const raw = new Response(ReadableStream.from(chunks()));
+  const rawCopy = raw.clone();
+  const x = await rawCopy.bytes();
+  const y = await raw.bytes();
+  console.log(x, y);
 }
 // case: http_sse_lines
 // expect: data: a|data: b||data: c|data: d|data: e||event: xdata: injected|id: 12|data: z||

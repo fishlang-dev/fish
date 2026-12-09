@@ -661,7 +661,27 @@ class ParseArgsError {
   code: string;
   constructor(code: string, message: string) { this.code = code; this.message = message; }
 }
-class TextEncoder { encode(input: string): u8[] { return utf8Encode(input); } }
+class TextEncoder {
+  encode(input: string): u8[] { return utf8Encode(input); }
+  // Writes as many whole characters of input's UTF-8 as fit into destination from its start, and
+  // says how many UTF-16 units it read and bytes it wrote; a lone surrogate is U+FFFD, one unit
+  // read for its three bytes, as a four-byte character is two read.
+  encodeInto(input: string, destination: Mut<u8[]>): { read: i64; written: i64 } {
+    const bytes = utf8Encode(input);
+    const room = destination.length;
+    let i: usize = 0;
+    let read: i64 = 0;
+    while (i < bytes.length) {
+      const lead = bytes[i];
+      const size: usize = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+      if (i + size > room) break;
+      for (let k: usize = 0; k < size; k++) destination[i + k] = bytes[i + k];
+      i += size;
+      read += size === 4 ? 2 : 1;
+    }
+    return { read, written: i as i64 };
+  }
+}
 // A streaming decode's state: the bytes of a character the last chunk stopped inside, whether the
 // last call streamed, and whether the stream has given a character yet, after which a BOM is text.
 type __DecodeState = { held: u8[]; streaming: boolean; started: boolean };
