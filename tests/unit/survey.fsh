@@ -110,7 +110,7 @@ function planOf(path: string): Plan {
 
 test("each rule counts what the sample shows", () => {
   list(nonzero(survey(sample())), sorted([
-    "parse: 1", "R1: 1", "R2: 1", "R3: 1", "declarators: 1",
+    "parse: 1", "R1: 1", "R2: 1", "R3: 1",
     "decorators: 1",
     "G1: 3", "G6: 1", "G7: 1", "G8: 1", "G10: 1", "A1: 1", "A2: 1", "A3: 1", "A4: 1", "A8: 1", "A9: 1",
   ]), "counts");

@@ -28,6 +28,7 @@ export interface CheckerHost extends RegistryHost {
   closureBodies: TypeMap<ClosureType, InstanceId>;
   continued: NodeSet<Stmt>;
   demands: NodeMap<Declarator, Integer>;
+  firstTypes: Map<usize, Type>;
   exhaustive: NodeSet<Stmt>;
   tryCallees: [CompileError, BodyId[]][];
 }

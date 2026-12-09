@@ -13,8 +13,8 @@ import { markNote } from "./parser.fsh";
 import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed } from "./suppress.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
-import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
-import { cloneExpr, cloneInterface, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
+import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode, someNode } from "./nodes.fsh";
+import { cloneDeclarator, cloneExpr, cloneInterface, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
 import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { bindingKey, covers, guard, isPath, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
@@ -977,11 +977,11 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
 }
 
 // What a checker holds besides its tables: what the next check of the same program starts from.
-export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Declarator, Integer>; candidates: Map<LocalId, Declarator>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
+export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Declarator, Integer>; candidates: Map<LocalId, Declarator>; firstTypes: Map<usize, Type>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
 
 // A finished checker taken apart into its tables, which codegen takes, and the rest.
 function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
-  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
+  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, firstTypes: c.firstTypes, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
 }
 
 class Checker implements CheckerHost, RegistryHost, GenericClassesHost, InstancingHost, ResolverHost, EnumHost {
@@ -1021,6 +1021,9 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   // infers it, and the variables still open to that in the pass being checked.
   demands: NodeMap<Declarator, Integer>;
   candidates: Map<LocalId, Declarator>;
+  // The type each `let` with neither a type nor a value took from its first assignment, in the
+  // instance being checked.
+  firstTypes: Map<usize, Type>;
   // How many new demands the body being checked made itself, not counting its callees'.
   demanded: usize;
   instancingState: InstancingState;
@@ -1103,6 +1106,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.rustTypes = new Map<string, string>();
     this.views = new Map<InstanceId, Type>();
     this.demands = new NodeMap<Declarator, Integer>();
+    this.firstTypes = new Map<usize, Type>();
     this.candidates = new Map<LocalId, Declarator>();
     this.demanded = 0;
     this.instancingState = new InstancingState();
@@ -1140,6 +1144,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     c.views = p.views;
     c.demands = p.demands;
     c.candidates = p.candidates;
+    c.firstTypes = p.firstTypes;
     c.demanded = p.demanded;
     c.instancingState = p.instancingState;
     c.querying = p.querying;
@@ -3501,6 +3506,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (this.done.has(id)) return;
     const outer = this.beingChecked;
     const outerDemanded = this.demanded;
+    const outerFirst = new Map<usize, Type>([...this.firstTypes]);
+    this.firstTypes.clear();
     this.beingChecked = id;
     try {
       // An instance that differs from a checked one only in closures its body does nothing with
@@ -3572,6 +3579,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     } finally {
       this.beingChecked = outer;
       this.demanded = outerDemanded;
+      this.firstTypes = outerFirst;
     }
   }
 
@@ -4649,6 +4657,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // A closure's capture stands for the variable it captures. The first demand decides,
   // and a different one is the usual mismatch once it applies.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
+    const s = this.candidateOf(e);
+    if (s === undefined || s.init === undefined || !isInteger(to) || to === "i64") return false;
+    if (this.cx.demands.has(s)) return this.cx.demands.get(s) === to;
+    this.cx.demands.set(s, to);
+    this.cx.demanded++;
+    return true;
+  }
+
+  // The declaration of the variable `e` names, or of the one a closure's capture stands for,
+  // while its type may still change.
+  private candidateOf(this: Mut<this>, e: Ref<Expr>): Declarator | undefined {
     let local = e.kind === "ident" ? this.locals().get(e) : undefined;
     let at: InstanceId | undefined = this.state.instanceId;
     while (local !== undefined && at !== undefined) {
@@ -4657,12 +4676,25 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       local = from === "this" ? undefined : from;
       at = parentOf(this.cx.tables.arenas, at);
     }
-    const s = local !== undefined ? this.cx.candidates.get(local) : undefined;
-    if (s === undefined || !isInteger(to) || to === "i64") return false;
-    if (this.cx.demands.has(s)) return this.cx.demands.get(s) === to;
-    this.cx.demands.set(s, to);
+    return local !== undefined ? this.cx.candidates.get(local) : undefined;
+  }
+
+  // A `let` declared with neither a type nor a value: whether `e` names one no assignment has
+  // given a type yet, and the type its first assignment gave it once one has.
+  untyped(this: Mut<this>, e: Ref<Expr>): { waiting: boolean; type: Type | undefined } | undefined {
+    const s = this.candidateOf(e);
+    if (s === undefined || s.init !== undefined) return undefined;
+    const type = this.cx.firstTypes.get(s.id);
+    return { waiting: type === undefined, type };
+  }
+
+  // The first value assigned to a `let` with neither a type nor a value gives its type, for the
+  // next pass, as `infer` does.
+  typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void {
+    const s = this.candidateOf(e)!;
+    if (this.cx.firstTypes.has(s.id)) return;
+    this.cx.firstTypes.set(s.id, to);
     this.cx.demanded++;
-    return true;
   }
 
   // A closure's change to what it captures, which a call of it could make at any time, so all
@@ -5249,7 +5281,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // every use before that, as TypeScript's definite assignment does.
   /** @throws {CompileError} */
   unassigned(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>, name: string): undefined {
-    if ((d.type === undefined)) throw new CompileError("E0406", `'${name}' needs a type to be declared without a value, like 'let ${name}: string'; Fish doesn't work it out from later assignments`, d.start, d.end);
+    if ((d.type === undefined)) return this.typedLater(s, d, name);
     const resolved = this.cx.resolver().resolveType(d.type);
     const type = this.cx.tables.typing.stored(resolved);
     if (this.cx.tables.typing.lower(type) === "void") throw new CompileError("E0118", `'${name}' can't be of type 'void', which no value has`, d.start, d.end);
@@ -5257,6 +5289,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const r = this.cx.recOf(type);
     if (r?.kind === "function" && r.generic !== undefined) throw new CompileError("E0406", `'${name}' needs its value where it is declared, since a generic function type describes the generic function it holds`, d.start, d.end);
     this.declare(name, type, true, false, cloneStmt(s), undefined, undefined);
+    return undefined;
+  }
+
+  // `let x;` takes the type of the first value assigned to it. Until a pass has met that
+  // assignment, `x` holds a stand-in no read may see; the assignment demands its value's type and
+  // the body is checked again, declaring `x` with it.
+  /** @throws {CompileError} */
+  private typedLater(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>, name: string): undefined {
+    const assigned = this.f().body.some((b) => someNode({ of: "stmt", node: b }, (n) => n.of === "expr" && n.node.kind === "assign" && n.node.op === "=" && n.node.target.kind === "ident" && n.node.target.name === name));
+    if (!assigned) throw new CompileError("E0406", `'${name}' is never assigned, so nothing gives it a type; declare it with one, like 'let ${name}: string'`, d.start, d.end);
+    const demanded = this.cx.firstTypes.get(d.id);
+    this.declare(name, demanded !== undefined ? demanded : "never", true, false, cloneStmt(s), undefined, undefined);
+    const local = this.locals().get(s)!;
+    this.cx.candidates.set(local, cloneDeclarator(d));
     return undefined;
   }
 
