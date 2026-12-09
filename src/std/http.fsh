@@ -1968,7 +1968,9 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
         if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
-        const failed = spent > 0 ? Http1.overBudget(spent) : await Http1.panicked(limits.error, e);
+        let failed: Response;
+        if (spent > 0) failed = Http1.overBudget(spent);
+        else failed = await Http1.panicked(limits.error, e);
         __traceServed(traced, failed.status);
         done.abort();
         await watching;
