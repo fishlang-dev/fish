@@ -6,7 +6,7 @@
 // parse.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { untar } from "../../src/tar.fsh";
@@ -142,7 +142,7 @@ test("a package with no description or no license is refused before anything is 
   same(fishc(root, bare, ["publish", "--dry-run"]).err, `fishc publish: a published package says what it is and how it is licensed; add description = "what the package does" and license = "MIT", or another SPDX expression under [package] in fish.toml`, "neither");
   const unlicensed = pkg(root, "unlicensed", [["src/lib.fsh", ""]], `[package]\nname = "unlicensed"\nversion = "1.0.0"\ndescription = "x"\n`);
   same(fishc(root, unlicensed, ["publish", "--dry-run"]).err, `fishc publish: a published package says what it is and how it is licensed; add license = "MIT", or another SPDX expression under [package] in fish.toml`, "no license");
-  same(readdirSync(bare).includes("target") ? "packed" : "absent", "absent", "nothing packed");
+  same(existsSync(join(bare, "target")) ? "packed" : "absent", "absent", "nothing packed");
 });
 
 test("every unsafe block, unsafe expression and C declaration is found with its place", () => {

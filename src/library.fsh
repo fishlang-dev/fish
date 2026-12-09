@@ -442,7 +442,16 @@ export class Library<C extends Context> {
       throw new CompileError("E0506", `'flatMap''s callback gives an array for each element, whose elements make up the result; this one gives '${this.typing().show(gives)}'`, callback.start, callback.end);
     }
     // A callback's `x is S` keeps only S's elements, as TypeScript's `filter<S>` and `find<S>` do.
-    const kept = name === "filter" || name === "find" || name === "findLast" ? this.keptBy(called as ClosureType, this.typing().rec(array).element, { start: callback.start, end: callback.end }) : this.typing().rec(array).element;
+    // Arrays are invariant, so where the narrowed result wouldn't fit what is expected of it, as a
+    // wider declared return type, the element type is kept whole.
+    const element0 = this.typing().rec(array).element;
+    let kept = name === "filter" || name === "find" || name === "findLast" ? this.keptBy(called as ClosureType, element0, { start: callback.start, end: callback.end }) : element0;
+    const expected = this.ctx.exprsState.wanted.get(e);
+    if (kept !== element0 && expected !== undefined) {
+      const narrow = name === "filter" ? this.ctx.tables().typing.arrayType(kept) : this.ctx.tables().typing.unionType([kept, "null"]);
+      const whole = name === "filter" ? array : this.ctx.tables().typing.unionType([element0, "null"]);
+      if (!this.ctx.tables().typing.fits(narrow, expected) && this.ctx.tables().typing.fits(whole, expected)) kept = element0;
+    }
     const type = name === "map" ? this.ctx.tables().typing.arrayType(gives) : name === "flatMap" ? many : name === "filter" ? (kept === this.typing().rec(array).element ? array : this.ctx.tables().typing.arrayType(kept)) : name === "find" || name === "findLast" ? this.ctx.tables().typing.unionType([kept, "null"])
       : name === "findIndex" || name === "findLastIndex" ? "i64" : name === "forEach" ? "void" : acc ?? "boolean";
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);

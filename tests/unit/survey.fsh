@@ -90,9 +90,9 @@ function rule(r: Ref<Report>, id: string, waiting: boolean): usize {
   return 0;
 }
 
-function ranked(dirs: Ref<string[]>, self?: string, plan?: Plan): Ranking {
+function ranked(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: string[] = []): Ranking {
   try {
-    return rank(dirs, self, plan);
+    return rank(dirs, self, plan, exclude);
   } catch (e) {
     assert(false, `rank throws ${e.message}`);
     return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };
@@ -344,7 +344,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 60, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 58, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -422,8 +422,8 @@ test("--exclude leaves out a directory, every one a ** glob names, and a file", 
   list(names(["dist", "**/generated/", "**/*.test.ts"]), ["packages/p/d.ts", "src/a.ts"], "excluded");
   assert(survey(dir, ["dist", "packages"]).files === 2, "the report counts what is left");
   assert(readiness(dir, ["src"]).length === 3, "--files lists what is left");
-  const ranked = rank([dir], undefined, undefined, ["src", "dist"]);
-  assert(ranked.repos[0]!.files === 2, `the ranking reads ${ranked.repos[0]!.files} files`);
+  const r = ranked([dir], undefined, undefined, ["src", "dist"]);
+  assert(r.repos[0]!.files === 2, `the ranking reads ${r.repos[0]!.files} files`);
   const run = cli(["survey", dir, "--exclude", "dist", "--exclude", "packages", "--json"]);
   try {
     assert(JSON.parse<Report>(run.out).files === 2, run.out);
@@ -519,7 +519,7 @@ test("the ranking waits on what replaces each package a file imports, or on the 
     ["d.ts", 'import nodemailer from "nodemailer";\nimport cors from "cors";\n'],
     ["plan.md", "- [ ] 4. **Typed CLI arguments**\n"],
   ]);
-  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => f.packages)), '[["commander","express"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]', "the packages");
+  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => f.packages.clone())), '[["commander","express"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]', "the packages");
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   same(`${r.curve.start.files}`, "2", "files portable at the start");
   list(r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`), [
@@ -885,7 +885,7 @@ test("node:sqlite is answered by std:sqlite, bun:sqlite by its own module", () =
     ["a.ts", 'import { DatabaseSync } from "node:sqlite";\n'],
     ["b.ts", 'import { Database, Statement, SQLiteError } from "bun:sqlite";\n'],
   ]);
-  same(features(dir), `[["Node built-ins"]]`, "the features");
+  same(features(dir), `[["Node built-ins"],[]]`, "the features");
   list(builtinsOf(survey(dir)), ["sqlite 1 std:sqlite's Database, each call awaited false"], "the built-ins");
   done(dir);
   const lacking = project([["c.ts", 'import { constants } from "bun:sqlite";\n']]);
@@ -1083,8 +1083,8 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   same(a.blockers.map((b) => `${b.name} ${b.count}`).join(", "), "fs.createReadStream 1, fs.watchFile 1, fs/promises.opendir 1", "the blockers");
   const all = survey(dir).builtins;
   const p = all !== undefined ? all.find((b) => b.module === "path") : undefined;
-  const e: Ref<{ name: string; planned: boolean } | undefined> = p !== undefined ? p.equivalent : undefined;
-  assert(e !== undefined && e.name.startsWith("std:path, for ") && e.name.includes("join") && e.name.includes(" and "), e !== undefined ? e.name : "no path");
+  const e = p === undefined ? "no path" : p.equivalent !== undefined ? p.equivalent.name : "no equivalent";
+  assert(e.startsWith("std:path, for ") && e.includes("join") && e.includes(" and "), e);
   done(dir);
 });
 

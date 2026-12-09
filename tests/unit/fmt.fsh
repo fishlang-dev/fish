@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fishc, fishcPath, ran, read, root, same, type Ran } from "./support.fsh";
+import { fishc, fishcPath, ran, read, root, same, text, type Ran } from "./support.fsh";
 
 function messy(): string {
   return "const   a=1\n";
@@ -103,9 +103,9 @@ test("--diff writes nothing, prints each change as a unified diff git applies, a
   ran(fmt(dir, ["a.fsh", "--check", "--diff"]), 1, "--- a/a.fsh\n+++ b/a.fsh\n@@ -1 +1 @@\n-const   a=1\n+const a = 1;\n", "", "--diff beside --check");
   same([at(dir, "a.fsh"), at(dir, "c.fsh")].join("|"), [messy(), "let x=[1,2]"].join("|"), "the files");
   ran(fmt(dir, ["--diff", "b.fsh"]), 0, "", "", "--diff on a formatted file");
-  writeFileSync(join(dir, "p.diff"), patch);
+  files(top, "diff", [["p.diff", patch]]);
   const applied = spawnSync("git", ["apply", "p.diff"], { cwd: dir });
-  assert(applied.status === 0, `git apply: ${applied.stderr}`);
+  assert(applied.status === 0, `git apply: ${text(applied.stderr)}`);
   same([at(dir, "a.fsh"), at(dir, "c.fsh")].join("|"), [tidy(), "let x = [1, 2];\n"].join("|"), "the files once the diff is applied");
   done(top);
 });

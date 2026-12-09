@@ -341,6 +341,8 @@ export class Expecting<C extends Context> {
       for (const x of e.elements) if (x !== undefined) this.ctx.expect(x, element);
     }
     if (e.kind === "call" && isFixed(this.typing(), t)) this.ctx.exprsState.wanted.setId(e.id, t);
+    // What a `filter`, `find` or `findLast` meets decides whether a callback's type predicate narrows it.
+    if (e.kind === "call" && e.callee.kind === "member" && (e.callee.name === "filter" || e.callee.name === "find" || e.callee.name === "findLast")) this.ctx.exprsState.wanted.setId(e.id, t);
     // `Object.fromEntries(...)` where a dictionary is expected makes that dictionary.
     const dict = e.kind === "call" && e.callee.kind === "member" && e.callee.name === "fromEntries" && identName(e.callee.object) === "Object" ? this.literalDict(t) : undefined;
     if (dict !== undefined) this.ctx.exprsState.wanted.setId(e.id, dict);
