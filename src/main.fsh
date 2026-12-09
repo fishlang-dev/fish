@@ -16,7 +16,7 @@ import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { drawTree, graphOf, localDependency, outdatedDependencies, resolvePackages, updateLock, type Graph } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
-import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
+import { chosenRegistry, openIndex, registryUrl, search, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency, withoutDependency, type Dependency, type Manifest } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
@@ -4056,6 +4056,7 @@ async function main(): Promise<void> {
           fn: { type: "string" },
           line: { type: "string" },
           top: { type: "string" },
+          limit: { type: "string" },
           names: { type: "string" },
           linker: { type: "string" },
           backend: { type: "string" },
@@ -4818,6 +4819,35 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc ${command ?? ""}: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "search") {
+    if (positionals.length < 2 || flags.some((k) => k !== "panic" && k !== "limit")) fail(usageOf(command!));
+    const asked = values.limit ?? "10";
+    if (!/^[1-9]\d{0,8}$/.test(asked)) fail(`fishc search: --limit takes a number of packages, 1 or more`);
+    const limit = parseInt(asked) ?? 10;
+    const query = positionals.slice(1).join(" ");
+    try {
+      // Inside a package, its own [registry] is searched unless --registry or FISH_REGISTRY names another.
+      const found = findManifest(process.cwd());
+      const results = search(openIndex(chosenRegistry(found !== undefined ? loadManifest(found).registry : undefined), true), query);
+      if (results.length === 0) console.log(`no package in the registry matches '${query}'`);
+      const shown = results.slice(0, limit);
+      let width: usize = 0;
+      for (const r of shown) width = Math.max(width, r.name.length + r.version.length + 5);
+      for (const r of shown) {
+        const head = `${r.name} = "${r.version}"`;
+        console.log(r.description === "" ? head : `${head.padEnd(width)}    # ${r.description.replace(/\s+/g, " ")}`);
+      }
+      if (results.length > shown.length) console.log(`... and ${results.length - shown.length} more; show them with --limit ${results.length}`);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const found = findManifest(process.cwd())!;
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc search: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }

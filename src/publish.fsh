@@ -322,7 +322,7 @@ export function prepare(packed: Ref<Packed>): Prepared {
   writeFileSync(join(clone, archive), packed.bytes.slice());
   let dependencies: { [name: string]: string } = {};
   for (const d of packed.manifest.dependencies) if ("version" in d) dependencies[d.name] = d.version;
-  const line = JSON.stringify({ name, version, dependencies, sha256: packed.sha256, yanked: false, unsafe: packed.unsafe.length > 0 });
+  const line = JSON.stringify({ name, version, dependencies, sha256: packed.sha256, yanked: false, unsafe: packed.unsafe.length > 0, description: packed.manifest.description });
   const file = join(name.slice(0, 2), name);
   mkdirSync(join(clone, name.slice(0, 2)), { recursive: true });
   const before = existsSync(join(clone, file)) ? readFileSync(join(clone, file), "utf8") : "";
