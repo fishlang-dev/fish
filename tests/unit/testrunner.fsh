@@ -823,3 +823,27 @@ test("expect().toMatchSnapshot() writes a snapshot the first run, fails on a cha
   same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n"), "the file after the drop");
   removed(root);
 }, { timeout: 90_000 });
+
+test("--bail stops at the first failing test reported, counting those it never ran", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "bails", [["src/main.fsh", 'function main() {}\ntest("a", () => {});\ntest("b", () => {\n  process.exit(2);\n});\ntest("c", () => {});\ntest("d", () => {});\n']]);
+  equal(fishcTest(dir, ["--bail"]), { code: 1, out: "ok src/main.fsh > a\nFAIL src/main.fsh > b\nexited with 2\n1 passed, 1 failed, 2 not run\n", err: "" }, "--bail");
+  equal(fishcTest(dir, ["--bail", "--jobs", "1"]), { code: 1, out: "ok src/main.fsh > a\nFAIL src/main.fsh > b\nexited with 2\n1 passed, 1 failed, 2 not run\n", err: "" }, "--bail --jobs 1");
+  equal(fishcTest(dir, ["c"]), { code: 0, out: "ok src/main.fsh > c\n1 passed, 0 failed\n", err: "" }, "nothing failing to stop at");
+  const refused = fishcTest(dir, ["--bail", "--update"]);
+  assert(refused.code === 1 && refused.err.includes("--bail stops before every test has run"), shown(refused));
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--shuffle runs and reports the tests in a seeded order, printing the seed, and --seed repeats it", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "shuffles", [["src/main.fsh", 'function main() {}\ntest("a", () => {});\ntest("b", () => {});\ntest("c", () => {});\ntest("d", () => {});\n']]);
+  const want = "shuffled with seed 7\nok src/main.fsh > b\nok src/main.fsh > c\nok src/main.fsh > a\nok src/main.fsh > d\n4 passed, 0 failed\n";
+  equal(fishcTest(dir, ["--shuffle", "--seed", "7"]), { code: 0, out: want, err: "" }, "--shuffle --seed 7");
+  equal(fishcTest(dir, ["--shuffle", "--seed", "7", "--jobs", "1"]), { code: 0, out: want, err: "" }, "the same seed, one at a time");
+  const drawn = fishcTest(dir, ["--shuffle"]);
+  const seed = /^shuffled with seed (\d+)\n/.exec(drawn.out);
+  assert(drawn.code === 0 && seed !== null, shown(drawn));
+  same(fishcTest(dir, ["--shuffle", "--seed", seed![1]]).out, drawn.out, "a drawn seed given back");
+  removed(root);
+}, { timeout: 60_000 });

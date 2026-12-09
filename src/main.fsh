@@ -1566,10 +1566,11 @@ async function testFiles(session: BuildSession, dir: string, out: string, files:
         const saved = savedLine(saveSnapshots(snapshotsOf(out), chosen, failing, options.update));
         if (saved !== undefined) console.log(saved);
       }
-      if (code < 2) keepFailed(dir, failedAfter(dir, chosen, failing, options.failed));
+      // A run that bailed knows only of the tests that failed, so the rest of the list is kept.
+      if (code < 2) keepFailed(dir, options.bail && code === 1 ? failedAfter(dir, chosen.filter((t) => failing.has(t.index)), failing, false) : failedAfter(dir, chosen, failing, options.failed));
       // Only a whole native run of each file says how long the file takes. A shard's run keeps none,
       // so the shards after it in the same cache slice the files as it did.
-      if (code < 2 && wanted === undefined && options.shard === undefined && !options.interpret && !options.sim) keepTimes(dir, relativeTimes(dir, times));
+      if (code < 2 && !(options.bail && code === 1) && wanted === undefined && options.shard === undefined && !options.interpret && !options.sim) keepTimes(dir, relativeTimes(dir, times));
       if (options.coverage === undefined || code > 1) return code;
       try {
         process.stdout.write(coverageReport(out, profilesOf(out), dir, options.coverage!));
@@ -4640,6 +4641,8 @@ async function main(): Promise<void> {
           repeat: { type: "string" },
           failed: { type: "boolean" },
           "fail-on-skip": { type: "boolean" },
+          bail: { type: "boolean" },
+          shuffle: { type: "boolean" },
           update: { type: "boolean", short: "u" },
           watch: { type: "boolean" },
           "watch-path": { type: "string", multiple: true },
@@ -5095,7 +5098,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "mutate" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "mutate" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "bail" && k !== "shuffle" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -5118,6 +5121,9 @@ async function main(): Promise<void> {
     options.failed = values.failed === true;
     options.failOnSkip = values["fail-on-skip"] === true;
     options.update = values.update === true;
+    // A run stopped early leaves its later tests' snapshots unreceived, which --update would delete.
+    if (values.bail === true && options.update) fail("fishc test: --bail stops before every test has run, so it can't be given with --update");
+    options.bail = values.bail === true;
     if (values.shard !== undefined) options.shard = parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
     options.interpret = values.interpret === true;
     options.showOutput = values["show-output"] === true;
@@ -5133,6 +5139,8 @@ async function main(): Promise<void> {
       // Without --sim, the seed is the one every property draws its inputs from.
       options.propSeed = parseSimSeed(values.seed) ?? fail(`fishc test: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
     }
+    // The order's seed is the run's when one is given, so `--shuffle --seed <n>` repeats a run.
+    if (values.shuffle === true) options.shuffle = values.seed !== undefined ? parseSimSeed(values.seed)! : (Math.floor(Math.random() * 4294967296) as u64);
     const found = findManifest(process.cwd()) ?? fail(`fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`);
     if (debugging) process.exit(debugTests(sessionFor(), dirname(found!), file, values.out!, values.release === true));
     if (values.watch === true) {
