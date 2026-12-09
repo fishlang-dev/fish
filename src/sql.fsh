@@ -1,7 +1,8 @@
 // SQL checked while compiling: the tables a schema file's CREATE TABLE statements declare, and the
 // queries std:query's `sql` templates write over them, in the part of SQL that std's Postgres and
 // SQLite clients both read, and give back, the same way.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
 
 // A column's type, as both clients give it back: an integer as an i64, a real as an f64, text as a
@@ -23,7 +24,6 @@ const INTEGER_TYPES = ["integer", "int", "bigint", "smallint", "tinyint", "mediu
 const REAL_TYPES = ["real", "float", "float4", "float8", "double", "double precision"];
 const TEXT_TYPES = ["text", "varchar", "char", "character", "character varying", "nvarchar", "nchar"];
 const BLOB_TYPES = ["blob", "bytea"];
-const FUNCTIONS = "count, min, max, lower, upper, length, abs and coalesce";
 
 // A query's or a schema's tokens, side by side: each one's kind, its text (a word lowercased), the
 // value it stands for when it is a parameter, and where it starts in its part's text.
@@ -78,7 +78,7 @@ function lexPart(text: string, out: Mut<Lexed>, at: Ref<Span>, file: string): vo
       i = nl < 0 ? n : nl;
     } else if (c === "/" && text.charAt(i + 1) === "*") {
       const close = text.indexOf("*/", i + 2);
-      if (close < 0) throw lexError("this comment isn't closed", text, i, at, file);
+      if (close < 0) throw lexError("sql.unclosedComment", [], text, i, at, file);
       i = close + 2;
     } else if (isWordStart(c)) {
       let j = i + 1;
@@ -100,7 +100,7 @@ function lexPart(text: string, out: Mut<Lexed>, at: Ref<Span>, file: string): vo
       let j = i + 1;
       let value = "";
       for (;;) {
-        if (j >= n) throw lexError(c === "'" ? "this string isn't closed before the template's next value; a value goes in as ${...}, not inside quotes" : "this quoted name isn't closed", text, i, at, file);
+        if (j >= n) throw lexError(c === "'" ? "sql.unclosedString" : "sql.unclosedName", [], text, i, at, file);
         if (text.charAt(j) === c && text.charAt(j + 1) === c) {
           value += c;
           j += 2;
@@ -114,7 +114,7 @@ function lexPart(text: string, out: Mut<Lexed>, at: Ref<Span>, file: string): vo
       push(out, c === "'" ? "string" : "name", value, -1, i);
       i = j + 1;
     } else if (c === "$" || c === "?" || c === ":" || c === "@") {
-      throw lexError(`'${c}' marks a parameter, and a sql template's values are its parameters: write the value as \${...}`, text, i, at, file);
+      throw lexError("sql.paramMarker", [c], text, i, at, file);
     } else {
       const two = text.slice(i, i + 2);
       if (two === "<>" || two === "!=" || two === "<=" || two === ">=" || two === "||") {
@@ -123,13 +123,15 @@ function lexPart(text: string, out: Mut<Lexed>, at: Ref<Span>, file: string): vo
       } else if ("(),.*=<>+-/%;".includes(c)) {
         push(out, "punct", c, -1, i);
         i++;
-      } else throw lexError(`'${c}' isn't SQL a sql template checks`, text, i, at, file);
+      } else throw lexError("sql.notSql", [c], text, i, at, file);
     }
   }
 }
 
-function lexError(why: string, text: string, offset: i64, at: Ref<Span>, file: string): CompileError {
-  return new CompileError("E1109", file === "" ? why : `${file}:${lineOf(text, offset)}: ${why}`, at.start, at.end);
+// The message `key` with `args`; in a schema, its `Schema` form, saying the file and line first.
+function lexError(key: string, args: string[], text: string, offset: i64, at: Ref<Span>, file: string): CompileError {
+  if (file === "") return catalogued("E1109", key, args, at.start, at.end);
+  return catalogued("E1109", `${key}Schema`, [file, `${lineOf(text, offset)}`, ...args], at.start, at.end);
 }
 
 // An expression's type as the checker meets it: a column type, or "boolean" for a condition,
@@ -144,17 +146,23 @@ function typed(type: string, nullable: boolean): Typed {
   return { type, nullable, param: -1, name: "", what: "" };
 }
 
-function article(type: string): string {
-  if (type === "integer") return "an integer";
-  if (type === "real") return "a real";
-  if (type === "text") return "text";
-  if (type === "blob") return "a blob";
-  if (type === "boolean") return "a condition";
-  return "NULL";
+// The catalog's name for a type, as `Integer` in `sql.typeInteger` and `sql.columnInteger`.
+function typeKey(type: string): string {
+  if (type === "integer") return "Integer";
+  if (type === "real") return "Real";
+  if (type === "text") return "Text";
+  if (type === "blob") return "Blob";
+  if (type === "boolean") return "Condition";
+  return "Null";
 }
 
+function article(type: string): string {
+  return message(`sql.type${typeKey(type)}`, []);
+}
+
+// A value as a message names it: its type, after the column it is when it is one.
 function describe(t: Ref<Typed>): string {
-  return t.what === "" ? article(t.type) : `${t.what}, ${article(t.type)}`;
+  return t.what === "" ? article(t.type) : message(`sql.column${typeKey(t.type)}`, [t.what]);
 }
 
 // A type the checker has settled is a column's, as its SqlType.
@@ -237,35 +245,36 @@ class Reader {
 
   /** @throws {CompileError} */
   expect(this: Mut<this>, w: string): void {
-    if (!this.eat(w)) throw this.fail(`expected ${w.toUpperCase()}${this.near()}`);
+    if (!this.eat(w)) throw this.near("sql.expectedWord", [w.toUpperCase()]);
   }
 
   /** @throws {CompileError} */
   expectPunct(this: Mut<this>, p: string): void {
-    if (!this.eatPunct(p)) throw this.fail(`expected '${p}'${this.near()}`);
+    if (!this.eatPunct(p)) throw this.near("sql.expectedPunct", [p]);
   }
 
-  // What the reader is at, for a message.
-  near(this: Ref<this>): string {
+  // The message `stem` says where the reader is: its `End` form at the end, its `Value` form
+  // before a value, or its `Token` form before a token, given the token's text last.
+  near(this: Ref<this>, stem: string, args: string[]): CompileError {
     const k = this.kind();
-    if (k === "end") return " at the end";
-    if (k === "param") return " before a value";
-    if (k === "string") return ` before '${this.lexed.texts[this.pos]!}'`;
-    return ` before '${this.lexed.texts[this.pos]!}'`;
+    if (k === "end") return this.fail(`${stem}End`, args);
+    if (k === "param") return this.fail(`${stem}Value`, args);
+    return this.fail(`${stem}Token`, [...args, this.lexed.texts[this.pos]!]);
   }
 
-  fail(this: Ref<this>, why: string): CompileError {
-    if (this.file === "") return new CompileError("E1109", why, this.at.start, this.at.end);
-    return new CompileError("E1109", `${this.file}:${lineOf(this.schemaText, this.lexed.offsets[this.pos]!)}: ${why}`, this.at.start, this.at.end);
+  // The message `key` with `args`; in a schema, its `Schema` form, saying the file and line first.
+  fail(this: Ref<this>, key: string, args: string[]): CompileError {
+    if (this.file === "") return catalogued("E1109", key, args, this.at.start, this.at.end);
+    return catalogued("E1109", `${key}Schema`, [this.file, `${lineOf(this.schemaText, this.lexed.offsets[this.pos]!)}`, ...args], this.at.start, this.at.end);
   }
 
   // An error about the value at `param`, where it is written.
-  failAt(this: Ref<this>, param: i64, why: string): CompileError {
+  failAt(this: Ref<this>, param: i64, key: string, args: string[]): CompileError {
     const span: Ref<Span> = this.spans[param as usize]!;
-    return new CompileError("E1109", why, span.start, span.end);
+    return catalogued("E1109", key, args, span.start, span.end);
   }
 
-  // A table's or column's name, or an alias.
+  // A table's or column's name, or an alias; `what` names it in `sql.expected<what>`'s messages.
   /** @throws {CompileError} */
   ident(this: Mut<this>, what: string): string {
     const k = this.kind();
@@ -274,15 +283,15 @@ class Reader {
       this.pos++;
       return text;
     }
-    throw this.fail(`expected ${what}${this.near()}`);
+    throw this.near(`sql.expected${what}`, []);
   }
 
   // An alias written without AS: a name that isn't a keyword.
   /** @throws {CompileError} */
   alias(this: Mut<this>): string {
-    if (this.eat("as")) return this.ident("a name after AS");
+    if (this.eat("as")) return this.ident("NameAfterAs");
     const k = this.kind();
-    if (k === "name" || (k === "word" && !KEYWORDS.includes(this.lexed.texts[this.pos]!))) return this.ident("a name");
+    if (k === "name" || (k === "word" && !KEYWORDS.includes(this.lexed.texts[this.pos]!))) return this.ident("Name");
     return "";
   }
 
@@ -321,9 +330,9 @@ class Reader {
       this.expect("not");
       this.expect("exists");
     }
-    let name = this.ident("a table's name");
-    if (this.eatPunct(".")) name = this.ident("a table's name");
-    for (const t of this.tables) if (t.name === name) throw this.fail(`the table '${name}' is created twice`);
+    let name = this.ident("TableName");
+    if (this.eatPunct(".")) name = this.ident("TableName");
+    for (const t of this.tables) if (t.name === name) throw this.fail("sql.tableTwice", [name]);
     this.expectPunct("(");
     let columns: SqlColumn[] = [];
     let keys: string[] = [];
@@ -332,7 +341,7 @@ class Reader {
         for (const k of this.tableConstraint()) keys.push(k);
       } else {
         const c = this.column();
-        for (const other of columns) if (other.name === c.name) throw this.fail(`the column '${c.name}' is in '${name}' twice`);
+        for (const other of columns) if (other.name === c.name) throw this.fail("sql.columnTwice", [c.name, name]);
         columns.push(c);
       }
       if (this.eatPunct(")")) break;
@@ -341,7 +350,7 @@ class Reader {
     for (let i: usize = 0; i < columns.length; i++) {
       if (keys.includes(columns[i]!.name)) columns[i]!.nullable = false;
     }
-    if (columns.length === 0) throw this.fail(`the table '${name}' has no columns`);
+    if (columns.length === 0) throw this.fail("sql.noColumns", [name]);
     this.tables.push({ name, columns });
     while (this.kind() !== "end" && !this.punct(";")) this.pos++;
   }
@@ -350,12 +359,12 @@ class Reader {
   /** @throws {CompileError} */
   tableConstraint(this: Mut<this>): string[] {
     let keys: string[] = [];
-    if (this.eat("constraint")) this.ident("the constraint's name");
+    if (this.eat("constraint")) this.ident("ConstraintName");
     if (this.eat("primary")) {
       this.expect("key");
       this.expectPunct("(");
       for (;;) {
-        keys.push(this.ident("a column's name"));
+        keys.push(this.ident("ColumnName"));
         if (!this.eat("asc")) this.eat("desc");
         if (this.eatPunct(")")) break;
         this.expectPunct(",");
@@ -372,7 +381,7 @@ class Reader {
   // table's ')'.
   /** @throws {CompileError} */
   column(this: Mut<this>): SqlColumn {
-    const name = this.ident("a column's name");
+    const name = this.ident("ColumnName");
     let words: string[] = [];
     while (this.kind() === "word" && !["not", "null", "primary", "unique", "default", "references", "check", "constraint", "collate", "generated"].includes(this.lexed.texts[this.pos]!)) {
       words.push(this.lexed.texts[this.pos]!);
@@ -380,13 +389,13 @@ class Reader {
     }
     if (this.punct("(")) this.skipParens();
     const written = words.join(" ");
-    if (written === "") throw this.fail(`the column '${name}' has no type; give it INTEGER, REAL, TEXT or BLOB`);
+    if (written === "") throw this.fail("sql.untypedColumn", [name]);
     let type: SqlType = "integer";
     if (INTEGER_TYPES.includes(written)) type = "integer";
     else if (REAL_TYPES.includes(written)) type = "real";
     else if (TEXT_TYPES.includes(written)) type = "text";
     else if (BLOB_TYPES.includes(written)) type = "blob";
-    else throw this.fail(`the column '${name}' is ${written.toUpperCase()}, which Postgres and SQLite don't give back the same way; a sql template checks INTEGER, REAL, TEXT and BLOB columns and their other names`);
+    else throw this.fail("sql.columnType", [name, written.toUpperCase()]);
     let notNull = false;
     let key = false;
     let defaulted = written.includes("serial");
@@ -408,7 +417,7 @@ class Reader {
     for (let i: usize = 0; i < this.tables.length; i++) if (this.tables[i]!.name === name) return i;
     let names: string[] = [];
     for (const t of this.tables) names.push(t.name);
-    throw this.fail(`there's no table '${name}' in the schema; it has ${names.length === 0 ? "none" : names.join(", ")}`);
+    throw names.length === 0 ? this.fail("sql.noTableNone", [name]) : this.fail("sql.noTable", [name, names.join(", ")]);
   }
 
   // The column `name` of the table at `table`, by its place in it.
@@ -418,7 +427,7 @@ class Reader {
     for (let i: usize = 0; i < t.columns.length; i++) if (t.columns[i]!.name === name) return i;
     let names: string[] = [];
     for (const c of t.columns) names.push(c.name);
-    throw this.fail(`the table '${t.name}' has no column '${name}'; it has ${names.join(", ")}`);
+    throw this.fail("sql.noColumnIn", [t.name, name, names.join(", ")]);
   }
 
   // A column of the table at `table`, read through a source that may make it nullable.
@@ -435,13 +444,13 @@ class Reader {
     else if (this.eat("insert")) columns = this.insert();
     else if (this.eat("update")) columns = this.update();
     else if (this.eat("delete")) columns = this.remove();
-    else if (this.word("with")) throw this.fail("WITH isn't checked in a sql template yet");
-    else throw this.fail(`a sql template is one SELECT, INSERT, UPDATE or DELETE statement${this.near()}`);
-    if (this.word("union") || this.word("intersect") || this.word("except")) throw this.fail(`${this.lexed.texts[this.pos]!.toUpperCase()} isn't checked in a sql template yet`);
+    else if (this.word("with")) throw this.fail("sql.unchecked", ["WITH"]);
+    else throw this.near("sql.oneStatement", []);
+    if (this.word("union") || this.word("intersect") || this.word("except")) throw this.fail("sql.unchecked", [this.lexed.texts[this.pos]!.toUpperCase()]);
     this.eatPunct(";");
-    if (this.kind() !== "end") throw this.fail(`unexpected ${this.near().slice(8)}; a sql template is one statement`);
+    if (this.kind() !== "end") throw this.near("sql.unexpected", []);
     for (let i: usize = 0; i < this.found.length; i++) {
-      if (this.found[i]! === "") throw this.failAt(i as i64, "the query doesn't say what this value's type is; compare it with a column, or insert or set it into one");
+      if (this.found[i]! === "") throw this.failAt(i as i64, "sql.untypedValue", []);
     }
     return columns;
   }
@@ -462,7 +471,7 @@ class Reader {
     const after = this.pos;
     this.pos = items;
     const columns = this.items();
-    if (from && !this.word("from")) throw this.fail(`expected FROM${this.near()}`);
+    if (from && !this.word("from")) throw this.near("sql.expectedWord", ["FROM"]);
     this.pos = after;
     if (this.eat("where")) this.condition("WHERE");
     if (this.eat("group")) {
@@ -506,7 +515,7 @@ class Reader {
         this.source(false);
         continue;
       }
-      if (this.word("right") || this.word("full")) throw this.fail(`${this.lexed.texts[this.pos]!.toUpperCase()} JOIN isn't checked in a sql template yet; write it as a LEFT JOIN`);
+      if (this.word("right") || this.word("full")) throw this.fail("sql.rightJoin", [this.lexed.texts[this.pos]!.toUpperCase()]);
       if (this.eat("cross")) {
         this.expect("join");
         this.source(false);
@@ -520,7 +529,7 @@ class Reader {
       } else if (this.eat("inner")) this.expect("join");
       else if (!this.eat("join")) return;
       this.source(left);
-      if (this.word("using")) throw this.fail("JOIN ... USING isn't checked in a sql template yet; write ON");
+      if (this.word("using")) throw this.fail("sql.joinUsing", []);
       this.expect("on");
       this.condition("ON");
     }
@@ -528,12 +537,12 @@ class Reader {
 
   /** @throws {CompileError} */
   source(this: Mut<this>, nullable: boolean): void {
-    if (this.punct("(")) throw this.fail("a subquery in FROM isn't checked in a sql template yet");
-    const name = this.ident("a table's name");
+    if (this.punct("(")) throw this.fail("sql.fromSubquery", []);
+    const name = this.ident("TableName");
     const table = this.tables[this.table(name)]!.name;
     let alias = this.alias();
     if (alias === "") alias = name;
-    for (const s of this.sources) if (s.alias === alias) throw this.fail(`the query names '${alias}' twice; give one an alias`);
+    for (const s of this.sources) if (s.alias === alias) throw this.fail("sql.aliasTwice", [alias]);
     this.sources.push({ alias, table, nullable });
   }
 
@@ -543,7 +552,7 @@ class Reader {
     let out: SqlColumn[] = [];
     do {
       if (this.eatPunct("*")) {
-        if (this.sources.length === 0) throw this.fail("'*' selects the columns of the tables FROM reads, and this query reads none");
+        if (this.sources.length === 0) throw this.fail("sql.starNoTables", []);
         const count = this.sources.length;
         for (let s: usize = 0; s < count; s++) this.allOf(s, out);
       } else if ((this.kind() === "word" || this.kind() === "name") && this.lexed.kinds[this.pos + 1]! === "punct" && this.lexed.texts[this.pos + 1]! === "." && this.lexed.kinds[this.pos + 2]! === "punct" && this.lexed.texts[this.pos + 2]! === "*") {
@@ -552,15 +561,15 @@ class Reader {
         let matched: usize[] = [];
         for (let s: usize = 0; s < this.sources.length; s++) if (this.sources[s]!.alias === alias) matched.push(s);
         for (const s of matched) this.allOf(s, out);
-        if (matched.length === 0) throw this.fail(`the query reads no table called '${alias}'`);
+        if (matched.length === 0) throw this.fail("sql.noTableCalled", [alias]);
       } else {
         const t = this.expr();
         let name = this.alias();
         if (name === "") name = t.name;
-        if (name === "") throw this.fail("name this column with AS, as in 'count(*) AS total': Postgres and SQLite name it differently");
-        if (t.type === "param") throw this.failAt(t.param, `a value selected back has no column type; select a column or give the value to one`);
-        if (t.type === "null") throw this.fail(`the column '${name}' is always NULL, so it has no type`);
-        if (t.type === "boolean") throw this.fail(`the column '${name}' is a condition, which Postgres gives back as true or false and SQLite as 1 or 0`);
+        if (name === "") throw this.fail("sql.nameColumn", []);
+        if (t.type === "param") throw this.failAt(t.param, "sql.selectedValue", []);
+        if (t.type === "null") throw this.fail("sql.alwaysNull", [name]);
+        if (t.type === "boolean") throw this.fail("sql.conditionColumn", [name]);
         out.push({ name, type: sqlType(t.type), nullable: t.nullable, defaulted: false });
         this.outputs.push(name);
       }
@@ -587,29 +596,29 @@ class Reader {
     let names: string[] = [];
     if (this.eatPunct("(")) {
       for (;;) {
-        const name = this.ident("a column's name");
+        const name = this.ident("ColumnName");
         this.columnIn(table, name);
-        if (names.includes(name)) throw this.fail(`the insert names the column '${name}' twice`);
+        if (names.includes(name)) throw this.fail("sql.insertTwice", [name]);
         names.push(name);
         if (this.eatPunct(")")) break;
         this.expectPunct(",");
       }
     } else for (const c of this.tables[table]!.columns) names.push(c.name);
     for (const c of this.tables[table]!.columns) {
-      if (!names.includes(c.name) && !c.nullable && !c.defaulted) throw this.fail(`the insert leaves out ${this.tables[table]!.name}.${c.name}, which is NOT NULL with no default`);
+      if (!names.includes(c.name) && !c.nullable && !c.defaulted) throw this.fail("sql.insertLeavesOut", [this.tables[table]!.name, c.name]);
     }
-    if (this.word("select")) throw this.fail("INSERT ... SELECT isn't checked in a sql template yet");
+    if (this.word("select")) throw this.fail("sql.unchecked", ["INSERT ... SELECT"]);
     this.expect("values");
     do {
       this.expectPunct("(");
       for (let i: usize = 0; i < names.length; i++) {
-        if (i > 0 && !this.eatPunct(",")) throw this.fail(`the insert names ${names.length} columns and gives ${i} values`);
+        if (i > 0 && !this.eatPunct(",")) throw this.fail("sql.insertFewer", [`${names.length}`, `${i}`]);
         this.assign(table, names[i]!);
       }
-      if (this.punct(",")) throw this.fail(`the insert names ${names.length} columns and gives more values`);
+      if (this.punct(",")) throw this.fail("sql.insertMore", [`${names.length}`]);
       this.expectPunct(")");
     } while (this.eatPunct(","));
-    if (this.word("on")) throw this.fail("ON CONFLICT isn't checked in a sql template yet");
+    if (this.word("on")) throw this.fail("sql.unchecked", ["ON CONFLICT"]);
     return this.returning();
   }
 
@@ -619,12 +628,12 @@ class Reader {
     const table = this.target();
     this.expect("set");
     do {
-      const name = this.ident("a column's name");
+      const name = this.ident("ColumnName");
       this.columnIn(table, name);
       this.expectPunct("=");
       this.assign(table, name);
     } while (this.eatPunct(","));
-    if (this.word("from")) throw this.fail("UPDATE ... FROM isn't checked in a sql template yet");
+    if (this.word("from")) throw this.fail("sql.unchecked", ["UPDATE ... FROM"]);
     if (this.eat("where")) this.condition("WHERE");
     return this.returning();
   }
@@ -641,7 +650,7 @@ class Reader {
   // The one table an insert, update or delete writes, which its expressions read.
   /** @throws {CompileError} */
   target(this: Mut<this>): usize {
-    const name = this.ident("a table's name");
+    const name = this.ident("TableName");
     const table = this.table(name);
     let alias = this.alias();
     if (alias === "") alias = name;
@@ -663,21 +672,21 @@ class Reader {
     const nullable = this.tables[table]!.columns[this.columnIn(table, name)]!.nullable;
     const v = this.expr();
     if (v.type === "param") {
-      this.give(v.param, c.type, nullable, `for ${c.what}`);
+      this.give(v.param, c.type, nullable, message("sql.whyFor", [c.what]));
       return;
     }
     if (v.type === "null") {
-      if (!nullable) throw this.fail(`${c.what} is NOT NULL, so it can't be given NULL`);
+      if (!nullable) throw this.fail("sql.notNullGivenNull", [c.what]);
       return;
     }
-    if (!comparable(v.type, c.type) || v.type === "boolean") throw this.fail(`${describe(c)} column, can't be given ${describe(v)}`);
+    if (!comparable(v.type, c.type) || v.type === "boolean") throw this.fail("sql.cantBeGiven", [describe(c), describe(v)]);
   }
 
   // The type a value takes, from what the query does with it.
   /** @throws {CompileError} */
   give(this: Mut<this>, param: i64, type: string, nullable: boolean, why: string): void {
-    if (type === "boolean") throw this.failAt(param, "this value would be true or false, which Postgres and SQLite store differently; compare it with a column instead");
-    if (type === "null" || type === "param") throw this.failAt(param, "the query doesn't say what this value's type is; compare it with a column, or insert or set it into one");
+    if (type === "boolean") throw this.failAt(param, "sql.booleanValue", []);
+    if (type === "null" || type === "param") throw this.failAt(param, "sql.untypedValue", []);
     this.found[param as usize] = type;
     this.nullables[param as usize] = nullable;
     this.whys[param as usize] = why;
@@ -692,15 +701,15 @@ class Reader {
   /** @throws {CompileError} */
   boolean(this: Mut<this>, t: Ref<Typed>, what: string): void {
     if (t.type === "param") this.give(t.param, "boolean", false, what);
-    if (t.type !== "boolean") throw this.fail(`${what} takes a condition, not ${describe(t)}`);
+    if (t.type !== "boolean") throw this.fail("sql.takesCondition", [what, describe(t)]);
   }
 
   // LIMIT's or OFFSET's count.
   /** @throws {CompileError} */
   count(this: Mut<this>, clause: string): void {
     const t = this.additive();
-    if (t.type === "param") this.give(t.param, "integer", false, `the ${clause} count`);
-    else if (t.type !== "integer") throw this.fail(`${clause} takes an integer, not ${describe(t)}`);
+    if (t.type === "param") this.give(t.param, "integer", false, message("sql.whyCount", [clause]));
+    else if (t.type !== "integer") throw this.fail("sql.takesInteger", [clause, describe(t)]);
   }
 
   /** @throws {CompileError} */
@@ -750,7 +759,7 @@ class Reader {
     if (this.eat("is")) {
       this.eat("not");
       this.expect("null");
-      if (a.type === "param") throw this.failAt(a.param, "IS NULL on a value is known before the query runs; test the value in Fish");
+      if (a.type === "param") throw this.failAt(a.param, "sql.isNullValue", []);
       return typed("boolean", false);
     }
     const negated = this.word("not") && (this.wordAt(1, "like") || this.wordAt(1, "in") || this.wordAt(1, "between"));
@@ -763,7 +772,7 @@ class Reader {
     }
     if (this.eat("in")) {
       this.expectPunct("(");
-      if (this.word("select")) throw this.fail("a subquery in IN isn't checked in a sql template yet");
+      if (this.word("select")) throw this.fail("sql.inSubquery", []);
       for (;;) {
         const b = this.additive();
         this.compare(a, b, "IN");
@@ -780,23 +789,23 @@ class Reader {
       this.compare(a, high, "BETWEEN");
       return typed("boolean", a.nullable);
     }
-    if (negated) throw this.fail(`expected LIKE, IN or BETWEEN after NOT${this.near()}`);
+    if (negated) throw this.near("sql.afterNot", []);
     return a;
   }
 
   /** @throws {CompileError} */
   compare(this: Mut<this>, a: Ref<Typed>, b: Ref<Typed>, op: string): void {
-    if (a.type === "param" && b.type === "param") throw this.failAt(a.param, `this value is compared with another value with ${op}, so neither says its type; compare one with a column`);
-    if (a.type === "null" || b.type === "null") throw this.fail(`${op} with NULL is never true; write IS NULL or IS NOT NULL`);
-    if (a.type === "param") this.give(a.param, b.type, false, `compared with ${b.what === "" ? article(b.type) : b.what}`);
-    else if (b.type === "param") this.give(b.param, a.type, false, `compared with ${a.what === "" ? article(a.type) : a.what}`);
-    else if (!comparable(a.type, b.type)) throw this.fail(`${describe(a)}, can't be compared with ${describe(b)}`);
+    if (a.type === "param" && b.type === "param") throw this.failAt(a.param, "sql.twoValues", [op]);
+    if (a.type === "null" || b.type === "null") throw this.fail("sql.nullCompare", [op]);
+    if (a.type === "param") this.give(a.param, b.type, false, message("sql.whyComparedWith", [b.what === "" ? article(b.type) : b.what]));
+    else if (b.type === "param") this.give(b.param, a.type, false, message("sql.whyComparedWith", [a.what === "" ? article(a.type) : a.what]));
+    else if (!comparable(a.type, b.type)) throw this.fail("sql.cantCompare", [describe(a), describe(b)]);
   }
 
   /** @throws {CompileError} */
   text(this: Mut<this>, t: Ref<Typed>, op: string): void {
     if (t.type === "param") this.give(t.param, "text", false, op);
-    else if (t.type !== "text") throw this.fail(`${op} takes text, not ${describe(t)}`);
+    else if (t.type !== "text") throw this.fail("sql.takesText", [op, describe(t)]);
   }
 
   /** @throws {CompileError} */
@@ -831,13 +840,13 @@ class Reader {
 
   /** @throws {CompileError} */
   arithmetic(this: Mut<this>, a: Ref<Typed>, b: Ref<Typed>, op: string): Typed {
-    if (a.type === "param" && b.type === "param") throw this.failAt(a.param, `both sides of '${op}' are values, so neither says its type`);
-    if (a.type === "param") this.give(a.param, b.type, false, `with '${op}'`);
-    if (b.type === "param") this.give(b.param, a.type, false, `with '${op}'`);
+    if (a.type === "param" && b.type === "param") throw this.failAt(a.param, "sql.bothValues", [op]);
+    if (a.type === "param") this.give(a.param, b.type, false, message("sql.whyWith", [op]));
+    if (b.type === "param") this.give(b.param, a.type, false, message("sql.whyWith", [op]));
     const left = a.type === "param" ? b.type : a.type;
     const right = b.type === "param" ? a.type : b.type;
-    if (!numeric(left)) throw this.fail(`'${op}' takes numbers, not ${a.type === "param" ? describe(b) : describe(a)}`);
-    if (!numeric(right)) throw this.fail(`'${op}' takes numbers, not ${b.type === "param" ? describe(a) : describe(b)}`);
+    if (!numeric(left)) throw this.fail("sql.takesNumbers", [op, a.type === "param" ? describe(b) : describe(a)]);
+    if (!numeric(right)) throw this.fail("sql.takesNumbers", [op, b.type === "param" ? describe(a) : describe(b)]);
     return typed(left === "integer" && right === "integer" ? "integer" : "real", a.nullable || b.nullable);
   }
 
@@ -845,8 +854,8 @@ class Reader {
   unary(this: Mut<this>): Typed {
     if (this.eatPunct("-")) {
       const t = this.unary();
-      if (t.type === "param") throw this.failAt(t.param, "negate the value in Fish; '-' on a value doesn't say its type");
-      if (!numeric(t.type)) throw this.fail(`'-' takes a number, not ${describe(t)}`);
+      if (t.type === "param") throw this.failAt(t.param, "sql.negateValue", []);
+      if (!numeric(t.type)) throw this.fail("sql.negateNumber", [describe(t)]);
       return typed(t.type, t.nullable);
     }
     return this.primary();
@@ -867,37 +876,37 @@ class Reader {
     if (this.eat("null")) return typed("null", true);
     if (this.eat("true") || this.eat("false")) return typed("boolean", false);
     if (this.eatPunct("(")) {
-      if (this.word("select")) throw this.fail("a subquery isn't checked in a sql template yet");
+      if (this.word("select")) throw this.fail("sql.subquery", []);
       const t = this.expr();
       this.expectPunct(")");
       return { type: t.type, nullable: t.nullable, param: t.param, name: "", what: t.what };
     }
-    if (this.word("case")) throw this.fail("CASE isn't checked in a sql template yet");
-    if (this.word("exists")) throw this.fail("EXISTS isn't checked in a sql template yet");
-    if (this.word("cast")) throw this.fail("CAST isn't checked in a sql template yet");
+    if (this.word("case")) throw this.fail("sql.unchecked", ["CASE"]);
+    if (this.word("exists")) throw this.fail("sql.unchecked", ["EXISTS"]);
+    if (this.word("cast")) throw this.fail("sql.unchecked", ["CAST"]);
     if (k === "word" && this.lexed.kinds[this.pos + 1]! === "punct" && this.lexed.texts[this.pos + 1]! === "(") {
       const name = this.lexed.texts[this.pos]!;
       this.pos += 2;
       return this.call(name);
     }
     if (k === "word" || k === "name") {
-      const first = this.ident("a column");
+      const first = this.ident("Column");
       return this.reference(first);
     }
-    throw this.fail(`expected a value${this.near()}`);
+    throw this.near("sql.expectedValue", []);
   }
 
   // A column, as `name` or `table.name`.
   /** @throws {CompileError} */
   reference(this: Mut<this>, first: string): Typed {
     if (this.eatPunct(".")) {
-      const name = this.ident("a column's name");
+      const name = this.ident("ColumnName");
       for (const s of this.sources) {
         if (s.alias !== first) continue;
         const table = this.table(s.table);
         return this.columnTyped(table, this.columnIn(table, name), s.nullable, s.alias);
       }
-      throw this.fail(`the query reads no table called '${first}'`);
+      throw this.fail("sql.noTableCalled", [first]);
     }
     let found: Typed[] = [];
     let readers: string[] = [];
@@ -911,10 +920,10 @@ class Reader {
       }
     }
     if (found.length === 1) return found.pop()!;
-    if (found.length > 1) throw this.fail(`'${first}' is a column of ${readers.join(" and ")}; write which, as in ${readers[0]!}.${first}`);
+    if (found.length > 1) throw this.fail("sql.ambiguousColumn", [first, readers.join(" and "), readers[0]!]);
     let tables: string[] = [];
     for (const s of this.sources) tables.push(s.table);
-    throw this.fail(tables.length === 0 ? `there's no column '${first}': the query reads no table` : `there's no column '${first}' in ${tables.join(" or ")}`);
+    throw tables.length === 0 ? this.fail("sql.noColumnNoTable", [first]) : this.fail("sql.noColumnInTables", [first, tables.join(" or ")]);
   }
 
   // A function the two databases share, after its '('.
@@ -924,7 +933,7 @@ class Reader {
       if (!this.eatPunct("*")) {
         this.eat("distinct");
         const t = this.expr();
-        if (t.type === "param") throw this.failAt(t.param, "count() of a value doesn't say its type; count a column");
+        if (t.type === "param") throw this.failAt(t.param, "sql.countValue", []);
       }
       this.expectPunct(")");
       return typed("integer", false);
@@ -938,26 +947,26 @@ class Reader {
       }
     }
     if (name === "coalesce") return this.coalesce(args);
-    if (!["min", "max", "lower", "upper", "length", "abs"].includes(name)) throw this.fail(`${name}() isn't a function a sql template checks; it knows ${FUNCTIONS}`);
-    if (args.length !== 1) throw this.fail(`${name}() takes one value`);
+    if (!["min", "max", "lower", "upper", "length", "abs"].includes(name)) throw this.fail("sql.unknownFunction", [name]);
+    if (args.length !== 1) throw this.fail("sql.oneValue", [name]);
     const a = args.pop()!;
     if (name === "lower" || name === "upper" || name === "length") {
       this.text(a, `${name}()`);
       return typed(name === "length" ? "integer" : "text", a.nullable);
     }
-    if (a.type === "param") throw this.failAt(a.param, `${name}() of a value doesn't say its type; give it a column`);
+    if (a.type === "param") throw this.failAt(a.param, "sql.functionValue", [name]);
     if (name === "abs") {
-      if (!numeric(a.type)) throw this.fail(`abs() takes a number, not ${describe(a)}`);
+      if (!numeric(a.type)) throw this.fail("sql.absNumber", [describe(a)]);
       return typed(a.type, a.nullable);
     }
-    if (a.type === "boolean" || a.type === "null") throw this.fail(`${name}() takes a column's value, not ${describe(a)}`);
+    if (a.type === "boolean" || a.type === "null") throw this.fail("sql.takesColumnValue", [name, describe(a)]);
     return typed(a.type, true);
   }
 
   // coalesce(a, b, ...): the first value that isn't NULL, null only when every one may be.
   /** @throws {CompileError} */
   coalesce(this: Mut<this>, args: Ref<Typed[]>): Typed {
-    if (args.length < 2) throw this.fail("coalesce() takes two values or more");
+    if (args.length < 2) throw this.fail("sql.coalesceTwo", []);
     let type = "";
     let what = "";
     for (const a of args) {
@@ -966,11 +975,11 @@ class Reader {
         what = a.what;
       }
     }
-    if (type === "" || type === "boolean") throw this.fail("coalesce() needs a column among its values, to say their type");
+    if (type === "" || type === "boolean") throw this.fail("sql.coalesceColumn", []);
     let nullable = true;
     for (const a of args) {
-      if (a.type === "param") this.give(a.param, type, false, `in coalesce() with ${what === "" ? article(type) : what}`);
-      else if (a.type !== "null" && !comparable(a.type, type)) throw this.fail(`coalesce() takes values of one type, not ${article(type)} and ${describe(a)}`);
+      if (a.type === "param") this.give(a.param, type, false, message("sql.whyCoalesce", [what === "" ? article(type) : what]));
+      else if (a.type !== "null" && !comparable(a.type, type)) throw this.fail("sql.coalesceOneType", [article(type), describe(a)]);
       if (a.type === "param" || !a.nullable) nullable = false;
     }
     return typed(type, nullable);

@@ -2,7 +2,7 @@
 // while compiling, planned by a real Postgres as a generic plan, and warned about when
 // the plan reads a whole table: a filter no index serves, or no filter at all.
 import { Pool, PostgresError, RowError } from "std:postgres";
-import { CompileError, type Source } from "./diag.fsh";
+import { catalogued, CompileError, type Source } from "./diag.fsh";
 import { newCompilation, type Session } from "./compilation.fsh";
 import { load } from "./modules.fsh";
 import { forEachChild, type AnyNode } from "./walk.fsh";
@@ -113,7 +113,7 @@ async function planned(pool: Ref<Pool>, q: Ref<PlannedQuery>): Promise<CompileEr
     await pool.execute(`PREPARE fish_db_check AS ${q.sql}`);
   } catch (e) {
     if (!(e instanceof PostgresError)) throw e;
-    return [new CompileError("E1109", `Postgres couldn't plan this query against the database: ${e.message}`, q.start, q.end)];
+    return [catalogued("E1109", "sql.unplanned", [e.message], q.start, q.end)];
   }
   const explain = `EXPLAIN EXECUTE fish_db_check${args.length === 0 ? "" : `(${args.join(", ")})`}`;
   try {
@@ -128,7 +128,7 @@ async function planned(pool: Ref<Pool>, q: Ref<PlannedQuery>): Promise<CompileEr
     if (scan.filter === "") {
       // A join or a sort reading all of one side is the query's shape, not a lookup gone wrong.
       if (!scan.top) continue;
-      warnings.push(new CompileError("W0019", `this query reads every row of '${scan.table}'; add a WHERE or a LIMIT if it shouldn't`, q.start, q.end));
+      warnings.push(catalogued("W0019", "sql.fullScan", [scan.table], q.start, q.end));
       continue;
     }
     let columns: string[] = [];
@@ -150,8 +150,8 @@ async function planned(pool: Ref<Pool>, q: Ref<PlannedQuery>): Promise<CompileEr
     }
     // An index Postgres passed over is its choice for the rows it has now, not a missing index.
     if (indexed) continue;
-    const suggestion = used.length === 0 ? "" : `; an index such as CREATE INDEX ON ${scan.table} (${used.join(", ")}) would let Postgres find the rows instead`;
-    warnings.push(new CompileError("W0019", `this query reads every row of '${scan.table}' to filter on ${scan.filter}, and no index starts with ${used.length === 0 ? "the filtered columns" : used.join(" or ")}${suggestion}`, q.start, q.end));
+    if (used.length === 0) warnings.push(catalogued("W0019", "sql.filterScan", [scan.table, scan.filter], q.start, q.end));
+    else warnings.push(catalogued("W0019", "sql.filterScanIndex", [scan.table, scan.filter, used.join(" or "), used.join(", ")], q.start, q.end));
   }
   return warnings;
 }

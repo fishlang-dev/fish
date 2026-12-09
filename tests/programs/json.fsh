@@ -849,3 +849,63 @@ function main() {
     console.log(e.message);
   }
 }
+
+// case: json_parse_shared_strings
+// expect: a long escape-free name|tags: first long tag, second long tag|café is escaped "quoted"
+// expect: a long escape-free name!
+// expect: kept after the input is gone
+// expect: inner slice of a larger text
+// expect: "Unexpected token \t in JSON at position 12"
+// expect: 3 13 2
+// Escape-free strings share the input's bytes and escaped ones are decoded; both outlive the input.
+type Rec = { name: string; tags: string[]; note: string };
+function keep(): string throws JsonError {
+  const text = "{\"v\":\"kept after the input is gone\"}".repeat(1);
+  const o = JSON.parse<{ v: string }>(text);
+  return o.v;
+}
+function main(): void throws JsonError {
+  const text = "{\"name\":\"a long escape-free name\",\"tags\":[\"first long tag\",\"second long tag\"],\"note\":\"caf\\u00e9 is escaped \\\"quoted\\\"\"}";
+  const r = JSON.parse<Rec>(text);
+  console.log(r.name + "|tags: " + r.tags.join(", ") + "|" + r.note);
+  let name = r.name;
+  name += "!";
+  console.log(name);
+  console.log(keep());
+  const outer = "xx\"inner slice of a larger text\"yy";
+  console.log(JSON.parse<string>(outer.slice(2, (outer.length as i64) - 2)));
+  try {
+    console.log(JSON.parse<string>("\"long text a\tb\""));
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+  const short = JSON.parse<string[]>("[\"abc\",\"exactly 13 by\",\"ok\"]");
+  console.log(short[0]!.length, short[1]!.length, short[2]!.length);
+}
+
+// case: json_parse_long_runs
+// expect: "0123456789abcde\nX0123456789abcdef0123"
+// expect: 36 true
+// expect: "Unexpected token \t in JSON at position 21"
+// expect: "Unexpected end of JSON input"
+// expect: "Unexpected non-whitespace character after JSON at position 46"
+// Strings and white space longer than the scanner's sixteen-byte blocks, with what ends a run
+// falling on either side of a block's edge.
+function main(): void throws JsonError {
+  const pretty = "{\n" + " ".repeat(20) + "\"k\": \"0123456789abcde\\nX0123456789abcdef0123\"" + "\n".repeat(20) + "}";
+  console.log(JSON.stringify(JSON.parse<{ k: string }>(pretty).k));
+  const accented = JSON.parse<string>("\"" + "a".repeat(15) + "\\u00e9" + "b".repeat(20) + "\"");
+  console.log(accented.length, accented === "a".repeat(15) + "é" + "b".repeat(20));
+  for (const bad of ["\"0123456789abcdefghij\tk\"", "\"" + "x".repeat(40)]) {
+    try {
+      JSON.parse<string>(bad);
+    } catch (e) {
+      console.log(JSON.stringify(e.message));
+    }
+  }
+  try {
+    JSON.parse<i64[]>("[1]" + " ".repeat(43) + "x");
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+}

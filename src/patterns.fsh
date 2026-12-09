@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { expression, primary } from "./expressions.fsh";
 import { isToken } from "./lexer.fsh";
 import { isReserved, NEST_OTHER, type Cursor, type Expr, type Pattern, type PatternProp } from "./parser.fsh";
@@ -51,7 +51,7 @@ function objectPattern(c: Mut<Cursor>): Pattern {
       if (c.eat(":")) {
         value = nested(c);
       } else {
-        if (typeof key !== "string" || keyStart.kind !== "ident" || isReserved(key)) throw c.error("expected ':'");
+        if (typeof key !== "string" || keyStart.kind !== "ident" || isReserved(key)) throw c.error("parser.expected", [":"]);
         const name: Pattern = { id: nextId(c.ids), kind: "ident", name: key, start: keyStart.start, end: keyStart.end };
         if (c.eat("=")) {
           const fallback = expression(c);
@@ -142,12 +142,12 @@ export function toPattern(c: Mut<Cursor>, e: Expr): Pattern {
           const id = nextId(c.ids);
           const value = p.default === undefined ? name : withDefault(c, name, p.default!);
           props.push({ id, key: p.name, value, ...at });
-        } else throw new CompileError("E0003", "a method can't be a destructuring target", p.start, p.end);
+        } else throw catalogued("E0003", "parser.methodTarget", [], p.start, p.end);
       }
       return { id: nextId(c.ids), kind: "object", props, rest, ...span };
     }
   }
-  throw new CompileError("E0003", "invalid destructuring target", span.start, span.end);
+  throw catalogued("E0003", "parser.destructuringTarget", [], span.start, span.end);
 }
 
 // A pattern after `case` in a `match`: alternatives separated by `|`.
@@ -189,7 +189,7 @@ function singlePattern(c: Mut<Cursor>): Pattern {
     if (!atRange(c)) return { id: nextId(c.ids), kind: "literal", value, start: valueStart, end: valueEnd };
     c.pos += 3;
     const high = literalValue(c);
-    if (high === undefined) throw c.error("expected a literal after '..='");
+    if (high === undefined) throw c.error("parser.rangeLiteral", []);
     const top: Expr = high!;
     return { id: nextId(c.ids), kind: "range", low: value, high: top, start: valueStart, end: c.end() };
   }
@@ -202,7 +202,7 @@ function singlePattern(c: Mut<Cursor>): Pattern {
   // Later segments may be reserved words, as in `Status.default`.
   while (c.eat(".")) {
     const segment = c.next();
-    if (segment.kind !== "ident") throw c.error("expected a name", segment);
+    if (segment.kind !== "ident") throw c.error("parser.name", [], segment);
     name += "." + segment.text;
     dotted = true;
   }
@@ -230,10 +230,10 @@ function typed(c: Mut<Cursor>, target: Pattern): Pattern {
 /** @throws {CompileError} */
 function templatePattern(c: Mut<Cursor>): Pattern {
   const e = primary(c);
-  if (e.kind !== "template") throw c.error("expected a template");
+  if (e.kind !== "template") throw c.error("parser.template", []);
   let holes: Pattern[] = [];
   for (const x of e.exprs) {
-    if (x.kind !== "ident") throw new CompileError("E0003", "a template pattern's holes are names or '_', as in `get ${path}`", x.start, x.end);
+    if (x.kind !== "ident") throw catalogued("E0003", "parser.templateHoles", [], x.start, x.end);
     if (x.name === "_") holes.push({ id: nextId(c.ids), kind: "wildcard", start: x.start, end: x.end });
     else holes.push({ id: nextId(c.ids), kind: "ident", name: x.name, start: x.start, end: x.end });
   }
@@ -279,7 +279,7 @@ function matchObject(c: Mut<Cursor>): Pattern {
       if (c.eat(":")) {
         value = matchPattern(c);
       } else {
-        if (typeof key !== "string" || keyStart.kind !== "ident" || isReserved(key)) throw c.error("expected ':'");
+        if (typeof key !== "string" || keyStart.kind !== "ident" || isReserved(key)) throw c.error("parser.expected", [":"]);
         value = { id: nextId(c.ids), kind: "ident", name: key, start: keyStart.start, end: keyStart.end };
       }
       props.push({ id: nextId(c.ids), key, value, start: keyStart.start, end: c.end() });

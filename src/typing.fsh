@@ -115,7 +115,7 @@ export type ObjectType = Brand<usize, "object">;
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
-export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true };
+export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true; hash?: true };
 export type ClassType = Brand<usize, "class">;
 
 // An interface is a trait: fields and method signatures that any value with those members
@@ -130,7 +130,10 @@ export type ClassType = Brand<usize, "class">;
 // `omittable`: declared `m?()`, so a type satisfying the interface may leave it out.
 export type Method = { name: string; params: Type[]; returns: Type; throws?: Type; mutable?: boolean; owned?: boolean; generic?: Family; optional?: boolean[]; omittable?: true };
 // A generic interface's instance knows the interface and the type arguments it was made from.
-export type InterfaceRecord = { kind: "interface"; name: string; fields: Field[]; methods: Method[]; generic?: { name: string; args: Type[] } };
+// `statics`: the static methods a declared interface writes, which a class satisfies with its own
+// statics and a type parameter bounded by it calls as `T.parse(s)`; `this` in their signatures is
+// `self`, a placeholder for the type satisfying it.
+export type InterfaceRecord = { kind: "interface"; name: string; fields: Field[]; methods: Method[]; generic?: { name: string; args: Type[] }; statics?: Method[]; self?: ParamType };
 export type InterfaceType = Brand<usize, "interface">;
 
 // A type parameter: it stands for any type satisfying its bound, and offers only the bound's
@@ -748,12 +751,6 @@ export function fullDigest(description: string): string {
   return digits === "" ? "0" : digits;
 }
 
-// Why a generic function type can't be held where it is: as `where` it would be boxed, and a box
-// holds one function, where a generic one is a family made one per call.
-export function familyHeld(where: string): string {
-  return `${where} can't hold a generic function type: that would box it in a Dyn, whose table holds one function, and a generic function is a family made one per call; give it one type, as '(x: i64) => i64', or take it as a parameter`;
-}
-
 // The number a kept key holds from the mark at `at`, and where the mark closing it is.
 function numberAt(key: string, at: usize): [usize, usize] {
   let n: usize = 0;
@@ -1159,6 +1156,9 @@ export class Typing {
     // A tuple copies when everything in it does, as a union does.
     // A copy of a mutable reference would be a second one, so a tuple holding one moves.
     if (r.kind === "object" && r.tuple === true) return r.fields.every((f) => this.isCopy(f.type) && !this.holdsMut(f.type));
+    // A class copies only when it derives Copy, and then, as Rust's derive does, only while its
+    // base and every field copy, which a generic class's type arguments decide per instance.
+    if (r.kind === "class" && r.copy === true) return (r.base === undefined || this.isCopy(r.base)) && r.fields.every((f) => this.isCopy(f.type) && !this.holdsMut(f.type));
     return r.kind === "union" && r.unknown !== true && r.members.every((t) => this.isCopy(t));
   }
 
@@ -2972,6 +2972,18 @@ export class Typing {
 
   private variants = new Map<string, VariantType>();
   private variantIds = new TypeMap<VariantType, usize>();
+  private hashedEnums = new Set<usize>();
+
+  // Marks the enum declared with `id` as deriving Hash, which makes its values keys.
+  hashEnum(this: Mut<this>, id: usize): void {
+    this.hashedEnums.add(id);
+  }
+
+  // Whether a variant's enum derives Hash.
+  hashed(t: VariantType): boolean {
+    const id = this.variantIds.get(t);
+    return id !== undefined && this.hashedEnums.has(id);
+  }
 
   // Whether a value of `t` holds a reference anywhere, which only lifetimes could keep valid. A
   // class met again inside itself adds nothing; one that contains itself is refused elsewhere.

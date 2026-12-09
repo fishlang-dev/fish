@@ -470,7 +470,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   same(features(first), '[[],[],["Node built-ins","Terminal detection and styled text"]]', "relative, npm and built-in imports");
   done(first);
   const second = project([["a.ts", 'import w from "ws";\nimport { test } from "bun:test";\n'], ["b.ts", 'import x from "~/x";\nimport y from "@/y";\nimport z from "#z";\n'], ["c.ts", 'async function f() { return await import("pkg"); }\n']]);
-  same(features(second), `[["Bun's own modules"],["Path aliases"],["Namespace imports"]]`, "bun, aliases and dynamic imports");
+  same(features(second), `[["Bun's own modules"],[],["Namespace imports"]]`, "bun, aliases and dynamic imports");
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
   assert(rules.includes("bunModules"), rules.join(", "));
@@ -690,7 +690,7 @@ function pkg(extra: string): string {
 
 test("dependencies are sorted into std, planned, native, pure and not installed", () => {
   const dir = project([
-    ["app/package.json", '{"dependencies":{"express":"^4","gyp":"1","flagged":"1","built":"1","prebuilt":"1","compiled":"1","plain":"1","@scope/plain":"1","hoisted":"1","missing":"1"},"devDependencies":{"vitest":"^1"}}'],
+    ["app/package.json", '{"dependencies":{"express":"^4","gyp":"1","flagged":"1","built":"1","prebuilt":"1","compiled":"1","plain":"1","@scope/plain":"1","hoisted":"1","missing":"1"},"devDependencies":{"chokidar":"^3"}}'],
     ["app/a.ts", "const x = 1;\n"],
     ["app/node_modules/express/package.json", pkg("")],
     ["app/node_modules/gyp/package.json", pkg("")], ["app/node_modules/gyp/binding.gyp", "{}"],
@@ -706,16 +706,16 @@ test("dependencies are sorted into std, planned, native, pure and not installed"
   const d = depsOf(app);
   list(sorted(d.list.map((x) => `${x.name}: ${x.group}`)), sorted([
     "express: std", "gyp: native", "flagged: native", "built: native", "prebuilt: native", "compiled: native",
-    "plain: pure", "@scope/plain: pure", "hoisted: pure", "missing: unknown", "vitest: planned",
+    "plain: pure", "@scope/plain: pure", "hoisted: pure", "missing: unknown", "chokidar: planned",
   ]), "the groups");
   same(countsOf(d), "std 1, planned 1, native 5, pure 3, unknown 1", "the counts");
-  let vitest = "none";
+  let watcher = "none";
   for (const x of d.list) {
-    if (x.name !== "vitest") continue;
+    if (x.name !== "chokidar") continue;
     const e: Ref<{ name: string; planned: boolean } | undefined> = x.equivalent;
-    vitest = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
+    watcher = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
   }
-  same(vitest, "true unknown Jest-style test API true", "vitest");
+  same(watcher, "true unknown File watching true", "chokidar");
   const r = survey(app);
   same(JSON.stringify(r.dependencies), JSON.stringify(d), "the report's dependencies");
   const text = formatReport(r);
@@ -801,6 +801,22 @@ test("better-sqlite3 and sqlite3 are replaced by std:sqlite", () => {
   done(dir);
 });
 
+test("lmdb and level are replaced by std:kv", () => {
+  const dir = project([["package.json", '{"dependencies":{"lmdb":"3","level":"8"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:kv's KvStore false", "std:kv's KvStore false"], "the equivalents");
+  done(dir);
+});
+
+test("minisearch and lunr are replaced by std:search", () => {
+  const dir = project([["package.json", '{"dependencies":{"minisearch":"7","lunr":"2"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:search's SearchIndex false", "std:search's SearchIndex false"], "the equivalents");
+  done(dir);
+});
+
 test("the AWS SDK's S3 packages are replaced by std:s3", () => {
   const dir = project([["package.json", '{"dependencies":{"@aws-sdk/client-s3":"3","@aws-sdk/s3-request-presigner":"3"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
@@ -814,6 +830,22 @@ test("kysely is replaced by std:query", () => {
   const d = depsOf(dir);
   same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
   list(equivalents(d), ["std:query's Kysely, compiling to SQL for std:postgres and std:sqlite false"], "the equivalents");
+  done(dir);
+});
+
+test("kysely-codegen is replaced by fishc db pull", () => {
+  const dir = project([["package.json", '{"dependencies":{"kysely-codegen":"0.17"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db pull, writing a DB type from a live Postgres or SQLite schema false"], "the equivalents");
+  done(dir);
+});
+
+test("drizzle-kit is replaced by fishc db diff", () => {
+  const dir = project([["package.json", '{"dependencies":{"drizzle-kit":"0.30"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db diff, writing SQL migrations from changed table types false"], "the equivalents");
   done(dir);
 });
 

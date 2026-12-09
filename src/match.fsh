@@ -1,5 +1,5 @@
 import type { InstanceId } from "./ids.fsh";
-import type { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteTable } from "./nodes.fsh";
 import type { Expr, JsName, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
@@ -65,7 +65,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
         const r = typeof s === "string" ? undefined : typing.rec(s);
         return r?.kind === "class" && !objectFields(typing, s as ClassType).some((f) => f.name === key);
       };
-      if (shapes.some((s) => getter(s))) throw unsupported("object patterns reading a field a getter provides", { start: p.start, end: p.end });
+      if (shapes.some((s) => getter(s))) throw unsupported("unsupported.objectPatternsReadingFieldGetterProvides", { start: p.start, end: p.end });
     }
     const fields = info.fields.map(([k, p, t]): [string, Pattern, Type] => [k, clonePattern(p), typing.lower(t)]);
     if (info.rest === undefined) return { ...info, type, shapes, fields };
@@ -486,8 +486,8 @@ function render(typing: Mut<Typing>, c: Ref<Case>, fields: string[]): string {
   }
 }
 
-// The message for a value no arm covers: the case to add, or the catch-all.
-export function missing(typing: Mut<Typing>, example: string, type: Type): string {
-  if (example === "_") return `this match doesn't cover every '${typing.show(type)}'; add 'case _ =>' for the rest`;
-  return `this match doesn't cover ${example}; add 'case ${example} =>', or 'case _ =>' for the rest`;
+// The error for a value no arm covers, naming the case to add, or the catch-all.
+export function missing(typing: Mut<Typing>, example: string, type: Type, start: usize, end: usize): CompileError {
+  if (example === "_") return catalogued("E0607", "match.uncoveredType", [typing.show(type)], start, end);
+  return catalogued("E0607", "match.uncovered", [example], start, end);
 }

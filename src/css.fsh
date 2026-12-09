@@ -1,6 +1,6 @@
 // A stylesheet read while compiling, for JSX's classes: the classes its selectors define, and the
 // sheet shaken down to the rules a program's classes reach.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Span } from "./parser.fsh";
 
 // A rule: its selectors and declarations; or an at-rule, its prelude (`@media (min-width: 40em)`)
@@ -31,7 +31,7 @@ function stripped(text: string, written: string, at: Ref<Span>): string {
       i = end;
     } else if (c === "/" && i + 1 < n && text[(i + 1) as usize]! === "*") {
       const close = text.indexOf("*/", i + 2);
-      if (close < 0) throw unclosed(text, i, "comment", written, at);
+      if (close < 0) throw unclosed(text, i, "css.unclosedComment", written, at);
       out += " ".repeat((close as i64 + 2 - i) as usize);
       i = close as i64 + 2;
     } else {
@@ -60,11 +60,11 @@ function rulesFrom(text: string, from: i64, nested: boolean, written: string, at
   while (true) {
     while (i < n && /\s/.test(text[i as usize]!)) i++;
     if (i >= n) {
-      if (nested) throw unclosed(text, from - 1, "block", written, at);
+      if (nested) throw unclosed(text, from - 1, "css.unclosedBlock", written, at);
       return { rules, end: n };
     }
     if (text[i as usize]! === "}") {
-      if (!nested) throw new CompileError("E1110", `the stylesheet '${written}' that fish.toml names under [jsx] closes a block it never opened, on line ${lineOf(text, i)}`, at.start, at.end);
+      if (!nested) throw catalogued("E1110", "css.closesUnopened", [written, `${lineOf(text, i)}`], at.start, at.end);
       return { rules, end: i + 1 };
     }
     const start = i;
@@ -84,7 +84,7 @@ function rulesFrom(text: string, from: i64, nested: boolean, written: string, at
       continue;
     }
     const close = blockEnd(text, i);
-    if (close < 0) throw unclosed(text, i, "block", written, at);
+    if (close < 0) throw unclosed(text, i, "css.unclosedBlock", written, at);
     const body = text.slice(i + 1, close).trim();
     if (keyword !== "") rules.push({ selectors: [], body, at: prelude, whole: `${prelude} {${text.slice(i + 1, close)}}` });
     else rules.push({ selectors: prelude.split(",").map((s) => s.trim()).filter((s) => s.length > 0), body });
@@ -117,8 +117,8 @@ function lineOf(text: string, i: i64): i64 {
   return text.slice(0, i).split("\n").length as i64;
 }
 
-function unclosed(text: string, i: i64, what: string, written: string, at: Ref<Span>): CompileError {
-  return new CompileError("E1110", `the stylesheet '${written}' that fish.toml names under [jsx] has a ${what} on line ${lineOf(text, i)} that isn't closed`, at.start, at.end);
+function unclosed(text: string, i: i64, key: string, written: string, at: Ref<Span>): CompileError {
+  return catalogued("E1110", key, [written, `${lineOf(text, i)}`], at.start, at.end);
 }
 
 // The classes a selector names, unescaped: `.card`, `.md\:flex` as `md:flex`. Attribute selectors

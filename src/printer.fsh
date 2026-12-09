@@ -4,7 +4,7 @@
 import { CompileError } from "./diag.fsh";
 import { dup, nextId, type Ids } from "./nodes.fsh";
 import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
-import { cloneExpr, cloneFunc, cloneTypeMember } from "./rebuild.fsh";
+import { cloneExpr, cloneFunc, cloneInterface, cloneTypeMember } from "./rebuild.fsh";
 import {
   align, conditionalGroup, fill, group, ifBreak, indent, indentIfBreak, join, label, lineSuffix, newBreakParent, newHardline,
   newLine, newLineSuffixBoundary, newLiteralline, newSoftline, print, share, sharedDoc, unshared, type Doc,
@@ -64,6 +64,7 @@ export function printProgram(program: Ref<Stmt[]>, src: string, comments: Ref<Co
 function marksOf(f: Ref<Func>): string[] {
   const words = new Map<string, string>([["inlinehint", "@inline"], ["alwaysinline", '@inline("always")'], ["noinline", '@inline("never")'], ["cold", "@cold"]]);
   let marks: string[] = f.blocking === true ? ["@blocking"] : [];
+  if (f.noPanic === true) marks.push("@noPanic");
   if (f.hints !== undefined) for (const h of f.hints) marks.push(words.get(h) ?? h);
   return marks;
 }
@@ -1912,14 +1913,21 @@ class Printer {
           f.decorators = undefined;
           bare = f;
         }
+        // `@component.import declare interface` prints its decorators before `declare` too.
+        if (s.body.kind === "interface" && s.body.decorators !== undefined) {
+          let i = cloneInterface(s.body);
+          i.decorators = undefined;
+          bare = i;
+        }
         const declaredNode: Ref<Stmt> = bare !== undefined ? bare : s.body;
         const declared: At<"stmt"> = { sort: "stmt", node: declaredNode, key: "declaration", parent: upOf(path) };
         const list = this.commentsOf(s.body.id);
         let leading: Doc[] = [];
         for (const p of list) if (p.placement === "leading") leading.push(leadingComment(p, src, this.printComment(p)));
         const doc = this.statementDoc(declared, src);
-        const printed: Doc = [leading, blocking ? ["@blocking", newHardline()] : "", probe ? ["@probe", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
-        return this.macroDecorators(macros, printed, path, src);
+        const printed: Doc = [blocking ? ["@blocking", newHardline()] : "", probe ? ["@probe", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        if (s.body.kind === "interface") return [leading, this.macroDecorators(s.body.decorators, printed, path, src)];
+        return this.macroDecorators(macros, [leading, printed], path, src);
       }
       case "import":
         return this.importDoc(s, path, src);
@@ -2563,7 +2571,7 @@ class Printer {
         return group(parts);
       }
       case "method": {
-        let parts: Doc[] = [this.propertyKey(m.name, m.start, 0, parent, src), m.optional ? "?" : ""];
+        let parts: Doc[] = [m.static === true ? "static " : "", this.propertyKey(m.name, m.start, m.static === true ? 1 : 0, parent, src), m.optional ? "?" : ""];
         pushAll(parts, this.memberSignature(m.id, m.typeParams, m.params, m.returns, m.throws, parent, src, true));
         return group(parts);
       }

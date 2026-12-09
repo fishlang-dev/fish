@@ -494,6 +494,11 @@ export function respanExpr(tree: Expr, at: Ref<Span>): Expr {
   return rebuiltExpr(tree, a);
 }
 
+export function respanStmt(tree: Stmt, at: Ref<Span>): Stmt {
+  const a = makeRespan({ of: "stmt", node: tree }, at);
+  return rebuiltStmt(tree, a);
+}
+
 export function respanFunc(tree: Func, at: Ref<Span>): Func {
   const a = makeRespan({ of: "func", node: tree }, at);
   return rebuiltFunc(tree, a);

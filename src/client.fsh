@@ -18,6 +18,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
+import { ident, methodName } from "./routeclient.fsh";
 import {
   literalText,
   tupleElements, tupleTail,
@@ -199,19 +200,6 @@ function shapeTs(
   }
 }
 
-// A method's name from its operation: the method, then each word of the path, as `getUsersId`.
-function methodName(o: Ref<Operation>): string {
-  let name = o.method;
-  for (const word of o.path.split(/[^A-Za-z0-9]+/))
-    if (word !== "") name += word[0].toUpperCase() + word.slice(1);
-  return name === o.method ? `${name}Root` : name;
-}
-
-function ident(name: string): string {
-  const cleaned = name.replace(/[^A-Za-z0-9_$]/g, "_");
-  return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
-}
-
 function methodText(
   typing: Ref<Typing>,
   o: Ref<Operation>,
@@ -311,7 +299,7 @@ export function clientOf(
   let methods = "";
   let used = new Set<string>();
   for (const o of found.operations) {
-    const base = methodName(o);
+    const base = methodName(o.method, o.path);
     let name = base;
     let n = 2;
     while (used.has(name)) {
@@ -323,7 +311,7 @@ export function clientOf(
   }
   const channels = operationsOf(tables, true);
   for (const o of channels.operations) {
-    let name = `channel${methodName(o).slice(o.method.length as i64)}`;
+    let name = `channel${methodName(o.method, o.path).slice(o.method.length as i64)}`;
     while (used.has(name)) name += "_";
     used.add(name);
     methods += channelText(typing, o, name, named);

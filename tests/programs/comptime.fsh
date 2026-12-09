@@ -1099,6 +1099,13 @@ function main() { console.log((comptime variantsOf<string>()).length); }
 // Reflection is comptime data: calling it when the program runs panics.
 import { typeName } from "std:comptime";
 function main() { console.log(typeName<i64>()); }
+// case: comptime_own_ident
+// expect: Point x
+// A program's own ident() leaves std's macro helpers, which std:comptime's declarationOf needs, in.
+import { typeName } from "std:comptime";
+class Point { x: i64 = 0; }
+function ident(name: string): string { return name; }
+function main() { console.log(comptime typeName<Point>(), ident("x")); }
 // case: comptime_generators
 // expect: 45 10 0,2,4 1,2,3,10,20 6
 // Comptime code iterates generators: for...of over a call, spread, yield* and a return ending one.

@@ -123,6 +123,17 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
   return failure;
 }
 
+// A handle fsh_rt_spawn_finish never took, as when nothing waited for the child: its pipes are
+// closed and it is reaped if it has already ended, without waiting for one still running.
+void fsh_rt_spawn_release(int64_t handle) {
+  fsh_child *child = (fsh_child *)(intptr_t)handle;
+  int fds[3] = { child->in, child->out, child->err };
+  for (int i = 0; i < 3; i++) if (fds[i] >= 0) close(fds[i]);
+  waitpid(child->pid, NULL, WNOHANG);
+  fsh_rt_free(child->input);
+  fsh_rt_free(child);
+}
+
 // What a child started with bit 9 left: its stdout and stderr, read until they close, and how it
 // ended, as fsh_rt_spawn_sync gives them. Blocks, so std runs it on the blocking pool.
 int32_t fsh_rt_spawn_finish(int64_t handle, int64_t *numbers, fsh_array *out, fsh_array *err, fsh_str **error) {
@@ -355,6 +366,7 @@ static void fsh_pool_run(fsh_file_job *job) {
 static void *fsh_pool_work(void *arg) {
   (void)arg;
   fsh_stack_guard("blocking");
+  FSH_TL_ROLE("blocking");
 #ifdef FSH_PROFILE
   int prof_slot = fsh_prof_register();
 #endif

@@ -2,7 +2,7 @@
 // native fishc, and reading the flags the native fishc compiles the runtime with.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -17,6 +17,15 @@ export function read(path: string): string {
   } catch (e) {
     assert(false, `can't read ${path}: ${e.message}`);
     return "";
+  }
+}
+
+// Writes `text` to `path`, failing the test rather than throwing.
+export function write(path: string, text: string): void {
+  try {
+    writeFileSync(path, text);
+  } catch (e) {
+    assert(false, `can't write ${path}: ${e.message}`);
   }
 }
 
@@ -178,6 +187,13 @@ export function freePort(): i64 {
   const port = parseInt(text(run.stdout).trim());
   assert(port !== null, `no free port: ${text(run.stderr)}`);
   return port;
+}
+
+// Where Postgres's binaries are: Homebrew's postgresql@17, else the directory of initdb on PATH.
+export function pgBin(): string {
+  if (existsSync("/opt/homebrew/opt/postgresql@17/bin/initdb")) return "/opt/homebrew/opt/postgresql@17/bin";
+  const found = text(spawnSync("sh", ["-c", "command -v initdb"]).stdout).trim();
+  return found === "" ? "" : found.slice(0, found.lastIndexOf("/") as i64);
 }
 
 // The arguments the native fishc gives clang to compile the runtime, before its output, for a build

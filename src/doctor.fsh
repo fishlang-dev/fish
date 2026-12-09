@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hostTriple, isWindows, resolveTarget, TARGETS } from "./target.fsh";
+import { hostTriple, isWasm, isWindows, resolveTarget, TARGETS } from "./target.fsh";
 
 // `fishc doctor`: whether this machine can build Fish, each check saying how to fix what fails.
 // clang and a working link are required; lld, mold and the other targets are only needed for the
@@ -23,7 +23,7 @@ export function clangArch(triple: string): string | undefined {
   if (isWindows(triple)) return undefined;
   if (triple === "lambda") return "x86-64";
   if (triple === "lambda-arm64") return "aarch64";
-  if (triple === "wasm32-wasip1" || triple === "browser" || triple === "edge") return "wasm32";
+  if (isWasm(triple)) return "wasm32";
   if (triple.startsWith("thumb")) return "thumb";
   if (triple.startsWith("riscv32")) return "riscv32";
   return triple.startsWith("x86_64") ? "x86-64" : "aarch64";

@@ -1109,6 +1109,8 @@ fsh_str *fsh_rt_json_shape_spaces(fsh_json_out *w, fsh_str **keys, int64_t count
 // when a union tries its members in turn.
 typedef struct fsh_json_in {
   const unsigned char *p;
+  // The block p reads, which an escape-free string read shares; NULL for a small input.
+  fsh_str *src;
   char small[8];
   int64_t n, at, depth;
   char *path;

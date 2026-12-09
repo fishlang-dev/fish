@@ -59,10 +59,16 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
   add(m, ["mysql", "mysql2"], IN_STD("std:mysql's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
+  add(m, ["lmdb", "node-lmdb", "level", "classic-level", "leveldown"], IN_STD("std:kv's KvStore"));
+  add(m, ["minisearch", "lunr", "flexsearch", "elasticlunr"], IN_STD("std:search's SearchIndex"));
+  add(m, ["make-plural", "plurals-cldr", "@formatjs/intl-pluralrules"], IN_STD("std:intl's pluralCategory and ordinalCategory"));
+  add(m, ["intl-messageformat", "@formatjs/intl", "messageformat", "@messageformat/core"], IN_STD("std:i18n's typed Messages catalog, made from the locale files fish.toml names under [i18n]"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("pg-logical-replication", IN_STD("std:postgres's Replication, committed row changes from a logical replication slot"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
+  m.set("kysely-codegen", IN_STD("fishc db pull, writing a DB type from a live Postgres or SQLite schema"));
+  m.set("drizzle-kit", IN_STD("fishc db diff, writing SQL migrations from changed table types"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
@@ -87,6 +93,8 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
+  add(m, ["@pollyjs/core", "nock-record"], IN_STD("std:cassette's cassette, fetch recorded once and replayed offline"));
+  add(m, ["k6", "@types/k6", "autocannon", "artillery"], IN_STD("fishc load, running a k6-style scenario with std:load's check"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["lru-cache", "quick-lru", "node-cache"], IN_STD("std:cache's Cache"));
   add(m, ["generic-pool", "tarn"], IN_STD("std:pool's Pool"));
@@ -104,6 +112,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["marked", "markdown-it", "commonmark"], IN_STD("std:markdown's markdownToHtml"));
   add(m, ["sanitize-html", "dompurify"], IN_STD("std:sanitize's sanitizeHtml"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
+  add(m, ["sharp", "jimp", "pngjs", "jpeg-js"], IN_STD("std:image's Image: decode, resize, crop and encode JPEG, PNG and WebP"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   add(m, ["peggy", "pegjs"], IN_STD("std:peg's @grammar, typed from labels rather than actions"));
@@ -122,8 +131,9 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["inquirer", "prompts", "@inquirer/prompts", "enquirer"], IN_STD("std:cli's confirm, input, password and select"));
   add(m, ["string-width", "text-table", "cli-table3", "columnify"], IN_STD("std:cli's displayWidth, formatTable and printTable"));
   add(m, ["env-paths", "xdg-basedir", "appdirsjs", "platform-folders"], IN_STD("std:cli's appDirs"));
-  add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
+  add(m, ["jest", "vitest", "mocha"], IN_STD("describe, it and test blocks run by fishc test, with std:test's expect"));
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
+  add(m, ["graphql", "graphql-yoga", "@apollo/server", "apollo-server", "apollo-server-express", "type-graphql", "@graphql-tools/schema", "express-graphql", "graphql-http", "dataloader", "graphql-ws", "graphql-subscriptions"], IN_STD("std:graphql, with @objectType, @inputType and @interfaceType declarations, enums and unions as the schema, DataLoader batching, Schema.handler serving it and Schema.ws serving subscriptions over graphql-ws"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
   add(m, ["passport-http-bearer", "passport-http", "passport-headerapikey", "express-basic-auth"], IN_STD("std:auth's bearerAuth, basicAuth and apiKeyAuth, with req.user<User>()"));
   add(m, ["accesscontrol", "@casl/ability", "express-jwt-permissions"], IN_STD("std:auth's requireRole and Permissions, over typed role and action unions"));

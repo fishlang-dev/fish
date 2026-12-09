@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { dup, nextId, renumberParam, renumberTypeNode, Rewrites, walkWhile, type Ids } from "./nodes.fsh";
 import type { ClassMember, ClassNode, Expr, Func, Param, Span, Stmt, TypeNode } from "./parser.fsh";
 import { cloneClassMember, cloneClassNode, cloneFunc, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
@@ -37,12 +37,12 @@ function takeFunc(s: Stmt): Func {
 /** @throws {CompileError} */
 function replaceStmtFunc(rewrites: Mut<Rewrites>, s: Ref<Stmt>, overloadNames: string[]): void {
   if (s.kind === "function") {
-    if (s.async || s.generator) throw unsupported("overloads of async functions and generators", span(s));
+    if (s.async || s.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(s));
     let implClone = cloneFunc(s);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s, implClone);
   } else if (s.kind === "export" && s.body.kind === "function") {
-    if (s.body.async || s.body.generator) throw unsupported("overloads of async functions and generators", span(s.body));
+    if (s.body.async || s.body.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(s.body));
     let implClone = cloneFunc(s.body);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s.body, implClone);
@@ -161,7 +161,7 @@ function lowerRuns(ids: Mut<Ids>, rewrites: Mut<Rewrites>, list: Ref<Stmt[]>) {
     }
     const implStmt: Ref<Stmt> = list[j]!;
     let impl = funcCopy(implStmt);
-    if (impl.async || impl.generator) throw unsupported("overloads of async functions and generators", span(impl));
+    if (impl.async || impl.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(impl));
     let wrappers: Func[] = [];
     let overloadNames: string[] = [];
     for (let n: usize = 0; k + n < j; n++) {
@@ -270,9 +270,9 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
     let run: Method[] = [];
     for (let k = i; k < j; k++) run.push(asMethod(members[k]!)!);
     const mixed = run.find((s) => s.modifiers.includes("static") !== isStatic);
-    if (mixed !== undefined) throw new CompileError("E0410", `the overload signatures of '${implName}' have to be static or not as its implementation is`, mixed.start, mixed.end);
-    if (impl.generator || impl.modifiers.includes("async")) throw unsupported("overloads of async methods and generator methods", span(impl));
-    if (isStatic && c.name === undefined) throw unsupported("static method overloads in unnamed classes", span(impl));
+    if (mixed !== undefined) throw catalogued("E0410", "overloads.staticMismatch", [implName], mixed.start, mixed.end);
+    if (impl.generator || impl.modifiers.includes("async")) throw unsupported("unsupported.overloadsAsyncMethodsAndGeneratorMethods", span(impl));
+    if (isStatic && c.name === undefined) throw unsupported("unsupported.staticMethodOverloadsInUnnamedClasses", span(impl));
     const receiver = (params: Ref<Param[]>): Param | undefined => {
       if (params.length === 0) return undefined;
       const first: Ref<Param> = params[0]!;
@@ -319,7 +319,7 @@ function signatureParams(ids: Mut<Ids>, sigParams: Param[]): Param[] {
   let out: Param[] = [];
   for (let i: usize = 0; sigParams.length > 0; i++) {
     let param = sigParams.shift()!;
-    if (param.default !== undefined) throw new CompileError("E0410", "an overload signature can't give a parameter a default; give it in the implementation", param.default.start, param.default.end);
+    if (param.default !== undefined) throw catalogued("E0410", "overloads.noDefault", [], param.default.start, param.default.end);
     if (param.pattern.kind !== "ident") {
       param.id = nextId(ids);
       param.pattern = { id: nextId(ids), kind: "ident", name: `argument ${i}`, start: param.pattern.start, end: param.pattern.end };
@@ -338,7 +338,7 @@ function argument(ids: Mut<Ids>, p: Ref<Param>): Expr {
 // The signature's body: the implementation's call, its value given as the signature's type.
 /** @throws {CompileError} */
 function wrapped(ids: Mut<Ids>, start: usize, end: usize, returnType: TypeNode | undefined, call: Expr): [TypeNode | undefined, Stmt[]] {
-  if (returnType === undefined) throw new CompileError("E0410", "an overload signature needs its return type, as in 'function f(x: string): string;'", start, end);
+  if (returnType === undefined) throw catalogued("E0410", "overloads.needsReturnType", [], start, end);
   if (returnType.kind === "ref" && returnType.name === "void" && returnType.args.length === 0) {
     return [returnType, [{ id: nextId(ids), kind: "expr", expr: call, start, end }]];
   }

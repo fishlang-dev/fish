@@ -30,6 +30,31 @@ async function main(): Promise<void> {
   const post = await app.handle(new Request("http://h/chat", { method: "POST", headers: upgrade("13", "dGhlIHNhbXBsZSBub25jZQ==") }));
   console.log(post.status);
 }
+// case: websocket_subprotocol
+// expect: 101 chat.v2
+// expect: 101 null
+// expect: 101 null
+// A route listing subprotocols answers with the first a client offers that it lists, and with none
+// when the client offers none of them.
+function offering(protocols: string): Headers {
+  let h = new Headers();
+  h.set("upgrade", "websocket");
+  h.set("connection", "Upgrade");
+  h.set("sec-websocket-version", "13");
+  h.set("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+  if (protocols.length > 0) h.set("sec-websocket-protocol", protocols);
+  return h;
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.ws("/chat", async (ws, _req) => {
+    for await (const m of ws) ws.send(m);
+  }, { protocols: ["chat.v1", "chat.v2"] });
+  for (const offered of ["other, chat.v2, chat.v1", "Chat.v1", ""]) {
+    const res = await app.handle(new Request("http://h/chat", { headers: offering(offered) }));
+    console.log(res.status, res.headers.get("sec-websocket-protocol"));
+  }
+}
 // case: websocket_messages_typed
 // expect: ok
 // A message is text or bytes, told apart with typeof.

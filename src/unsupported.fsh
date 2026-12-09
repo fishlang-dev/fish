@@ -1,31 +1,31 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import type { Expr, Span, Stmt, TypeNode } from "./parser.fsh";
 
 // The forms that parse but have no meaning yet, and the errors that reject them.
 
-// What each expression form is called when the checker rejects it.
+// The message rejecting each expression form, by its key.
 export const EXPRESSION_FORMS: Record<Exclude<Expr["kind"], "int" | "bigint" | "satisfies" | "matches" | "matchesPattern" | "bool" | "string" | "ident" | "member" | "call" | "unary" | "binary" | "assign" | "update" | "conditional" | "object" | "this" | "new" | "arrow" | "float" | "as" | "null" | "nonNull" | "throw" | "template" | "array" | "match" | "pipe" | "yield" | "unsafe" | "regex" | "destructure" | "assertion">, string> = {
-  super: "'super' expressions",
-  spread: "spread elements",
-  function: "function expressions",
-  class: "class expressions",
-  privateName: "private names",
-  index: "indexed access expressions",
-  instantiation: "instantiation expressions",
-  meta: "meta properties",
-  import: "dynamic imports",
-  topic: "topic references",
-  comptime: "comptime expressions",
-  sequence: "comma expressions used as values",
-  tagged: "tagged templates",
+  super: "unsupported.superExpressions",
+  spread: "unsupported.spreadElements",
+  function: "unsupported.functionExpressions",
+  class: "unsupported.classExpressions",
+  privateName: "unsupported.privateNames",
+  index: "unsupported.indexedAccessExpressions",
+  instantiation: "unsupported.instantiationExpressions",
+  meta: "unsupported.metaProperties",
+  import: "unsupported.dynamicImports",
+  topic: "unsupported.topicReferences",
+  comptime: "unsupported.comptimeExpressions",
+  sequence: "unsupported.commaExpressionsUsedAsValues",
+  tagged: "unsupported.taggedTemplates",
 };
 
-// What each type form is called when the checker rejects it.
+// The message rejecting each type form, by its key.
 export function typeForm(kind: string): string | undefined {
-  if (kind === "tuple") return "tuple types";
-  if (kind === "intersection") return "intersection types";
-  if (kind === "predicate") return "type predicates";
-  if (kind === "import") return "import types";
+  if (kind === "tuple") return "unsupported.tupleTypes";
+  if (kind === "intersection") return "unsupported.intersectionTypes";
+  if (kind === "predicate") return "unsupported.typePredicates";
+  if (kind === "import") return "unsupported.importTypes";
   return undefined;
 }
 
@@ -36,31 +36,33 @@ export const IMPORT_META_MEMBERS = ["path", "file", "dir", "url", "main", "dirna
 export function unsupportedDeclaration(s: Ref<Stmt>): CompileError | undefined {
   switch (s.kind) {
     case "typeAlias":
-      return unsupported("local type aliases", s);
+      return unsupported("unsupported.localTypeAliases", s);
     case "interface":
-      return unsupported("local interfaces", s);
+      return unsupported("unsupported.localInterfaces", s);
     case "class":
-      return unsupported(s.decorators.length > 0 ? "decorators" : "local classes", s);
+      return unsupported(s.decorators.length > 0 ? "unsupported.decorators" : "unsupported.localClasses", s);
     case "enum":
-      return unsupported("local enums", s);
+      return unsupported("unsupported.localEnums", s);
     case "namespace":
-      return unsupported("namespaces", s);
+      return unsupported("unsupported.namespaces", s);
     case "declare":
-      return unsupported("ambient declarations", s);
+      return unsupported("unsupported.ambientDeclarations", s);
     case "import":
     case "importEquals":
-      return unsupported("imports", s);
+      return unsupported("unsupported.imports", s);
     case "export":
     case "exportDefault":
     case "exportNamed":
     case "exportAll":
     case "exportAssign":
     case "exportAsNamespace":
-      return unsupported("exports", s);
+      return unsupported("unsupported.exports", s);
   }
   return undefined;
 }
 
-export function unsupported<S extends Span>(what: string, at: Ref<S>): CompileError {
-  return new CompileError("E0801", `${what} are not supported yet`, at.start, at.end);
+// The E0801 refusal of a form with no meaning yet: the catalog's `key`, `<what> are not supported
+// yet` as a whole message, with `args`.
+export function unsupported<S extends Span>(key: string, at: Ref<S>, args: string[] = []): CompileError {
+  return catalogued("E0801", key, args, at.start, at.end);
 }

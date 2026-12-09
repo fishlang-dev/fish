@@ -11,26 +11,30 @@ import { analyze, expanded, sourced } from "./analysis.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type BuildInfo, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
+import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, updateLock } from "./dependencies.fsh";
+import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
+import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
-import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
+import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
+import { TEMPLATES, templateFor } from "./templates.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
+import { pythonOf } from "./python.fsh";
+import { componentOf } from "./component.fsh";
 import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
-import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
+import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { ALLOCATORS, cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findAllocator, findBrotli, findFuzzerClang, findImageCodecs, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -42,11 +46,12 @@ import { documented, indexPage, modulePage, pageName, type Documented } from "./
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
-import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
+import { Index } from "./navigate.fsh";
+import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
 import { git } from "./git.fsh";
 import { createHash } from "node:crypto";
-import { directive, fix, migrations, REJECTS, type Hit, type Imported } from "./migrate.fsh";
+import { directive, fix, migrations, type Hit, type Imported } from "./migrate.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
@@ -58,15 +63,17 @@ import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, f
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
-import { infoOf, jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
+import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
+import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { upgrade } from "./upgrade.fsh";
-import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
+import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, richCode, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
+import { answered, completion, cursorOf, displayed, executeOf, failure, inspection, install, Kernel, readConnection, type Message } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
@@ -79,10 +86,14 @@ import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probin
 import { binaryFunctions, bloat, bloatDiff, bloatJson, formatBloat, irFunctions, readBloat, type Sized } from "./bloat.fsh";
 import { withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
+import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
+import { databaseTables, diffSql, typeTables, type Table } from "./dbdiff.fsh";
+import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn, type Dialect } from "./dbpull.fsh";
+import { buildSiteOnce, notSite, watchSite } from "./site.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
 import { astDump, typesDump } from "./dumps.fsh";
@@ -151,9 +162,13 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
 }
 // A library C can call: an archive to link, or a shared library to load.
 export type Library = "static" | "shared";
-// What a build is profiled for: stack samples (true), live memory by allocation site ("heap"), or
-// nothing.
-export type Profiling = boolean | "heap";
+// What a build is profiled for: stack samples (true), live memory by allocation site ("heap"), the
+// async runtime's timeline ("trace"), or nothing.
+export type Profiling = boolean | "heap" | "trace";
+
+function profilingFlag(profile: Profiling): string {
+  return profile === "heap" ? "--heap-profile" : profile === "trace" ? "--trace-runtime" : "--profile";
+}
 
 export { analyze } from "./analysis.fsh";
 
@@ -340,10 +355,10 @@ export function runtimeNames(): Set<string> {
 // Builds `file` into a library at `out`'s directory, `lib<name>.a` or a shared one, with
 // `<name>.h` declaring its exports beside it. Gives the warnings.
 /** @throws {CompileError | Error | IoError | JsonError} */
-// `glue` is C compiled into the library, a Node addon's or a mobile module's, whose caller writes
-// any header itself. A shared library with glue is built at `out` itself, finding what the glue
+// `glue` is C compiled into the library, a Node addon's, a Python module's or a mobile module's,
+// with `glueFlags` such as its include paths, whose caller writes any header itself. A shared library with glue is built at `out` itself, finding what the glue
 // leaves undefined, such as N-API's functions, in the process that loads it.
-export function buildLibrary(session: BuildSession, file: string, out: string, kind: Library, release = false, panic: Panic = "unwind", links: string[] = [], target: Target = hostTarget(), debug = false, glue?: string): CompileError[] {
+export function buildLibrary(session: BuildSession, file: string, out: string, kind: Library, release = false, panic: Panic = "unwind", links: string[] = [], target: Target = hostTarget(), debug = false, glue?: string, glueFlags: string[] = []): CompileError[] {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
@@ -370,7 +385,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
     if (kind === "shared") {
       const darwin = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
       const extension = darwin ? "dylib" : "so";
-      const glued = glue === undefined ? [...none] : ["-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
+      const glued = glue === undefined ? [...none] : [...glueFlags, "-x", "c", glue!, "-x", "none", ...(darwin ? ["-undefined", "dynamic_lookup"] : none)];
       const written = glue === undefined ? join(dirname(out), `lib${name}.${extension}`) : out;
       const chosen = linkerFlags(target);
       run([target.cc ?? "clang", ...target.compile, ...target.link, ...chosen, ...reproducibleFlags(target, chosen), "-shared", "-fPIC", "-pthread", "-x", "ir", "-", "-x", "none", ...objects, ...glued, "-funwind-tables", "-o", written, optimize, ...g, "-lm", ...links.map((l) => `-l${l}`), ...runtimeLinks(pieces, target), ...(shim !== undefined ? [shim.lib, ...shim.links] : none)], ir);
@@ -378,7 +393,7 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
       run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "ir", "-", "-o", fish, optimize, ...g], ir);
       if (glue !== undefined) {
         const glueObject = join(dir, "glue.o");
-        run([target.cc ?? "clang", ...target.compile, "-c", "-fPIC", "-x", "c", glue!, "-o", glueObject, optimize, ...g]);
+        run([target.cc ?? "clang", ...target.compile, ...glueFlags, "-c", "-fPIC", "-x", "c", glue!, "-o", glueObject, optimize, ...g]);
         objects.push(glueObject);
       }
       const archive = shim !== undefined ? join(dir, "fish.a") : join(dirname(out), `lib${name}.a`);
@@ -409,9 +424,10 @@ export function buildLibrary(session: BuildSession, file: string, out: string, k
 
 // `fishc dev`'s builds: with `handlers`, the program as a shared library its host loads, its serve
 // answering through the host; else the host, an executable. `glue` is the C half it links. Gives
-// the warnings and the shapes of the state the handlers keep; `looked` is given the files read.
+// the warnings, and the shapes of the state the handlers keep and their routes, as "GET /path";
+// `looked` is given the files read.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildDev(session: BuildSession, file: string, out: string, glue: string, handlers: boolean, looked: Mut<string[]>): { warnings: CompileError[]; shapes: string } {
+export function buildDev(session: BuildSession, file: string, out: string, glue: string, handlers: boolean, looked: Mut<string[]>): { warnings: CompileError[]; shapes: string; routes: string[] } {
   const src = readFileSync(file, "utf8");
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, undefined, false, handlers);
@@ -439,7 +455,12 @@ export function buildDev(session: BuildSession, file: string, out: string, glue:
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  return { warnings: made.checked.warnings, shapes: handlers ? stateShapes(ir) : "" };
+  let routes: string[] = [];
+  if (handlers) {
+    const found = operationsOf(checked.tables);
+    for (const o of found.operations) routes.push(`${o.method.toUpperCase()} ${o.path}`);
+  }
+  return { warnings: made.checked.warnings, shapes: handlers ? stateShapes(ir) : "", routes };
 }
 
 // What one of `fishc dev`'s builds takes: the source, where the build goes, and --locked.
@@ -463,11 +484,11 @@ function devHandlers(b: Ref<DevBuild>, out: string): Handlers {
   try {
     const made = buildDev(sessionWith(b.locked, false), b.file, out, HANDLERS_C, true, loaded);
     for (const w of made.warnings) console.error(painted(w, b.file, textOf(b.file), "warning"));
-    return { built: true, loaded, shapes: made.shapes };
+    return { built: true, loaded, shapes: made.shapes, routes: made.routes };
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, b.file, textOf(b.file)));
     else console.error(`fishc: ${(e as { message: string }).message}`);
-    return { built: false, loaded, shapes: "" };
+    return { built: false, loaded, shapes: "", routes: [] };
   }
 }
 
@@ -662,7 +683,7 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   const checks = given.build?.overflowChecks === true;
   let prepared = queries.prepared(given, looked);
   // An unchanged program built the same way links from what its last build kept, unchecked.
-  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" ? "heap" : profile ? "cpu" : "none", checks);
+  const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" || profile === "trace" ? profile : profile ? "cpu" : "none", checks);
   const found = key === "" ? undefined : readOutput(key);
   if (found !== undefined) return linkedFrom(found!, prepared, caches, release, target, leaks, profile);
   let made = generatedKept(queries.checkedPrepared(prepared), file, release, panic, leaks, debug, false, false, profile);
@@ -1202,16 +1223,17 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // harness, whose `main` runs one test by its index. With `interpret`, the tests whose name holds
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
 // when one of them does what comptime code can't. With `coverage` the program is counted for
-// `fishc test --coverage`, built as one module, as the counters' mapping lives in one.
+// `fishc test --coverage`, built as one module, as the counters' mapping lives in one. `read` gives
+// a file's text before the disk does, as a mutant's is.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false, read?: (path: string) => string | undefined): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
   const src = harnessImports(dir, [...files]);
   let { core, caches } = apart(session);
   let compilation = newCompilation(core);
-  let loaded = load(compilation, entry, src);
+  let loaded = load(compilation, entry, src, read);
   let tests: Test[] = [];
   let program: Stmt[] = [];
   let functions: string[] = [];
@@ -1280,6 +1302,110 @@ function interpreted(host: Mut<ReplHost>, instances: Ref<InstanceId[]>, tests: R
     else if (run.kind === "failed") ran.set(t.index, { passed: false, output: `${formatError(sourced(run.error, copyNames(shown.names), shown.sources), shown.file, shown.src, run.label)}\n` });
   }
   return ran;
+}
+
+// `fishc test --mutate`: the tests of the package at `dir` that `arg` picks run once as written,
+// where they must pass, then once against each mutant of the code outside them, each a fresh build.
+// A mutant the tests still pass survived and is named; one that doesn't compile is only counted.
+// Gives 1 when any survived.
+/** @throws {Error | IoError | JsonError} */
+async function mutatePackage(fresh: () => BuildSession, dir: string, arg: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+  let problems: string[] = [];
+  const picked = testFilesFor(fishFiles(dir, problems), arg);
+  for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const files = picked.files;
+  const wanted = picked.filter;
+  let quiet = options.clone();
+  quiet.quiet = true;
+  const out = join(mkdtempSync(join(tmpdir(), "fishc-mutate-")), "tests");
+  try {
+    const code = await mutating(fresh, dir, out, files, wanted, release, quiet);
+    rmSync(dirname(out), { recursive: true, force: true });
+    return code;
+  } catch (e) {
+    rmSync(dirname(out), { recursive: true, force: true });
+    throw e;
+  }
+}
+
+/** @throws {Error | IoError | JsonError} */
+async function mutating(fresh: () => BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+  try {
+    const first = await mutantRun(fresh(), dir, out, files, wanted, release, options, undefined);
+    if (first < 0) {
+      if (wanted === undefined) console.log("no tests found");
+      else console.error(`fishc test: no test's name contains '${wanted!}'`);
+      return wanted === undefined ? 0 : 1;
+    }
+    if (first > 1) return first;
+    if (first !== 0) {
+      console.error("fishc test --mutate: the tests fail before anything is mutated; make 'fishc test' pass first");
+      return 1;
+    }
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
+    return 1;
+  }
+  let killed = 0;
+  let survived = 0;
+  let broken = 0;
+  for (const f of files) {
+    const real = realpathSync(f);
+    const src = readFileSync(f, "utf8");
+    const shown = relative(process.cwd(), f);
+    for (const m of mutantsIn(src)) {
+      const text = mutated(src, m);
+      let code: i64 = 0;
+      try {
+        code = await mutantRun(fresh(), dir, out, files, wanted, release, options, (path: string): string | undefined => (sameFile(path, real) ? text : undefined));
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        broken++;
+        continue;
+      }
+      if (code > 1) return code;
+      if (code !== 0) {
+        killed++;
+        continue;
+      }
+      survived++;
+      const at = locate(src, m.start);
+      console.log(`survived ${shown}:${at.line}:${at.col}: ${m.what}`);
+    }
+  }
+  const tried = killed + survived;
+  const score = tried === 0 ? "" : `; ${(killed * 100) / tried}% caught`;
+  console.log(`${killed} killed, ${survived} survived${broken > 0 ? `, ${broken} didn't compile` : ""}${score}`);
+  return survived > 0 ? 1 : 0;
+}
+
+// Builds the tests at `out`, `read` giving a mutant's text, and runs those `wanted` picks, or all of
+// them. Gives the run's exit code, 1 when a test failed, or -1 when no test was picked.
+/** @throws {CompileError | Error | IoError | JsonError} */
+async function mutantRun(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>, read: ((path: string) => string | undefined) | undefined): Promise<i64> {
+  const built = buildTests(session, dir, files, out, release, false, wanted, options.docs, false, false, read);
+  const chosen = wanted === undefined ? built.tests.clone() : built.tests.filter((t) => t.name.includes(wanted));
+  if (chosen.length === 0) return -1;
+  stageSnapshots(snapshotsOf(out), chosen);
+  let running = new Set<i32>();
+  let times = new Map<string, f64>();
+  let failing = new Set<usize>();
+  const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+  stopTests(running);
+  return code;
+}
+
+function sameFile(path: string, real: string): boolean {
+  try {
+    return realpathSync(path) === real;
+  } catch (_e) {
+    return false;
+  }
 }
 
 // Runs the tests of the package at `dir` whose name holds `filter`, or every test of the file
@@ -1573,7 +1699,13 @@ async function watchTests(fresh: () => BuildSession, dir: string, arg: string | 
       let again: string[] = [];
       roots = fishFiles(dir, again);
     }
-    const closures = dependencies(roots);
+    // A manifest that doesn't read leaves out the aliases; the run after its next change says why.
+    let aliases: PathAlias[] = [];
+    try {
+      const read = loadManifest(manifest);
+      if (read.paths !== undefined) aliases = read.paths!.clone();
+    } catch (_e) {}
+    const closures = dependencies(roots, existsSync(dir) ? realpathSync(dir) : dir, aliases);
     let watched: string[] = [manifest];
     for (const [_root, files] of closures) for (const f of files) watched.push(f);
     note("waiting for changes");
@@ -2181,11 +2313,15 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
         found = unsuppressedHits(src, migrations(parseWithComments(src, numbering), src, importsOf(path, settled)).filter((h) => rules === undefined || rules.includes(h.rule)));
       }
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
-      if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, message: `the file becomes '${basename(at, ".ts")}.fsh', its Fish name; 'fishc lint --fix' renames it` });
+      if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, key: "migrate.fileRenamed", args: [basename(at, ".ts")] });
       for (const hit of found) {
-        const message = hit.message ?? REJECTS[hit.rule]!;
+        // A reject rule's hit says what its rule asks for instead.
+        let args: string[] = [];
+        if (hit.args !== undefined) args = [...hit.args!];
+        const raised = catalogued("E0802", hit.key ?? `migrate.reject${hit.rule}`, args, hit.start, hit.end);
+        const message = raised.message;
         if (!json) {
-          console.log(formatError(new CompileError("E0802", message, hit.start, hit.end), shown, src, `${hit.action} ${hit.rule}`));
+          console.log(formatError(raised, shown, src, `${hit.action} ${hit.rule}`));
           continue;
         }
         const from = locate(src, hit.start);
@@ -2215,7 +2351,7 @@ function unsuppressedHits(src: string, found: Hit[]): Hit[] {
   while (allows.length > 0) sups.push(allows.pop()!);
   const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
   let out = kept;
-  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, message: w.message });
+  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, key: w.key, args: [...w.args] });
   return out;
 }
 
@@ -2505,6 +2641,9 @@ export const callsZlib = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_zlib_").so
 // Whether the IR calls into the brotli half of the runtime, as the compress and zlib modules do.
 export const callsBrotli = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_brotli_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_brotli_/.test(l));
 
+// Whether the IR calls into the image half of the runtime, as the image module does.
+export const callsImage = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_image_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_image_/.test(l));
+
 // Whether the IR calls into the SQLite half of the runtime, as the sqlite module does.
 export const callsUnicode = (ir: Ref<string[]>) => linesWith(ir, "fsh_uni_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_uni_/.test(l));
 export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_sqlite_/.test(l));
@@ -2522,6 +2661,11 @@ export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
+  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  if (codecs !== undefined && "link" in codecs) for (const flag of codecs.link) libraries.push(flag);
+  // Where the allocator is missing, runtimeUnits refuses the build and says so.
+  const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
+  if (allocator !== undefined && "link" in allocator) for (const flag of allocator.link) libraries.push(flag);
   if (!callsTls(ir)) return libraries;
   const openssl = findOpenSsl(target);
   const none: string[] = [];
@@ -2540,12 +2684,15 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   if (js && isWasm(target.triple)) throw new IoError(`fishc build: npm packages run in the JS engine, which isn't built for ${target.triple}; build without --target, or without the package`);
   const flags = [...target.compile, "-funwind-tables", ...threading(target), ...optimization(release, target), ...(pic ? ["-fPIC"] : none), ...(js ? ["-I", engineDir()] : none)];
   const tls = openssl === undefined ? "" : "missing" in openssl ? "-tls-missing" : "-tls";
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === true ? "-profile" : profile === "heap" ? "-heap-profile" : ""}`;
+  const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
+  if (allocator !== undefined && "missing" in allocator) throw new IoError(allocator.missing);
+  const allocatorFlags = allocator !== undefined && "compile" in allocator ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`] : [...none];
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [...(release ? ["#define FSH_RELEASE", `#define FSH_FISHC ${JSON.stringify(VERSION)}`] : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
-  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
+  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...allocatorFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : profile === "trace" ? ["-DFSH_TRACE_RUNTIME"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
   const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
@@ -2554,13 +2701,15 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   if (vendoredZlib) addZlibUnits(zlib, flags);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
   const brotli: Unit[] = brotlienc === undefined ? [] : "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [{ name: "brotli-missing", args: ["-x", "c", "-", ...flags], stdin: brotliStub(brotlienc.missing), inputs: [] }];
+  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  const image: Unit[] = codecs === undefined ? [] : "compile" in codecs ? [{ name: "image", args: ["-x", "c", "-", ...flags, ...codecs.compile], stdin: PIXELS_NATIVE + IMAGE_NATIVE, inputs: [] }] : [{ name: "image-missing", args: ["-x", "c", "-", ...flags], stdin: PIXELS_NATIVE + imageStub(codecs.missing), inputs: [] }];
   const sqlite: Unit[] = callsSqlite(ir) ? [{ name: "sqlite", args: ["-x", "c", "-", ...flags], stdin: SQLITE_NATIVE, inputs: [] }] : [];
   const unicode: Unit[] = callsUnicode(ir) ? [{ name: "unicode", args: ["-x", "c", "-", ...flags], stdin: UNICODE_NATIVE, inputs: [] }] : [];
   const zones: Unit[] = callsZones(ir) ? [{ name: "zones", args: ["-x", "c", "-", ...flags], stdin: ZONES_NATIVE, inputs: [] }] : [];
   const shim = cShimLines(ir);
   const identity: Unit[] = callsIdentity(ir) ? [{ name: "identity", args: ["-x", "c", "-", ...flags], stdin: identitySource(ir, target.package), inputs: [] }] : [];
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];
-  return [runtime, ...engine, ...zlib, ...brotli, ...sqlite, ...unicode, ...zones, ...c, ...identity];
+  return [runtime, ...engine, ...zlib, ...brotli, ...image, ...sqlite, ...unicode, ...zones, ...c, ...identity];
 }
 
 // Whether the program reads process.build, whose values a unit of their own gives at link time, so
@@ -2654,36 +2803,46 @@ class ReplHost {
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
 // so one that can't be computed while compiling fails here; gives the last as `console.log`
-// prints it, when that is certain. With `typeOf`, gives instead the type of the binding named
-// REPL_VALUE, as a diagnostic shows it.
+// prints it, when that is certain, and for a notebook's `cell` only when its type has no richer
+// form. With `type`, gives instead the type of the binding named REPL_VALUE, as a diagnostic
+// shows it, and with `rich` the statements printing its richer form.
 /** @throws {CompileError | Error | IoError} */
-function replComputed(session: Session, file: string, names: Ref<string[]>, typeOf = false): string | undefined {
+function replComputed(session: Session, file: string, names: Ref<string[]>, want: "value" | "cell" | "type" | "rich" = "value"): string | undefined {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   const kept = queries.checked(session, looked, undefined);
   let { checked } = kept;
-  let host = new ReplHost(checked.tables);
-  if (typeOf) {
-    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
-      for (const [_node, local] of host.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
-        const l = host.tables.arenas.localOf(local);
-        if (l.name === REPL_VALUE) return host.tables.typing.show(l.type);
+  if (want === "type" || want === "rich") {
+    let typed: Type | undefined = undefined;
+    for (let i: usize = 1; i <= checked.tables.arenas.instanceCount(); i++) {
+      for (const [_node, local] of checked.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
+        const l = checked.tables.arenas.localOf(local);
+        if (l.name === REPL_VALUE) typed = l.type;
       }
     }
-    return undefined;
+    if (typed === undefined) return undefined;
+    return want === "type" ? checked.tables.typing.show(typed!) : richCode(checked, typed!, RICH_MARK);
   }
   let found: InstanceId[] = [];
   for (const name of names) {
-    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
-      const body = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(i as InstanceId));
+    for (let i: usize = 1; i <= checked.tables.arenas.instanceCount(); i++) {
+      const body = bodyOf(checked.tables.arenas, checked.tables.arenas.instanceOf(i as InstanceId));
       if (body.comptime === "const" && body.name === `const ${name}`) found.push(i as InstanceId);
     }
   }
+  if (want === "cell" && found.length > 0) {
+    const last: Type = checked.tables.arenas.instanceOf(found[found.length - 1]!).returns;
+    if (richCode(checked, last, RICH_MARK) !== "") return undefined;
+  }
+  let host = new ReplHost(checked.tables);
+  const notes = host.tables.comptimeNotes.length;
   let text: string | undefined = undefined;
   for (const id of found) {
     const value = comptimeBody(host, id);
     text = shown(host.tables.typing, value, host.tables.arenas.instanceOf(id).returns, false);
   }
+  // Computing it printed, which only running it shows, so it is built and run instead.
+  if (host.tables.comptimeNotes.length > notes) return undefined;
   return found.length === names.length ? text : undefined;
 }
 
@@ -2699,14 +2858,47 @@ function replError(e: Ref<CompileError>, source: string, at: usize, line: string
 
 // What the repl needs to answer a line: what each check's session is made with, the file each line's program is
 // written to, beside the working directory's own so its imports resolve, and the binary a line
-// that has to run is built as.
-type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; binary: string };
+// that has to run is built as. With `capture`, as a notebook cell runs, what a line prints is kept
+// in `out` and `err` rather than written, and the value of the line's last expression in `result`.
+// `rich` is the richer form the program printed after the value, and `shows` the statements a
+// check of the value's type gave for printing it.
+type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; binary: string; capture: boolean; out: string; err: string; result: string | undefined; rich: string; shows: string };
+
+// Printed between what a captured expression's program printed while computing its value and the
+// value itself, and between the value and its richer form.
+const VALUE_MARK = "\u001dfishc-value\u001d";
+const RICH_MARK = "\u001dfishc-rich\u001d";
+
+function replSay(repl: Mut<Repl>, text: string): void {
+  if (repl.capture) repl.out += text + "\n";
+  else console.log(text);
+}
+
+function replWarn(repl: Mut<Repl>, text: string): void {
+  if (repl.capture) repl.err += text + "\n";
+  else console.error(text);
+}
+
+// What a captured line's program printed, its value split off after VALUE_MARK.
+function replPrinted(repl: Mut<Repl>, stdout: string): void {
+  const at = stdout.lastIndexOf(VALUE_MARK + "\n");
+  if (at < 0) {
+    repl.out += stdout;
+    return;
+  }
+  repl.out += stdout.slice(0, at);
+  const value = stdout.slice(at + (VALUE_MARK.length as i64) + 1);
+  const rich = value.indexOf(RICH_MARK);
+  repl.result = (rich < 0 ? value : value.slice(0, rich)).replace(/\n$/, "");
+  repl.rich = rich < 0 ? "" : value.slice(rich + (RICH_MARK.length as i64)).replace(/\n$/, "");
+}
 
 // Checks `above` at the top level, or checks or runs `before`, the line and `after` in `main`
 // after the kept bindings, adding to what `main` declares each error the check says it throws.
-// Gives "void" for a line that was to be printed and has no value. With `typeOf`, a check prints
-// the type of the binding named REPL_VALUE.
-function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
+// Gives "void" for a line that was to be printed and has no value. With `type`, a check prints
+// the type of the binding named REPL_VALUE, and with `rich` keeps in `shows` the statements
+// printing its richer form.
+function replTried(repl: Mut<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, want: "value" | "type" | "rich" = "value"): "done" | "void" | "failed" {
   for (let attempt = 0; attempt < 8; attempt++) {
     const made = program(state, above, before + line + after, true, awaits);
     try {
@@ -2714,15 +2906,26 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
       if (run) {
         let looked: string[] = [];
         built(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, repl.binary, false, "unwind", [], hostTarget(), false, false, looked);
-        Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+        if (!repl.capture) Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+        else {
+          const ran = Bun.spawnSync([repl.binary], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+          replPrinted(repl, new TextDecoder().decode(ran.stdout));
+          repl.err += new TextDecoder().decode(ran.stderr);
+          const code = ran.exitCode ?? 1;
+          if (code !== 0) {
+            if (repl.err === "") repl.err = `the cell's program ended with exit code ${code}\n`;
+            return "failed";
+          }
+        }
       } else {
-        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], typeOf);
-        if (typed !== undefined) console.log(typed);
+        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], want);
+        if (want === "rich") repl.shows = typed ?? "";
+        else if (typed !== undefined) replSay(repl, typed);
       }
       return "done";
     } catch (e) {
       if (!(e instanceof CompileError)) {
-        console.error((e as { message: string }).message);
+        replWarn(repl, (e as { message: string }).message);
         return "failed";
       }
       let more: string[] = [];
@@ -2733,7 +2936,7 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
       }
       const nothing = e.code === "E0118" || (e.code === "E0305" && e.message.includes("gives nothing once awaited"));
       if (nothing && before !== "") return "void";
-      console.error(replError(e, made.source, above !== "" ? made.at : made.at + before.length, above !== "" ? above : line));
+      replWarn(repl, replError(e, made.source, above !== "" ? made.at : made.at + before.length, above !== "" ? above : line));
       return "failed";
     }
   }
@@ -2742,7 +2945,14 @@ function replTried(repl: Ref<Repl>, state: Mut<ReplState>, above: string, before
 
 // Answers one statement of a line; false when it failed, which drops the rest of the line. A
 // declaration or binding replaces the kept lines declaring the same names once it checks.
-function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+function replEntry(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+  // Only the last statement's value is a cell's result; an earlier one's is printed.
+  const earlier = repl.result;
+  if (earlier !== undefined) {
+    repl.out += earlier + "\n";
+    repl.result = undefined;
+    repl.rich = "";
+  }
   if (entry.kind === "declaration" || entry.kind === "binding") {
     let trial = without(state, entry.names);
     if (!replKept(repl, trial, entry)) return false;
@@ -2758,23 +2968,39 @@ function replEntry(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   if (!entry.awaits) {
     try {
       writeFileSync(repl.file, program(state, `const ${REPL_VALUE} = ${entry.text};`, "", false, false).source);
-      const text = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [REPL_VALUE]);
+      const text = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [REPL_VALUE], repl.capture ? "cell" : "value");
       if (text !== undefined) {
-        console.log(text);
+        if (repl.capture) repl.result = text;
+        else console.log(text);
         return true;
       }
     } catch (_e) {}
   }
-  // An awaited value is named first, since an await can't sit inside the call that prints it.
-  const before = entry.awaits ? `const ${REPL_VALUE} = ` : "console.log(";
-  const after = entry.awaits ? `;\nconsole.log(${REPL_VALUE});` : ");";
+  // An awaited value is named first, since an await can't sit inside the call that prints it, and
+  // so is a captured one, so what computing it prints comes before VALUE_MARK.
+  const named = entry.awaits || repl.capture;
+  const before = named ? `const ${REPL_VALUE} = ` : "console.log(";
+  const mark = repl.capture ? `console.log(${JSON.stringify(VALUE_MARK)});\n` : "";
+  const after = named ? `;\n${mark}console.log(${REPL_VALUE});${replShows(repl, state, entry)}` : ");";
   const printed = replTried(repl, state, "", before, entry.text, after, entry.awaits, true);
   if (printed !== "void") return printed === "done";
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
 }
 
+// The statements printing a captured expression's richer form, by its type, from a check of the
+// line with its value bound; empty when its type has none or the check fails, which the build
+// then reports.
+function replShows(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): string {
+  if (!repl.capture) return "";
+  const err = repl.err;
+  repl.shows = "";
+  const checked = replTried(repl, state, "", `const ${REPL_VALUE} = `, entry.text, ";", entry.awaits, false, "rich");
+  repl.err = err;
+  return checked === "done" && repl.shows !== "" ? "\n" + repl.shows : "";
+}
+
 // Keeps a declaration or binding in `state` once it checks there.
-function replKept(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
+function replKept(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): boolean {
   if (entry.kind === "declaration") {
     if (replTried(repl, state, entry.text, "", "", "", false, false) !== "done") return false;
     state.top.push(entry.text);
@@ -2797,14 +3023,14 @@ function replKept(repl: Ref<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): bo
 }
 
 // Answers one of the repl's own commands.
-function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
+function replCommand(repl: Mut<Repl>, state: Mut<ReplState>, name: string, argument: string): void {
   if (name === "help") {
-    for (const c of COMMANDS) console.log(`${c.usage.padEnd(14)}${c.does}`);
+    for (const c of COMMANDS) replSay(repl, `${c.usage.padEnd(14)}${c.does}`);
     return;
   }
   if (name === "state") {
-    for (const t of state.top) console.log(t);
-    for (const b of state.bindings) console.log(b);
+    for (const t of state.top) replSay(repl, t);
+    for (const b of state.bindings) replSay(repl, b);
     return;
   }
   if (name === "reset") {
@@ -2815,18 +3041,18 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
     return;
   }
   if (name !== "type" && name !== "load" && name !== "save") {
-    console.error(`'.${name}' is not a repl command; .help lists them`);
+    replWarn(repl, `'.${name}' is not a repl command; .help lists them`);
     return;
   }
   if (argument === "") {
-    console.error(`.${name} needs ${name === "type" ? "an expression" : "a file"}`);
+    replWarn(repl, `.${name} needs ${name === "type" ? "an expression" : "a file"}`);
     return;
   }
   if (name === "save") {
     try {
       writeFileSync(argument, program(state, "", "", true, state.awaits).source);
     } catch (e) {
-      console.error((e as { message: string }).message);
+      replWarn(repl, (e as { message: string }).message);
     }
     return;
   }
@@ -2836,14 +3062,32 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
     const list = entries(text);
     if (name === "load") {
       for (const entry of list) if (!isMain(entry) && !replEntry(repl, state, entry)) return;
-    } else if (list.length !== 1 || list[0]!.kind !== "expression") console.error(".type takes one expression");
+    } else if (list.length !== 1 || list[0]!.kind !== "expression") replWarn(repl, ".type takes one expression");
     else {
       // A `let`, so the type widens as a binding's would.
-      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, true);
-      if (shownType === "void") console.log("void");
+      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, "type");
+      if (shownType === "void") replSay(repl, "void");
     }
   } catch (e) {
-    console.error(e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+    replWarn(repl, e instanceof CompileError ? painted(e, name === "load" ? argument : "repl", text) : (e as { message: string }).message);
+  }
+}
+
+// Answers what was typed or a notebook cell holds: one of the repl's commands, or Fish, a
+// statement at a time until one fails. False when something failed.
+function replAnswer(repl: Mut<Repl>, state: Mut<ReplState>, text: string): boolean {
+  const asked = command(text);
+  if (asked !== undefined) {
+    const before = repl.err;
+    replCommand(repl, state, asked.name, asked.argument);
+    return repl.err === before;
+  }
+  try {
+    for (const entry of entries(text)) if (!replEntry(repl, state, entry)) return false;
+    return true;
+  } catch (e) {
+    replWarn(repl, e instanceof CompileError ? painted(e, "repl", text) : (e as { message: string }).message);
+    return false;
   }
 }
 
@@ -2852,7 +3096,7 @@ function replCommand(repl: Ref<Repl>, state: Mut<ReplState>, name: string, argum
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
   const scratch = mkdtempSync(join(tmpdir(), "fishc-repl-"));
-  const repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-repl-${Date.now()}.fsh`), binary: join(scratch, "line") };
+  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-repl-${Date.now()}.fsh`), binary: join(scratch, "line"), capture: false, out: "", err: "", result: undefined, rich: "", shows: "" };
   let state: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
   // An interrupt is how a repl is usually left, and it would leave the line's file behind.
   const file = repl.file;
@@ -2875,21 +3119,119 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
         text += "\n" + more;
       }
       if (text.trim() === ".exit") break;
-      const asked = command(text);
-      if (asked !== undefined) {
-        replCommand(repl, state, asked.name, asked.argument);
-        continue;
-      }
-      try {
-        for (const entry of entries(text)) if (!replEntry(repl, state, entry)) break;
-      } catch (e) {
-        console.error(e instanceof CompileError ? painted(e, "repl", text) : (e as { message: string }).message);
-      }
+      replAnswer(repl, state, text);
     }
   } finally {
     rmSync(repl.file, { force: true });
     rmSync(scratch, { recursive: true, force: true });
   }
+  return process.exit(0);
+}
+
+// A cell's code as `main`'s body after the session's bindings, which completion and inspection
+// check, and where the code starts in it.
+function replCell(state: Ref<ReplState>, code: string): { source: string; at: usize } {
+  return program(state, "", code, true, true);
+}
+
+// What completes the word before a cell's cursor: after a `.`, the members the language server
+// offers there; otherwise the names the session keeps that start with it.
+/** @throws {JsonError} */
+function replCompletion(repl: Mut<Repl>, state: Ref<ReplState>, content: string): string {
+  const asked = cursorOf(content);
+  const code = asked.code;
+  let start = asked.at;
+  while (start > 0 && /[\w$#]/.test(code.charAt((start - 1) as i64))) start--;
+  const typed = code.slice(start as i64, asked.at as i64);
+  let found: string[] = [];
+  if (start > 0 && code.charAt((start - 1) as i64) === ".") {
+    const cell = replCell(state, code);
+    let last: Completed[] = [];
+    const held: Held[] = [];
+    try {
+      const offered = members(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, cell.source, cell.at + asked.at, new Map<string, string>(), last, held);
+      const items = JSON.parse<{ items: { label: string }[] }>(offered).items;
+      for (const item of items) found.push(item.label);
+    } catch (_e) {}
+  } else if (typed !== "") {
+    for (const kept of [...state.top, ...state.bindings]) {
+      try {
+        for (const e of entries(kept)) for (const n of e.names) found.push(n);
+      } catch (_e) {}
+    }
+  }
+  let matches: string[] = [];
+  for (const name of found) if (name.startsWith(typed) && !matches.includes(name)) matches.push(name);
+  matches.sort();
+  return completion(code, matches, start, asked.at);
+}
+
+// The type of what is at a cell's cursor, as hovering names it, when the cell checks.
+/** @throws {JsonError} */
+function replInspected(repl: Mut<Repl>, state: Ref<ReplState>, content: string): string | undefined {
+  const asked = cursorOf(content);
+  const cell = replCell(state, asked.code);
+  let open = new Map<string, string>();
+  open.set(repl.file, cell.source);
+  try {
+    let looked: string[] = [];
+    const made = new Queries(repl.file, undefined, open, true).checked(sessionWith(repl.locked, repl.timed, repl.checking), looked, undefined);
+    const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
+    return typedText(made.checked, index, cell.at + asked.at);
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// `fishc jupyter <connection-file>`: a Jupyter kernel whose cells are answered as the repl answers
+// lines, keeping declarations and bindings from one cell to the next.
+/** @throws {Error | IoError | JsonError} */
+async function runJupyter(path: string, locked: boolean, timed: boolean, checking: boolean): Promise<never> {
+  const connection = readConnection(path);
+  let kernel = await Kernel.open(connection);
+  const scratch = mkdtempSync(join(tmpdir(), "fishc-jupyter-"));
+  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-jupyter-${Date.now()}.fsh`), binary: join(scratch, "cell"), capture: true, out: "", err: "", result: undefined, rich: "", shows: "" };
+  let state: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
+  // Jupyter interrupts by signalling the kernel's process group: the program a cell runs stops,
+  // and the kernel keeps its session.
+  process.on("SIGINT", () => {});
+  let count: i64 = 0;
+  while (true) {
+    const request = await kernel.requests.receive();
+    if (request === null) break;
+    const message: Ref<Message> = request.message;
+    await kernel.publish(message, "status", `{"execution_state":"busy"}`);
+    if (message.type === "execute_request") {
+      const asked = executeOf(message.content);
+      if (asked.storeHistory) count++;
+      if (!asked.silent) await kernel.publish(message, "execute_input", `{"code":${JSON.stringify(asked.code)},"execution_count":${count}}`);
+      repl.out = "";
+      repl.err = "";
+      repl.result = undefined;
+      repl.rich = "";
+      const ok = replAnswer(repl, state, asked.code);
+      const said: [string, string][] = [["stdout", repl.out], ["stderr", ok ? repl.err : ""]];
+      for (const [name, text] of said) if (text !== "" && !asked.silent) await kernel.publish(message, "stream", `{"name":"${name}","text":${JSON.stringify(text)}}`);
+      const result = repl.result;
+      if (!ok) {
+        if (!asked.silent) await kernel.publish(message, "error", `{${failure(repl.err)}}`);
+        await kernel.reply(request, "execute_reply", `{"status":"error","execution_count":${count},${failure(repl.err)}}`);
+      } else {
+        if (result !== undefined && !asked.silent) await kernel.publish(message, "execute_result", `{"execution_count":${count},"data":${displayed(result, repl.rich)},"metadata":{}}`);
+        await kernel.reply(request, "execute_reply", `{"status":"ok","execution_count":${count},"user_expressions":{},"payload":[]}`);
+      }
+    } else if (message.type === "complete_request") await kernel.reply(request, "complete_reply", replCompletion(repl, state, message.content));
+    else if (message.type === "inspect_request") await kernel.reply(request, "inspect_reply", inspection(replInspected(repl, state, message.content)));
+    else {
+      const code = message.type === "is_complete_request" ? JSON.parse<{ code: string }>(message.content).code : "";
+      const answer = answered(message.type, message.content, VERSION, complete(code));
+      if (answer !== undefined) await kernel.reply(request, answer.type, answer.content);
+    }
+    await kernel.publish(message, "status", `{"execution_state":"idle"}`);
+    if (message.type === "shutdown_request") break;
+  }
+  rmSync(repl.file, { force: true });
+  rmSync(scratch, { recursive: true, force: true });
   return process.exit(0);
 }
 
@@ -3108,7 +3450,7 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
       }
     }
     for (const l of left) {
-      const skipped = sourced(new CompileError("W0003", `this route is left out of the ${client ? "client" : "document"}: ${l.why}`, l.start, l.end), undefined, kept.loaded.sources);
+      const skipped = sourced(leftOutWarning(l, client), undefined, kept.loaded.sources);
       console.error(painted(skipped, file, src, "warning"));
     }
     if (out !== undefined) writeFileSync(out!, `${text}\n`);
@@ -3122,6 +3464,67 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
     if (asked.strict && left.length > 0) {
       console.error(`fishc openapi: --strict: ${left.length} route${left.length === 1 ? " is" : "s are"} left out of the document`);
       process.exit(1);
+    }
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed.
+function loadFile(file: string): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc load: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  try {
+    const scenario = scenarioOf(src);
+    const problem = unrunnable(scenario);
+    if (problem !== undefined) fail(`fishc load: '${file}' isn't a scenario: ${problem!}`);
+    return process.exit(runScript(writeLoadProgram(file, scenario), []));
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc load: ${(e as { message: string }).message}`);
+    return process.exit(1);
+  }
+}
+
+// `fishc routes`: prints the routes `file`'s program adds to std's routers, of each router mounted
+// in no other, in the order it tries them: the method, the path and where the route is added, with
+// the router's name when there are several. A route that never runs, or one meeting another with
+// neither the more specific, fails the check as it fails a build.
+/** @throws {Error | IoError} */
+function routesFile(file: string): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc routes: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  try {
+    let looked: string[] = [];
+    // A check read back from the cache would hold no routes.
+    const kept = new Queries(file, undefined, new Map<string, string>()).checked(sessionWith(false, false, true), looked, undefined);
+    const rows = kept.checked.tables.routeTable;
+    if (rows.length === 0) {
+      console.error(`fishc routes: ${file} adds no route with a string method and path to a router it declares`);
+      return process.exit(0);
+    }
+    const several = rows.some((r) => r.router !== rows[0]!.router);
+    let methods: usize = 0;
+    let paths: usize = 0;
+    for (const r of rows) {
+      if (r.method.length > methods) methods = r.method.length;
+      if (r.path.length > paths) paths = r.path.length;
+    }
+    for (const r of rows) {
+      const at = sourceOf(src, file, r.start, kept.loaded.sources);
+      const place = locate(at.src, at.offset);
+      console.log(`${several ? `${r.router} ` : ""}${r.method.padEnd(methods)}  ${r.path.padEnd(paths)}  ${at.file}:${place.line}:${place.col}`);
     }
   } catch (e) {
     if (e instanceof CompileError) console.error(painted(e, file, src));
@@ -3643,6 +4046,134 @@ function buildAddon(session: BuildSession, file: string, out: string | undefined
   }
 }
 
+// `fishc build --python`: the file's exports as a CPython extension module on the stable ABI,
+// `<name>.abi3.so` beside it unless `out` says where, with the `<name>.pyi` stub beside that. The
+// module is named by the output's file name up to its first dot. Gives the exit code.
+/** @throws {IoError} */
+function buildPython(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean): i64 {
+  const src = readFileSync(file, "utf8");
+  const output = out ?? join(dirname(file), `${basename(file, ".fsh")}.abi3.so`);
+  const module = basename(output).split(".")[0]!;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(module)) {
+    console.error(`fishc build: a Python module's name is an identifier, which '${module}' isn't; rename the file or name the module with -o <name>.abi3.so`);
+    return 1;
+  }
+  const dir = mkdtempSync(join(tmpdir(), "fishc-python-"));
+  const entry = join(dir, "python.fsh");
+  try {
+    const includes = pythonIncludes();
+    const from = relative(dir, resolve(file));
+    const made = pythonOf(src, from.startsWith(".") ? from : `./${from}`, module);
+    writeFileSync(entry, made.fish);
+    writeFileSync(join(dir, "glue.c"), made.glue);
+    const warnings = buildLibrary(session, entry, resolve(output), "shared", release, "unwind", [], hostTarget(), debug, join(dir, "glue.c"), [...includes, "-DPy_LIMITED_API=0x030A0000"]);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    writeFileSync(join(dirname(output), `${module}.pyi`), made.pyi);
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(existsSync(entry) ? painted(e, entry, readFileSync(entry, "utf8")) : painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
+// component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
+// with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
+// library of a generated entry, linked with its C glue as a WASI reactor, then embedded with the
+// WIT and made a component by wasm-tools. Gives the exit code.
+/** @throws {IoError} */
+function buildComponent(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean, sysroot: string | undefined): i64 {
+  const src = readFileSync(file, "utf8");
+  const output = out ?? `${basename(file, ".fsh")}.wasm`;
+  const dir = mkdtempSync(join(tmpdir(), "fishc-component-"));
+  const entry = join(dir, "component.fsh");
+  try {
+    const target = resolveTarget("wasm32-wasip2", sysroot);
+    const from = relative(dir, resolve(file));
+    const made = componentOf(src, from.startsWith(".") ? from : `./${from}`, packageName(file), basename(file, ".fsh"));
+    writeFileSync(entry, made.fish);
+    const glue = join(dir, "glue.c");
+    writeFileSync(glue, made.glue);
+    const wit = join(dir, "world.wit");
+    writeFileSync(wit, made.wit);
+    const core = join(dir, "core.wasm");
+    const embedded = join(dir, "embedded.wasm");
+    const warnings = linkedReactor(session, entry, core, glue, release, target, debug);
+    run(["wasm-tools", "component", "embed", wit, "--world", made.world, core, "-o", embedded]);
+    run(["wasm-tools", "component", "new", embedded, "-o", output]);
+    writeFileSync(`${output.endsWith(".wasm") ? output.slice(0, -5) : output}.wit`, made.wit);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(existsSync(entry) ? painted(e, entry, readFileSync(entry, "utf8")) : painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A library of `file` linked with the C `glue` into the core module of a component, `out`: a WASI
+// reactor, whose `_initialize` sets the program's constants up and whose exports the glue names.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function linkedReactor(session: BuildSession, file: string, out: string, glue: string, release: boolean, target: Target, debug: boolean): CompileError[] {
+  const src = readFileSync(file, "utf8");
+  let { core, caches } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  let looked: string[] = [];
+  const made = compiledIn(newCompilation(core), src, file, release, "abort", true, false, debug, looked);
+  const pieces: Ref<string[]> = made.ir;
+  if (rustShim(made.loaded.rust, made.checked) !== undefined) refuseForeignRust(target);
+  let building = together(newSession(), caches);
+  let objects: string[] = [];
+  for (const o of cachedObjects(building, runtimeUnits(pieces, release, false, copyTarget(target)))) objects.push(o);
+  for (const o of mathObjects(building, [...target.compile])) objects.push(o);
+  const g: string[] = debug ? ["-g"] : [];
+  run([target.cc ?? "clang", ...target.compile, ...target.link, "-mexec-model=reactor", "-x", "ir", "-", "-x", "c", glue, "-x", "none", ...objects, "-o", out, ...optimization(release, target), ...g, "-lm", ...runtimeLinks(pieces, target)], pieces.join("\n"));
+  return made.checked.warnings;
+}
+
+// The name of the package holding `file`, or the file's own name when it is in none.
+function packageName(file: string): string {
+  const manifest = findManifest(dirname(resolve(file)));
+  if (manifest === undefined) return basename(file, ".fsh");
+  try {
+    return loadManifest(manifest).name;
+  } catch (_e) {
+    return basename(file, ".fsh");
+  }
+}
+
+// `fishc wit`: the WIT a wasm32-wasip2 build of `file` writes beside the component.
+function witFile(file: string): never {
+  if (!file.endsWith(".fsh")) fail(`fishc wit: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc wit: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    process.stdout.write(componentOf(src, file, packageName(file), basename(file, ".fsh")).wit);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc wit: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// The include flags `python3-config` gives for Python's headers.
+/** @throws {Error | IoError} */
+function pythonIncludes(): string[] {
+  const missing = "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
+  if (Bun.which("python3-config") === null) throw new Error(missing);
+  const found = Bun.spawnSync(["python3-config", "--includes"]);
+  const flags = new TextDecoder().decode(found.stdout).trim();
+  if (found.exitCode !== 0 || flags === "") throw new Error(missing);
+  return flags.split(/\s+/);
+}
+
 // `fishc build --mobile ios|android|react-native`: the file's exports as a module an app calls, in
 // `<name>-<platform>` beside it unless `out` says where. A panic aborts, since unwinding into Swift
 // or JNI frames is undefined. Gives the exit code.
@@ -3777,6 +4308,28 @@ function ranProgram(binary: string, args: Ref<string[]>): i64 {
   return ran.exitCode ?? 128 + (found === undefined ? 0 : found[1]);
 }
 
+// The cached binary for `script` when the script, what it imports and fishc are all as they were
+// when it was built, else a fresh build kept for the next run; undefined, with why printed, when it
+// doesn't build.
+/** @throws {IoError} */
+function scriptBinary(script: string): string | undefined {
+  const cached = cachedScript(script);
+  if (cached !== undefined) return cached;
+  let temp = "";
+  try {
+    temp = scriptBuildPath(script);
+    let looked: string[] = [];
+    const made = built(sessionWith(false, false, false), script, temp, false, "unwind", [], hostTarget(), false, false, looked);
+    for (const w of made.warnings) console.error(painted(w, script, readFileSync(script, "utf8"), "warning"));
+    return keepScript(script, temp, looked);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, script, readFileSync(script, "utf8")));
+    else console.error((e as { message: string }).message);
+    if (temp !== "") rmSync(temp, { force: true });
+    return undefined;
+  }
+}
+
 // `fishc fuzz routes`: the program built with a serve that fuzzes the handler it is given, run with
 // the runs and seed in its environment. Its exit code is the report's: 1 when a route failed.
 /** @throws {IoError} */
@@ -3834,27 +4387,128 @@ function proxyOf(session: BuildSession, entry: string, fallback: string, shadow:
   return builtAndRun(session, entry, { triple: "", release: false, flags: [], proxy: true }, env, "proxy");
 }
 
-// `fishc script.fsh args...`: the cached binary when the script, what it imports and fishc are all
-// as they were when it was built, else a fresh build kept for the next run.
+// `fishc script.fsh args...`, from the cached binary when it is current.
 /** @throws {IoError} */
 function runScript(script: string, args: Ref<string[]>): i64 {
-  let binary = cachedScript(script);
-  if (binary === undefined) {
-    let temp = "";
-    try {
-      temp = scriptBuildPath(script);
-      let looked: string[] = [];
-      const made = built(sessionWith(false, false, false), script, temp, false, "unwind", [], hostTarget(), false, false, looked);
-      for (const w of made.warnings) console.error(painted(w, script, readFileSync(script, "utf8"), "warning"));
-      binary = keepScript(script, temp, looked);
-    } catch (e) {
-      if (e instanceof CompileError) console.error(painted(e, script, readFileSync(script, "utf8")));
-      else console.error((e as { message: string }).message);
-      if (temp !== "") rmSync(temp, { force: true });
-      return 1;
+  const binary = scriptBinary(script);
+  return binary === undefined ? 1 : ranProgram(binary!, args);
+}
+
+// A site's program built as a script, or undefined, with why printed, when it doesn't build.
+function siteBinary(script: string): string | undefined {
+  try {
+    return scriptBinary(script);
+  } catch (e) {
+    console.error(`fishc site: ${(e as { message: string }).message}`);
+    return undefined;
+  }
+}
+
+// What `fishc db <command>`'s program prints reading the database `url`: its columns, or with
+// `views` its views' names. The program is kept under the cache, so only the first read builds it.
+/** @throws {IoError} */
+function dbRead(command: string, url: string, views: boolean): string {
+  if (dialectOf(url) === "sqlite" && !existsSync(url)) fail(`fishc db ${command}: there's no SQLite database at '${url}'; give the path of one, or a postgres:// URL`);
+  const script = join(cacheDir(), "db", "pull.fsh");
+  try {
+    mkdirSync(dirname(script), { recursive: true });
+    if (!existsSync(script) || readFileSync(script, "utf8") !== PULL_PROGRAM) writeFileSync(script, PULL_PROGRAM);
+  } catch (e) {
+    fail(`fishc db ${command}: can't write the program that reads the database: ${(e as { message: string }).message}`);
+  }
+  const binary = scriptBinary(script);
+  if (binary === undefined) fail(`fishc db ${command}: the program that reads the database didn't build`);
+  const ran = Bun.spawnSync(views ? [binary!, url, "views"] : [binary!, url], { stdout: "pipe", stderr: "pipe" });
+  const decoder = new TextDecoder();
+  if (ran.exitCode !== 0) fail(`fishc db ${command}: ${decoder.decode(ran.stderr).trim()}`);
+  return decoder.decode(ran.stdout);
+}
+
+// `fishc db pull`: the tables of the database `url` names as Fish types, printed or written to `out`.
+/** @throws {IoError} */
+function dbPull(url: string, out: string | undefined): never {
+  const read = dbRead("pull", url, false);
+  let source = "";
+  try {
+    source = tableTypes(dialectOf(url), JSON.parse<DbColumn[]>(read));
+    if (out === undefined) process.stdout.write(source);
+    else writeFileSync(out!, source);
+  } catch (e) {
+    fail(`fishc db pull: ${(e as { message: string }).message}`);
+  }
+  return process.exit(0);
+}
+
+// One side of `fishc db diff`: a file of Fish table types when it ends in .fsh, else a database.
+function diffSide(dialect: Dialect, side: string): Table[] {
+  try {
+    if (side.endsWith(".fsh")) return typeTables(dialect, side, readFileSync(side, "utf8"));
+    let views: string[] = [];
+    for (const v of JSON.parse<{ name: string }[]>(dbRead("diff", side, true))) views.push(v.name.clone());
+    return databaseTables(JSON.parse<DbColumn[]>(dbRead("diff", side, false)), views);
+  } catch (e) {
+    return fail(`fishc db diff: ${(e as { message: string }).message}`);
+  }
+}
+
+// A yes or no to `question`, asked on stderr and answered by a line of stdin, asked again until
+// the answer is one; with no input left the diff stops, since guessing could drop a table's rows.
+function answer(question: string): boolean {
+  while (true) {
+    process.stderr.write(`fishc db diff: ${question} [y/n] `);
+    let line: u8[] = [];
+    let byte = new Uint8Array(1);
+    let ended = false;
+    while (true) {
+      let n: i64 = 0;
+      try {
+        n = readSync(0, byte, 0, 1, null);
+      } catch (e) {
+        n = 0;
+      }
+      if (n <= 0) {
+        ended = true;
+        break;
+      }
+      if (byte[0]! === 10) break;
+      line.push(byte[0]!);
+    }
+    const said = new TextDecoder().decode(line).trim().toLowerCase();
+    if (said === "y" || said === "yes") return true;
+    if (said === "n" || said === "no") return false;
+    if (ended) {
+      process.stderr.write("\n");
+      return fail(`fishc db diff: ${question} answer y or n on standard input`);
     }
   }
-  return ranProgram(binary!, args);
+}
+
+// `fishc db diff`: the SQL migrating a database from `from`'s tables to `to`'s, printed or written
+// to `out`. The dialect is the databases' when either side is one, else `dialect`, Postgres unless given.
+/** @throws {IoError} */
+function dbDiff(from: string, to: string, dialect: string | undefined, out: string | undefined): never {
+  if (dialect !== undefined && dialect !== "postgres" && dialect !== "sqlite") fail(`fishc db diff: '${dialect}' isn't a dialect; give postgres or sqlite`);
+  let chosen: Dialect = dialect === "sqlite" ? "sqlite" : "postgres";
+  let databases: string[] = [];
+  for (const side of [from, to]) if (!side.endsWith(".fsh")) databases.push(side);
+  if (databases.length > 0) {
+    const found = dialectOf(databases[0]!);
+    for (const d of databases) if (dialectOf(d) !== found) fail("fishc db diff: one side is a Postgres database and the other a SQLite one; compare a database with table types, or two of one kind");
+    if (dialect !== undefined && dialect !== found) fail(`fishc db diff: --dialect ${dialect} doesn't match the ${found} database given`);
+    chosen = found;
+  }
+  const sql = diffSql(chosen, diffSide(chosen, from), diffSide(chosen, to), answer);
+  if (sql === "") {
+    console.error("fishc db diff: no changes");
+    return process.exit(0);
+  }
+  try {
+    if (out === undefined) process.stdout.write(sql);
+    else writeFileSync(out!, sql);
+  } catch (e) {
+    fail(`fishc db diff: ${(e as { message: string }).message}`);
+  }
+  return process.exit(0);
 }
 
 /** @throws {Error | IoError | JsonError} */
@@ -3928,6 +4582,7 @@ async function main(): Promise<void> {
           expose: { type: "string", multiple: true },
           "ca-certs": { type: "boolean" },
           addon: { type: "boolean" },
+          python: { type: "boolean" },
           mobile: { type: "string" },
           arena: { type: "string" },
           types: { type: "boolean" },
@@ -3951,6 +4606,8 @@ async function main(): Promise<void> {
           git: { type: "string" },
           rev: { type: "string" },
           "dry-run": { type: "boolean" },
+          dialect: { type: "string" },
+          since: { type: "string" },
           "allow-dirty": { type: "boolean" },
           submit: { type: "boolean" },
           fork: { type: "string" },
@@ -3962,6 +4619,7 @@ async function main(): Promise<void> {
           leaks: { type: "boolean" },
           profile: { type: "boolean" },
           "heap-profile": { type: "boolean" },
+          "trace-runtime": { type: "boolean" },
           debug: { type: "boolean", short: "g" },
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
@@ -3972,6 +4630,7 @@ async function main(): Promise<void> {
           fallback: { type: "string" },
           shadow: { type: "boolean" },
           sanitize: { type: "string", multiple: true },
+          allocator: { type: "string" },
           rule: { type: "string", multiple: true },
           "pgo-instrument": { type: "boolean" },
           pgo: { type: "string", multiple: true },
@@ -4006,10 +4665,12 @@ async function main(): Promise<void> {
           seeds: { type: "string" },
           "no-doc": { type: "boolean" },
           coverage: { type: "boolean" },
+          mutate: { type: "boolean" },
           "coverage-reporter": { type: "string" },
           "show-output": { type: "boolean" },
           flag: { type: "string", multiple: true },
           package: { type: "string", short: "p" },
+          template: { type: "string" },
           learn: { type: "boolean" },
           os: { type: "string" },
           url: { type: "string" },
@@ -4082,6 +4743,16 @@ async function main(): Promise<void> {
     if (positionals.length !== 1 || flags.some((k) => k !== "panic")) fail(usageOf("repl"));
     runRepl(locked, timed, checking);
   }
+  if (command === "jupyter") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("jupyter"));
+    try {
+      if (named! === "install") console.log(`wrote ${install(process.execPath)}`);
+      else await runJupyter(named!, locked, timed, checking);
+    } catch (e) {
+      fail((e as { message: string }).message);
+    }
+    return;
+  }
   // Parses a file without checking it, for test programs that only have to parse.
   if (command === "parse") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("parse"));
@@ -4143,11 +4814,19 @@ async function main(): Promise<void> {
     if (!/^\d{1,9}$/.test(seed)) fail(`fishc mock: '--seed ${seed}' isn't a seed; give a whole number below 1000000000`);
     mockFile(named!, port, seed);
   }
+  if (command === "load") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("load"));
+    loadFile(named!);
+  }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
     if (positionals.length > 2 || (sub !== undefined && sub !== "hint") || flags.some((k) => k !== "panic" && k !== "check")) fail(usageOf("learn"));
     const code = await learn(sub === "hint", values.check === true);
     process.exit(code);
+  }
+  if (command === "routes") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("routes"));
+    routesFile(named!);
   }
   if (command === "client") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "types")) fail(usageOf("client"));
@@ -4178,8 +4857,8 @@ async function main(): Promise<void> {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("allocs"));
     allocsReport(named!, values.release === true, values.top, values.json === true);
   }
-  if (command === "db") {
-    if (positionals.length !== 3 || positionals[1] !== "check" || flags.some((k) => k !== "panic" && k !== "url" && k !== "strict")) fail(usageOf("db"));
+  if (command === "db" && positionals[1] === "check") {
+    if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "url" && k !== "strict")) fail(usageOf("db"));
     const code = await dbCheck(positionals[2]!, values.url ?? process.env.DATABASE_URL, values.strict === true);
     process.exit(code);
   }
@@ -4215,6 +4894,27 @@ async function main(): Promise<void> {
       fail(`fishc heap diff: ${e.message}`);
     }
     process.exit(0);
+  }
+  if (command === "db") {
+    if (positionals.length === 4 && positionals[1] === "diff" && !flags.some((k) => k !== "panic" && k !== "out" && k !== "dialect")) dbDiff(positionals[2]!, positionals[3]!, values.dialect, values.out);
+    if (positionals.length !== 3 || positionals[1] !== "pull" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("db"));
+    dbPull(positionals[2]!, values.out);
+  }
+  if (command === "site") {
+    const sub = positionals.length > 1 ? positionals[1] : "";
+    if ((sub !== "build" && sub !== "serve") || positionals.length > 3 || flags.some((k) => k !== "panic" && k !== "out" && (sub !== "serve" || k !== "port"))) fail(usageOf("site"));
+    const root = positionals.length > 2 ? positionals[2]! : ".";
+    const problem = notSite(root);
+    if (problem !== undefined) fail(`fishc site: ${problem!}`);
+    const siteOut = values.out ?? join(root, "dist");
+    if (sub === "build") process.exit(buildSiteOnce(root, siteOut, "build", siteBinary) === undefined ? 1 : 0);
+    const port = values.port ?? "3000";
+    if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535) fail(`fishc site: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`);
+    await watchSite(root, siteOut, port, siteBinary);
+  }
+  if (command === "wit") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("wit"));
+    witFile(named!);
   }
   if (command === "bind") {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
@@ -4393,7 +5093,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "mutate" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -4403,6 +5103,10 @@ async function main(): Promise<void> {
     if (reporter !== undefined && reporter !== "text" && reporter !== "lcov") fail(`fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`);
     if (values.coverage === true && (values.watch === true || values.interpret === true)) fail("fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret");
     if (values.coverage === true) options.coverage = reporter === "lcov" ? "lcov" : "text";
+    // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
+    // how are refused rather than half applied.
+    const alone = ["watch", "interpret", "coverage", "sim", "repeat", "failed", "shard", "update", "debug", "out"];
+    if (values.mutate === true && flags.some((k) => alone.includes(k))) fail("fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --coverage, --sim, --repeat, --failed, --shard, --update or -g");
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);
@@ -4432,6 +5136,10 @@ async function main(): Promise<void> {
     if (values.watch === true) {
       const watched = await watchTests(sessionFor, dirname(found!), file, values.release === true, options);
       process.exit(watched);
+    }
+    if (values.mutate === true) {
+      const mutants = await mutatePackage(sessionFor, dirname(found!), file, values.release === true, options);
+      process.exit(mutants);
     }
     const code = await testPackage(sessionFor(), dirname(found!), file, values.release === true, options);
     process.exit(code);
@@ -4532,6 +5240,7 @@ async function main(): Promise<void> {
       if (packed.unsafe.length === 0 && deps.length === 0) console.log(`no unsafe in ${packed.manifest.name} or its dependencies`);
       for (const u of packed.unsafe) console.log(`unsafe: ${u.file}:${u.line}:${u.col} ${u.what}`);
       for (const d of deps) console.log(`unsafe: the dependency '${d.name}' ${d.text} uses unsafe`);
+      if (values["dry-run"] !== true) checkCompatible(packed);
       if (values["dry-run"] !== true && sparseBase(registryUrl(packed.manifest)) !== undefined) {
         if (submitting) fail("fishc publish: --submit opens a pull request against a git index; a registry server takes the release itself");
         console.log(`published ${packed.manifest.name} ${packed.manifest.version} to ${upload(packed)}`);
@@ -4551,6 +5260,43 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc publish: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "audit-unsafe") {
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "since" && k !== "offline" && k !== "locked")) fail(usageOf("audit-unsafe"));
+    const manifestFile = file === undefined ? findManifest(process.cwd()) ?? fail(`fishc audit-unsafe: no ${MANIFEST} here or in any directory above; give a file, or run it inside a package`) : undefined;
+    let entry = file ?? "";
+    let shownFile = entry;
+    try {
+      if (manifestFile !== undefined) {
+        const manifest = loadManifest(manifestFile!, "entry");
+        entry = join(manifest.dir, manifest.entry);
+        shownFile = relative(process.cwd(), manifestFile!);
+      }
+      const since = values.since;
+      // Read before loading, which may rewrite fish.lock.
+      const earlierGiven = since !== undefined ? readFileSync(since!, "utf8") : undefined;
+      let compilation = newCompilation(sessionFor());
+      const loaded = load(compilation, entry);
+      let audits = auditLoaded(loaded, relative(process.cwd(), entry));
+      const packages: Ref<FishPackage[] | undefined> = loaded.fish;
+      let changes: string[] | undefined = undefined;
+      if (packages !== undefined) {
+        const rootDir = packages[0]!.dir;
+        const shared = workspaceOf(rootDir);
+        const lockDir = shared !== undefined ? shared!.dir : rootDir;
+        const earlier = earlierGiven ?? committedLock(lockDir);
+        if (earlier !== undefined) changes = markChanges(audits, lockDir, earlier!);
+      }
+      for (const line of auditReport(audits, changes, since !== undefined ? fromHere(since!) : "the committed fish.lock")) console.log(line);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const shown = shownFile !== "" ? shownFile : entry;
+        console.error(painted(e, shown, existsSync(shown) ? readFileSync(shown, "utf8") : ""));
+        process.exit(1);
+      }
+      fail(`fishc audit-unsafe: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
@@ -4624,7 +5370,7 @@ async function main(): Promise<void> {
   }
   if (command === "new" || command === "init") {
     const usage = usageOf(command!);
-    const extra = flags.some((k) => k !== "panic");
+    const extra = flags.some((k) => k !== "panic" && k !== "template");
     if (positionals.length > 2 || extra || (command === "new" && file === undefined)) fail(usage);
     const dir = command === "new" ? join(process.cwd(), file!) : process.cwd();
     const name = file ?? basename(dir);
@@ -4633,7 +5379,10 @@ async function main(): Promise<void> {
     }
     if (command === "new" && !vacant(dir)) fail(`fishc new: '${file ?? ""}' already exists and isn't empty; choose another name, or run 'fishc init' inside it`);
     if (command === "init" && existsSync(join(dir, MANIFEST))) fail(`fishc init: there is already a ${MANIFEST} here`);
-    createPackage(dir, name);
+    const chosen = values.template;
+    const template = chosen !== undefined ? templateFor(chosen, name) : undefined;
+    if (chosen !== undefined && template === undefined) fail(`fishc ${command ?? ""}: there is no template '${chosen}'; the templates are ${TEMPLATES.join(", ")}`);
+    createPackage(dir, name, template);
     console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
     process.exit(0);
   }
@@ -4650,7 +5399,8 @@ async function main(): Promise<void> {
   if (size && command !== "build") fail(`fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`);
   if (values.profile === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`);
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
-  const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : false;
+  if (values["trace-runtime"] === true && (values.profile === true || values["heap-profile"] === true)) fail(`fishc ${command ?? ""}: '--trace-runtime' and '${values.profile === true ? "--profile" : "--heap-profile"}' each instrument the program on their own; build with one of them`);
+  const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : values["trace-runtime"] === true ? "trace" : false;
   if ((values["pgo-instrument"] === true || values.pgo !== undefined) && command !== "build") fail(`fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw'`);
   const paths: Ref<string[] | undefined> = values["watch-path"];
   const watching = values.clear === true || values.debounce !== undefined || paths !== undefined;
@@ -4662,6 +5412,9 @@ async function main(): Promise<void> {
   if (cpu !== undefined && !release) fail("fishc build: '--target-cpu' tunes a release build; add '--release'");
   const extra: string[] = paths !== undefined ? paths.slice() : [];
   for (const p of extra) if (existsSync(p) && statSync(p).isDirectory()) fail(`fishc watch: '--watch ${p}' names a directory; name each file to watch`);
+  const allocator = values.allocator;
+  if (allocator !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes`);
+  if (allocator !== undefined && !ALLOCATORS.includes(allocator)) fail(`fishc build: '--allocator' takes mimalloc or jemalloc, not '${allocator}'; leave it out for the system allocator`);
   if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes`);
   let target = file;
   let out = values.out;
@@ -4672,7 +5425,7 @@ async function main(): Promise<void> {
       const manifest = loadManifest(found, "entry");
       // An entry inside a package nested here would build as that package's program.
       const holder = findManifest(dirname(realpathSync(join(manifest.dir, manifest.entry))));
-      if (holder !== undefined && realpathSync(holder) !== realpathSync(found!)) throw fieldError(found, "entry", `the entry '${manifest.entry}' is a file inside the package '${loadManifest(holder).name}'; a package's entry is one of its own files`);
+      if (holder !== undefined && realpathSync(holder) !== realpathSync(found!)) throw fieldError(found, "entry", "manifest.entryInPackage", [manifest.entry, loadManifest(holder).name]);
       target = relative(process.cwd(), join(manifest.dir, manifest.entry));
       if (out === undefined) out = join(manifest.dir, "target", release ? "release" : "debug", manifest.name);
       if (values["emit-llvm"] !== true && command !== "check" && values.check !== true) mkdirSync(dirname(out), { recursive: true });
@@ -4685,8 +5438,8 @@ async function main(): Promise<void> {
   }
   const llvm = values["emit-llvm"] === true;
   const asJson = values.json === true;
-  if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile and addon builds don't report through yet; leave it out");
-  if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
+  if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile, addon and Python module builds don't report through yet; leave it out");
+  if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
   const asm = values["emit-asm"] === true;
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
@@ -4821,8 +5574,12 @@ async function main(): Promise<void> {
   }
   if (command === "build" && values.mobile !== undefined) {
     const platform = values.mobile!;
-    if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
+    if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || values.python === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
     process.exit(buildMobile(sessionFor, file!, platform, values.out, release, values.debug === true, values.sysroot));
+  }
+  if (command === "build" && values.python === true) {
+    if (file === undefined || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
+    process.exit(buildPython(sessionFor(), file!, values.out, release, values.debug === true));
   }
   if (command === "build" && values.addon === true) {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
@@ -4838,7 +5595,7 @@ async function main(): Promise<void> {
   if (json !== undefined && lib !== undefined) fail("fishc build: '--timings-json' times an executable's build; leave out '--lib' to time the program it would be built from");
   if (leaks && lib !== undefined) fail("fishc build: '--leaks' can't build a library; build the program that uses it with '--leaks' instead");
   if (profile !== false && lib !== undefined) {
-    const flag = profile === "heap" ? "--heap-profile" : "--profile";
+    const flag = profilingFlag(profile);
     fail(`fishc build: '${flag}' can't build a library; build the program that uses it with '${flag}' instead`);
   }
   if (values.static === true && lib !== undefined) fail("fishc build: '--static' builds an executable, not a library; leave out '--lib', or '--static'");
@@ -4859,7 +5616,7 @@ async function main(): Promise<void> {
   if (values.dockerfile === true && values.static !== true) fail("fishc build: '--dockerfile' writes an image holding only the binary, which needs it built with '--static'");
   if (values.target === "js") {
     if (llvm || values.static === true || values.dockerfile === true || sanitize !== undefined || instrumenting || profiles.length > 0 || leaks || profile !== false || links.length > 0 || values.sysroot !== undefined || values.debug === true || values.timings === true) {
-      fail("fishc build: a js build is a JavaScript module and its .d.ts, so '--emit-llvm', '--static', '--dockerfile', '--sanitize', '--pgo-instrument', '--pgo', '--leaks', '--profile', '--heap-profile', '--link', '--sysroot', '-g' and '--timings' don't apply; leave them out");
+      fail("fishc build: a js build is a JavaScript module and its .d.ts, so '--emit-llvm', '--static', '--dockerfile', '--sanitize', '--pgo-instrument', '--pgo', '--leaks', '--profile', '--heap-profile', '--trace-runtime', '--link', '--sysroot', '-g' and '--timings' don't apply; leave them out");
     }
     try {
       const warnings = buildJs(sessionFor(), target!, out, release, lib !== undefined);
@@ -4878,9 +5635,15 @@ async function main(): Promise<void> {
     if (values.static === true) fail(`${what}, which holds everything it links already; leave out '--static'`);
     if (sanitize !== undefined) fail(`${what}, and clang has no sanitizer runtimes for wasm32; leave out '--sanitize'`);
     if (instrumenting || profiles.length > 0) fail(`${what}, and clang has no profile runtime for wasm32; leave out '${pgo}'`);
-    if (profile !== false) fail(`${what}, and WASI has no signals to sample or report a profile with; leave out '${profile === "heap" ? "--heap-profile" : "--profile"}'`);
+    if (profile === "trace") fail(`${what}, which '--trace-runtime' doesn't record yet; leave it out`);
+    if (profile !== false) fail(`${what}, and WASI has no signals to sample or report a profile with; leave out '${profilingFlag(profile)}'`);
     // --panic defaults to unwind, so only one written out is refused.
     if (panicName === "unwind" && Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic="))) fail(`${what}, which can't unwind, so a panic in it prints its message and exits with 101; leave out '--panic=unwind'`);
+  }
+  if (values.target === "wasm32-wasip2") {
+    if (llvm || leaks || links.length > 0 || values.timings === true || values.sbom === true || asJson) fail("fishc build: a wasm32-wasip2 build is a component made from the file's exports, which '--emit-llvm', '--leaks', '--link', '--timings', '--sbom' and '--json' don't apply to yet; leave them out");
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    process.exit(buildComponent(sessionFor(), target!, out, release, values.debug === true, values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined)));
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
   if (cpu !== undefined && (llvm || values.target === "js" || bare)) fail("fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU");
@@ -4890,7 +5653,7 @@ async function main(): Promise<void> {
     const what = `fishc build: a ${values.target ?? ""} build has no runtime`;
     if (lib !== undefined) fail(`${what}; it is an image for the board, not a library, so leave out '--lib'`);
     if (values.static === true || values.dockerfile === true) fail(`${what} and links everything it holds already; leave out '--static'`);
-    if (sanitize !== undefined || instrumenting || profiles.length > 0 || profile !== false || leaks) fail(`${what} to report from; leave out '--sanitize', '--pgo', '--profile', '--heap-profile' and '--leaks'`);
+    if (sanitize !== undefined || instrumenting || profiles.length > 0 || profile !== false || leaks) fail(`${what} to report from; leave out '--sanitize', '--pgo', '--profile', '--heap-profile', '--trace-runtime' and '--leaks'`);
     if (links.length > 0) fail(`${what} and links no C libraries; leave out '--link'`);
     if (Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic="))) fail(`${what}, and a panic there halts; leave out '--panic'`);
   }
@@ -4899,7 +5662,8 @@ async function main(): Promise<void> {
     if (lib !== undefined) fail(`${what} is an executable; libraries for Windows aren't built yet, so leave out '--lib'`);
     if (values.static === true) fail(`${what} links its C runtime and threads into the executable already; leave out '--static'`);
     if (sanitize !== undefined) fail(`${what} has no sanitizer runtime in llvm-mingw; leave out '--sanitize'`);
-    if (profile !== false) fail(`${what} has no signals to sample or report a profile with; leave out '${profile === "heap" ? "--heap-profile" : "--profile"}'`);
+    if (profile === "trace") fail(`${what} isn't one '--trace-runtime' records yet; leave it out`);
+    if (profile !== false) fail(`${what} has no signals to sample or report a profile with; leave out '${profilingFlag(profile)}'`);
   }
   // A module never unwinds: WASI preview 1 has no exceptions to unwind with.
   const panicking: Panic = wasm ? "abort" : panic;
@@ -4920,7 +5684,8 @@ async function main(): Promise<void> {
       const tuned = cpu !== undefined ? cpuTarget(base, cpu!) : base;
       const sanitizing = sanitize !== undefined ? sanitizedTarget(tuned, sanitize) : size ? sizeTarget(tuned) : tuned;
       const placed: Target = { ...sanitizing, package: dirname(resolve(target!)), opt };
-      const platform = linking(instrumenting ? withFlags(placed, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(placed, pgoUse(profiles)) : placed);
+      let platform = linking(instrumenting ? withFlags(placed, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(placed, pgoUse(profiles)) : placed);
+      platform.allocator = allocator;
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
       const lambda = isLambda(platform.triple);

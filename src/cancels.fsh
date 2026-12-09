@@ -1,6 +1,6 @@
 import { bodyOf, type Body, type Instance, type InstanceId, type LocalId } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import type { Expr, Pattern, Stmt } from "./parser.fsh";
 import { stdModuleAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -81,7 +81,7 @@ function hazards(events: Ref<Event[]>): { at: Expr; root: string }[] {
 }
 
 function warning(at: Ref<Expr>, root: string): CompileError {
-  return new CompileError("W0012", `cancelling at this await leaves '${root}' with what was written to it before and not what is written after; make both changes on one side of the await, or undo the first with a 'using' guard`, at.start, at.end);
+  return catalogued("W0012", "warnings.cancelHazard", [root], at.start, at.end);
 }
 
 // What a walk of one body has seen: the roots, names bound from an await, and the events so far.

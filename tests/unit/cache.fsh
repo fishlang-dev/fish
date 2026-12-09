@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { argv } from "node:process";
-import { CompileError, formatError, shown } from "../../src/diag.fsh";
+import { catalogued, CompileError, formatError, noted, shown } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, objectAsync, type Unit } from "../../src/mathlib.fsh";
 import { CHECK_FORMAT, checkKey, checkPath, outputKey, outputPath, readCheck, readEnvelope, readOutput, readWarnings, writeCheck, writeOutput, writtenEnvelope, writtenWarnings, type Envelope, type Output } from "../../src/checkcache.fsh";
@@ -794,6 +794,20 @@ test("a build's output is read back whole, its shared units stored once, and any
   for (const name of listed(join(root, "cache", "outputs", "units"))) removed(join(root, "cache", "outputs", "units", name));
   assert(readOutput(one) === undefined, "an entry whose units are gone was read");
 }, { timeout: 120_000 });
+
+test("a check's warnings raised by key keep their key and arguments, a note's too, with made-up names put back", () => {
+  let w = catalogued("W0006", "warnings.deprecatedNote", ["old-fsh2", "use new"], 10, 13);
+  w.note = noted("warnings.deprecatedHere", ["old-fsh2"], 1, 4);
+  const back = readWarnings(writtenWarnings([w]));
+  assert(back !== undefined && back!.length === 1, "the warning wasn't read back");
+  const got: Ref<CompileError> = back![0]!;
+  same(`${got.key} ${got.args.join(",")}`, "warnings.deprecatedNote old,use new", "the warning's key and arguments");
+  same(got.message, "'old' is deprecated: use new", "the warning's message");
+  assert(got.note !== undefined && got.note!.key !== undefined, "the note's key wasn't kept");
+  same(`${got.note!.key!} ${got.note!.args!.join(",")}`, "warnings.deprecatedHere old", "the note's key and arguments");
+  const plain = readWarnings(writtenWarnings([new CompileError("W0001", "text", 0, 1)]));
+  assert(plain !== undefined && plain![0]!.key === "" && plain![0]!.args.length === 0, "a warning raised as text gained a key");
+});
 
 test("a check's warnings are kept as they read, notes and made-up names included, and a cut list is a miss", () => {
   let plain = new CompileError("W0001", "'x' is never used", 10, 11);

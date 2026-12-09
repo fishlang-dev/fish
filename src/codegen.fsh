@@ -5,7 +5,7 @@ import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
+import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
 import { comptimeBlock, comptimeBody, comptimeParameter, type ComptimeHost } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
@@ -1590,9 +1590,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const part = fault(this, type);
     if (part === undefined) return;
-    const inside = part === type ? "" : ` (in '${this.tables.typing.show(type)}')`;
-    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them`;
-    this.deferred(new CompileError("E1102", what, at.start, at.end));
+    const named = this.tables.typing.show(part);
+    const e = this.isRef(type) ? catalogued("E1102", "codegen.comptimeConst", [], at.start, at.end) : part === type ? catalogued("E1102", "codegen.notComputable", [named], at.start, at.end) : catalogued("E1102", "codegen.notComputableIn", [named, this.tables.typing.show(type)], at.start, at.end);
+    this.deferred(e);
   }
 
   deferred(this: Mut<this>, e: CompileError): void {
@@ -2403,13 +2403,28 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const slot = this.alloca(this.llvm(to));
     const made = this.evaluate(e);
     const get2 = this.cur().types.get(e)!;
-    const converted = this.convert(made, get2, to);
+    const fresh = this.arrays().fresh(e);
+    // A place's value that the conversion boxes into a recursive type's blocks, as an element lent
+    // as `vs[i]!`, is copied first, so the blocks it makes belong to a copy released after the loan.
+    const copying = !fresh && this.needsDrop(get2) && this.boxes(get2, to);
+    const lent = copying ? this.copied(made, get2) : made;
+    const converted = this.convert(lent, get2, to);
+    if (copying) {
+      this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
+      this.pending.push({ v: converted, type: to, slot, home: true });
+    }
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
-    if (this.arrays().fresh(e)) {
+    if (fresh) {
       if (converted === made && this.needsDrop(get2)) {
         this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
         this.pending.push({ v: made, type: get2, slot, home: true });
+      } else if (this.tables.typing.holdsPart(to, (t) => this.kindOf(t) === "recursive") && this.transfers().keepsAll(get2, to)) {
+        // Converted whole into a type with a recursive type's block inside, as `{ parent: Up }`
+        // lent as `{ parent: Up | undefined }`, it may have moved parts into blocks made for them,
+        // so it is released as what it became, those blocks with it, from its slot as above.
+        this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
+        this.pending.push({ v: converted, type: to, slot, home: true });
       } else this.pending.push({ v: made, type: get2 });
     }
     const line = `store ${this.llvm(to)} ${converted}, ptr ${slot}`;

@@ -719,6 +719,32 @@ async function main(): Promise<void> {
 }`,
     },
   },
+  E0512: { title: "a router client of something that isn't a router in sight" },
+  E0513: { title: "a route that never runs, or whose requests only the order of routes decides" },
+  E0514: {
+    title: "request data reaching the text of an SQL query, a shell command or raw HTML",
+    long: {
+      text: `A value read from a request, its URL, headers, parameters or body, reaches a place that reads text as code: the SQL text of std:sqlite's and std:postgres's queries, the command 'execSync' gives a shell, or the markup 'Html.raw' takes as it is. Whoever sends the request then decides what the query, the command or the page does. Data is followed through variables, concatenation, templates, arrays, objects, the functions it is passed to and the closures that capture it. A value whose type can hold no text, such as a number parsed from the request, or one chosen from literals, holds none of it.
+
+TypeScript checks no such thing; injection there is found by review, linters or at run time.
+
+To fix it, pass the value as a bound parameter ('?' or '$1', with the value in the parameters), run a program with 'execFileSync(file, args)', which passes each argument without a shell, or escape text for HTML with std:xml's 'escapeXml' or by writing it in JSX. For a value the program has checked itself, as against an allowlist or a pattern, 'trusted(value, reason)' gives it back marked as safe.`,
+      example: `function page(req: Ref<Request>): Html {
+  return Html.raw("<p>" + req.path + "</p>");
+}
+function main() {
+  console.log(page(new Request("http://localhost/hi")).toString());
+}`,
+      fixed: `import { escapeXml } from "std:xml";
+function page(req: Ref<Request>): Html {
+  return Html.raw("<p>" + escapeXml(req.path) + "</p>");
+}
+function main() {
+  console.log(page(new Request("http://localhost/hi")).toString());
+}`,
+    },
+  },
+  E0515: { title: "an API version whose response changed with no converter" },
 
   E0601: {
     title: "a path that ends without giving a value",
@@ -779,7 +805,46 @@ function main() {
   E0606: { title: "invalid use of a generator or 'yield'" },
   E0607: { title: "a match that doesn't cover every case, or a pattern that can't match" },
   E0608: { title: "a switch with more than one default" },
+  E0609: {
+    title: "a '@noPanic' function may panic",
+    long: {
+      text: `A function marked '@noPanic' is proven unable to panic, by reasoning about the range of
+each integer it computes. Every place codegen guards with a panic has to be shown unreachable: an
+overflowing '+', '-', '*', '**' or unary '-', a shift by a negative amount or by the type's width
+or more, a division or remainder by zero or of the least value by -1, an index outside its array,
+'!' on undefined, an 'assert' that may fail, and an 'as' to a refinement or a union member. The
+proof holds for debug builds, where overflow panics, so the mark means the same in release.
 
+A '@noPanic' function may call only other '@noPanic' functions, each proven on its own, and std's
+integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max'.
+
+The ranges come from integer types, 'Range<min, max>' refinements, constants, conditions checked
+on the way, and array lengths compared against. Running out of memory or stack isn't a panic and
+isn't covered.
+
+Rust has no built-in check like this; crates such as 'no-panic' get the same guarantee from the
+linker after optimizing.
+
+To fix it, check the value first, so the condition narrows its range, or use a 'wrapping',
+'checked' or 'saturating' method where overflow is expected.`,
+      example: `@noPanic
+function add(a: u8, b: u8): u8 {
+  return a + b;
+}
+
+function main() {
+  console.log(add(1, 2));
+}`,
+      fixed: `@noPanic
+function add(a: u8, b: u8): u8 {
+  return a.saturatingAdd(b);
+}
+
+function main() {
+  console.log(add(1, 2));
+}`,
+    },
+  },
   E0701: { title: "invalid use of an abstract class or member" },
   E0702: { title: "a class that doesn't implement what it says it does" },
   E0703: { title: "a constructor that doesn't set up its object first" },
@@ -870,6 +935,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0908: { title: "a Node built-in Fish doesn't have, or uses differently" },
   E0909: { title: "a source file larger than the compiler takes" },
   E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
+  E0911: { title: "an import of data Fish can't embed: JSON that isn't valid, text that isn't UTF-8, a name from an embedded file, an OpenAPI document it can't read, or another type" },
   E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
 
   E1001: { title: "an operation that needs 'unsafe'" },
@@ -890,6 +956,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1108: { title: "invalid @durable function" },
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
+  E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
 
   W0001: {
     title: "unused binding",
@@ -1128,6 +1195,46 @@ async function load(): Promise<u8[]> throws IoError {
 async function main() throws IoError {
   const text = await load();
   console.log(text.length);
+}`,
+    },
+  },
+  W0021: { title: "a message one locale's catalog has and another lacks" },
+  W0020: {
+    title: "a database query inside a loop over query results",
+    long: {
+      text: `A query to std:sqlite or std:postgres is made inside a loop over the rows another query returned:
+a 'for...of' over them, a counting 'for' whose test reads them, or a callback given to one of
+their array methods such as 'map' or 'forEach'. It runs once per row, so a page of 100 rows makes
+101 round trips to the database, the N+1 query problem. It is a warning, so the program still
+builds. A query made by a function the loop calls isn't followed.
+
+ORMs such as Rails' Bullet and Django's tooling report the same pattern at runtime.
+
+To fix it, fetch the related rows together: a join, or one query with 'IN (...)' over the ids,
+grouped in the program afterwards. In GraphQL resolvers, batch the lookups with a DataLoader.`,
+      example: `import { Database, RowError, SqliteError } from "std:sqlite";
+
+type User = { id: i64; name: string };
+type Post = { title: string };
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open("blog.db");
+  const users = await db.query<User>("select id, name from users");
+  for (const u of users) {
+    const posts = await db.query<Post>("select title from posts where author = ?", [u.id]);
+    console.log(u.name, posts.length);
+  }
+}`,
+      fixed: `import { Database, RowError, SqliteError } from "std:sqlite";
+
+type Count = { name: string; posts: i64 };
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open("blog.db");
+  const counts = await db.query<Count>(
+    "select users.name, count(posts.author) as posts from users left join posts on posts.author = users.id group by users.id",
+  );
+  for (const c of counts) console.log(c.name, c.posts);
 }`,
     },
   },

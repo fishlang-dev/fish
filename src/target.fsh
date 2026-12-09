@@ -7,11 +7,12 @@ import { homedir, tmpdir } from "node:os";
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
 // Rust triples, and the clang flags that build for one from the host fishc runs on.
 
-export const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "wasm32-wasip1", "browser", "x86_64-w64-windows-gnu", "aarch64-w64-windows-gnu", "lambda", "lambda-arm64", "edge", "js", "thumbv7em-none-eabihf", "riscv32imc-unknown-none-elf"];
+export const TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl", "wasm32-wasip1", "wasm32-wasip2", "browser", "x86_64-w64-windows-gnu", "aarch64-w64-windows-gnu", "lambda", "lambda-arm64", "edge", "js", "thumbv7em-none-eabihf", "riscv32imc-unknown-none-elf"];
 
 // A WebAssembly module over WASI preview 1, the same module with a JavaScript loader giving it
-// those calls in a page, and one answering a request a Workers-style fetch hands it.
-export const isWasm = (triple: string) => triple === "wasm32-wasip1" || triple === "browser" || triple === "edge";
+// those calls in a page, one answering a request a Workers-style fetch hands it, and a component
+// over WASI preview 2.
+export const isWasm = (triple: string) => triple === "wasm32-wasip1" || triple === "wasm32-wasip2" || triple === "browser" || triple === "edge";
 
 // An AWS Lambda function's bootstrap: a static Linux executable over musl, zipped.
 export const isLambda = (triple: string) => triple === "lambda" || triple === "lambda-arm64";
@@ -32,7 +33,7 @@ export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf
 // rather than speed.
 // `package` is the directory of the program built, where process.build reads its version and commit.
 // `opt` is `--opt`'s level, which replaces the one `--release` or a dev build would choose.
-export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; package?: string; opt?: string };
+export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string; package?: string; opt?: string };
 
 export const HOST_TARGET: Target = { triple: "", compile: [], link: [], ar: "ar" };
 
@@ -43,7 +44,7 @@ export function hostTarget(): Target {
 
 // A copy of `target` for a caller to own.
 export function copyTarget(target: Ref<Target>): Target {
-  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, package: target.package, opt: target.opt };
+  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator, package: target.package, opt: target.opt };
 }
 
 export const LINKERS = ["system", "lld", "mold"];
@@ -155,24 +156,29 @@ export function resolveTarget(triple: string | undefined, sysroot: string | unde
 
 // Where Homebrew's wasi-libc and wasi-runtimes put the sysroot and compiler-rt's builtins.
 const WASI_SYSROOTS = ["/opt/homebrew/opt/wasi-libc/share/wasi-sysroot", "/usr/local/opt/wasi-libc/share/wasi-sysroot"];
-const WASI_BUILTINS = ["/opt/homebrew/opt/wasi-runtimes/share/wasi-runtimes/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a", "/usr/local/opt/wasi-runtimes/share/wasi-runtimes/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a"];
+const WASI_RUNTIMES = ["/opt/homebrew/opt/wasi-runtimes/share/wasi-runtimes/lib", "/usr/local/opt/wasi-runtimes/share/wasi-runtimes/lib"];
 
 // wasm32-wasip1 over wasi-libc. WASI has no signals, process clocks or mmap of its own, which
 // wasi-libc emulates in libraries of their own. The module exports `_start`, linked by wasm-ld with
 // compiler-rt's builtins for the 128-bit and float arithmetic LLVM calls out to; clang's own
 // resource directory has none for wasm32, so the archive is named on the link. Its stack is 8 MiB,
-// as a native thread's is, since deep recursion is ordinary Fish.
+// as a native thread's is, since deep recursion is ordinary Fish. A wasm32-wasip2 build is a
+// component's core module: over wasi-libc's preview 2 build, linked by wasm-ld itself rather than
+// the wasm-component-ld clang reaches for there, since wasm-tools makes the component.
 /** @throws {Error} */
 function wasmTarget(triple: string, sysroot: string | undefined, which?: (tool: string) => string | null, found?: (path: string) => boolean): Target {
   const exists = (path: string): boolean => (found === undefined ? existsSync(path) : found(path));
   const root = sysroot !== undefined && sysroot !== "" ? resolve(sysroot) : WASI_SYSROOTS.find((d) => exists(d));
   if (root === undefined) throw new Error(`fishc build: building for ${triple} needs a WASI sysroot, wasi-libc's headers and libraries; install it with 'brew install wasi-libc wasi-runtimes', or give one with --sysroot <dir> or FISH_SYSROOT`);
   if ((which === undefined ? Bun.which("wasm-ld") : which("wasm-ld")) === null) throw new Error(`fishc build: building for ${triple} links with wasm-ld, which isn't on PATH; install it with 'brew install lld', or your package manager's lld package`);
-  const builtins = [join(root, "lib", "wasm32-wasip1", "libclang_rt.builtins-wasm32.a"), ...WASI_BUILTINS].find((f) => exists(f));
+  const wasi = triple === "wasm32-wasip2" ? "wasm32-wasip2" : "wasm32-wasip1";
+  if (wasi === "wasm32-wasip2" && (which === undefined ? Bun.which("wasm-tools") : which("wasm-tools")) === null) throw new Error(`fishc build: building for ${triple} makes a component with wasm-tools, which isn't on PATH; install it with 'brew install wasm-tools' or 'cargo install wasm-tools'`);
+  const builtins = [join(root, "lib", wasi, "libclang_rt.builtins-wasm32.a"), ...WASI_RUNTIMES.map((d) => join(d, `wasm32-unknown-${wasi.slice(7)}`, "libclang_rt.builtins.a"))].find((f) => exists(f));
   if (builtins === undefined) throw new Error(`fishc build: building for ${triple} links compiler-rt's builtins for wasm32, which weren't found; install them with 'brew install wasi-runtimes'`);
   const emulated = ["-D_WASI_EMULATED_SIGNAL", "-D_WASI_EMULATED_PROCESS_CLOCKS", "-D_WASI_EMULATED_GETPID", "-D_WASI_EMULATED_MMAN"];
   const libraries = ["-lwasi-emulated-signal", "-lwasi-emulated-process-clocks", "-lwasi-emulated-getpid", "-lwasi-emulated-mman"];
-  return { triple, compile: ["-target", "wasm32-wasip1", "--sysroot", root, "-Wno-override-module", ...emulated], link: ["-nodefaultlibs", "-lc", ...libraries, builtins, "-Wl,-z,stack-size=8388608"], ar: "llvm-ar" };
+  const linker: string[] = wasi === "wasm32-wasip2" ? ["-fuse-ld=lld"] : [];
+  return { triple, compile: ["-target", wasi, "--sysroot", root, "-Wno-override-module", ...emulated], link: [...linker, "-nodefaultlibs", "-lc", ...libraries, builtins, "-Wl,-z,stack-size=8388608"], ar: "llvm-ar" };
 }
 
 // Windows through llvm-mingw, a toolchain holding a clang, lld, compiler-rt, libunwind and the
@@ -234,7 +240,7 @@ function bareMetalTarget(triple: string, which?: (tool: string) => string | null
   return { triple, compile: [`--target=${arm ? triple : "riscv32-unknown-elf"}`, ...cpu, "-Wno-override-module", "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-ffunction-sections", "-fdata-sections"], link: ["-nostdlib", "-static", "-fuse-ld=lld", "-Wl,--gc-sections", libgcc], ar: "llvm-ar", cc };
 }
 
-// The flags that give a build threads: none for wasm32-wasip1, whose runtime runs on one.
+// The flags that give a build threads: none for WebAssembly, whose runtime runs on one.
 export function threading(target: Ref<Target>): string[] {
   return isWasm(target.triple) ? [] : ["-pthread"];
 }
@@ -507,6 +513,64 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   }
   if (existsSync("/usr/include/brotli/encode.h")) return { compile: [], link: [...BROTLI] };
   return { missing: "fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec, which weren't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again" };
+}
+
+const IMAGE_LIBS = ["-lturbojpeg", "-lpng16", "-lwebp"];
+
+// libjpeg-turbo, libpng and libwebp for `target`, which std:image's codecs are compiled and linked
+// with: found as brotli is, through pkg-config, Homebrew's prefixes or the system's headers, and
+// only in the sysroot for another target; or why they aren't there.
+export function findImageCodecs(target: Ref<Target>): OpenSsl {
+  const headers = ["turbojpeg.h", "png.h", join("webp", "encode.h")];
+  const at = target.compile.indexOf("--sysroot");
+  const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
+  if (sysroot !== undefined || target.compile.includes("-target")) {
+    if (sysroot !== undefined && headers.every((h) => existsSync(join(sysroot, "usr", "include", h)))) return { compile: [], link: [...IMAGE_LIBS] };
+    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} lacks their headers`;
+    return { missing: `fishc build: std:image needs libjpeg-turbo, libpng and libwebp built for ${target.triple}, and ${where}; install them into a sysroot for that target and build the program again` };
+  }
+  const flags = pkgConfigFlags("libturbojpeg libpng libwebp");
+  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  let compile: string[] = [];
+  let link: string[] = [];
+  const homes: [string, string][] = [["jpeg-turbo", "turbojpeg.h"], ["libpng", "png.h"], ["webp", join("webp", "encode.h")]];
+  for (const [name, header] of homes) {
+    const dir = ["/opt/homebrew/opt", "/usr/local/opt"].map((d) => join(d, name)).find((d) => existsSync(join(d, "include", header)));
+    if (dir !== undefined) {
+      compile.push("-I");
+      compile.push(join(dir, "include"));
+      link.push("-L");
+      link.push(join(dir, "lib"));
+    } else if (!existsSync(join("/usr/include", header))) {
+      return { missing: "fishc build: std:image needs libjpeg-turbo, libpng and libwebp, which weren't all found; install them (brew install jpeg-turbo libpng webp on macOS, apt install libturbojpeg0-dev libpng-dev libwebp-dev on Debian and Ubuntu, apk add libjpeg-turbo-dev libpng-dev libwebp-dev on Alpine) and build the program again" };
+    }
+  }
+  return { compile, link: [...link, ...IMAGE_LIBS] };
+}
+
+export const ALLOCATORS = ["mimalloc", "jemalloc"];
+
+// The allocator `fsh_rt_alloc` is built over when `--allocator` names one: found as OpenSSL is,
+// through pkg-config, Homebrew's prefix or the system's headers, and only in the sysroot for
+// another target; or why it isn't there. jemalloc's header is jemalloc/jemalloc.h.
+export function findAllocator(target: Ref<Target>, name: string): OpenSsl {
+  const header = name === "jemalloc" ? join("jemalloc", "jemalloc.h") : "mimalloc.h";
+  const libs = [`-l${name}`];
+  const at = target.compile.indexOf("--sysroot");
+  const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
+  if (sysroot !== undefined || target.compile.includes("-target")) {
+    if (sysroot !== undefined && existsSync(join(sysroot, "usr", "include", header))) return { compile: [], link: libs };
+    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} has no ${name} headers`;
+    return { missing: `fishc build: '--allocator=${name}' needs ${name} built for ${target.triple}, and ${where}; install ${name}'s headers and libraries into a sysroot for that target and build the program again` };
+  }
+  const flags = pkgConfigFlags(name);
+  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  for (const dir of [`/opt/homebrew/opt/${name}`, `/usr/local/opt/${name}`]) {
+    if (existsSync(join(dir, "include", header))) return { compile: ["-I", join(dir, "include")], link: ["-L", join(dir, "lib"), ...libs] };
+  }
+  if (existsSync(join("/usr/include", header))) return { compile: [], link: libs };
+  const apt = name === "jemalloc" ? "libjemalloc-dev" : "libmimalloc-dev";
+  return { missing: `fishc build: '--allocator=${name}' needs ${name}, which wasn't found; install it (brew install ${name} on macOS, apt install ${apt} on Debian and Ubuntu, apk add ${name}-dev on Alpine) and build the program again` };
 }
 
 // The flags of a build instrumented for profile-guided optimization: running it writes

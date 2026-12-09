@@ -3,6 +3,7 @@
 // script's build are keyed by, so changing one rebuilds what read it.
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { message } from "./messages.fsh";
 
 // A package's directory, by its real path, and the globs its manifest lets comptime read.
 export type Reads = { dir: string; globs: string[] };
@@ -64,22 +65,29 @@ export function listed(globs: Ref<string[]>, path: string): boolean {
   return false;
 }
 
+// Why comptime may not read a file: the catalog's `key` with `args`, and its English text.
+export type Unreadable = { why: string; key: string; args: string[] };
+
+function unreadable(key: string, args: string[]): Unreadable {
+  return { why: message(key, args), key, args };
+}
+
 // The package-relative path `written` names when comptime may read it, or why it may not: a path
 // outside the package, absolute, or one no glob lists.
-export function readable(reads: Ref<Reads>, written: string): { path: string } | { why: string } {
-  if (written === "" || written.startsWith("/") || /^[A-Za-z]:/.test(written)) return { why: `'${written}' isn't a path inside the package; name it relative to the directory holding fish.toml` };
+export function readable(reads: Ref<Reads>, written: string): { path: string } | Unreadable {
+  if (written === "" || written.startsWith("/") || /^[A-Za-z]:/.test(written)) return unreadable("reads.notRelative", [written]);
   const full = resolve(reads.dir, written);
   const inside = relative(reads.dir, full);
-  if (inside === "" || inside.startsWith("..") || inside.startsWith(sep)) return { why: `'${written}' is outside the package; comptime reads only the package's own files` };
+  if (inside === "" || inside.startsWith("..") || inside.startsWith(sep)) return unreadable("reads.outside", [written]);
   const path = inside.split(sep).join("/");
-  if (!listed(reads.globs, path)) return { why: `'${path}' isn't listed under [comptime] reads in fish.toml; add a glob that matches it, as in reads = ["${path}"]` };
-  if (!existsSync(full)) return { why: `'${path}' doesn't exist` };
+  if (!listed(reads.globs, path)) return unreadable("reads.notListed", [path]);
+  if (!existsSync(full)) return unreadable("reads.missing", [path]);
   // A link out of the package would read what the globs never named.
   try {
     const real = relative(reads.dir, realpathSync(full));
-    if (real.startsWith("..") || real.startsWith(sep)) return { why: `'${path}' links outside the package; comptime reads only the package's own files` };
+    if (real.startsWith("..") || real.startsWith(sep)) return unreadable("reads.linksOutside", [path]);
   } catch (_e) {
-    return { why: `'${path}' can't be read` };
+    return unreadable("reads.cantRead", [path]);
   }
   return { path: full };
 }

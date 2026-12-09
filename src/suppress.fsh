@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 
 // Turning warnings and lints off where they would point: `// fish-ignore-next-line <name>...` for
@@ -74,12 +74,11 @@ export function suppressed<T extends Span>(found: T[], codeOf: (x: Ref<T>) => st
   }
   let unused: CompileError[] = [];
   for (const s of sups) {
-    if (s.names.length === 0) unused.push(new CompileError("W0009", "this suppression names nothing to turn off; name a warning, as in 'unused'", s.start, s.end));
+    if (s.names.length === 0) unused.push(catalogued("W0009", "warnings.suppressesNothing", [], s.start, s.end));
     for (const n of s.names) {
       if (!ours(n) || used.has(`${s.start} ${n}`)) continue;
       const known = isWarning(n) || RULES.includes(n);
-      const message = known ? `nothing here gives '${n}', so this doesn't need to turn it off; remove it` : `'${n}' names no warning or lint rule; the warnings are ${[...LINTS.keys()].map((k) => `'${k}'`).join(", ")}`;
-      unused.push(new CompileError("W0009", message, s.start, s.end));
+      unused.push(known ? catalogued("W0009", "warnings.suppressionUnused", [n], s.start, s.end) : catalogued("W0009", "warnings.suppressionUnknown", [n, [...LINTS.keys()].map((k) => `'${k}'`).join(", ")], s.start, s.end));
     }
   }
   return { kept, unused };
