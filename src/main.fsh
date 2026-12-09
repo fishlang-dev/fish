@@ -284,7 +284,7 @@ function buildJs(session: Session, file: string, out: string | undefined, releas
   } catch (e) {
     throw sourced(e, names, sources);
   }
-  const named = out ?? `${basename(file, ".fsh")}.js`;
+  const named = out ?? `${stem(file)}.js`;
   writeFileSync(named, module.js);
   writeFileSync(`${named.replace(/\.m?js$/, "")}.d.ts`, module.dts);
   return warnings;
@@ -2899,6 +2899,11 @@ function fail(message: string): never {
   return process.exit(2);
 }
 
+// A program file's name without its `.fsh` or `.ts` extension, as its outputs are named.
+function stem(file: string): string {
+  return basename(file).replace(/\.(fsh|ts)$/, "");
+}
+
 // The commands that run in every member at a workspace's root, and those `-p` can aim.
 const ACROSS = new Set(["build", "check", "test", "fmt"]);
 const AIMED = new Set(["build", "check", "test", "fmt", "add", "publish"]);
@@ -3635,7 +3640,7 @@ function docSite(file: string | undefined, out: string | undefined): i64 {
 /** @throws {IoError} */
 function buildAddon(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean): i64 {
   const src = readFileSync(file, "utf8");
-  const output = out ?? join(dirname(file), `${basename(file, ".fsh")}.node`);
+  const output = out ?? join(dirname(file), `${stem(file)}.node`);
   const dir = mkdtempSync(join(tmpdir(), "fishc-addon-"));
   const entry = join(dir, "addon.fsh");
   try {
@@ -3663,7 +3668,7 @@ function buildAddon(session: BuildSession, file: string, out: string | undefined
 /** @throws {IoError} */
 function buildMobile(fresh: () => BuildSession, file: string, platform: string, out: string | undefined, release: boolean, debug: boolean, sysroot: string | undefined): i64 {
   const src = readFileSync(file, "utf8");
-  const name = basename(file, ".fsh");
+  const name = stem(file);
   const output = resolve(out ?? join(dirname(file), `${name}-${platform}`));
   const dir = mkdtempSync(join(tmpdir(), "fishc-mobile-"));
   const entry = join(dir, "mobile.fsh");
@@ -3807,7 +3812,7 @@ function fuzzRoutesOf(session: BuildSession, entry: string, runs: usize | undefi
 function builtAndRun(session: BuildSession, entry: string, info: BuildInfo, env: Ref<string[]>, command: string): i64 {
   if (!existsSync(entry) || !statSync(entry).isFile()) fail(`fishc ${command}: can't find file '${entry}'`);
   const scratch = mkdtempSync(join(tmpdir(), "fishc-run-"));
-  const binary = join(scratch, basename(entry, ".fsh"));
+  const binary = join(scratch, stem(entry));
   let building = session;
   let made = info;
   if (building.build !== undefined) made.flags = flagsCopy(building.build!.flags);
@@ -4080,7 +4085,7 @@ async function main(): Promise<void> {
   const command = positionals.length > 0 ? positionals[0] : undefined;
   if (command === "daemon" && positionals.length === 1) await serveDaemon(daemonBuild);
   const named = positionals.length > 1 ? positionals[1] : undefined;
-  const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
+  const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") && !named.endsWith(".ts") ? undefined : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
   const errorFormat = values["error-format"];
@@ -4713,7 +4718,7 @@ async function main(): Promise<void> {
       fail("fishc build: '--emit-asm' and '--emit-obj' each write one file compiled from the program's IR, for this machine or a --target of macOS or Linux; give one of them, with no more than -o, --release, -g, --panic, --target, --sysroot, --locked, --offline and --flag");
     }
     // Beside the binary the build would write: `<name>.s` or `<name>.o`.
-    const written = values.out ?? `${out ?? basename(target!, ".fsh")}.${asm ? "s" : "o"}`;
+    const written = values.out ?? `${out ?? stem(target!)}.${asm ? "s" : "o"}`;
     const fromEnv = process.env.FISH_SYSROOT ?? "";
     const sysroot = values.sysroot ?? (triple !== undefined && triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
     process.exit(emitFile(sessionFor, target!, written, asm, release, values.debug === true, panic, triple, sysroot));
@@ -4741,7 +4746,7 @@ async function main(): Promise<void> {
   const plainFlags = ["out", "release", "panic", "link", "debug", "leaks", "locked"];
   const delegable = (command === "build" || (command === "check" && values.out === undefined && !release)) && target !== undefined && (panicName === "unwind" || panicName === "abort") && flags.every((k) => plainFlags.includes(k)) && process.env.FISH_BACKEND === undefined;
   if (delegable) {
-    const request: DaemonRequest = { fishc: compilerDigest(), cwd: process.cwd(), command: command!, file: target!, out: out ?? basename(target!, ".fsh"), release, panic: panic, links: [...links], debug: values.debug === true, leaks, locked, colour: colourOn() };
+    const request: DaemonRequest = { fishc: compilerDigest(), cwd: process.cwd(), command: command!, file: target!, out: out ?? stem(target!), release, panic: panic, links: [...links], debug: values.debug === true, leaks, locked, colour: colourOn() };
     const reply = await viaDaemon(request);
     if (reply !== undefined) {
       process.stderr.write(reply.stderr);
@@ -4765,7 +4770,7 @@ async function main(): Promise<void> {
   if (command === "run" && target !== undefined && values.out === undefined && !llvm && !fuzzFlag && lib === undefined) {
     // A lone file's program is built where nothing else looks, and removed once it has run.
     const scratch = out === undefined ? mkdtempSync(join(tmpdir(), "fishc-run-")) : undefined;
-    const binary = out ?? join(scratch!, basename(target, ".fsh"));
+    const binary = out ?? join(scratch!, stem(target));
     let code = 1;
     try {
       const start = performance.now();
@@ -4790,7 +4795,7 @@ async function main(): Promise<void> {
   if (command === "watch" && target !== undefined && values.out === undefined && !llvm && !fuzzFlag && lib === undefined) {
     const entry = target;
     const scratch = out === undefined ? mkdtempSync(join(tmpdir(), "fishc-watch-")) : undefined;
-    const binary = out ?? join(scratch!, basename(entry, ".fsh"));
+    const binary = out ?? join(scratch!, stem(entry));
     // What each build takes, the callback's own, since it may run on another thread.
     const manifest = findManifest(dirname(resolve(entry)));
     const rebuild: Rebuild = { entry: `${entry}`, binary: `${binary}`, links: [...links], release, panic, leaks, profile, debug: values.debug === true, locked, timed, manifest, flags: flagsCopy(buildFlags) };
@@ -4942,7 +4947,7 @@ async function main(): Promise<void> {
       // A sanitizer's report names .fsh lines only when the program carries line tables.
       const debug = values.debug === true || sanitized;
       const lambda = isLambda(platform.triple);
-      const named = out ?? `${basename(target!, ".fsh")}${wasm ? (values.target === "browser" || values.target === "edge" ? ".js" : ".wasm") : isWindows(platform.triple) ? ".exe" : lambda ? ".zip" : ""}`;
+      const named = out ?? `${stem(target!)}${wasm ? (values.target === "browser" || values.target === "edge" ? ".js" : ".wasm") : isWindows(platform.triple) ? ".exe" : lambda ? ".zip" : ""}`;
       const page = values.target === "browser" || values.target === "edge" ? browserFiles(named) : undefined;
       // A Lambda function's executable is built as bootstrap, then zipped where the build was asked to write.
       const scratch = lambda ? mkdtempSync(join(tmpdir(), "fishc-lambda-")) : undefined;
