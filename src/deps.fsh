@@ -99,6 +99,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"], IN_STD("std:toml's parseToml<T>"));
   add(m, ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"], IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"));
   add(m, ["cbor", "cbor-x", "cborg", "cbor-js"], IN_STD("@derive(Cbor), with toCbor and fromCbor"));
+  add(m, ["testcontainers", "@testcontainers/postgresql", "@testcontainers/redis"], IN_STD("std:services's postgres, redis and container, torn down with the test"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   add(m, ["http-proxy", "http-proxy-middleware", "express-http-proxy", "@fastify/http-proxy"], IN_STD("std:proxy's proxyTo, forwarding a Router's other requests to a service"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
