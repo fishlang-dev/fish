@@ -312,6 +312,16 @@ int64_t fsh_rt_fd_open_flag(int64_t which) {
   return which >= 0 && which < (int64_t)(sizeof flags / sizeof flags[0]) ? flags[which] : 0;
 }
 
+// macOS's fsync leaves the data in the drive's cache, where power loss can still take it;
+// F_FULLFSYNC flushes the drive too. A file system that refuses it gets fsync, as SQLite and
+// libuv (so Node) do.
+#ifdef __APPLE__
+static int fsh_full_fsync(int fd) {
+  if (fcntl(fd, F_FULLFSYNC) == 0) return 0;
+  return fsync(fd);
+}
+#endif
+
 // ftruncateSync, fchmodSync, fsyncSync, closeSync and fdatasyncSync on a bare descriptor, by
 // which: 0, or -errno. macOS declares no fdatasync, so it syncs the whole file there, as fsyncSync
 // does.
@@ -322,10 +332,10 @@ int64_t fsh_rt_fd_call(int64_t which, int64_t fd, int64_t value) {
   switch (which) {
     case 0: do r = ftruncate((int)fd, (off_t)value); while (r < 0 && errno == EINTR); break;
     case 1: do r = fchmod((int)fd, (mode_t)value); while (r < 0 && errno == EINTR); break;
-    case 2: r = fsync((int)fd); break;
 #ifdef __APPLE__
-    case 4: r = fsync((int)fd); break;
+    case 2: case 4: r = fsh_full_fsync((int)fd); break;
 #else
+    case 2: r = fsync((int)fd); break;
     case 4: r = fdatasync((int)fd); break;
 #endif
 #if defined(_WIN32) || defined(__wasi__)
