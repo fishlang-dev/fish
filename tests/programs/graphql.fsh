@@ -529,3 +529,89 @@ async function main() {
   await show(schema, NODE);
   await show(schema, "{ __type(name: \"Node\") { possibleTypes { name } } }");
 }
+
+// case: graphql_dataloader
+// expect: batch [1,2,3]
+// expect: {"data":{"posts":[{"title":"a","author":{"name":"user 1"}},{"title":"b","author":{"name":"user 2"}},{"title":"c","author":{"name":"user 1"}},{"title":"d","author":{"name":"user 3"}}]}}
+// expect: batch [3,9]
+// expect: batch [1,2]
+// expect: {"errors":[{"message":"no user 9","locations":[{"line":1,"column":27}],"path":["b"]}],"data":{"a":{"name":"user 3"},"b":null,"c":{"id":3},"posts":[{"title":"a","author":{"id":1}},{"title":"b","author":{"id":2}},{"title":"c","author":{"id":1}},{"title":"d","author":{"id":3}}]}}
+// expect: batch [1]
+// expect: batch [2]
+// expect: {"data":{"a":{"name":"user 1"},"b":{"name":"user 2"},"c":{"name":"user 1"}}}
+// expect: batch [5]
+// expect: user 5
+// The loads of one level go to the batcher together, once each, and are cached for the rest of the
+// request: a later level loads only what it hasn't, the next request starts afresh, mutation root
+// fields batch one at a time, and a load outside a request is a batch of its own.
+import { objectType, Schema, DataLoader } from "std:graphql";
+
+@objectType class User {
+  id: i64;
+  name: string;
+  constructor(id: i64) {
+    this.id = id;
+    this.name = "user " + String(id);
+  }
+}
+
+class UserBatch {
+  async batch(ids: i64[]): Promise<(User | Error)[]> {
+    console.log("batch " + JSON.stringify(ids));
+    let out: (User | Error)[] = [];
+    for (const id of ids) {
+      if (id === 9) out.push(new Error("no user 9"));
+      else out.push(new User(id));
+    }
+    return out;
+  }
+}
+
+@objectType class Post {
+  title: string;
+  #author: i64;
+  #users: DataLoader<i64, User>;
+  constructor(title: string, author: i64, users: DataLoader<i64, User>) {
+    this.title = title;
+    this.#author = author;
+    this.#users = users;
+  }
+  async author(): Promise<User> throws Error {
+    const u = await this.#users.load(this.#author);
+    return u;
+  }
+}
+
+@objectType class Query {
+  #users: DataLoader<i64, User>;
+  constructor(users: DataLoader<i64, User>) {
+    this.#users = users;
+  }
+  posts(): Post[] {
+    return [new Post("a", 1, this.#users.clone()), new Post("b", 2, this.#users.clone()), new Post("c", 1, this.#users.clone()), new Post("d", 3, this.#users.clone())];
+  }
+  async user(id: i64): Promise<User | null> throws Error {
+    const u = await this.#users.load(id);
+    return u;
+  }
+}
+
+async function show(schema: Ref<Schema>, source: string) {
+  const r = await schema.execute(source);
+  console.log(JSON.stringify(r));
+}
+
+async function main() {
+  const users = new DataLoader<i64, User>(new UserBatch());
+  const schema = new Schema(new Query(users.clone()));
+  await show(schema, "{ posts { title author { name } } }");
+  await show(schema, "{ a: user(id: 3) { name } b: user(id: 9) { name } c: user(id: 3) { id } posts { title author { id } } }");
+  const both = new Schema(new Query(users.clone()), new Query(users.clone()));
+  await show(both, "mutation { a: user(id: 1) { name } b: user(id: 2) { name } c: user(id: 1) { name } }");
+  try {
+    const outside = await users.load(5);
+    console.log(outside.name);
+  } catch (e) {
+    console.log(e.message);
+  }
+}

@@ -1,8 +1,9 @@
 // Execution of a validated operation. Fish refuses an async function awaiting itself, and object
 // graphs are cyclic, so objects are resolved from a queue, breadth first, rather than by recursion:
 // each resolved object field adds its objects to the queue with the node its fields fill. The
-// response is a tree of nodes, turned into JSON at the end, where a null in a non-null place
-// propagates to the nearest nullable parent.
+// queue is taken a level at a time, and the level's resolvers run together, so the loads they make
+// through a DataLoader go in one batch. The response is a tree of nodes, turned into JSON at the
+// end, where a null in a non-null place propagates to the nearest nullable parent.
 
 // One value of the response: a leaf's JSON, an object node, a list, or a null left by an error.
 class GqlSlot {
@@ -23,15 +24,23 @@ class GqlNode {
   vals: GqlSlot[] = [];
 }
 
+// An object, shared by the resolvers of its fields running together.
+class GqlHeld {
+  obj: Dyn<GqlObject>;
+  constructor(obj: Dyn<GqlObject>) {
+    this.obj = obj;
+  }
+}
+
 // An object waiting to be resolved: its type, the selection sets merged for it, the node its
 // fields fill and its path in the response.
 class GqlWork {
-  obj: Dyn<GqlObject>;
+  obj: shared<GqlHeld>;
   type: string;
   sets: i64[];
   node: usize;
   path: Json[];
-  constructor(obj: Dyn<GqlObject>, type: string, sets: i64[], node: usize, path: Json[]) {
+  constructor(obj: shared<GqlHeld>, type: string, sets: i64[], node: usize, path: Json[]) {
     this.obj = obj;
     this.type = type;
     this.sets = sets;
@@ -44,6 +53,27 @@ class GqlWork {
 class GqlCollected {
   key: string = "";
   refs: i64[] = [];
+}
+
+// One field of an object of a level: its object's work, the field, and what resolving it gave,
+// or the place among the level's running resolvers of the one giving it.
+class GqlTask {
+  work: usize;
+  c: GqlCollected;
+  out: GqlOut = new GqlOut();
+  running: i64 = -1;
+  // __typename, or a field the type doesn't have.
+  typename: boolean = false;
+  skip: boolean = false;
+  constructor(work: usize, c: GqlCollected) {
+    this.work = work;
+    this.c = c;
+  }
+}
+
+async function gqlResolveOn(held: shared<GqlHeld>, f: GqlField): Promise<GqlOut> {
+  const out = await held.obj.__gqlResolve(f);
+  return out;
 }
 
 class GqlRun {
@@ -130,40 +160,88 @@ class GqlRun {
     }
   }
 
-  // Resolves one collected field of obj into node `node`.
-  async field(this: Mut<this>, obj: Ref<Dyn<GqlObject>>, type: string, c: Ref<GqlCollected>, node: usize, path: Ref<Json[]>): Promise<void> {
-    const sel: Ref<GqlSelection> = this.doc.sets[c.refs[0] as usize][c.refs[1] as usize];
-    let here = path.clone();
-    here.push(c.key.clone());
-    let slot = new GqlSlot();
+  // Starts resolving a field of an object of type `type`, or resolves it at once when no resolver
+  // of the object's runs.
+  start(this: Ref<this>, held: Ref<shared<GqlHeld>>, type: string, t: Mut<GqlTask>, running: Mut<Promise<GqlOut>[]>) {
+    const sel: Ref<GqlSelection> = this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
     if (sel.name === "__typename") {
-      slot.json = type.clone();
-      slot.nonNull = true;
-      this.nodes[node].keys.push(c.key.clone());
-      this.nodes[node].vals.push(slot);
+      t.typename = true;
       return;
     }
     const def = this.types.field(type, sel.name);
-    if (def === null) return;
-    const fieldType = def.type.clone();
-    const where = type + "." + sel.name;
-    let out = new GqlOut();
+    if (def === null) {
+      t.skip = true;
+      return;
+    }
     try {
       const args = gqlCoerceArgs(sel, def, this.vars, this.types);
       const f = new GqlField(sel.name.clone(), args);
-      if (type === this.types.root && (sel.name === "__schema" || sel.name === "__type")) out = gqlMetaRoot(this.state.clone(), this.types, f);
-      else out = await obj.__gqlResolve(f);
+      if (type === this.types.root && (sel.name === "__schema" || sel.name === "__type")) t.out = gqlMetaRoot(this.state.clone(), this.types, f);
+      else {
+        t.running = running.length as i64;
+        running.push(gqlResolveOn(held.clone(), f));
+      }
     } catch (e) {
-      out = gqlFail(e.message);
+      t.out = gqlFail(e.message);
     }
+  }
+
+  // Puts what a field's resolver gave into its object's node, its objects queued.
+  finish(this: Mut<this>, w: Ref<GqlWork>, t: Ref<GqlTask>, out: GqlOut) {
+    const sel: Ref<GqlSelection> = this.doc.sets[t.c.refs[0] as usize][t.c.refs[1] as usize];
+    if (t.skip) return;
+    let here = w.path.clone();
+    here.push(t.c.key.clone());
+    if (t.typename) {
+      let slot = new GqlSlot();
+      slot.json = w.type.clone();
+      slot.nonNull = true;
+      this.nodes[w.node].keys.push(t.c.key.clone());
+      this.nodes[w.node].vals.push(slot);
+      return;
+    }
+    const fieldType = this.types.field(w.type, sel.name)!.type.clone();
+    const where = w.type + "." + sel.name;
     let sub: i64[] = [];
-    for (let k: usize = 0; k + 1 < c.refs.length; k += 2) {
-      const s: Ref<GqlSelection> = this.doc.sets[c.refs[k] as usize][c.refs[k + 1] as usize];
+    for (let k: usize = 0; k + 1 < t.c.refs.length; k += 2) {
+      const s: Ref<GqlSelection> = this.doc.sets[t.c.refs[k] as usize][t.c.refs[k + 1] as usize];
       if (s.set >= 0) sub.push(s.set);
     }
     const done = this.complete(out, fieldType, where, sel.start, here, sub);
-    this.nodes[node].keys.push(c.key.clone());
-    this.nodes[node].vals.push(done);
+    this.nodes[w.node].keys.push(t.c.key.clone());
+    this.nodes[w.node].vals.push(done);
+  }
+
+  // Resolves the fields of a level, every resolver running together, then completes them in order.
+  async level(this: Mut<this>, works: Ref<GqlWork[]>, tasks: GqlTask[]): Promise<void> {
+    let ts = tasks;
+    let running: Promise<GqlOut>[] = [];
+    for (let i: usize = 0; i < ts.length; i++) {
+      const w: Ref<GqlWork> = works[ts[i].work];
+      this.start(w.obj, w.type, ts[i], running);
+    }
+    let outs: GqlOut[] = [];
+    if (running.length > 0) outs = await Promise.all(running);
+    outs.reverse();
+    ts.reverse();
+    while (ts.length > 0) {
+      let t = ts.pop()!;
+      let out = new GqlOut();
+      if (t.running >= 0) out = outs.pop()!;
+      else out = t.out;
+      t.out = new GqlOut();
+      this.finish(works[t.work], t, out);
+    }
+  }
+
+  // The fields of every object of a level, in order.
+  tasksOf(this: Ref<this>, works: Ref<GqlWork[]>): GqlTask[] {
+    let tasks: GqlTask[] = [];
+    for (let i: usize = 0; i < works.length; i++) {
+      const fields = this.collect(works[i].type, works[i].sets);
+      for (const c of fields) tasks.push(new GqlTask(i, c.clone()));
+    }
+    return tasks;
   }
 
   // The spec's CompleteValue for what a resolver gave, the objects in it queued.
@@ -209,7 +287,7 @@ class GqlRun {
     slot.kind = GQL_NODE;
     slot.node = this.nodes.length;
     this.nodes.push(new GqlNode());
-    this.queue.push(new GqlWork(obj, concrete, sub.clone(), slot.node, path.clone()));
+    this.queue.push(new GqlWork(shared(new GqlHeld(obj)), concrete, sub.clone(), slot.node, path.clone()));
     return slot;
   }
 
@@ -252,15 +330,12 @@ class GqlRun {
     return slot;
   }
 
-  async object(this: Mut<this>, w: Ref<GqlWork>): Promise<void> {
-    const fields = this.collect(w.type, w.sets);
-    for (const c of fields) await this.field(w.obj, w.type, c, w.node, w.path);
-  }
-
   async drain(this: Mut<this>): Promise<void> {
     while (this.queue.length > 0) {
-      const w = this.queue.shift()!;
-      await this.object(w);
+      let works: GqlWork[] = [];
+      while (this.queue.length > 0) works.push(this.queue.shift()!);
+      const tasks = this.tasksOf(works);
+      await this.level(works, tasks);
     }
   }
 }
@@ -344,16 +419,18 @@ function gqlEmit(nodes: Ref<GqlNode[]>, slot: Ref<GqlSlot>): GqlEmitted {
 
 // Runs a validated operation against its root object, mutation root fields one at a time, each
 // with everything below it, before the next.
-async function gqlExecute(state: shared<GqlState>, root: Ref<Dyn<GqlObject>>, rootType: string, op: Ref<GqlOperation>, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>): Promise<Json> {
-  const serial = op.kind === "mutation";
+async function gqlExecute(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>): Promise<Json> {
   let run = new GqlRun(state, doc, types, vars);
-  const sets: i64[] = [op.set];
-  const fields = run.collect(rootType, sets);
-  const path: Json[] = [];
-  for (const c of fields) {
-    await run.field(root, rootType, c, 0, path);
-    if (serial) await run.drain();
-  }
+  const works: GqlWork[] = [new GqlWork(root, rootType, [op.set], 0, [])];
+  let tasks = run.tasksOf(works);
+  if (op.kind === "mutation") {
+    tasks.reverse();
+    while (tasks.length > 0) {
+      const one: GqlTask[] = [tasks.pop()!];
+      await run.level(works, one);
+      await run.drain();
+    }
+  } else await run.level(works, tasks);
   await run.drain();
   let top = new GqlSlot();
   top.kind = GQL_NODE;

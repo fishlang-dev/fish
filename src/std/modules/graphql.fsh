@@ -928,13 +928,13 @@ function gqlDescription(d: string, indent: string): string {
 }
 
 class GqlState {
-  query: Dyn<GqlObject>;
+  query: shared<GqlHeld>;
   // The mutation root, when there is one.
-  mutation: Dyn<GqlObject>[];
+  mutation: shared<GqlHeld>[];
   types: GqlTypes;
   queryType: string;
   mutationType: string;
-  constructor(query: Dyn<GqlObject>, mutation: Dyn<GqlObject>[], types: GqlTypes, queryType: string, mutationType: string) {
+  constructor(query: shared<GqlHeld>, mutation: shared<GqlHeld>[], types: GqlTypes, queryType: string, mutationType: string) {
     this.query = query;
     this.mutation = mutation;
     this.types = types;
@@ -969,14 +969,14 @@ export class Schema {
     let types = new GqlTypes();
     const queryType = query.__gqlTypes(types);
     let mutationType = "";
-    let roots: Dyn<GqlObject>[] = [];
+    let roots: shared<GqlHeld>[] = [];
     if (mutation !== undefined) {
       mutationType = mutation.__gqlTypes(types);
-      roots.push(mutation);
+      roots.push(shared(new GqlHeld(mutation)));
     }
     types.root = queryType.clone();
     gqlIntrospectionTypes(types);
-    this.#state = shared(new GqlState(query, roots, types, queryType, mutationType));
+    this.#state = shared(new GqlState(shared(new GqlHeld(query)), roots, types, queryType, mutationType));
   }
 
   // Adds an object type the roots don't reach, as graphql-js's 'types' option does: a class that
@@ -985,7 +985,7 @@ export class Schema {
     const st = this.#state.clone();
     let types = st.types.clone();
     T.__gqlRegister(types);
-    let roots: Dyn<GqlObject>[] = [];
+    let roots: shared<GqlHeld>[] = [];
     for (const m of st.mutation) roots.push(m.clone());
     this.#state = shared(new GqlState(st.query.clone(), roots, types, st.queryType.clone(), st.mutationType.clone()));
   }
@@ -1102,11 +1102,10 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
   const vars = gqlCoerceVariables(op, variables, problems2, state.types);
   if (problems2.length > 0) return gqlDocumentErrors(source, problems2);
   let a = new GqlAnswer();
-  if (op.kind === "mutation") {
-    a.body = await gqlExecute(state.clone(), state.mutation[0], state.mutationType, op, doc, state.types.clone(), vars);
-  } else {
-    a.body = await gqlExecute(state.clone(), state.query, state.queryType, op, doc, state.types.clone(), vars);
-  }
+  const mutating = op.kind === "mutation";
+  const root = mutating ? state.mutation[0].clone() : state.query.clone();
+  const rootType = mutating ? state.mutationType.clone() : state.queryType.clone();
+  a.body = await gqlLoading(gqlExecute(state.clone(), root, rootType, op, doc, state.types.clone(), vars));
   return a;
 }
 
