@@ -3498,6 +3498,19 @@ function unusedIn(dir: string, json: boolean): i64 {
   return 0;
 }
 
+// A saved `fishc survey --json` report read back, or the CLI fails naming it as `role`.
+function savedSurvey(path: string, role: string): SurveyReport {
+  try {
+    if (!existsSync(path)) throw new Error("it doesn't exist");
+    if (!statSync(path).isFile()) throw new Error("it isn't a file");
+    // A saved report is kilobytes; anything far larger isn't one.
+    if (statSync(path).size > 64 * 1024 * 1024) throw new Error("it is too large to be a saved survey");
+    return readReport(readFileSync(path, "utf8"));
+  } catch (e) {
+    return fail(`fishc survey: the ${role} '${path}' can't be compared: ${(e as { message: string }).message}`);
+  }
+}
+
 // A directory `fishc survey` can read, holding TypeScript.
 /** @throws {IoError} */
 function checkProject(dir: string, fish: boolean = false) {
@@ -4249,7 +4262,9 @@ async function main(): Promise<void> {
     if (values.files === true && (values.rank === true || values.compare !== undefined)) fail("fishc survey: --files lists one project's files by readiness; leave out --rank and --compare");
     if (values["fail-on-worse"] === true && values.compare === undefined) fail("fishc survey: --fail-on-worse gates on a comparison; give the baseline with --compare <old.json>");
     if (values.files === true && format === "md") fail("fishc survey: --files prints as text or json, not md");
-    for (const dir of dirs) checkProject(dir);
+    // `--compare old.json new.json` compares two saved reports, surveying nothing.
+    const saved = values.compare !== undefined && dirs.length === 1 && existsSync(dirs[0]!) && statSync(dirs[0]!).isFile();
+    if (!saved) for (const dir of dirs) checkProject(dir);
     if (values.self !== undefined) checkProject(values.self, true);
     // A directory given twice, or inside another given, would count its files twice.
     const real = dirs.map((d) => realpathSync(d));
@@ -4269,17 +4284,8 @@ async function main(): Promise<void> {
       const files = readiness(file!);
       console.log(format === "json" ? indented(JSON.stringify({ files })) : formatReadiness(files));
     } else if (values.compare !== undefined) {
-      let then: SurveyReport | undefined = undefined;
-      try {
-        if (!existsSync(values.compare)) throw new Error("it doesn't exist");
-        if (!statSync(values.compare).isFile()) throw new Error("it isn't a file");
-        // A saved report is kilobytes; anything far larger isn't one.
-        if (statSync(values.compare).size > 64 * 1024 * 1024) throw new Error("it is too large to be a saved survey");
-        then = readReport(readFileSync(values.compare, "utf8"));
-      } catch (e) {
-        fail(`fishc survey: the baseline '${values.compare}' can't be compared: ${(e as { message: string }).message}`);
-      }
-      const c = compare(then!, survey(file!));
+      const then = savedSurvey(values.compare, "baseline");
+      const c = compare(then, saved ? savedSurvey(file!, "report") : survey(file!));
       console.log(format === "json" ? indented(JSON.stringify(c)) : format === "md" ? formatComparisonMarkdown(c) : formatComparison(c));
       if (values["fail-on-worse"] === true) {
         const why = worse(c);

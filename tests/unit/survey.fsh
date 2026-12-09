@@ -703,6 +703,35 @@ test("fishc survey --compare shows what changed since a saved report, and refuse
   done(dir);
 });
 
+test("fishc survey --compare old.json new.json compares two saved reports, surveying nothing", () => {
+  const dir = project([["app/a.ts", "var a = 1;\n"], ["old.json", ""], ["new.json", ""], ["bad.json", "{}"]]);
+  const app = join(dir, "app");
+  try {
+    writeFileSync(join(dir, "old.json"), cli(["survey", app, "--json"]).out);
+    writeFileSync(join(app, "a.ts"), "var a = 1;\nvar b = 2;\n");
+    writeFileSync(join(dir, "new.json"), cli(["survey", app, "--json"]).out);
+    // Only the saved reports are read, so the project changing again shows nowhere.
+    writeFileSync(join(app, "a.ts"), "");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const run = cli(["survey", "--compare", join(dir, "old.json"), join(dir, "new.json")]);
+  assert(run.code === 0, `exit code ${run.code}: ${run.err}`);
+  assert(run.out.includes("      +1  var: const or let (1 -> 2)"), run.out);
+  const back = cli(["survey", "--compare", join(dir, "new.json"), join(dir, "old.json"), "--json"]);
+  assert(back.code === 0 && back.out.includes("\"change\": -1"), `${back.code}: ${back.out}${back.err}`);
+  const expectations: [string[], string][] = [
+    [["survey", "--compare", join(dir, "old.json"), join(dir, "bad.json")], `the report '${join(dir, "bad.json")}' can't be compared: it isn't a 'fishc survey --json' report`],
+    [["survey", "--compare", join(dir, "bad.json"), join(dir, "new.json")], `the baseline '${join(dir, "bad.json")}' can't be compared`],
+    [["survey", join(dir, "new.json")], "is a file; give the directory"],
+  ];
+  for (const [args, said] of expectations) {
+    const err = cli(args.clone()).err;
+    assert(err.includes(said), `${args.join(" ")}: ${err}`);
+  }
+  done(dir);
+});
+
 function depsOf(dir: string): Dependencies {
   const d = dependencies(dir);
   if (d === undefined) {
