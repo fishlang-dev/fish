@@ -5,14 +5,14 @@ import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
 import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
-import type { ArrayType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
+import type { ArrayType, FixedType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
-import { type Call, type Context, type Elements, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
+import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -86,6 +86,7 @@ export class Builtins<C extends Context> {
     } else {
       const t = this.ctx.value(source);
       const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      if (isFixed(this.typing(), held)) return this.fromFixed(e, held as FixedType, mapping);
       const inner = this.ctx.embeddedIterated(source, held);
       if (inner !== undefined) {
         const id = nextId(this.ctx.tables().ids);
@@ -118,6 +119,26 @@ export class Builtins<C extends Context> {
     return this.receivers().callMade(replaced);
   }
 
+  // `Array.from(fixed)` clones a fixed array's elements onto a new array; with a function, it is
+  // that array mapped.
+  /** @throws {CompileError} */
+  fromFixed(this: Mut<this>, e: Ref<Call>, fixed: FixedType, mapping: boolean): { type: Type; what: string } {
+    const element = this.typing().rec(fixed).element;
+    if (!mapping) {
+      this.receivers().clonable(element, { start: e.start, end: e.end }, "Array.from");
+      this.ctx.tables().fixedArrays.addId(e.id);
+      const array = this.ctx.tables().typing.arrayType(element);
+      this.ctx.types().set(e, array);
+      return { type: array, what: "'Array.from'" };
+    }
+    const arrayName: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Array", start: e.start, end: e.end };
+    const fromCallee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: arrayName, name: "from", optional: false, start: e.start, end: e.end };
+    const from: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: fromCallee, args: [cloneExpr(e.args[0]!)], typeArgs: [], optional: false, start: e.start, end: e.end };
+    const mapCallee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: from, name: "map", optional: false, start: e.start, end: e.end };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: mapCallee, args: [cloneExpr(e.args[1]!)], typeArgs: [], optional: false, start: e.start, end: e.end });
+    return this.receivers().callMade(made);
+  }
+
   // `Object.keys(o)`, `Object.values(o)` and `Object.entries(o)`: o's fields are known while
   // compiling, so each becomes an array literal reading them, the values cloned. A dictionary's
   // become calls of its Map's own, which give its entries in the order they were made.
@@ -131,7 +152,33 @@ export class Builtins<C extends Context> {
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.objectReadArgs", [name], e.start, e.end);
+    const listed = this.enumListed(e, name, e.args[0]!);
+    if (listed !== undefined) return listed;
     return this.objectStaticOf(e, name, e.args[0]!);
+  }
+
+  // `Object.keys(E)` and `Object.values(E)` over a C-like enum: its members' names, or its
+  // members, in the order declared, known while compiling. Each member is listed once: the
+  // entries TypeScript adds for a numeric enum's reverse mapping, its values as keys, are left out.
+  /** @throws {CompileError} */
+  private enumListed(this: Mut<this>, e: Ref<Call>, name: string, o: Ref<Expr>): { type: Type; what: string } | undefined {
+    if (o.kind !== "ident" || this.ctx.lookup(o.name, undefined) !== undefined) return undefined;
+    const info = this.ctx.enums().get(o.name);
+    if (info === undefined || info.data !== undefined) return undefined;
+    if (name !== "keys" && name !== "values") throw catalogued("E0502", "expr.objectEnumRead", [name], e.start, e.end);
+    // An enum with computed members is settled first, so its members are all known.
+    const members = this.ctx.enumMemberNames(o.name);
+    const enumType = this.ctx.enums().get(o.name)!.type;
+    const at = { start: e.start, end: e.end };
+    let elements: Elements = [];
+    for (const member of members) {
+      if (name === "keys") elements.push({ id: nextId(this.ctx.tables().ids), kind: "string", value: member, ...at });
+      else elements.push({ id: nextId(this.ctx.tables().ids), kind: "member", object: { id: nextId(this.ctx.tables().ids), kind: "ident", name: o.name, start: o.start, end: o.end }, name: member, optional: false, ...at });
+    }
+    const array = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "array", elements, ...at });
+    const listing = this.ctx.tables().typing.arrayType(name === "keys" ? "string" : enumType);
+    this.ctx.expect(array, listing);
+    return { type: this.ctx.value(array), what: `'Object.${name}'` };
   }
 
   // `Map.groupBy(xs, f)` and `Object.groupBy(xs, f)`: a call of the prelude's helper, which
@@ -506,6 +553,8 @@ export class Builtins<C extends Context> {
       const id = nextId(this.ctx.tables().ids);
       parts.push({ id, kind: "spread", value: this.expecting().tupleElement(source, "...", at), start: at.start, end: at.end });
     }
+    const tail = this.typing().tailOf(t).length;
+    for (let k: usize = tail; k > 0; k--) parts.push(this.expecting().tupleElement(source, `-${k}`, at));
   }
 
   // The tuple a spread argument's variable holds, if it holds one.
@@ -1240,8 +1289,9 @@ export class Builtins<C extends Context> {
       return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.abort'" };
     }
     if (callee.name !== "timeout") throw catalogued("E0502", "expr.abortSignalNoStatic", [callee.name], callee.start, callee.end);
-    // The std library's own code is compiled whatever main is; a sync main never reaches it.
-    if (!this.ctx.st.runtime && e.start < STD_BASE) throw catalogued("E0301", "expr.abortSignalTimeoutAsync", [], e.start, e.end);
+    // The std library's own code, its modules included, is compiled whatever main is; a sync main
+    // never reaches it.
+    if (!this.ctx.st.runtime && !this.interop().fromStd(e.start)) throw catalogued("E0301", "expr.abortSignalTimeoutAsync", [], e.start, e.end);
     if (e.args.length !== 1) throw catalogued("E0504", "expr.abortSignalTimeoutArgs", [], e.start, e.end);
     this.ctx.expect(e.args[0]!, "i64");
     const t = this.ctx.value(e.args[0]!);

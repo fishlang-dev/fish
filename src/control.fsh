@@ -4,7 +4,7 @@ import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
-import { cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
+import { cloneDeclarator, cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 import { caseKey, covered, either, isPath, meet, type Facts } from "./narrow.fsh";
 import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
@@ -252,6 +252,12 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const lowered = this.nullishAssign(s, s.expr);
           return this.host.statement(lowered);
         }
+        // `void f();` runs f and drops what it gives, as a statement of f's call would, on purpose.
+        if (s.expr.kind === "unary" && s.expr.op === "void") {
+          const run = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "expr", expr: cloneExpr(s.expr.operand), start: s.start, end: s.end });
+          this.host.cx.tables.discarded.addId(run.id);
+          return this.host.statement(run);
+        }
         this.host.state.whole = s.expr.id;
         // `yield* g` gives each value `g` gives, as `for (const % of g) yield %;` does.
         if (s.expr.kind === "yield" && s.expr.delegate && this.host.state.generatorType !== undefined && s.expr.value !== undefined) {
@@ -273,6 +279,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.expr.kind === "unary" && s.expr.op === "await") this.awaiting(s.expr);
+        if (s.expr.kind === "match") this.host.st.pausable.addId(s.expr.id);
         if (s.expr.kind === "assign" && s.expr.value.kind === "yield") {
           // The target is found after the generator resumes, so it must be one that can be.
           let root: Ref<Expr> = s.expr.target;
@@ -334,6 +341,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if ((d.init === undefined) && s.keyword === "const") throw catalogued("E0406", "control.constNeedsValue", [], d.start, d.end);
         if ((d.init === undefined)) return this.host.unassigned(s, d, d.target.name);
         if (d.init.kind === "unary" && d.init.op === "await") this.awaiting(d.init);
+        if (d.init.kind === "match") this.host.st.pausable.addId(d.init.id);
         if (d.init.kind === "yield") this.host.st.yieldable.add(cloneExpr(d.init));
         // A function type there makes the variable a stored callable.
         const declared = this.host.declaredType(s, d);
@@ -359,10 +367,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // So does a regex given as a 'RegExp', which keeps its pattern's captures.
         const describes = annotated !== undefined && ((kindOf(this.host.cx.tables.typing, annotated) === "interface") || (annotated === ANY_REGEX && s.keyword === "const"));
         // A `using` binding is lent as a `Mut` and changed through its methods, as a `let` is.
-        this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined);
+        this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined, undefined);
         if (isUsing(s.keyword)) this.host.usingBound(s, d.target.name, d.init);
         const candidate = this.host.locals().get(s);
-        if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneStmt(s));
+        if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneDeclarator(d));
         const number = s.keyword === "const" ? numberKey(d.init) : undefined;
         const numbered = this.host.locals().get(s);
         if (number !== undefined) this.host.cx.tables.numberKeys.set(numbered!, number);
@@ -383,13 +391,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined) throw unsupported("unsupported.nestedFunctionsWithoutBody", s);
+        // Functions calling one another are lifted out of the body together.
+        if (this.host.state.groups.has(s.id)) return this.host.liftGroup(s);
         // An overloaded nested function is made apart from the body around it, as a generic one
         // is, so its calls choose among its signatures' functions as a top-level one's do.
         if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
         if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
-        if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
+        // So is a generator, whose generator holds what it is lent for as long as it runs.
+        if ((s.typeParams.some((p) => !isLifetime(p)) || s.generator) && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
         if (s.typeParams.length > 0) throw unsupported("unsupported.genericNestedFunctions", s);
-        if (s.generator) throw unsupported("unsupported.nestedGeneratorFunctions", s);
         if (s.macro) throw unsupported("unsupported.nestedMacros", s);
         const at = { start: s.start, end: s.end };
         // The arrow takes copies of the function's parts, as the statement is replaced.
@@ -435,7 +445,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A generic function lifted from here in an earlier check of this body.
         const lifted = this.host.cx.tables.liftedFunctions.get(s);
         if (lifted !== undefined) {
-          this.host.declare(lifted.name, "void", false, false, { ...s }, undefined);
+          this.host.declare(lifted.name, "void", false, false, { ...s }, undefined, undefined);
           const declared = this.host.locals().get(s)!;
           this.host.cx.tables.arenas.localMut(declared).generic = this.host.cx.byName.get(lifted.symbol)!;
         }
@@ -510,7 +520,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.pushScope(new Map<string, LocalId>());
           const callType = call !== undefined ? this.host.types().get(call) : undefined;
           const yields = callType !== undefined ? this.host.cx.tables.typing.yieldsOf(callType)! : element;
-          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -518,10 +528,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         const o = recOf(this.host.cx.tables.typing, object);
-        // std's ServerWebSocket gives the messages its client sends.
-        if (s.await && o?.kind === "class" && o.name === "ServerWebSocket" && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
+        // std's ServerWebSocket gives the messages its client sends, its WebSocket those the
+        // server sends, and its EventSource the events a server streams.
+        if (s.await && o?.kind === "class" && (o.name === "ServerWebSocket" || o.name === "WebSocket" || o.name === "EventSource") && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
           const at = { start: s.right.start, end: s.right.end };
-          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__wsMessages", optional: false, ...at };
+          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: o.name === "EventSource" ? "__sseEvents" : "__wsMessages", optional: false, ...at };
           const callId = nextId(this.host.cx.tables.ids);
           const messages = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
           return this.host.statement(messages);
@@ -557,7 +568,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (stringLike(this.host.cx.tables.typing, object)) {
           if (through !== "string") this.host.coercions().set(s.right, "string");
           this.host.pushScope(new Map<string, LocalId>());
-          this.host.declare(d.target.name, "string", left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, "string", left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -572,7 +583,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const error = this.host.cx.tables.typing.generatorThrows(object);
           if (error !== undefined) this.host.raise(s.right, error, "this generator");
           this.host.pushScope(new Map<string, LocalId>());
-          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, yields, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -584,7 +595,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.pushScope(new Map<string, LocalId>());
           const elementType = o.element;
           const lentElement = this.host.lentElement(elementType);
-          this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -603,7 +614,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           const lentKey = this.host.lentElement(keyType);
           const lentValue = isSet ? lentKey : this.host.lentElement(valueType);
           const entry = isSet ? lentKey : this.host.cx.tables.typing.tupleType([lentKey, lentValue]);
-          this.host.declare(d.target.name, entry, left.keyword === "let", false, { ...left }, undefined);
+          this.host.declare(d.target.name, entry, left.keyword === "let", false, { ...left }, undefined, undefined);
           this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
           this.host.scoped(s.id, "body", s.body);
           this.host.leaveTarget();
@@ -620,7 +631,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.pushScope(new Map<string, LocalId>());
         const elementType = o.element;
         const lentElement = s.mutable === true ? this.host.cx.tables.typing.refType(elementType, true) : this.host.lentElement(elementType);
-        this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined);
+        this.host.declare(d.target.name, lentElement, left.keyword === "let", false, { ...left }, undefined, undefined);
         this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
         this.host.scoped(s.id, "body", s.body);
         this.host.leaveTarget();
@@ -793,7 +804,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.pushScope(new Map<string, LocalId>());
         if (s.param !== undefined) {
           if (s.param.kind !== "ident") throw unsupported("unsupported.destructuringPatterns", s.param);
-          this.host.declare(s.param.name, caught, true, false, { ...s }, undefined);
+          this.host.declare(s.param.name, caught, true, false, { ...s }, undefined, s.param.start);
         }
         this.host.statements(s.id, "handler", s.handler!, false);
         this.host.popScope();
@@ -806,6 +817,17 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       }
       case "return": {
+        // `return void f();` runs f, drops what it gives on purpose, and returns nothing.
+        if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "void") {
+          const { start, end } = s.value;
+          const run: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: cloneExpr(s.value.operand), start, end };
+          this.host.cx.tables.discarded.addId(run.id);
+          const declared = this.host.state.declared;
+          const nothing: Expr | undefined = declared === undefined || declared === "void" ? undefined : { id: nextId(this.host.cx.tables.ids), kind: "ident", name: "undefined", start, end };
+          const back: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "return", value: nothing, start: s.start, end: s.end };
+          const block = this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "block", body: [run, back], start: s.start, end: s.end });
+          return this.host.statement(block);
+        }
         // A `return` in a match arm gives the arm its value, and never leaves the function.
         const armAt = this.host.state.targets.findLastIndex((t) => t.kind === "arm");
         if (this.host.state.floors.length > 0 && (armAt < 0 || armAt < (this.host.state.floors.at(-1)! as i64))) {
@@ -824,6 +846,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
             throw catalogued("E0605", "control.matchReturnUnused", [], s.start, s.end);
           }
           if (s.value !== undefined) {
+            if (s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
+            if (s.value.kind === "match") this.host.st.pausable.addId(s.value.id);
             const given = wanted ? this.exprs().value(s.value) : this.exprs().result(s.value);
             let target: Mut<Target> = this.host.state.targets[armAt as usize]!;
             if (target.gives !== undefined) target.gives.push([cloneExpr(s.value), given]);
@@ -844,6 +868,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return undefined;
         }
         if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
+        if (s.value !== undefined && s.value.kind === "match") this.host.st.pausable.addId(s.value.id);
         if (this.host.f().self?.constructor === true && s.value !== undefined) throw catalogued("E0605", "control.constructorReturnValue", [], s.start, s.end);
         if (this.host.state.unset.size > 0) throw catalogued("E0605", "control.constructorEarlyReturn", [], s.start, s.end);
         const declared = this.host.state.declared;
@@ -902,7 +927,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const error = this.host.cx.tables.typing.generatorThrows(object);
     if ((error !== undefined)) this.host.raise(s.right, error, "this generator");
     this.host.pushScope(new Map<string, LocalId>());
-    this.host.declare(name, yields ?? channel!, mutable, false, cloneStmt(s.left as Stmt), undefined);
+    this.host.declare(name, yields ?? channel!, mutable, false, cloneStmt(s.left as Stmt), undefined, undefined);
     this.host.enterTarget({ stmt: standIn(s), kind: "loop" as const });
     this.host.scoped(s.id, "body", s.body);
     this.host.leaveTarget();
@@ -922,7 +947,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       const sofar = this.host.state.yielded;
       throw catalogued("E0606", "control.yieldSentType", [(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"], e.start, e.end);
     }
-    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("unsupported.yieldInsideMatchArms", e);
+    if (this.host.st.matching.some((ok) => !ok)) throw catalogued("E0801", "control.pausingMatch", ["yield"], e.start, e.end);
     if (this.host.state.finalizers > 0) throw unsupported("unsupported.yieldStatementsInFinally", e);
     if (e.delegate) throw unsupported("unsupported.yieldStar", e);
     if ((e.value === undefined)) throw catalogued("E0606", "control.yieldNeedsValue", [], e.start, e.end);
@@ -946,7 +971,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   awaiting(this: Mut<this>, e: Ref<Expr>) {
     if ((this.host.f().async !== true)) return;
-    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("unsupported.awaitInsideMatchArms", e);
+    if (this.host.st.matching.some((ok) => !ok)) throw catalogued("E0801", "control.pausingMatch", ["await"], e.start, e.end);
     if (this.host.state.finalizing > 0) throw unsupported("unsupported.awaitStatementsInTryWithFinally", e);
     this.host.st.awaitable.add(cloneExpr(e));
   }

@@ -15,6 +15,11 @@ declare function fsh_rt_env_count(): i64;
 declare function fsh_rt_env_at(i: i64): Ptr<u8>;
 declare function fsh_rt_setenv(name: Ptr<u8>, value: Ptr<u8>): i64;
 declare function fsh_rt_unsetenv(name: Ptr<u8>): i64;
+// Given by a unit fishc writes into each build that reads process.build.
+declare function fsh_build_version(): Ptr<u8>;
+declare function fsh_build_commit(): Ptr<u8>;
+declare function fsh_build_hash(): Ptr<u8>;
+declare function fsh_build_time(): Ptr<u8>;
 
 export function argv(): string[] {
   let all: string[] = [];
@@ -36,6 +41,21 @@ export function platform(): string {
 
 export function arch(): string {
   return unsafe { fromCString(fsh_rt_os_arch()) };
+}
+
+// What built this binary: its package's version, the git commit it was built from, a SHA-256 of
+// its compiled code, and its build time, which only SOURCE_DATE_EPOCH at build time gives, so two
+// builds of the same source stay identical. A value the build had none of is empty.
+export type BuildIdentity = { version: string; commit: string; hash: string; time: string | null };
+
+export function build(): BuildIdentity {
+  const time = unsafe { fromCString(fsh_build_time()) };
+  return {
+    version: unsafe { fromCString(fsh_build_version()) },
+    commit: unsafe { fromCString(fsh_build_commit()) },
+    hash: unsafe { fromCString(fsh_build_hash()) },
+    time: time === "" ? null : time,
+  };
 }
 
 // The running program's absolute path, which process.argv also starts with.

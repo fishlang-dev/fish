@@ -31,7 +31,9 @@ export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf
 // with, when it isn't the one on PATH. `linker` is the one `--linker` chose, `system` for the
 // platform's own; left out, the fastest found is used. `size` optimizes a release build for size
 // rather than speed.
-export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string };
+// `package` is the directory of the program built, where process.build reads its version and commit.
+// `opt` is `--opt`'s level, which replaces the one `--release` or a dev build would choose.
+export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string; package?: string; opt?: string };
 
 export const HOST_TARGET: Target = { triple: "", compile: [], link: [], ar: "ar" };
 
@@ -42,7 +44,7 @@ export function hostTarget(): Target {
 
 // A copy of `target` for a caller to own.
 export function copyTarget(target: Ref<Target>): Target {
-  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator };
+  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator, package: target.package, opt: target.opt };
 }
 
 export const LINKERS = ["system", "lld", "mold"];
@@ -583,6 +585,27 @@ export function sizeTarget(target: Target): Target {
   const apple = target.triple === "" ? process.platform === "darwin" : target.triple.includes("-apple-");
   const strip = apple ? ["-Wl,-dead_strip", "-Wl,-x", "-Wl,-S"] : ["-Wl,--gc-sections", "-Wl,-s"];
   return { ...target, compile: [...target.compile, "-flto", "-ffunction-sections", "-fdata-sections"], link: [...target.link, ...strip], size: true };
+}
+
+// `target` compiling for the CPU `cpu`, `native` for this machine's: `-mcpu` on Arm, where clang
+// reads it as both the architecture and the tuning, and `-march` elsewhere, as Rust's target-cpu
+// does. clang is asked first, so a CPU it doesn't know for the target fails before any build.
+// Throws an Error whose message is the user-facing reason.
+/** @throws {Error} */
+export function cpuTarget(target: Target, cpu: string, cc = "clang"): Target {
+  const triple = target.triple === "" ? hostTriple() ?? "" : target.triple;
+  if (cpu === "native" && triple !== hostTriple()) throw new Error(`fishc build: '--target-cpu native' is the CPU of the machine building, which a ${triple} build doesn't run on; name the target's CPU instead`);
+  const flag = `${/^(aarch64|arm64|arm|thumb)/.test(triple) ? "-mcpu" : "-march"}=${cpu}`;
+  if (!/^[A-Za-z0-9][\w.+-]*$/.test(cpu) || !clangAccepts(cc, [...target.compile, flag])) throw new Error(`fishc build: '--target-cpu ${cpu}' isn't a CPU clang knows for ${triple}; 'clang --target=${triple} --print-supported-cpus' lists them`);
+  return withFlags(target, [flag]);
+}
+
+function clangAccepts(cc: string, flags: string[]): boolean {
+  try {
+    return Bun.spawnSync([cc, ...flags, "-x", "c", "-fsyntax-only", "/dev/null"]).exitCode === 0;
+  } catch (_e) {
+    return false;
+  }
 }
 
 // `target` with `flags` added to every clang call it makes, the runtime's and the link's included.

@@ -4,7 +4,7 @@
 import { CompileError } from "./diag.fsh";
 import { dup, nextId, type Ids } from "./nodes.fsh";
 import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
-import { cloneFunc, cloneInterface, cloneTypeMember } from "./rebuild.fsh";
+import { cloneExpr, cloneFunc, cloneInterface, cloneTypeMember } from "./rebuild.fsh";
 import {
   align, conditionalGroup, fill, group, ifBreak, indent, indentIfBreak, join, label, lineSuffix, newBreakParent, newHardline,
   newLine, newLineSuffixBoundary, newLiteralline, newSoftline, print, share, sharedDoc, unshared, type Doc,
@@ -13,7 +13,7 @@ import { attach, blockKey, follows, hasNewline, isNextLineEmpty, isPreviousLineE
 import { lexer, type Comment, type Token } from "./lexer.fsh";
 import {
   parseWithComments, type BinaryOp, type Declarator, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Stmt, type SwitchCase, type PatternProp, type TypeMember, type MatchArm, type ClassMember, type ClassNode, type Interface, type Specifier, type Modifier,
-  type TypeNode, type TypeParam,
+  type TypeNode, type TypeParam, type Func,
 } from "./parser.fsh";
 
 // `src` formatted, ending in one newline, with line endings as `\n`; a parse error is a
@@ -60,6 +60,15 @@ export function printProgram(program: Ref<Stmt[]>, src: string, comments: Ref<Co
 // - a numeric key's text, as `0X10` and `2.50` print as `0x10` and `2.5` and name the same key;
 // - `a && (b && c)`, and the same for `||`, `??` and `|>`, which Prettier prints without the
 //   parentheses; each of these operators is associative, so the left-nested tree means the same.
+// The marks the compiler reads off a function, as written before it.
+function marksOf(f: Ref<Func>): string[] {
+  const words = new Map<string, string>([["inlinehint", "@inline"], ["alwaysinline", '@inline("always")'], ["noinline", '@inline("never")'], ["cold", "@cold"]]);
+  let marks: string[] = f.blocking === true ? ["@blocking"] : [];
+  if (f.noPanic === true) marks.push("@noPanic");
+  if (f.hints !== undefined) for (const h of f.hints) marks.push(words.get(h) ?? h);
+  return marks;
+}
+
 function normalize(v: Ref<QuoteValue>): QuoteValue {
   switch (v.kind) {
     case "list": {
@@ -1863,8 +1872,7 @@ class Printer {
         const doc = body !== undefined
           ? this.functionDoc(head, s.id, s.typeParams, s.params, s.returnType, s.throws, body, true, path, src, opts)
           : this.functionDoc(head, s.id, s.typeParams, s.params, s.returnType, s.throws, none, false, path, src, opts);
-        const marks: Doc = [s.blocking === true ? ["@blocking", newHardline()] : "", s.noPanic === true ? ["@noPanic", newHardline()] : ""];
-        const marked: Doc = [marks, s.macro ? "macro " : "", doc];
+        const marked: Doc = [marksOf(s).map((m): Doc => [m, newHardline()]), s.macro ? "macro " : "", doc];
         return this.macroDecorators(s.decorators, marked, path, src);
       }
       case "typeAlias":
@@ -1892,12 +1900,17 @@ class Printer {
       case "declare": {
         // A line break after `declare` would end the statement, so the body's leading comments
         // print before `declare`.
-        // `@blocking declare function` prints its mark before `declare`.
+        // `@blocking declare function` and `@probe declare function` print their marks before `declare`,
+        // and its macros print there too.
         const blocking = s.body.kind === "function" && s.body.blocking === true;
+        const probe = s.body.kind === "function" && s.body.probe === true;
+        const macros: Expr[] = s.body.kind === "function" && s.body.decorators !== undefined ? s.body.decorators.map((d) => cloneExpr(d)) : [];
         let bare: Stmt | undefined = undefined;
-        if (s.body.kind === "function" && blocking) {
+        if (s.body.kind === "function" && (blocking || probe || macros.length > 0)) {
           let f = cloneFunc(s.body);
           f.blocking = undefined;
+          f.probe = undefined;
+          f.decorators = undefined;
           bare = f;
         }
         // `@component.import declare interface` prints its decorators before `declare` too.
@@ -1912,8 +1925,9 @@ class Printer {
         let leading: Doc[] = [];
         for (const p of list) if (p.placement === "leading") leading.push(leadingComment(p, src, this.printComment(p)));
         const doc = this.statementDoc(declared, src);
-        const printed: Doc = [blocking ? ["@blocking", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
-        return [leading, s.body.kind === "interface" ? this.macroDecorators(s.body.decorators, printed, path, src) : printed];
+        const printed: Doc = [blocking ? ["@blocking", newHardline()] : "", probe ? ["@probe", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        if (s.body.kind === "interface") return [leading, this.macroDecorators(s.body.decorators, printed, path, src)];
+        return this.macroDecorators(macros, [leading, printed], path, src);
       }
       case "import":
         return this.importDoc(s, path, src);
@@ -4141,13 +4155,14 @@ class Printer {
           const doc = this.classDoc(declared, declaration, src, true);
           return [join(newHardline(), decorators), newHardline(), "export ", doc];
         }
-        // `@blocking` on an exported function prints before `export`.
-        if (declared.kind === "function" && declared.blocking === true) {
+        // `@blocking`, `@inline` and `@cold` on an exported function print before `export`.
+        if (declared.kind === "function" && marksOf(declared).length > 0) {
           let bare = cloneFunc(declared);
           bare.blocking = undefined;
+          bare.hints = undefined;
           const unmarked: Stmt = bare;
           const plain: At<"stmt"> = { sort: "stmt", node: unmarked, key: "declaration", parent: upOf(path) };
-          return ["@blocking", newHardline(), "export ", this.statement(plain, src)];
+          return [marksOf(declared).map((m): Doc => [m, newHardline()]), "export ", this.statement(plain, src)];
         }
         return ["export ", this.statement(declaration, src)];
       }

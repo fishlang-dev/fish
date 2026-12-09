@@ -892,6 +892,7 @@ class JsEmitter {
     const at: Span = { start: e.start, end: e.end };
     if (t.jsCalls.has(e) || t.jsStatics.has(e)) throw this.refused("npmPackages", at);
     if (t.integerCalls.has(e)) throw this.refused("integerMethods", at);
+    if (t.bitCalls.has(e)) throw this.refused("bits", at);
     if (t.integerConversions.has(e)) throw this.refused("integerConversions", at);
     if (t.simdCalls.has(e)) throw this.refused("simd", at);
     if (t.fileCalls.has(e) || t.syncFileCalls.has(e)) throw this.refused("files", at);

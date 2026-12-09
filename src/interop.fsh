@@ -32,6 +32,11 @@ export class Interop<C extends Context> {
     this.ctx = ctx;
   }
 
+  // Whether an offset is in std: its prelude, or one of its modules a program imported.
+  fromStd(this: Mut<this>, offset: usize): boolean {
+    return offset >= STD_BASE || stdModuleAt(this.ctx.tables().files, offset) !== undefined;
+  }
+
   typing(): Ref<Typing> {
     return this.ctx.typing();
   }
@@ -81,6 +86,7 @@ export class Interop<C extends Context> {
     const name = base.kind === "ident" ? this.expecting().genericNamed(base) : undefined;
     const named = name === undefined ? undefined : this.ctx.view().arenas.bodyOf(this.ctx.byName().get(name));
     if (named === undefined) throw unsupported("unsupported.instantiationExpressionsAnythingButGenericFunction", e);
+    if (named!.env !== undefined) throw unsupported("unsupported.instantiationExpressionsOfNestedFunctions", e);
     const f = cloneSignature(named!);
     this.expecting().plainParams(f, e);
     let typeParams: TypeParam[] = [];
@@ -233,7 +239,10 @@ export class Interop<C extends Context> {
     // implicit type parameter is 'never' in a call leaving it out.
     if (part === undefined || (part === "never" && verb === "written as")) return;
     const r = recOf(this.typing(), part);
+    const declared = r !== undefined && r.kind === "class" ? this.expecting().cls(part as ClassType).node.start : 0;
+    const secret = r !== undefined && r.kind === "class" && this.fromStd(declared) && this.ctx.declares(part as ClassType, "expose");
     const key = r === undefined ? "expr.jsonNoForm"
+      : secret ? "expr.jsonSecret"
       : r.kind === "class" ? "expr.jsonClass"
       : r.kind === "variant" ? "expr.jsonEnum"
       : r.kind === "map" ? (r.set ? "expr.jsonSet" : "expr.jsonMapKeys")
@@ -707,6 +716,23 @@ export class Interop<C extends Context> {
     return call;
   }
 
+  // Records a std Router's `channel<In, Out>(path, version, handler)`, for `fishc client`; one
+  // whose types are inferred, or whose version isn't a number as written, isn't recorded.
+  /** @throws {CompileError} */
+  private channelRoute(this: Mut<this>, e: Ref<Call>, found: BodyId): void {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member" || e.typeArgs.length !== 2 || e.args.length < 3 || this.ctx.view().routes.has(e)) return;
+    const method = this.ctx.view().arenas.bodyOf(found);
+    if (method.start < STD_BASE || method.owner === undefined || this.typing().rec(method.owner!).name !== "Router") return;
+    const router = callee.object.kind === "ident" ? this.ctx.lookup(callee.object.name, undefined) : undefined;
+    const first: Ref<Expr> = e.args[0]!;
+    const version: Ref<Expr> = e.args[1]!;
+    if (version.kind !== "int") return;
+    const sent = this.ctx.resolveType(e.typeArgs[0]!);
+    const answered = this.ctx.resolveType(e.typeArgs[1]!);
+    this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: "GET", path: first.kind === "string" ? first.value : undefined, router, body: sent, response: answered, channel: true, version: `${version.value}` });
+  }
+
   // The arguments of a route added to std's Router or StateRouter whose handler says its body's
   // type or what it answers with, can throw, or is async: the handler becomes a plain one,
   // `handler |> (async (req) => ...)`, whose arrow reads the body as JSON, answers 400 with why
@@ -723,6 +749,10 @@ export class Interop<C extends Context> {
     if (callee.kind !== "member" || e.start >= STD_BASE) return undefined;
     const added = ROUTE_METHODS.includes(callee.name) && e.args.length === 2;
     const mounted = callee.name === "route" && e.args.length === 2;
+    if (callee.name === "channel") {
+      this.channelRoute(e, found);
+      return undefined;
+    }
     const versioned = callee.name === "version" && (e.args.length === 2 || e.args.length === 3);
     if (!added && !mounted && !versioned && (callee.name !== "route" || e.args.length !== 3)) return undefined;
     const method = this.ctx.view().arenas.bodyOf(found);
@@ -850,8 +880,8 @@ export class Interop<C extends Context> {
     const child = given.kind === "ident" ? this.ctx.lookup(given.name, undefined) : undefined;
     const name = first.kind === "string" ? first.value : undefined;
     let versions: Route[] = [];
-    for (const [_node, r] of [...this.ctx.view().routes]) if (r.version === true && api !== undefined && r.router === api) versions.push({ ...r });
-    this.ctx.tables().routes.set(cloneExpr(e), { mount: true, path: name, router: api, child, version: true });
+    for (const [_node, r] of [...this.ctx.view().routes]) if (r.versioned === true && api !== undefined && r.router === api) versions.push({ ...r });
+    this.ctx.tables().routes.set(cloneExpr(e), { mount: true, path: name, router: api, child, versioned: true });
     let converters: { name: string; from: Type; to: Type }[] = [];
     if (e.args.length === 3) converters = this.converters(e.args[2]!);
     if (api === undefined || child === undefined) {

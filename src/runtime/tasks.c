@@ -1085,11 +1085,55 @@ static void fsh_print_bytes(FILE *out, const char *bytes, size_t n) {
   else fwrite(bytes, 1, n, out);
 }
 
+
+// std:cli's progress line: the line last drawn on stderr by a bar or spinner, held while stdout's
+// lock is. Printing takes it away first and draws it again after, so lines printed meanwhile
+// scroll above it rather than through it.
+static char *fsh_status_text = NULL;
+static size_t fsh_status_n = 0;
+
+static void fsh_status_erase(void) {
+  if (fsh_status_n) fputs("\r\x1b[2K", stderr);
+}
+
+static void fsh_status_draw(void) {
+  if (!fsh_status_n) return;
+  fflush(stdout);
+  fwrite(fsh_status_text, 1, fsh_status_n, stderr);
+  fflush(stderr);
+}
+
+// Replaces the progress line with `length` bytes, or takes it away with none.
+void fsh_rt_status_set(const char *bytes, int64_t length) {
+  flockfile(stdout);
+  flockfile(stderr);
+  fsh_status_erase();
+  free(fsh_status_text);
+  fsh_status_text = NULL;
+  fsh_status_n = 0;
+  if (length > 0) {
+    fsh_status_text = malloc((size_t)length);
+    if (fsh_status_text) {
+      memcpy(fsh_status_text, bytes, (size_t)length);
+      fsh_status_n = (size_t)length;
+    }
+  }
+  fsh_status_draw();
+  fflush(stderr);
+  funlockfile(stderr);
+  funlockfile(stdout);
+}
+
 void fsh_rt_print_begin(int32_t stream) {
   flockfile(stdout);
   if (stream == 2) {
     fflush(stdout);
     flockfile(stderr);
+  }
+  if (fsh_status_n) {
+    flockfile(stderr);
+    fsh_status_erase();
+    funlockfile(stderr);
   }
   if (__atomic_load_n(&fsh_group_depth, __ATOMIC_RELAXED) > 0) {
     fsh_held.on = 1;
@@ -1107,6 +1151,11 @@ void fsh_rt_print_end(int32_t stream) {
       if (i == 0 || (fsh_held.at[i - 1] == '\n')) for (int64_t k = 0; k < indent; k++) fputc(' ', out);
       fputc(fsh_held.at[i], out);
     }
+  }
+  if (fsh_status_n) {
+    flockfile(stderr);
+    fsh_status_draw();
+    funlockfile(stderr);
   }
   if (stream == 2) funlockfile(stderr);
   funlockfile(stdout);

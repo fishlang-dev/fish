@@ -18,11 +18,16 @@ type Uses = Map<Capability, Use>;
 const BY_MODULE = new Map<string, Capability>([
   ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
   ["child_process", "spawn"],
-  ["tls", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
+  ["tls", "net"], ["net", "net"], ["jsonrpc", "net"], ["oauth", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
+  ["kafka", "net"], ["nats", "net"], ["mqtt", "net"],
+  ["kafka", "net"], ["nats", "net"],
+  ["kafka", "net"],
+  ["tls", "net"], ["postgres", "net"], ["redis", "net"], ["mongodb", "net"], ["amqp", "net"], ["grpc", "net"], ["s3", "net"], ["mysql", "net"],
+  ["smtp", "net"], ["sentry", "net"], ["services", "spawn"],
 ]);
 
 // Std's prelude names that open connections or listen, reached without an import.
-const NET_NAMES = new Set<string>(["fetch", "serve", "Router"]);
+const NET_NAMES = new Set<string>(["fetch", "serve", "Router", "TcpStream", "TcpListener", "UdpSocket"]);
 
 // What Bun's module needs when a file takes it whole.
 const BUN_ALL: Capability[] = ["fs", "spawn", "net"];
@@ -141,6 +146,21 @@ function refusal(kind: string, pkg: string, c: Capability, wanted: Ref<Capabilit
   let args = [pkg, c, u.name, quoted(wanted)];
   if (u.through !== undefined) args.push(u.through!);
   return catalogued("E0910", `capabilities.${kind}${u.how}${u.through !== undefined ? "Through" : ""}`, args, u.start, u.end);
+}
+
+// What the whole program uses, its own files and every dependency's, with the first place of each
+// described, for a sandbox drawn from them.
+export function programUses(loaded: Ref<Loaded>): Map<Capability, string> {
+  let out = new Map<Capability, string>();
+  for (const m of loaded.modules) {
+    if (m.path.startsWith("std:")) continue;
+    for (const [c, u] of usesOf(m)) {
+      if (out.has(c)) continue;
+      const line = m.src.slice(0, (u.start - m.base) as i64).split("\n").length;
+      out.set(c, `${m.file}:${line}, by ${described(u)}`);
+    }
+  }
+  return out;
 }
 
 // Refuses a dependency using a capability that its own fish.toml doesn't state, or that the

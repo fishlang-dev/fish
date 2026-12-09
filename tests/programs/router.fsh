@@ -1405,3 +1405,152 @@ async function main(): Promise<void> {
   api.version("v1", v1);
   api.version("v2", v2, [(u: UserV2): UserV1 => ({ id: 7 })]);
 }
+// case: router_host
+// expect: 200 api users
+// expect: 200 tenant acme
+// expect: 200 tenant other
+// expect: 200 main users
+// expect: 200 main users
+// expect: 404 Not Found
+// expect: 200 api users
+// expect: 405 GET, HEAD, OPTIONS
+// router.host answers only for its host, by the Host header or the URL's authority, in any case
+// and without the port; a '*' label takes any one label, and other hosts fall through to the
+// routes after it.
+import { testClient } from "std:testclient";
+
+async function show(res: Response): Promise<void> {
+  const status = res.status;
+  if (status === 405) {
+    console.log(status, res.headers.get("allow"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  let api = new Router();
+  api.get("/users", async (_req) => new Response("api users"));
+  let tenants = new Router();
+  tenants.get("/", async (req) => new Response("tenant " + req.headers.get("host")!.split(".")[0]));
+  let app = new Router();
+  app.host("API.example.com", api);
+  app.host("*.example.com", tenants);
+  app.get("/users", async (_req) => new Response("main users"));
+  const client = testClient(app);
+  const r1 = await client.get("http://api.example.com:8080/users");
+  await show(r1);
+  let acme = new Request("http://localhost/");
+  acme.headers.set("host", "acme.example.com");
+  const r2 = await client.fetch(acme);
+  await show(r2);
+  let other = new Request("http://localhost/");
+  other.headers.set("host", "other.example.com.");
+  const r3 = await client.fetch(other);
+  await show(r3);
+  const r4 = await client.get("http://example.com/users");
+  await show(r4);
+  const r5 = await client.get("http://a.b.example.com/users");
+  await show(r5);
+  const r6 = await client.get("http://example.com/");
+  await show(r6);
+  let upper = new Request("http://localhost/users");
+  upper.headers.set("host", "Api.Example.com:443");
+  const r7 = await client.fetch(upper);
+  await show(r7);
+  let post = new Request("http://api.example.com/users", { method: "POST" });
+  const r8 = await client.fetch(post);
+  await show(r8);
+}
+// case: router_path_options
+// expect: 301 /users?page=2
+// expect: 301 /docs/
+// expect: 308 /users
+// expect: 200 users
+// expect: 404 /nothing/
+// expect: 404 /users/
+// expect: 404 /USERS/ada
+// expect: 200 Ada
+// expect: 200 Ada
+// strictSlash redirects a path missing a route only by its trailing slash to the route's form,
+// keeping the query: 301 for GET, 308 for other methods. caseSensitive: false matches fixed
+// segments in any case, keeping a :param's. Neither is on by default.
+import { testClient } from "std:testclient";
+
+async function show(res: Response): Promise<void> {
+  const status = res.status;
+  if (status === 301 || status === 308) {
+    console.log(status, res.headers.get("location"));
+    return;
+  }
+  const body = await res.text();
+  console.log(status, body.trim());
+}
+
+async function main(): Promise<void> {
+  let strict = new Router({ strictSlash: true });
+  strict.get("/users", async (_req) => new Response("users"));
+  strict.post("/users", async (_req) => new Response("made"));
+  strict.get("/docs/", async (_req) => new Response("docs"));
+  strict.notFound(async (req) => new Response(req.path, { status: 404 }));
+  const a = testClient(strict);
+  const r1 = await a.get("/users/?page=2");
+  await show(r1);
+  const r2 = await a.get("/docs");
+  await show(r2);
+  const r3 = await a.post("/users/");
+  await show(r3);
+  const r4 = await a.get("/users");
+  await show(r4);
+  const r5 = await a.get("/nothing/");
+  await show(r5);
+  let plain = new Router();
+  plain.get("/users", async (_req) => new Response("users"));
+  plain.get("/users/:name", async (req) => new Response(req.param("name")));
+  plain.notFound(async (req) => new Response(req.path, { status: 404 }));
+  const b = testClient(plain);
+  const r6 = await b.get("/users/");
+  await show(r6);
+  const r7 = await b.get("/USERS/ada");
+  await show(r7);
+  const r8 = await b.get("/users/Ada");
+  await show(r8);
+  let loose = new Router({ caseSensitive: false });
+  loose.get("/users/:name", async (req) => new Response(req.param("name")));
+  const c = testClient(loose);
+  const r9 = await c.get("/USERS/Ada");
+  await show(r9);
+}
+// case: router_tree_order
+// expect: /users/me -> me
+// expect: /users/7 -> user 7
+// expect: /users/ -> 404
+// expect: /posts/new -> post new
+// expect: /static/x.css -> 404 static
+// expect: /files/a/b -> files a/b
+// expect: / -> root
+// expect: /a/1/b -> ab 1
+// expect: /a/1/c -> 404
+// expect: /x -> 405 GET, HEAD, OPTIONS
+// Routes are found through their segments' tree, and the first route added that matches still
+// wins: a literal before a param, a param before a literal, a prefix and a '*' route in their turn.
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/me", async (_req) => new Response("me"));
+  app.get("/users/:id", async (req) => new Response("user " + req.params.id));
+  app.get("/posts/:id", async (req) => new Response("post " + req.params.id));
+  app.get("/posts/new", async (_req) => new Response("never"));
+  app.get("/static/*", async (_req) => new Response("404 static", { status: 404 }));
+  app.get("/files/*", async (req) => new Response("files " + req.param("*")));
+  app.get("/", async (_req) => new Response("root"));
+  app.get("/a/:x/b", async (req) => new Response("ab " + req.params.x));
+  app.get("/x", async (_req) => new Response("x"));
+  for (const path of ["/users/me", "/users/7", "/users/", "/posts/new", "/static/x.css", "/files/a/b", "/", "/a/1/b", "/a/1/c"]) {
+    const res = await app.handle(new Request("http://h" + path));
+    const text = await res.text();
+    console.log(path, "->", res.status === 404 && text === "Not Found\n" ? "404" : text);
+  }
+  const res = await app.handle(new Request("http://h/x", { method: "POST" }));
+  console.log("/x ->", res.status, res.headers.get("allow") ?? "");
+}

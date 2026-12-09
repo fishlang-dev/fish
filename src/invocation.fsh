@@ -333,6 +333,23 @@ export class Invocation<H extends CodegenHost> {
     return froms.length === 0 ? "zeroinitializer" : result;
   }
 
+  // `write`, before a tuple's first element after its rest, only when an element came before it:
+  // one of its `fixed` elements, or one in its rest array `many`.
+  afterRest(this: Mut<this>, many: string, fixed: usize, write: (cg: Mut<H>) => void) {
+    if (fixed > 0) {
+      write(this.host);
+      return;
+    }
+    const [count, some, yes, after] = [this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`${count} = extractvalue ${ARRAY} ${many}, 1`);
+    this.host.emit(`${some} = icmp sgt i64 ${count}, 0`);
+    this.host.emit(`br i1 ${some}, label %${yes}, label %${after}`);
+    this.host.startBlock(yes);
+    write(this.host);
+    this.host.emit(`br label %${after}`);
+    this.host.startBlock(after);
+  }
+
   // `write`, for a tuple's element `n`, only when it is within `length`, when one is known.
   present(this: Mut<this>, length: string | undefined, n: usize, write: (cg: Mut<H>) => void) {
     if (length === undefined) {
@@ -365,6 +382,12 @@ export class Invocation<H extends CodegenHost> {
       this.host.emit(`${many} = extractvalue ${this.host.llvm(t)} ${v}, ${this.host.tables.typing.fieldPath(t, "...").join(", ")}`);
       this.host.emit(`${more} = extractvalue ${ARRAY} ${many}, 1`);
       this.host.emit(`${sum} = add i64 ${length}, ${more}`);
+      length = sum;
+    }
+    const tail = this.host.tables.typing.tailOf(t).length;
+    if (tail > 0) {
+      const sum = this.host.temp();
+      this.host.emit(`${sum} = add i64 ${length}, ${tail}`);
       length = sum;
     }
     return length;

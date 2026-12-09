@@ -78,6 +78,9 @@ export interface CodegenHost extends PrintHost {
   pads: Map<string, Pad>;
   handing: { v: string; type: Type }[];
   fixed: NodeMap<Expr, string>;
+  // The index expressions, by id, a counting loop's condition proves in bounds in the function
+  // being compiled, which are read with no check.
+  proven: Set<usize>;
   texts: Map<string, string>;
   bigConstants: Map<string, string>;
   cStrings: Map<string, string>;
@@ -110,6 +113,12 @@ export interface CodegenHost extends PrintHost {
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
   vtables: Map<string, string>;
+  // Each vtable's slots by its name, so a call through a Dyn whose vtable is known calls its slot.
+  vtableSlots: Map<string, string[]>;
+  // The value and vtable of the Dyn last boxed, and the vtable each `const` Dyn was declared with
+  // a value boxed in place, in the function being compiled.
+  boxed: { dyn: string; vtable: string } | undefined;
+  knownTables: Map<LocalId, string>;
   orders: Map<string, string>;
   sorts: Set<string>;
   foreign: Set<string>;
@@ -260,6 +269,7 @@ export interface CodegenHost extends PrintHost {
   placeOf(at: Ref<Span>): string;
   // A tuple's fixed elements in order, with where each is in its fields, and its rest array's.
   tupleOrder(t: ObjectType): [{ f: Field; i: usize }[], { f: Field; i: usize } | undefined];
+  tupleTailOrder(t: ObjectType): { f: Field; i: usize }[];
   // Whether an expression is an Option a link of an optional chain reads through.
   unwraps(object: Ref<Expr>): boolean;
   throwing(returns: Type, throws: Type): string;
@@ -362,6 +372,8 @@ export interface CodegenHost extends PrintHost {
   // `FixedArray.filled<T, N>(v)`: a copy of `v` in each slot but the last, which takes `v`
   // itself, filled in a loop so a large one stays small.
   fixedFilled(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, type: FixedType): string;
+  fromFixed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string;
+  fixedFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string;
   // Whether an expression makes a value of its own, rather than reading one that lives somewhere.
   // A conditional or `??` makes one from whichever side it gives.
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean;

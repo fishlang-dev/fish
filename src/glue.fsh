@@ -381,9 +381,47 @@ export class Glue<H extends CodegenHost> {
     const part = this.host.cur().spelled?.get(x) ?? this.host.cur().coercions.get(x) ?? this.host.cur().types.get(x)!;
     this.jsonWrite(w, v, part);
     const result = this.host.temp();
-    this.host.emit(`${result} = call ptr @fsh_rt_json_done(ptr ${w})`);
+    if (e.args.length === 1) this.host.emit(`${result} = call ptr @fsh_rt_json_done(ptr ${w})`);
+    else {
+      const shaped = this.jsonShape(e.args[1]!, e.args.length > 2 ? e.args[2]! : undefined, w);
+      this.host.emit(`${result} = call ptr ${shaped}`);
+    }
     if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
+  }
+
+  // `JSON.stringify`'s list of keys and indent: the runtime function shaping the text w holds,
+  // with its arguments. A literal indent has no value at run time, so its gap is written here.
+  jsonShape(this: Mut<this>, list: Ref<Expr>, indent: Ref<Expr> | undefined, w: string): string {
+    let keys = "ptr null, i64 0, i64 0";
+    if (this.host.cur().types.get(list) !== "null") {
+      const array = this.host.value(list, false);
+      const [p, n] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${p} = extractvalue ${ARRAY} ${array}, 0`);
+      this.host.emit(`${n} = extractvalue ${ARRAY} ${array}, 1`);
+      keys = `ptr ${p}, i64 ${n}, i64 1`;
+    }
+    const type = indent !== undefined ? this.host.cur().types.get(indent)! : "null";
+    const literal = this.host.recOf(type);
+    if (type === "null" || literal?.kind === "literal") {
+      const value = literal?.kind === "literal" ? literal.value : "";
+      let gap = typeof value === "string" ? value : "";
+      if (typeof value === "bigint") for (let i = 0n; i < value && i < 10n; i++) gap += " ";
+      const bytes = new TextEncoder().encode(gap).length;
+      return `@fsh_rt_json_shape(ptr ${w}, ${keys}, ptr ${bytes === 0 ? "null" : this.host.cString(gap)}, i64 ${bytes})`;
+    }
+    const v = this.host.value(indent!, false);
+    if (type === "string") return `@fsh_rt_json_shape_gap(ptr ${w}, ${keys}, ptr ${v})`;
+    let wide = v;
+    if (type === "f32") {
+      wide = this.host.temp();
+      this.host.emit(`${wide} = fpext float ${v} to double`);
+    } else if (isInteger(type)) {
+      const { bits, signed } = integerInfo(type);
+      wide = this.host.temp();
+      this.host.emit(`${wide} = ${signed ? "sitofp" : "uitofp"} i${bits} ${v} to double`);
+    }
+    return `@fsh_rt_json_shape_spaces(ptr ${w}, ${keys}, double ${wide})`;
   }
 
   // Writes a value as JSON, through the function made for its type when it has parts.
@@ -552,7 +590,8 @@ export class Glue<H extends CodegenHost> {
         cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${rest!.i}`);
         return x;
       };
-      if (rest !== undefined && order.length === 0) {
+      const tail = this.host.tupleTailOrder(object);
+      if (rest !== undefined && order.length === 0 && tail.length === 0) {
         const many2 = many(this.host);
         this.jsonElements(w, many2, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element);
         return;
@@ -571,7 +610,14 @@ export class Glue<H extends CodegenHost> {
       }
       if (rest !== undefined) {
         const many3 = many(this.host);
-        this.jsonElements(w, many3, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, true);
+        this.jsonElements(w, many3, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, true, order.length > 0);
+        for (let k: usize = 0; k < tail.length; k++) {
+          if (k === 0) this.invocation().afterRest(many3, order.length, (cg) => new Glue(cg).jsonRaw(w, ","));
+          else this.jsonRaw(w, ",");
+          const x = this.host.temp();
+          this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`);
+          this.jsonWrite(w, x, as[tail[k]!.i]!.type);
+        }
       }
       this.jsonRaw(w, "]");
       return;
@@ -633,7 +679,9 @@ export class Glue<H extends CodegenHost> {
   }
 
   // `bare` writes the elements alone, each after a comma, as a rest tuple's follow its fixed ones.
-  jsonElements(this: Mut<this>, w: string, v: string, t: ArrayType | FixedType, written: Type, bare = false) {
+  // `bare` writes the elements without brackets, each after a comma unless `leading` is false,
+  // when the first has none.
+  jsonElements(this: Mut<this>, w: string, v: string, t: ArrayType | FixedType, written: Type, bare = false, leading = true) {
     const lower2 = this.host.tables.typing.lower(this.host.tables.typing.rec(t).element);
     const element = this.host.llvm(lower2);
     const [length, data] = [this.host.temp(), this.host.temp()];
@@ -657,8 +705,8 @@ export class Glue<H extends CodegenHost> {
     this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
     this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
     this.host.startBlock(loop);
-    const first = bare ? "false" : this.host.temp();
-    if (!bare) this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
+    const first = bare && leading ? "false" : this.host.temp();
+    if (!(bare && leading)) this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
     this.host.emit(`br i1 ${first}, label %${item}, label %${comma}`);
     this.host.startBlock(comma);
     this.jsonRaw(w, ",");

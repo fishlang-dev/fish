@@ -77,19 +77,24 @@ function main(): void throws TypeError {
 // expect: [::ffff:c0a8:1]
 // expect: false false
 // case: url_international_domain
-// A host outside ASCII needs international domain names, which aren't supported yet.
-function main() {
+// expect: https://xn--bcher-kva.example:8080/stra%C3%9Fe?q=%C3%BC xn--bcher-kva.example xn--bcher-kva.example:8080 https://xn--bcher-kva.example:8080
+// expect: xn--bcher-kva.example xn--d1acufc.xn--p1ai
+// expect: Invalid URL
+// expect: /caf%C3%A9
+// A host outside ASCII is mapped and written as Punycode, as UTS #46 and the URL Standard have it;
+// an "xn--" label that isn't valid Punycode fails.
+function main(): void throws TypeError {
+  const u = new URL("https://Bücher.example:8080/straße?q=ü");
+  console.log(u.href, u.hostname, u.host, u.origin);
+  console.log(new URL("http://xn--bcher-kva.example/").hostname, new URL("http://ДОМЕН.рф").hostname);
   try {
-    const u = new URL("https://café.example/menu");
-    console.log(u.href);
+    console.log(new URL("https://xn--/").href);
   } catch (e) {
     console.log(e.message);
   }
   const path = URL.parse("https://example.com/café");
   if (path !== null) console.log(path.pathname);
 }
-// expect: Invalid URL: international domain names aren't supported yet
-// expect: /caf%C3%A9
 // case: url_search_params
 // Each method of URLSearchParams, from a query string or from pairs.
 function main() {

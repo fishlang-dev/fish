@@ -1,14 +1,15 @@
 import assert from "node:assert";
 import type { Tables } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
-import type { ClassMember, ClassNode, Expr, Modifier, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import type { ClassMember, ClassNode, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import { markNote } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
 import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Arenas, BodyId, ClassId, Body, ClassInfo, FieldDecl, Overridden, AbstractMember } from "./arenas.fsh";
-import { deprecation } from "./docs.fsh";
+import { deprecation, unstability } from "./docs.fsh";
 import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStmts, renumberTypeNode, Rewrites, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 
 // A type parameter bounded by `Lifetime` names a lifetime, which is checked and erased rather
@@ -93,10 +94,14 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
       accessor(tables, node, d, m);
       continue;
     }
+    if (m.kind === "staticBlock") {
+      if (node.typeParams.length > 0) throw unsupported("unsupported.staticBlocksInGenericClasses", { start: m.start, end: m.end });
+      continue;
+    }
     if (m.kind !== "field") throw unsupported(memberForm(m.kind), { start: m.start, end: m.end });
     if (typeof m.name !== "string") throw symbolKey(m.name);
     if (m.modifiers.includes("static")) {
-      staticField(node, d, m, m.name);
+      staticField(tables, node, d, m, m.name);
       continue;
     }
     const access = modifiers(m.modifiers, { start: m.start, end: m.end }, m.name);
@@ -190,6 +195,8 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   // As in TypeScript, `new C()` is a use of a deprecated class as much as of its constructor.
   const deprecated = deprecation(node.name, ctor !== undefined && ctor.doc !== undefined ? ctor.doc : node.doc);
   if (deprecated !== undefined) ctorBody.deprecated = deprecated;
+  const unstable = unstability(node.name, ctor !== undefined && ctor.doc !== undefined ? ctor.doc : node.doc);
+  if (unstable !== undefined) ctorBody.unstable = unstable;
   const constructor = ctorBody.bodyId;
   const required = new Set(d.fields.map((f) => f.name));
   let overrides: Overridden[] = [];
@@ -261,16 +268,20 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
 
 // A static field can't change, as a top-level `let` can't, so only `static readonly` is one.
 /** @throws {CompileError} */
-function staticField(node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>, field: string) {
+function staticField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>, field: string) {
   const at = { start: m.start, end: m.end };
   if (node.typeParams.length > 0) throw unsupported("unsupported.staticFieldsInGenericClasses", at);
   if (!m.modifiers.includes("readonly")) throw catalogued("E0706", "classes.staticFieldReadonly", [field], m.start, m.end);
   if (m.optional) throw unsupported("unsupported.optionalStaticFields", at);
   if (m.definite) throw unsupported("unsupported.definiteAssignmentAssertions", at);
-  if (m.init === undefined) throw catalogued("E0706", "classes.staticReadonlyNeedsValue", [field], m.start, m.end);
+  const blocks = node.members.some((x) => x.kind === "staticBlock");
+  if (m.init === undefined && !blocks) throw catalogued("E0706", "classes.staticReadonlyNeedsValue", [field], m.start, m.end);
+  if (m.init === undefined && m.type === undefined) throw catalogued("E0706", "classes.staticBlockFieldType", [field], m.start, m.end);
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, field);
   if (d.staticFields.has(field)) throw catalogued("E0402", "expr.duplicateProperty", [field], m.start, m.end);
-  d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init: cloneExpr(m.init), access, readonly: true, start: m.start, end: m.end });
+  // A field a static block assigns reads its value from what the blocks give.
+  const init: Expr = m.init !== undefined ? cloneExpr(m.init) : { id: nextId(tables.ids), kind: "member", object: { id: nextId(tables.ids), kind: "ident", name: staticBlockConst(node.name!), start: m.start, end: m.end }, name: field, optional: false, start: m.start, end: m.end };
+  d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init, access, readonly: true, start: m.start, end: m.end });
 }
 
 // TypeScript's rules: only an abstract class has abstract members, which are methods or
@@ -335,6 +346,8 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   if (!isStatic) added.self = { type: d.type, constructor: false, mutable: m.kind === "set" };
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) added.deprecated = deprecated;
+  const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
+  if (unstable !== undefined) added.unstable = unstable;
   if (isStatic) d.statics.set(key, made);
   else if (m.kind === "get") d.getters.set(key, made);
   else d.setters.set(key, made);
@@ -394,6 +407,10 @@ function method(tables: Mut<Tables>, node: Ref<ClassNode & { name?: string }>, d
   if (m.throws !== undefined) body.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) body.deprecated = deprecated;
+  const mustUse = markNote(m.marks, "mustUse");
+  if (mustUse !== undefined) body.mustUse = mustUse;
+  const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
+  if (unstable !== undefined) body.unstable = unstable;
   if (m.modifiers.includes("async")) body.async = true;
   if (m.generator) body.generator = true;
   if (rustName !== undefined) {
@@ -1186,6 +1203,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
   if (f.async !== undefined) out.async = f.async;
   if (f.foreign !== undefined) out.foreign = f.foreign;
   if (f.variadic !== undefined) out.variadic = f.variadic;
+  if (f.probe !== undefined) out.probe = f.probe;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined) out.rust = { crate: f.rust.crate, path: f.rust.path, symbol: f.rust.symbol };
   if (f.exported !== undefined) out.exported = f.exported;
@@ -1201,11 +1219,14 @@ function copied(f: Ref<Body>, statements: boolean): Body {
     for (const [n, t] of f.scope) scope.set(n, t);
     out.scope = scope;
   }
+  if (f.env !== undefined) out.env = [...f.env];
   if (f.self !== undefined) out.self = receiverFor(f.self, f.self.type);
   if (f.overloads !== undefined) out.overloads = [...f.overloads];
   if (f.overloadNames !== undefined) out.overloadNames = [...f.overloadNames];
   if (f.signature !== undefined) out.signature = true;
   if (f.deprecated !== undefined) out.deprecated = { name: f.deprecated.name, note: f.deprecated.note };
+  if (f.mustUse !== undefined) out.mustUse = f.mustUse;
+  if (f.unstable !== undefined) out.unstable = { name: f.unstable.name, feature: f.unstable.feature, note: f.unstable.note };
   if (f.owner !== undefined) out.owner = f.owner;
   if (f.access !== undefined) out.access = f.access;
   if (f.abstract !== undefined) out.abstract = true;
@@ -1429,4 +1450,74 @@ export function spellsUndefined(t: Ref<TypeNode>): boolean {
   let undefineds: usize = 0;
   for (const u of t.types) if (u.kind === "ref" && u.name === "undefined" && u.args.length === 0) undefineds++;
   return undefineds > 0 && undefineds < t.types.length;
+}
+
+// The name of the const a class's static blocks compute its block-assigned static fields into,
+// which no source name can be.
+export function staticBlockConst(className: string): string {
+  return `${className}.{static}`;
+}
+
+// The static fields a static block gives their values: `static readonly` fields written with
+// no initializer.
+function blockAssigned(node: Ref<ClassNode>): { name: string; type: TypeNode | undefined; start: usize; end: usize }[] {
+  let out: { name: string; type: TypeNode | undefined; start: usize; end: usize }[] = [];
+  for (const m of node.members) {
+    if (m.kind !== "field" || !m.modifiers.includes("static") || m.init !== undefined) continue;
+    const name: Ref<PropertyName> = m.name;
+    if (typeof name === "string") out.push({ name: `${name}`, type: m.type === undefined ? undefined : cloneTypeNode(m.type!), start: m.start, end: m.end });
+  }
+  return out;
+}
+
+// A class's static blocks, in order, as one function run once while compiling, under the
+// comptime rules. `this` in a block is the class. Each static field a block assigns is a local
+// of the function, named as a read of the field is rewritten, so reads and writes in the blocks
+// reach it; the function gives them as one object, which each field's const reads its field of,
+// and gives nothing when no field is assigned. Undefined when the class has no static block.
+/** @throws {CompileError} */
+export function staticBlocks(ids: Mut<Ids>, node: Ref<ClassNode>, className: string): { body: Stmt[]; gives: boolean } | undefined {
+  let blocks: Stmt[] = [];
+  for (const m of node.members) {
+    if (m.kind !== "staticBlock") continue;
+    blocks.push({ id: nextId(ids), kind: "block", body: renumberStmts(m.body.map((s) => cloneStmt(s)), () => nextId(ids)), start: m.start, end: m.end });
+  }
+  if (blocks.length === 0) return undefined;
+  const fields = blockAssigned(node);
+  const names = new Set<string>(fields.map((f) => f.name));
+  let rewrites = new Rewrites();
+  let assigned = new Set<string>();
+  // `this` and `C.x` mean the class only in the blocks' own code and their arrows, not inside
+  // a function or class written in them.
+  walkWhile({ of: "stmts", node: blocks }, (n) => {
+    if (n.of === "stmt" && (n.node.kind === "function" || n.node.kind === "class")) return false;
+    if (n.of === "classMember") return false;
+    if (n.of !== "expr") return true;
+    const e = n.node;
+    if (e.kind === "function" || e.kind === "class") return false;
+    if (e.kind === "assign" && e.target.kind === "member" && names.has(e.target.name) && (e.target.object.kind === "this" || (e.target.object.kind === "ident" && e.target.object.name === className))) assigned.add(e.target.name);
+    if (e.kind === "member" && names.has(e.name) && (e.object.kind === "this" || (e.object.kind === "ident" && e.object.name === className))) {
+      rewrites.replace(e, { id: 0, kind: "ident", name: `${className}.${e.name}`, start: e.start, end: e.end });
+      return false;
+    }
+    if (e.kind === "this") rewrites.replace(e, { id: 0, kind: "ident", name: className, start: e.start, end: e.end });
+    return true;
+  });
+  rebuiltStmts(blocks, rewrites);
+  for (const f of fields) {
+    if (!assigned.has(f.name)) throw catalogued("E0706", "classes.staticReadonlyUnassigned", [f.name], f.start, f.end);
+  }
+  const at = { start: node.start, end: node.end };
+  let body: Stmt[] = [];
+  let props: ObjectProp[] = [];
+  for (const f of fields) {
+    const local = `${className}.${f.name}`;
+    const target: Pattern = { id: nextId(ids), kind: "ident", name: local, start: f.start, end: f.end };
+    body.push({ id: nextId(ids), kind: "let", keyword: "let", declarations: [{ id: nextId(ids), target, type: cloneTypeNode(f.type!), init: undefined, start: f.start, end: f.end }], start: f.start, end: f.end });
+    props.push({ id: nextId(ids), kind: "property", key: f.name, value: { id: nextId(ids), kind: "ident", name: local, ...at }, ...at });
+  }
+  for (const b of blocks) body.push(cloneStmt(b));
+  if (fields.length === 0) return { body, gives: false };
+  body.push({ id: nextId(ids), kind: "return", value: { id: nextId(ids), kind: "object", props, ...at }, ...at });
+  return { body, gives: true };
 }

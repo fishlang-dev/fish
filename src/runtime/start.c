@@ -138,6 +138,7 @@ static void fsh_background_start(void) {
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
   fsh_queues = queues;
   fsh_io_start();
+  fsh_task_dump_start();
   pthread_attr_t attr;
   pthread_attr_init(&attr);
   pthread_attr_setstacksize(&attr, 64 << 20);
@@ -166,6 +167,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   // The reactor is ready before any task can wait on a socket.
   fsh_io_start();
   fsh_inspector_start();
+  fsh_task_dump_start();
   // Workers get 64 MiB stacks, since main's calls run on them: deep recursion, as a compiler's
   // over a program's tree, goes as far as it does under a JavaScript engine. Only the pages a
   // thread touches are ever committed.

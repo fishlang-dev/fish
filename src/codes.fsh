@@ -164,7 +164,7 @@ function main() {
   E0201: {
     title: "use of a moved value",
     long: {
-      text: `Assigning an array, an object or a string to another variable, or passing it to a function that takes it owned, moves it: the new owner has it, and the old name can't be used any more. Numbers and booleans are copied instead.
+      text: `Assigning an array, an object or a class instance to another variable, or passing it to a function that takes it owned, moves it: the new owner has it, and the old name can't be used any more. Numbers, booleans and strings are copied instead, strings cheaply, since they share their text until one is changed.
 
 In TypeScript, both names would refer to the same object, and a change through one would show through the other. Fish gives each value one owner, which is how it frees memory without a garbage collector.
 
@@ -936,6 +936,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0909: { title: "a source file larger than the compiler takes" },
   E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
   E0911: { title: "an import of data Fish can't embed: JSON that isn't valid, text that isn't UTF-8, a name from an embedded file, an OpenAPI document it can't read, or another type" },
+  E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },
@@ -997,6 +998,25 @@ class Node {
 }`,
     },
   },
+  // Raised by 'fishc db check' from a plan, never while compiling, so it has no example to build.
+  W0019: { title: "a query that reads a whole table: a filter no index serves, or no filter" },
+  W0011: {
+    title: "a parameter typed like Rust's '&T'",
+    long: {
+      text: `A parameter's type starts with '&', as Rust writes a borrow. In TypeScript a leading '&' starts
+an intersection, and an intersection of one type is that type, so the parameter takes its argument
+owned: the caller's value moves into the call and can't be used after it. It is a warning, so the
+program still builds.
+
+To fix it, write the borrow Fish's way: 'Ref<T>' for Rust's '&T', 'Mut<T>' for '&mut T'.`,
+      example: `function len(xs: &string[]): usize {
+  return xs.length;
+}`,
+      fixed: `function len(xs: Ref<string[]>): usize {
+  return xs.length;
+}`,
+    },
+  },
   W0006: {
     title: "a use of a deprecated declaration",
     long: {
@@ -1020,6 +1040,123 @@ function total(a: i64, b: i64): i64 { return a + b; }
 
 function main() {
   console.log(total(1, 2));
+}`,
+    },
+  },
+  W0010: {
+    title: "a binding shadowing an outer one",
+    long: {
+      text: `A binding is declared with the name of one from an outer scope that is still in reach, so the
+inner one hides it until its scope ends. It warns only where the program turns it on: a
+'// fish-warn shadow' comment turns it on for the rest of the file, and '@warn("shadow")' on a
+function, a method or a class for the whole declaration. A name starting with '_' never warns.
+It is a warning, so the program still builds.
+
+ESLint's 'no-shadow' and Clippy's 'shadow_unrelated' are the same lint.
+
+To fix it, rename one of the two.`,
+      example: `// fish-warn shadow
+function main() {
+  const total = 3;
+  for (let i = 0; i < 2; i++) {
+    const total = i * 2;
+    console.log(total);
+  }
+  console.log(total);
+}`,
+      fixed: `// fish-warn shadow
+function main() {
+  const total = 3;
+  for (let i = 0; i < 2; i++) {
+    const doubled = i * 2;
+    console.log(doubled);
+  }
+  console.log(total);
+}`,
+    },
+  },
+  W0009: {
+    title: "a suppression that turns nothing off",
+    long: {
+      text: `A '// fish-ignore-next-line <name>' comment, which turns a warning off on the line after it, or an
+'@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
+names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
+warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
+'unused-throws' or 'must-use', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+warning, so the program still builds.
+
+ESLint reports the same with '--report-unused-disable-directives'.
+
+To fix it, remove the suppression, or the name it no longer needs.`,
+      example: `function main() {
+  // fish-ignore-next-line unused
+  console.log(1);
+}`,
+      fixed: `function main() {
+  console.log(1);
+}`,
+    },
+  },
+  W0008: {
+    title: "a dropped value '@mustUse' marks",
+    long: {
+      text: `A call's result is dropped, as a statement of its own, when '@mustUse' marks the function or
+method called, or the class of what it gives. The mark's note, as in '@mustUse("check the
+status")', says why it matters. It is a warning, so the program still builds.
+
+Rust's '#[must_use]' is the same mark.
+
+To fix it, use the result, or write 'void' before the call to drop it on purpose.`,
+      example: `@mustUse("it doesn't change n")
+function doubled(n: i64): i64 {
+  return n * 2;
+}
+
+function main() {
+  let n = 3;
+  doubled(n);
+  console.log(n);
+}`,
+      fixed: `@mustUse("it doesn't change n")
+function doubled(n: i64): i64 {
+  return n * 2;
+}
+
+function main() {
+  let n = 3;
+  n = doubled(n);
+  console.log(n);
+}`,
+    },
+  },
+  W0007: {
+    title: "a throws clause nothing in the function can throw",
+    long: {
+      text: `A function or method declares what it throws, with a 'throws' clause or a JSDoc '@throws' tag,
+but no 'throw' in it and no call it makes can raise an error to its caller. Every caller still has to
+catch or pass on an error that never comes. It is a warning, so the program still builds.
+
+A clause others must match is left alone: an exported function's, an interface method's, an
+override's and that of a method an override replaces.
+
+To fix it, remove the clause.`,
+      example: `function half(n: i64): i64 throws string {
+  return n / 2;
+}
+
+function main() {
+  try {
+    console.log(half(4));
+  } catch {
+    console.log("unreached");
+  }
+}`,
+      fixed: `function half(n: i64): i64 {
+  return n / 2;
+}
+
+function main() {
+  console.log(half(4));
 }`,
     },
   },
@@ -1098,6 +1235,54 @@ async function main(): Promise<void> throws SqliteError | RowError {
     "select users.name, count(posts.author) as posts from users left join posts on posts.author = users.id group by users.id",
   );
   for (const c of counts) console.log(c.name, c.posts);
+}`,
+    },
+  },
+  W0012: {
+    title: "state left half-changed if a future is cancelled at an await",
+    long: {
+      text: `An async function changes state that outlives its future, through 'this' or a parameter it
+borrows or shares, before an 'await', and changes it again after. A future is cancelled by being
+dropped at the await it waits on, as 'Promise.race', a timeout or an aborted task drops it, and
+then only the first change happens: a connection taken from a pool and never put back, a count
+raised and never lowered. It is a warning, so the program still builds.
+
+A change after the await that uses what the await gave, such as appending the bytes a read
+returned, doesn't warn: it consumes the result rather than completing the first change. Nor does
+a change in a branch that returns before the await.
+
+Rust's async code has the same hazard, which its documentation calls cancel safety; Node and Bun
+don't cancel promises.
+
+To fix it, make both changes on one side of the await, or undo the first with a 'using' guard,
+whose disposal runs when the future is dropped.`,
+      example: `async function work(gauge: shared<{ inside: Atomic<i64> }>): Promise<void> {
+  gauge.inside.add(1);
+  await sleep(10);
+  gauge.inside.sub(1);
+}
+
+async function main() {
+  await work(shared({ inside: new Atomic(0) }));
+}`,
+      fixed: `class Inside {
+  gauge: shared<{ inside: Atomic<i64> }>;
+  constructor(gauge: shared<{ inside: Atomic<i64> }>) {
+    this.gauge = gauge;
+    this.gauge.inside.add(1);
+  }
+  [Symbol.dispose](): void {
+    this.gauge.inside.sub(1);
+  }
+}
+
+async function work(gauge: shared<{ inside: Atomic<i64> }>): Promise<void> {
+  using _inside = new Inside(gauge.clone());
+  await sleep(10);
+}
+
+async function main() {
+  await work(shared({ inside: new Atomic(0) }));
 }`,
     },
   },

@@ -74,6 +74,30 @@ test(
   { timeout: 60_000 },
 );
 
+test(
+  "a typed channel becomes a method opening a Channel of its message types at its version",
+  () => {
+    const made = clientText(`type Up = { kind: "say"; text: string } | { kind: "leave" };
+type Down = { kind: "said"; text: string; at: i64 };
+async function main(): Promise<void> {
+  let app = new Router();
+  app.channel<Up, Down>("/rooms/:id", 3, async (socket, _req) => {
+    socket.send({ kind: "said", text: "hi", at: 1 });
+  });
+}
+`);
+    for (const part of [
+      "  channelRoomsId(id: string): Promise<Channel<",
+      "at: number",
+      '(this.baseUrl.replace(/^http/, "ws").replace(/\\/$/, "") + `/rooms/${encodeURIComponent(id)}`, "fish.v3");\n',
+    ])
+      assert(made.code.includes(part), `${part}\nin:\n${made.code}`);
+    assert(made.code.includes("export class Channel<Send, Receive> {"), made.code);
+    same(made.left.join("\n"), "", "nothing left out");
+  },
+  { timeout: 60_000 },
+);
+
 test("a file's exported types become .d.ts declarations in TypeScript's terms for the JSON Fish writes", () => {
   const src = `export type Id = u64;
 export type User = { id: Id; name: string; email: Option<string>; tags: string[]; scores: FixedArray<f64, 3> };

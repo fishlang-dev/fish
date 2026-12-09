@@ -792,13 +792,13 @@ class Http2 {
     req.__setBody(streams[at as usize].body.splice(0));
     req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
     state.active.add(1);
-    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace, limits.server));
+    spawn(Http2.respond(handler, req, id, out.clone(), state.clone(), gone.clone(), limits.trace, limits.server, limits.serverTiming));
   }
 
   // Runs a stream's handler on a task of its own, so a panic answers only its stream with a 500,
   // then sends the response within the windows. A streamed body stops when the client resets the
   // stream or the connection goes.
-  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string): Promise<void> {
+  static async respond(handler: ServeHandler, req: Request, id: i64, out: Channel<u8[]>, state: shared<__h2State>, gone: AbortSignal, trace: boolean, server: string, timing: boolean): Promise<void> {
     const head = req.method === "HEAD";
     const range = req.method === "GET" ? req.headers.get("range") : null;
     const ifRange = req.headers.get("if-range");
@@ -809,14 +809,22 @@ class Http2 {
       outer = __traceWords();
       traced.push(__traceRequest(req));
     }
+    const method = req.method.clone();
+    const path = req.path.clone();
     let res: Response;
+    // A budget with no limits, so std:log and std:metrics see what the stream's handler costs.
+    const budget = unsafe { fsh_rt_budget_new(0, 0, 0) };
     try {
+      unsafe { fsh_rt_budget_enter(budget) };
       const running = spawn(Http1.handle(handler, req));
+      unsafe { fsh_rt_budget_enter(0) };
       if (traced.length > 0) __traceEnter(outer);
       res = await running.join();
     } catch (e) {
+      __errorsPanicked(e.message.clone(), method, path);
       res = new Response("", { status: 500 });
     }
+    unsafe { fsh_rt_budget_release(budget) };
     if (res.__dropped()) {
       if (traced.length > 0) __traceServed(traced, 0);
       await Http2.queue(out, Http2.reset(id, 2), gone);
@@ -824,7 +832,7 @@ class Http2 {
       state.active.sub(1);
       return;
     }
-    Http1.identify(res, server);
+    Http1.identify(res, server, timing);
     Http1.ranged(res, range, ifRange);
     // A response HTTP/2 can't carry, a 101 among them, goes out as a 500.
     if (!Http1.sendable(res)) res = new Response("Internal Server Error\n", { status: 500 });

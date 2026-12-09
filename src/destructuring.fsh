@@ -334,7 +334,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
     // A value held for a `return` while disposers are awaited is the function's result.
     if (d.target.kind === "ident" && d.target.name.startsWith("returned ")) return this.host.state.declared;
-    const demanded = this.host.cx.demands.get(s);
+    const demanded = this.host.cx.demands.get(d);
     return demanded !== undefined ? demanded : this.partType(s);
   }
 
@@ -424,6 +424,9 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     } else if (this.host.cx.tables.typing.isTuple(whole)) {
       const elements = this.host.cx.tables.typing.elementsOf(whole as ObjectType);
       const many = this.host.cx.tables.typing.rec(whole as ObjectType).rest;
+      // Elements after the rest sit at no fixed index from the start, so only those before it are named.
+      const tailed = this.host.cx.tables.typing.tailOf(whole as ObjectType).length > 0;
+      if (tailed && (pattern.elements.length > elements.length || pattern.rest !== undefined)) throw unsupported("unsupported.patternsPastTupleRest", pattern);
       if (pattern.elements.length > elements.length && many === undefined) throw catalogued("E0117", "expr.tupleIndex", [this.host.cx.tables.typing.show(whole), `${elements.length}`, `${elements.length}`], pattern.start, pattern.end);
       // A rest tuple's `...rest` takes its array where its fixed elements end, or a copy of the
       // part after the names taken from it, as an array pattern's rest is, when they copy.
@@ -574,6 +577,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const fixed = this.host.cx.tables.typing.elementsOf(tuple);
     let parts: Type[] = [...fixed];
     if (rest !== undefined) parts.push(rest);
+    if (this.host.cx.tables.typing.tailOf(tuple).length > 0) throw unsupported("unsupported.forOfOverTupleTail", s.right);
     if (parts.length === 0) throw catalogued("E0119", "destructuring.emptyTupleLoop", [], s.right.start, s.right.end);
     const element = parts.every((p) => this.host.cx.tables.typing.isCopy(p)) ? this.host.cx.tables.typing.unionType(parts) : parts.every((p) => p === parts[0]) ? this.host.cx.tables.typing.refType(parts[0]!, false) : undefined;
     if (element === undefined) throw unsupported("unsupported.forLoopsOverTupleWhoseElements", s.right);
@@ -714,8 +718,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     if (isRefType(this.host.cx.tables.typing, whole) && !this.host.cx.tables.typing.isCopy(type)) {
       const lent = this.host.cx.tables.typing.refType(type, false);
       this.exprs().coerce(init, type, lent, "");
-      this.host.declare(name, lent, s.keyword === "let", false, { ...s }, undefined);
-    } else this.host.declare(name, type, s.keyword === "let", false, { ...s }, undefined);
+      this.host.declare(name, lent, s.keyword === "let", false, { ...s }, undefined, undefined);
+    } else this.host.declare(name, type, s.keyword === "let", false, { ...s }, undefined, undefined);
     return undefined;
   }
 

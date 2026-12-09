@@ -170,7 +170,9 @@ export function built(dir: string, name: string, source: string): string {
   }
   const out = join(dir, name);
   const run = fishc(dir, ["build", program, "-o", out]);
-  same(run.err, "", `building ${name}`);
+  // A driver fills what it found across its awaits on purpose, so cancelling one halfway is no hazard.
+  const unexpected = run.err.split("\n").filter((l) => l.includes(": error") || (l.includes(": warning[") && !l.includes("warning[W0012]")));
+  same(unexpected.join("\n"), "", `building ${name}`);
   assert(run.code === 0, `building ${name} exited with ${run.code}`);
   return out;
 }

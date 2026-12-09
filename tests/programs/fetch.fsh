@@ -169,7 +169,7 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: port: can't fetch 'http://example.test:0/': the port isn't a number from 1 to 65535
 // expect: big port: can't fetch 'http://example.test:99999/': it isn't a valid URL
 // expect: relative: can't fetch '/x': it isn't a valid URL
-// expect: idn: can't fetch 'http://café.test/': international domain names aren't supported yet
+// expect: idn: can't fetch 'http://xn--/': it isn't a valid URL
 // Each raw reply answers one connection; anything that goes wrong comes back as an IoError.
 async function answer(listener: TcpListener, replies: string[]): Promise<void> {
   for (const reply of replies) {
@@ -238,7 +238,7 @@ async function main(): Promise<void> throws IoError {
   await attempt("port", "http://example.test:0/", {}, port);
   await attempt("big port", "http://example.test:99999/", {}, port);
   await attempt("relative", "/x", {}, port);
-  await attempt("idn", "http://café.test/", {}, port);
+  await attempt("idn", "http://xn--/", {}, port);
 }
 // case: fetch_framing
 // expect: length|hello

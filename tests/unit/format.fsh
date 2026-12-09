@@ -1453,3 +1453,18 @@ test("@blocking prints on its own line before a function, an exported one and a 
     ["@blocking declare function f(): void;", "@blocking\ndeclare function f(): void;\n", "Fish's mark for a function that blocks its thread"],
   ]);
 });
+
+test("@inline and @cold print on their own lines before a function and an exported one", () => {
+  differ([
+    ["@inline function f() {}", "@inline\nfunction f() {}\n", "Fish's inlining hint"],
+    ['@inline("always") @cold function f() {}', '@inline("always")\n@cold\nfunction f() {}\n', "Fish's inlining and cold hints"],
+    ['@blocking @inline("never") export function f() {}', '@blocking\n@inline("never")\nexport function f() {}\n', "Fish's marks on an exported function"],
+  ]);
+});
+
+test("a declared C function's macros print before declare, its parameters' in place", () => {
+  differ([
+    ["@owns declare function f(): MutPtr<T>;", "@owns declare function f(): MutPtr<T>;\n", "std:ffi's annotations on a C declaration"],
+    ["@borrows declare function g(@owns p: MutPtr<T>): i32;", "@borrows declare function g(@owns p: MutPtr<T>): i32;\n", "std:ffi's annotations on a C declaration"],
+  ]);
+});

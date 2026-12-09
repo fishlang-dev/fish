@@ -101,6 +101,108 @@ const char *fsh_rt_arg(int64_t i) {
   return i < 2 ? fsh_exe : fsh_argv[i - 1];
 }
 
+#if defined(FSH_RELEASE) && !defined(_WIN32) && !defined(__wasi__)
+#ifdef __APPLE__
+#include <mach-o/loader.h>
+#else
+#include <link.h>
+#endif
+
+// A release build's panic also writes a crash report: the message, the fishc that built the
+// program, its build ID, the address it is loaded at and the return addresses on the stack, which
+// `atos -l <load address>` with its .dSYM, or `addr2line` with its .debug less the load address,
+// turn into lines. It goes to FISH_CRASH_DIR, else TMPDIR, else /tmp; FISH_CRASH_REPORTS=0 writes
+// none.
+typedef struct { char id[48]; uintptr_t base; } fsh_image;
+typedef struct { uintptr_t at[64]; int n; } fsh_trace;
+
+static _Unwind_Reason_Code fsh_trace_frame(struct _Unwind_Context *c, void *data) {
+  fsh_trace *t = data;
+  if (t->n == 64) return _URC_END_OF_STACK;
+  uintptr_t ip = _Unwind_GetIP(c);
+  if (ip) t->at[t->n++] = ip;
+  return _URC_NO_REASON;
+}
+
+#ifndef __APPLE__
+// The program's own image is the first dl_iterate_phdr reports: its load address, and the GNU
+// build ID note the linker wrote, when it wrote one.
+static int fsh_image_of(struct dl_phdr_info *info, size_t size, void *data) {
+  (void)size;
+  fsh_image *image = data;
+  image->base = info->dlpi_addr;
+  for (int i = 0; i < info->dlpi_phnum; i++) {
+    const ElfW(Phdr) *p = &info->dlpi_phdr[i];
+    if (p->p_type != PT_NOTE) continue;
+    const char *at = (const char *)(info->dlpi_addr + p->p_vaddr), *end = at + p->p_memsz;
+    while (at + 12 <= end) {
+      uint32_t namesz, descsz, type;
+      memcpy(&namesz, at, 4);
+      memcpy(&descsz, at + 4, 4);
+      memcpy(&type, at + 8, 4);
+      const char *name = at + 12, *desc = name + ((namesz + 3) & ~3u);
+      if (desc + descsz > end) break;
+      if (type == 3 && namesz == 4 && memcmp(name, "GNU", 4) == 0) {
+        for (uint32_t k = 0; k < descsz && k < 20; k++) snprintf(image->id + 2 * k, 3, "%02x", (unsigned char)desc[k]);
+        return 1;
+      }
+      at = desc + ((descsz + 3) & ~3u);
+    }
+  }
+  return 1;
+}
+#endif
+
+static void fsh_image_find(fsh_image *image) {
+#ifdef __APPLE__
+  const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(0);
+  if (!h) return;
+  image->base = (uintptr_t)h;
+  const char *at = (const char *)(h + 1);
+  for (uint32_t i = 0; i < h->ncmds; i++) {
+    const struct load_command *c = (const struct load_command *)at;
+    if (c->cmd == LC_UUID) {
+      const uint8_t *u = ((const struct uuid_command *)c)->uuid;
+      snprintf(image->id, sizeof image->id, "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+        u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7], u[8], u[9], u[10], u[11], u[12], u[13], u[14], u[15]);
+      return;
+    }
+    at += c->cmdsize;
+  }
+#else
+  dl_iterate_phdr(fsh_image_of, image);
+#endif
+}
+
+static void fsh_crash_report(const char *message) {
+  const char *off = getenv("FISH_CRASH_REPORTS");
+  if (off && strcmp(off, "0") == 0) return;
+  fsh_trace trace = { { 0 }, 0 };
+  _Unwind_Backtrace(fsh_trace_frame, &trace);
+  fsh_image image = { { 0 }, 0 };
+  fsh_image_find(&image);
+  const char *dir = getenv("FISH_CRASH_DIR");
+  if (!dir || !dir[0]) dir = getenv("TMPDIR");
+  if (!dir || !dir[0]) dir = "/tmp";
+  const char *slash = strrchr(fsh_exe, '/');
+  const char *name = slash ? slash + 1 : fsh_exe[0] ? fsh_exe : "fish";
+  static int64_t reports = 0;
+  int64_t n = __atomic_add_fetch(&reports, 1, __ATOMIC_RELAXED);
+  char path[PATH_MAX];
+  snprintf(path, sizeof path, "%s%s%s-%lld-%lld.crash", dir, dir[strlen(dir) - 1] == '/' ? "" : "/", name, (long long)getpid(), (long long)n);
+  FILE *f = fopen(path, "wx");
+  if (!f) return;
+  size_t length = strlen(message);
+  // A panic whose place was printed first, as an index out of bounds is, gives only its reason.
+  const char *at = fsh_panic_line && strncmp(message, "panicked at ", 12) != 0 ? fsh_panic_line : "";
+  fprintf(f, "fish crash report\nfishc: %s\nbuild id: %s\nload address: 0x%llx\nmessage:\n%s%s%s", FSH_FISHC, image.id[0] ? image.id : "none", (unsigned long long)image.base, at, message, length > 0 && message[length - 1] == '\n' ? "" : "\n");
+  fputs("backtrace:\n", f);
+  for (int i = 0; i < trace.n; i++) fprintf(f, "  0x%llx\n", (unsigned long long)trace.at[i]);
+  fclose(f);
+  fprintf(stderr, "crash report written to %s\n", path);
+}
+#endif
+
 // The working directory, in the calling thread's buffer, as path.resolve starts from it. One the
 // system can't give, deleted or too long, is a panic.
 const char *fsh_rt_cwd(void) {
@@ -963,3 +1065,67 @@ void fsh_rt_insp_field(fsh_insp *object, const char *key, fsh_insp *value) {
   fsh_insp_add(object, value, key);
 }
 
+
+// std:cli's terminal modes. The settings standard input's terminal had before the first change are
+// kept and put back by fsh_rt_tty_restore, which also runs at exit, a panic's included, and on a
+// signal that would end the program, so the terminal is never left without echo.
+#if defined(_WIN32) || defined(__wasi__)
+int64_t fsh_rt_tty_set(int64_t mode) {
+  (void)mode;
+  return -1;
+}
+void fsh_rt_tty_restore(void) {}
+#else
+#include <termios.h>
+static struct termios fsh_tty_saved;
+static volatile sig_atomic_t fsh_tty_changed = 0;
+
+void fsh_rt_tty_restore(void) {
+  if (!fsh_tty_changed) return;
+  tcsetattr(0, TCSANOW, &fsh_tty_saved);
+  fsh_tty_changed = 0;
+}
+
+static void fsh_tty_signal(int sig) {
+  fsh_rt_tty_restore();
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+
+// Signals that end the program by default get a handler that restores the terminal first; one a
+// program or the runtime handles already keeps its own.
+static void fsh_tty_hook(void) {
+  static int hooked = 0;
+  if (hooked) return;
+  hooked = 1;
+  atexit(fsh_rt_tty_restore);
+  const int signals[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+  for (size_t i = 0; i < sizeof signals / sizeof signals[0]; i++) {
+    struct sigaction was;
+    if (sigaction(signals[i], NULL, &was) == 0 && was.sa_handler == SIG_DFL) signal(signals[i], fsh_tty_signal);
+  }
+}
+
+// Mode 0 is raw: bytes as typed, no echo, no line editing, and keys like ^C read rather than
+// signalling; output still turns "\n" into "\r\n", so printed lines stay whole. Mode 1 only stops
+// the echo. -1 when standard input isn't a terminal. Changes take effect at once, keeping what was typed ahead.
+int64_t fsh_rt_tty_set(int64_t mode) {
+  struct termios t;
+  if (!isatty(0) || tcgetattr(0, &t) != 0) return -1;
+  if (!fsh_tty_changed) {
+    fsh_tty_saved = t;
+    fsh_tty_changed = 1;
+    fsh_tty_hook();
+  }
+  if (mode == 0) {
+    t.c_iflag &= ~(tcflag_t)(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
+    t.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN | ISIG);
+    t.c_cflag |= CS8;
+    t.c_cc[VMIN] = 1;
+    t.c_cc[VTIME] = 0;
+  } else {
+    t.c_lflag &= ~(tcflag_t)ECHO;
+  }
+  return tcsetattr(0, TCSANOW, &t) == 0 ? 0 : -1;
+}
+#endif

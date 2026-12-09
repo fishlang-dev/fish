@@ -77,6 +77,21 @@ test("a TS-compat package's hits are reported in file and position order, then c
   done(top);
 });
 
+test("a comment or '@allow' turns a rule off where it points, and one turning nothing off is reported", () => {
+  const top = fresh();
+  const pkg = dir(top, "ported", [
+    ["fish.toml", compat()],
+    ["src/main.fsh", 'function f() {\n  // fish-ignore-next-line R3\n  delete o.k;\n  // fish-ignore-next-line R1\n  return arguments[0];\n}\n@allow("R1")\nfunction g() {\n  return eval("1");\n}\n'],
+  ]);
+  const out = [
+    "src/main.fsh:4:3: guided W0009: nothing here gives 'R1', so this doesn't need to turn it off; remove it", " 4 |   // fish-ignore-next-line R1", `   |   ${"^".repeat(27)}`,
+    `src/main.fsh:5:10: reject R5: ${reject("R5")}`, " 5 |   return arguments[0];", "   |          ^^^^^^^^^",
+    "2 to change in 1 file", "",
+  ].join("\n");
+  ran(lint(pkg, []), 1, out, "", "lint");
+  done(top);
+});
+
 test("a clean TS-compat file exits 0, as does a native one owning nothing needlessly, and an rc one named is said to have nothing to lint", () => {
   const top = fresh();
   const files = dir(top, "clean", [

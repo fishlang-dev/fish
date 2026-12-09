@@ -605,16 +605,87 @@ function __utf8Held(bytes: Ref<u8[]>): usize {
   }
   return 0;
 }
+// The WHATWG labels of the encodings a TextDecoder reads: latin1 and ascii name windows-1252, as
+// the Encoding Standard has them, and utf-16 names UTF-16LE.
+type __DecoderLabel = "utf-8" | "utf8" | "utf-16le" | "utf-16" | "latin1" | "iso-8859-1" | "ascii" | "us-ascii" | "windows-1252";
+function __encodingOf(label: __DecoderLabel | null): string {
+  if (label === "utf-16le" || label === "utf-16") return "utf-16le";
+  if (label === "latin1" || label === "iso-8859-1" || label === "ascii" || label === "us-ascii" || label === "windows-1252") return "windows-1252";
+  return "utf-8";
+}
+// A code point's UTF-8 bytes.
+function __pushUtf8(out: Mut<u8[]>, cp: i64): void {
+  if (cp < 0x80) out.push(cp as u8);
+  else if (cp < 0x800) {
+    out.push((0xC0 | (cp >> 6)) as u8);
+    out.push((0x80 | (cp & 63)) as u8);
+  } else if (cp < 0x10000) {
+    out.push((0xE0 | (cp >> 12)) as u8);
+    out.push((0x80 | ((cp >> 6) & 63)) as u8);
+    out.push((0x80 | (cp & 63)) as u8);
+  } else {
+    out.push((0xF0 | (cp >> 18)) as u8);
+    out.push((0x80 | ((cp >> 12) & 63)) as u8);
+    out.push((0x80 | ((cp >> 6) & 63)) as u8);
+    out.push((0x80 | (cp & 63)) as u8);
+  }
+}
+// UTF-16LE as UTF-8, whose decode drops a leading BOM as UTF-8's; a lone surrogate or an odd last
+// byte is U+FFFD, or null when fatal.
+function __utf16leToUtf8(bytes: Ref<u8[]>, fatal: boolean): u8[] | null {
+  let out: u8[] = [];
+  const n = bytes.length;
+  let i: usize = 0;
+  while (i < n) {
+    if (i + 1 >= n) {
+      if (fatal) return null;
+      __pushUtf8(out, 0xFFFD);
+      break;
+    }
+    const unit = (bytes[i] as i64) | ((bytes[i + 1] as i64) << 8);
+    i += 2;
+    if (unit >= 0xD800 && unit <= 0xDBFF && i + 1 < n) {
+      const next = (bytes[i] as i64) | ((bytes[i + 1] as i64) << 8);
+      if (next >= 0xDC00 && next <= 0xDFFF) {
+        __pushUtf8(out, 0x10000 + ((unit - 0xD800) << 10) + (next - 0xDC00));
+        i += 2;
+        continue;
+      }
+    }
+    if (unit >= 0xD800 && unit <= 0xDFFF) {
+      if (fatal) return null;
+      __pushUtf8(out, 0xFFFD);
+    } else __pushUtf8(out, unit);
+  }
+  return out;
+}
+// What windows-1252 gives bytes 0x80 to 0x9F; every other byte is the code point of its value.
+const __WINDOWS_1252: i64[] = [0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039, 0x152, 0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A, 0x153, 0x9D, 0x17E, 0x178];
+function __windows1252ToUtf8(bytes: Ref<u8[]>): u8[] {
+  let out: u8[] = [];
+  for (const b of bytes) __pushUtf8(out, b >= 0x80 && b <= 0x9F ? __WINDOWS_1252[(b - 0x80) as usize] : b as i64);
+  return out;
+}
+// How many bytes at the end of UTF-16LE a stream holds for its next chunk: an odd byte, and a high
+// surrogate whose low half hasn't come.
+function __utf16leHeld(bytes: Ref<u8[]>): usize {
+  const odd: usize = bytes.length % 2;
+  const n = bytes.length - odd;
+  if (n >= 2 && bytes[n - 1] >= 0xD8 && bytes[n - 1] <= 0xDB) return odd + 2;
+  return odd;
+}
 class TextDecoder {
+  #encoding: string;
   #ignoreBOM: boolean;
   // A Lock, since decode changes it while the decoder is lent read-only, as a const one is.
   #stream: Lock<__DecodeState>;
-  constructor(_label?: "utf-8" | "utf8", options?: { fatal?: false; ignoreBOM?: boolean }) {
+  constructor(label?: __DecoderLabel, options?: { fatal?: false; ignoreBOM?: boolean }) {
+    this.#encoding = __encodingOf(label);
     this.#ignoreBOM = options === null ? false : options.ignoreBOM ?? false;
     const start: __DecodeState = { held: [], streaming: false, started: false };
     this.#stream = new Lock(start);
   }
-  get encoding(): string { return "utf-8"; }
+  get encoding(): string { return this.#encoding; }
   get fatal(): boolean { return false; }
   get ignoreBOM(): boolean { return this.#ignoreBOM; }
   decode(input: Ref<u8[]>, options?: { stream?: boolean }): string {
@@ -628,10 +699,11 @@ class TextDecoder {
       s.streaming = stream;
       return was;
     });
-    if (!stream && prior.held.length === 0 && !prior.started && !this.#ignoreBOM && !fatal) return utf8Decode(input);
+    const utf8 = this.#encoding === "utf-8";
+    if (utf8 && !stream && prior.held.length === 0 && !prior.started && !this.#ignoreBOM && !fatal) return utf8Decode(input);
     let bytes = prior.held.clone();
     for (const b of input) bytes.push(b);
-    const held = stream ? __utf8Held(bytes) : 0;
+    const held = !stream ? 0 : utf8 ? __utf8Held(bytes) : this.#encoding === "utf-16le" ? __utf16leHeld(bytes) : 0;
     let rest: u8[] = [];
     for (let i = bytes.length - held; i < bytes.length; i++) rest.push(bytes[i]);
     for (let i: usize = 0; i < held; i++) bytes.pop();
@@ -640,6 +712,14 @@ class TextDecoder {
       for (const b of rest) s.held.push(b);
       s.started = started;
     });
+    if (!utf8) {
+      // Only UTF-16 has a BOM to drop; windows-1252 reads every byte as a character.
+      const bom16 = this.#encoding === "utf-16le" && bytes.length >= 2 && bytes[0] === 0xFF && bytes[1] === 0xFE;
+      const utf = this.#encoding === "utf-16le" ? __utf16leToUtf8(bytes, fatal) : __windows1252ToUtf8(bytes);
+      if (utf === null) return null;
+      const other = this.__utf8(utf);
+      return bom16 && (this.#ignoreBOM || prior.started) ? "\uFEFF" + other : other;
+    }
     const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
     const text = this.__utf8(bytes);
     // Only input that isn't UTF-8 changes on its way back to bytes.
@@ -660,15 +740,15 @@ class TextDecoder {
 // give U+FFFD.
 class __FatalTextDecoder {
   #inner: TextDecoder;
-  constructor(_label?: "utf-8" | "utf8", options?: { fatal: true; ignoreBOM?: boolean }) {
-    this.#inner = new TextDecoder("utf-8", { ignoreBOM: options === null ? false : options.ignoreBOM ?? false });
+  constructor(label?: __DecoderLabel, options?: { fatal: true; ignoreBOM?: boolean }) {
+    this.#inner = new TextDecoder(label ?? "utf-8", { ignoreBOM: options === null ? false : options.ignoreBOM ?? false });
   }
-  get encoding(): string { return "utf-8"; }
+  get encoding(): string { return this.#inner.encoding; }
   get fatal(): boolean { return true; }
   get ignoreBOM(): boolean { return this.#inner.ignoreBOM; }
   decode(input: Ref<u8[]>, options?: { stream?: boolean }): string throws TypeError {
     const text = this.#inner.__decodeIn(input, options === null ? false : options.stream ?? false, true);
-    if (text === null) throw new TypeError("The encoded data was not valid for encoding utf-8");
+    if (text === null) throw new TypeError(`The encoded data was not valid for encoding ${this.#inner.encoding}`);
     return text;
   }
 }

@@ -16,12 +16,12 @@ import { parsePattern } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { inferredRef } from "./ownership.fsh";
 import type { BodyId, InstanceId, LocalId } from "./arenas.fsh";
-import { literalValue } from "./narrow.fsh";
+import { category, JS_TYPEOF, literalValue } from "./narrow.fsh";
 import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShape, literalShape, typeofComparison, unionComparison, type Union } from "./unions.fsh";
-import { nextId } from "./nodes.fsh";
+import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -134,9 +134,14 @@ export class Expressions<C extends Context> implements Union<C> {
   // an optional chain gives an Option.
   /** @throws {CompileError} */
   call(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
-    const spread = this.builtins().spreadTuples(given);
-    if (spread !== undefined && spread.kind === "call") return this.calls().callSpread(spread);
-    return this.calls().callSpread(given);
+    try {
+      const spread = this.builtins().spreadTuples(given);
+      if (spread !== undefined && spread.kind === "call") return this.calls().callSpread(spread);
+      return this.calls().callSpread(given);
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+      throw missingMember(given.callee, err);
+    }
   }
 
   /** @throws {CompileError} */
@@ -285,6 +290,11 @@ export class Expressions<C extends Context> implements Union<C> {
       const type: Type = clock === "Date.now" ? "i64" : "f64";
       return { type, what: `'${clock}'` };
     }
+    if (callee.kind === "member" && callee.name === "at") {
+      const read = this.calls().tupleAt(e, callee);
+      if (read !== undefined) return read;
+    }
+    if (callee.kind === "ident" && callee.name === "structuredClone" && this.library().unhidden("structuredClone")) return this.library().structuredClone(e);
     const json = this.library().jsonOf(callee);
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw catalogued("E0505", "expr.jsonAlwaysThere", [], e.start, e.end);
     if (json === "stringify") return this.library().stringify(e);
@@ -398,6 +408,7 @@ export class Expressions<C extends Context> implements Union<C> {
     if (callee.kind === "ident" && callee.name === "shared" && (this.ctx.lookup(callee.name, undefined) === undefined) && !this.ctx.byName().has("shared")) return this.interop().sharedNew(e);
     if (callee.kind === "member" && callee.name === "toString" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().numberText(e);
     if (callee.kind === "member" && callee.name === "toFixed" && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toFixed(e);
+    if (callee.kind === "member" && (callee.name === "toPrecision" || callee.name === "toExponential") && receiver !== undefined && isNumeric(this.ctx.tables().typing.lower(receiver))) return this.library().toPrecision(e, callee.name === "toPrecision" ? "toPrecision" : "toExponential");
     if (callee.kind === "member" && receiver !== undefined) {
       const lowered = this.ctx.tables().typing.lower(receiver);
       if (isInteger(lowered) && integerMethod(callee.name) !== undefined) return this.library().integerCall(e, callee, lowered as Integer);
@@ -410,9 +421,8 @@ export class Expressions<C extends Context> implements Union<C> {
     const lowered = receiver !== undefined ? this.ctx.tables().typing.lower(receiver) : undefined;
     const vector = callee.kind === "member" && lowered !== undefined ? this.typing().simd(lowered) : undefined;
     if (callee.kind === "member" && vector !== undefined) return this.library().simdMethod(e, callee, lowered!, vector);
-    if (callee.kind === "member" && receiver !== undefined && isFixed(this.typing(), receiver)) {
-      throw catalogued("E0502", "expr.fixedArrayNoMethod", [callee.name], callee.start, callee.end);
-    }
+    const fixedHeld = receiver !== undefined && isRefType(this.typing(), receiver) ? this.typing().rec(receiver).to : receiver;
+    if (callee.kind === "member" && fixedHeld !== undefined && isFixed(this.typing(), fixedHeld)) return this.library().fixedMethod(e, callee);
     // A field holding a stored callable, through an object-typed parameter's bound too.
     const bound = recv?.kind === "param" ? recOf(this.typing(), recv.bound) : undefined;
     if (callee.kind === "member" && bound?.kind === "object") {
@@ -437,7 +447,23 @@ export class Expressions<C extends Context> implements Union<C> {
     let lifted: BodyId | undefined = undefined;
     if (callee.kind === "ident") {
       const local = this.expecting().localGeneric(callee.name);
+      // One taking locals of the body around it is passed them after the call's own arguments,
+      // once: they are written at the callee, where no argument of the call's own can be.
+      const env: string[] = local !== undefined && local.env !== undefined ? local.env.slice() : [];
       if (local !== undefined) lifted = local.bodyId;
+      const enough = e.args.length >= env.length;
+      const from = enough ? e.args.length - env.length : 0;
+      const passed = enough && env.every((n, i) => {
+        const a: Ref<Expr> = e.args[from + (i as usize)]!;
+        return a.kind === "ident" && a.name === n && a.start === callee.start;
+      });
+      if (lifted !== undefined && env.length > 0 && !passed) {
+        let args: Expr[] = e.args.slice();
+        for (const n of env) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: callee.start, end: callee.end });
+        const tb = this.ctx.tables();
+        const made = tb.rewrites.replace(e, withArgs(e, args));
+        if (made.kind === "call") return this.calls().calleeFound(made, lifted);
+      }
     }
     if (lifted === undefined) {
       const target = this.calls().genericTarget(callee, receiver);
@@ -556,7 +582,8 @@ export class Expressions<C extends Context> implements Union<C> {
     // what `spawnBlocking` becomes.
     const spawning = callee.kind === "ident" && callee.name === "blocking spawn" ? "spawnBlocking" : "spawn";
     if (callee.kind === "ident" && ((callee.name === "spawn" && (!this.ctx.byName().has("spawn") || inStd)) || (callee.name === "timer spawn" && inStd) || callee.name === "blocking spawn")) {
-      if (!this.ctx.st.async && !(spawning === "spawn" && this.ctx.library())) throw catalogued("E0301", "expr.spawnAsync", [], callee.start, callee.end);
+      // std may spawn from sync code too: WebSocket's constructor starts its connection's task.
+      if (!this.ctx.st.async && !(spawning === "spawn" && (this.ctx.library() || inStd))) throw catalogued("E0301", "expr.spawnAsync", [], callee.start, callee.end);
       if (e.args.length !== 1) throw catalogued("E0305", "expr.spawnArgs", [], e.start, e.end);
       // `spawn(async () => ...)` runs the arrow's body as the task: its call is what is spawned.
       const given: Ref<Expr> = e.args[0]!;
@@ -1059,7 +1086,12 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         return "string";
       case "member":
-        return this.operations().memberValue(e);
+        try {
+          return this.operations().memberValue(e);
+        } catch (err) {
+          if (!(err instanceof CompileError)) throw err;
+          throw missingMember(e, err);
+        }
       case "object": {
         const tuple = this.ctx.exprsState.tuples.get(e);
         if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);
@@ -1165,6 +1197,8 @@ export class Expressions<C extends Context> implements Union<C> {
           const made = this.expecting().become(e, or);
           return this.typeOf(made);
         }
+        if (e.op === "typeof") return this.typeofValue(e);
+        if (e.op === "void") return this.voidValue(e);
         if (e.op !== "-" && e.op !== "!" && e.op !== "~") throw catalogued("E0801", "expr.operatorUnsupported", [e.op], e.start, e.end);
         const operand = this.operand(e.operand);
         // A brand's operators work on its base; a unit negated keeps its unit.
@@ -1220,6 +1254,55 @@ export class Expressions<C extends Context> implements Union<C> {
       default:
         throw unsupported(expressionForm(e.kind), e);
     }
+  }
+
+  // `typeof x` as a value: the name its type gives, known while compiling, or for a union, a
+  // JsValue or a type parameter, the name of what it holds, tested as `typeof x === "name"` is.
+  /** @throws {CompileError} */
+  private typeofValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): Type {
+    if (!repeatable(e.operand)) throw catalogued("E0801", "expr.typeofValue", [], e.operand.start, e.operand.end);
+    const held = this.read(e.operand);
+    const names = this.typeofNames(held);
+    const at = { start: e.start, end: e.end };
+    let chain: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: names.at(-1)!, ...at };
+    let earlier = names.slice(0, -1);
+    earlier.reverse();
+    for (const name of earlier) {
+      // Each test reads the operand afresh, with ids of its own, as each is narrowed apart.
+      const tested: Expr = { id: nextId(this.ctx.tables().ids), kind: "unary", op: "typeof", operand: renumberExpr(cloneExpr(e.operand), () => nextId(this.ctx.tables().ids)), ...at };
+      const right: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: name, ...at };
+      const cond: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "===", left: tested, right, ...at };
+      const then: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: name, ...at };
+      chain = { id: nextId(this.ctx.tables().ids), kind: "conditional", cond, then, else: chain, ...at };
+    }
+    const made = this.expecting().become(e, chain);
+    return this.typeOf(made);
+  }
+
+  // The names `typeof` can give for a value of type `t`, one when its type settles it.
+  private typeofNames(this: Mut<this>, t: Type): string[] {
+    const typing = this.typing();
+    const ref = recOf(typing, t);
+    const held = typing.unfold(ref?.kind === "ref" ? ref.to : t);
+    if (typing.isPlainJs(held)) return [...JS_TYPEOF];
+    const r = recOf(typing, held);
+    if (r?.kind === "param") return ["number", "string", "boolean", "bigint", "undefined", "object"];
+    if (r?.kind === "closure" || r?.kind === "function") return ["function"];
+    if (r?.kind !== "union") return [category(typing, held)];
+    let out: string[] = [];
+    for (const m of r.members) for (const name of this.typeofNames(m)) if (!out.includes(name)) out.push(name);
+    return out;
+  }
+
+  // `void x` as a value gives `undefined`; one whose operand does something runs as a statement.
+  /** @throws {CompileError} */
+  private voidValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): Type {
+    const kind = e.operand.kind;
+    const inert = kind === "int" || kind === "float" || kind === "string" || kind === "bool" || kind === "null" || kind === "ident";
+    if (!inert) throw catalogued("E0801", "expr.voidValue", [], e.start, e.end);
+    const undef: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "undefined", start: e.start, end: e.end };
+    const made = this.expecting().become(e, undef);
+    return this.typeOf(made);
   }
 
   /** @throws {CompileError} */
@@ -1797,4 +1880,10 @@ export class Expressions<C extends Context> implements Union<C> {
       throw catalogued("E0102", "expr.conditionBoolean", [this.typing().show(type)], e.start, e.end);
     }
   }
+}
+
+// Whether reading `e` twice reads the same value and does nothing else.
+function repeatable(e: Ref<Expr>): boolean {
+  if (e.kind === "ident" || e.kind === "this" || e.kind === "int" || e.kind === "float" || e.kind === "string" || e.kind === "bool" || e.kind === "null") return true;
+  return e.kind === "member" && !e.optional && repeatable(e.object);
 }

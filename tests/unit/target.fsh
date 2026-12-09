@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { copyTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, reproducibleFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
+import { copyTarget, cpuTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, reproducibleFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
 const mac = "aarch64-apple-darwin";
@@ -443,5 +443,40 @@ test("--expose and --ca-certs need --dockerfile", () => {
     same(text(built.stderr), "fishc build: '--expose' and '--ca-certs' shape the image '--dockerfile' writes; add '--dockerfile'\n", `${what}'s stderr`);
     assert(built.status === 2, `${what}: exit code ${built.status ?? -1}`);
   }
+  removed(dir);
+});
+
+test("--target-cpu is -mcpu on Arm and -march elsewhere, asked of clang first", () => {
+  const x86: Target = { triple: "x86_64-apple-darwin", compile: ["-target", "x86_64-apple-darwin", "-Wno-override-module"], link: [], ar: "ar" };
+  const arm: Target = { triple: "aarch64-unknown-linux-gnu", compile: ["-target", "aarch64-unknown-linux-gnu", "-Wno-override-module"], link: [], ar: "ar" };
+  try {
+    equal(cpuTarget(copyTarget(x86), "haswell"), { ...x86, compile: [...x86.compile, "-march=haswell"] }, "x86-64");
+    equal(cpuTarget(copyTarget(arm), "neoverse-n1"), { ...arm, compile: [...arm.compile, "-mcpu=neoverse-n1"] }, "arm64");
+    const host = cpuTarget(hostTarget(), "native");
+    const flag = hostTriple()?.startsWith("aarch64") ?? false ? "-mcpu=native" : "-march=native";
+    assert(host.compile.length === 1 && host.compile[0] === flag, `native: ${host.compile.join(" ")}`);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  throwsWith(() => cpuTarget(copyTarget(x86), "bogus-cpu"), "fishc build: '--target-cpu bogus-cpu' isn't a CPU clang knows for x86_64-apple-darwin; 'clang --target=x86_64-apple-darwin --print-supported-cpus' lists them");
+  throwsWith(() => cpuTarget(copyTarget(x86), "-O0"), "fishc build: '--target-cpu -O0' isn't a CPU clang knows");
+  const other = hostTriple() === "x86_64-apple-darwin" ? arm : x86;
+  throwsWith(() => cpuTarget(copyTarget(other), "native"), `fishc build: '--target-cpu native' is the CPU of the machine building, which a ${other.triple} build doesn't run on; name the target's CPU instead`);
+});
+
+test("--target-cpu builds a release binary that runs, and is refused where it can't apply", () => {
+  const dir = scratch("fish-cpu-");
+  write(join(dir, "main.fsh"), 'function main() {\n  let total = 0;\n  for (let i = 0; i < 1000; i++) total += i;\n  console.log(total);\n}\n');
+  const fishc = (args: string[]) => spawnSync(fishcPath(), ["build", join(dir, "main.fsh"), "-o", join(dir, "main"), ...args]);
+  const built = fishc(["--release", "--target-cpu", "native"]);
+  assert(built.status === 0, `--target-cpu native: ${text(built.stderr)}`);
+  same(text(spawnSync(join(dir, "main"), []).stdout), "499500\n", "the tuned binary's output");
+  const dev = fishc(["--target-cpu", "native"]);
+  same(text(dev.stderr), "fishc build: '--target-cpu' tunes a release build; add '--release'\n", "a dev build");
+  assert(dev.status === 2, `a dev build exited with ${dev.status ?? -1}`);
+  const ir = fishc(["--release", "--target-cpu", "native", "--emit-llvm"]);
+  same(text(ir.stderr), "fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU\n", "--emit-llvm");
+  const unknown = fishc(["--release", "--target-cpu", "bogus-cpu"]);
+  assert(unknown.status === 1 && text(unknown.stderr).includes("'--target-cpu bogus-cpu' isn't a CPU clang knows"), `bogus-cpu: ${text(unknown.stderr)}`);
   removed(dir);
 });

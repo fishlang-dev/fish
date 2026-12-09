@@ -78,3 +78,46 @@ async function main(): Promise<void> {
   const b = await client.get("/none");
   console.log(b.status, b.headers.get("etag"));
 }
+// case: etag_precondition
+// expect: go
+// expect: 412 "v2"
+// expect: 412 "v2"
+// expect: go
+// expect: go
+// expect: 412 null
+// expect: go
+// expect: 412 "v2"
+// expect: go
+// expect: go
+// expect: 412 W/"v2"
+// A write's If-Match must name the current ETag, strongly, or be * for a resource that exists;
+// with none, If-Unmodified-Since must not be before the last change, in whole seconds, and one
+// that doesn't parse is ignored. A failed precondition is a 412 carrying the current ETag.
+import { precondition, type CurrentResource } from "std:etag";
+
+function asked(name: string, value: string): Request {
+  let req = new Request("http://localhost/doc", { method: "PUT" });
+  if (name !== "") req.headers.set(name, value);
+  return req;
+}
+
+function show(req: Request, current: CurrentResource) {
+  const failed = precondition(req, current);
+  if (failed === null) console.log("go");
+  else console.log(failed.status, failed.headers.get("etag"));
+}
+
+function main() {
+  const at: i64 = 1700000000500;
+  show(asked("if-match", "\"v2\""), { etag: "\"v2\"" });
+  show(asked("if-match", "\"v1\""), { etag: "\"v2\"" });
+  show(asked("if-match", "W/\"v2\""), { etag: "\"v2\"" });
+  show(asked("if-match", "\"v1\", \"v2\""), { etag: "\"v2\"" });
+  show(asked("if-match", "*"), { etag: "\"v2\"" });
+  show(asked("if-match", "*"), {});
+  show(asked("if-unmodified-since", "Tue, 14 Nov 2023 22:13:20 GMT"), { etag: "\"v2\"", lastModified: at });
+  show(asked("if-unmodified-since", "Tue, 14 Nov 2023 22:13:19 GMT"), { etag: "\"v2\"", lastModified: new Date(at) });
+  show(asked("if-unmodified-since", "yesterday"), { etag: "\"v2\"", lastModified: at });
+  show(asked("", ""), { etag: "\"v2\"" });
+  show(asked("if-match", "\"v2\""), { etag: "W/\"v2\"" });
+}

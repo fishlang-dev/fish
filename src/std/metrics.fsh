@@ -136,19 +136,57 @@ function __metricsRender(): string {
   });
 }
 
+// Every family as OTLP's JSON metrics, joined by commas: counters as monotonic cumulative sums,
+// gauges as gauges and histograms with their buckets' own counts. start and now are Unix
+// nanoseconds, the cumulative series' start and this export's time.
+function __metricsOtlp(start: i64, now: i64): string {
+  return __metricsHeld.update((fs): string => {
+    let out: string[] = [];
+    for (const f of fs) {
+      let points: string[] = [];
+      for (const s of f.series) {
+        let attributes: string[] = [];
+        for (let i: usize = 0; i < f.labelNames.length; i++) {
+          if (s.labels[i].length > 0) attributes.push('{"key":' + JSON.stringify(f.labelNames[i]) + ',"value":{"stringValue":' + JSON.stringify(s.labels[i]) + "}}");
+        }
+        let point = '{"attributes":[' + attributes.join(",") + '],"startTimeUnixNano":"' + String(start) + '","timeUnixNano":"' + String(now) + '"';
+        if (f.kind !== "histogram") point += ',"asDouble":' + JSON.stringify(s.value);
+        else {
+          let total: i64 = 0;
+          let counts: string[] = [];
+          for (const c of s.counts) {
+            total += c;
+            counts.push('"' + String(c) + '"');
+          }
+          point += ',"count":"' + String(total) + '","sum":' + JSON.stringify(s.sum) + ',"bucketCounts":[' + counts.join(",") + '],"explicitBounds":' + JSON.stringify(f.buckets);
+        }
+        points.push(point + "}");
+      }
+      const data = '"dataPoints":[' + points.join(",") + "]";
+      const shape = f.kind === "counter" ? '"sum":{"aggregationTemporality":2,"isMonotonic":true,' + data + "}" : f.kind === "gauge" ? '"gauge":{' + data + "}" : '"histogram":{"aggregationTemporality":2,' + data + "}";
+      out.push('{"name":' + JSON.stringify(f.name) + ',"description":' + JSON.stringify(f.help) + "," + shape + "}");
+    }
+    return out.join(",");
+  });
+}
+
 // When serve began a request, in milliseconds.
 function __metricsStart(): f64 {
   return performance.now();
 }
 
-// Counts a request serve answered and observes how long it took, labelled by method and status
-// alone: a path label would let a scan of random paths grow the series without bound.
-function __metricsServed(method: string, status: i64, began: f64): void {
+// Counts a request serve answered, observes how long it took and adds what it cost, labelled by
+// method and status alone: a path label would let a scan of random paths grow the series without
+// bound. cost is __costNow's, empty for none.
+function __metricsServed(method: string, status: i64, began: f64, cost: Ref<i64[]>): void {
   const seconds = (performance.now() - began) / 1000;
   const places = __metricsServing.update((p): i64[] => {
     if (p.length === 0) {
       p.push(__metricsRegister("http_requests_total", "Requests served, by method and status.", "counter", ["method", "status"], []));
       p.push(__metricsRegister("http_request_duration_seconds", "Time from a request's head to its handler's response, by method and status.", "histogram", ["method", "status"], null));
+      p.push(__metricsRegister("http_request_cpu_seconds_total", "CPU time requests' tasks spent until each answered, by method and status.", "counter", ["method", "status"], []));
+      p.push(__metricsRegister("http_request_allocations_total", "Allocations requests' tasks made until each answered, by method and status.", "counter", ["method", "status"], []));
+      p.push(__metricsRegister("http_request_allocated_bytes_total", "Bytes requests' tasks allocated until each answered, by method and status.", "counter", ["method", "status"], []));
     }
     return p.clone();
   });
@@ -157,4 +195,9 @@ function __metricsServed(method: string, status: i64, began: f64): void {
   labels["status"] = String(status);
   __metricsRecord(places[0], labels, "inc", 1);
   __metricsRecord(places[1], labels, "observe", seconds);
+  if (cost.length === 4) {
+    __metricsRecord(places[2], labels, "inc", (cost[3] as f64) / 1e9);
+    __metricsRecord(places[3], labels, "inc", cost[1] as f64);
+    __metricsRecord(places[4], labels, "inc", cost[0] as f64);
+  }
 }

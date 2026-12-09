@@ -117,8 +117,48 @@ function main() {
 function mk(): FixedArray<FixedArray<string, 2>, 2> { return [["a" + 1, "b" + 1], ["c" + 1, "d" + 1]]; }
 function main() { for (const x of mk()[1]) console.log(x); }
 // case: fixed_method
-// error: a FixedArray has no method 'map' yet; loop over it with 'for...of', or read 'length'
-function main() { const a: FixedArray<i64, 2> = [1, 2]; a.map((x) => x); }
+// expect: [ 2, 4, 6 ] [ 3 ] 6 true 1 1,2,3 [ 3, 2, 1 ] [ 2, 3 ]
+// expect: [ 'a!', 'b!' ] a b
+function main() {
+  const a: FixedArray<i64, 3> = [1, 2, 3];
+  const r: Ref<FixedArray<i64, 3>> = a;
+  console.log(a.map((x) => x * 2), a.filter((x) => x > 2), a.reduce((s, x) => s + x, 0), r.includes(2), a.indexOf(2), a.join(","), a.toReversed(), a.slice(1));
+  const s: FixedArray<string, 2> = ["a" + "", "b" + ""];
+  console.log(s.map((x) => x + "!"), s[0], s[1]);
+}
+// case: fixed_method_changing
+// error: a FixedArray keeps its length and order; use 'toSorted', 'toReversed' or 'with' for a changed copy, or 'Array.from' for an array to change
+function main() { const a: FixedArray<i64, 2> = [1, 2]; a.push(3); }
+// case: fixed_method_unknown
+// error: a FixedArray has no method 'entries'; loop over it with 'for...of', read 'length', or make an array with 'Array.from'
+function main() { const a: FixedArray<i64, 2> = [1, 2]; a.entries(); }
+// case: fixed_array_from
+// expect: [ 'x1', 'y1', 'z' ] x1 y1 [ 2, 4 ] 2
+function f(r: Ref<FixedArray<i64, 2>>): i64[] { return Array.from(r, (x) => x * 2); }
+function main() {
+  const a: FixedArray<string, 2> = ["x" + 1, "y" + 1];
+  let xs = Array.from(a);
+  xs.push("z");
+  const n: FixedArray<i64, 2> = [1, 2];
+  console.log(xs, a[0], a[1], f(n), n[1]);
+}
+// case: fixed_from
+// expect: a1 b1 true [ 'a1', 'b1', 'c' ]
+// expect: 3 true
+function main() {
+  let xs = ["a" + 1, "b" + 1];
+  const fixed: FixedArray<string, 2> | null = FixedArray.from(xs);
+  const none = FixedArray.from<string, 3>(xs);
+  xs.push("c");
+  if (fixed !== null) console.log(fixed[0], fixed[1], none === null, xs);
+  const ns = FixedArray.from<i64, 2>([1, 3]);
+  const nothing: i64[] = [];
+  const empty = FixedArray.from<i64, 1>(nothing);
+  if (ns !== null) console.log(ns[1], empty === null);
+}
+// case: fixed_from_type
+// error: argument of type 'string[]' is not assignable to parameter of type 'i64[]'
+function main() { const xs = ["a"]; FixedArray.from<i64, 1>(xs); }
 // case: fixed_moved
 // error: 'ps[0].n' can't be used here because 'ps' was moved
 class P { n: i64; constructor(n: i64) { this.n = n; } } function main() { const ps: FixedArray<P, 1> = [new P(1)]; const q = ps; console.log(ps[0].n); }

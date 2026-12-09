@@ -997,6 +997,8 @@ function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: s
   for (const [k, v] of Object.entries(process.env)) if (k !== "FISH_SNAPSHOT_UPDATE") env[k] = v;
   env["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
   if (update) env["FISH_SNAPSHOT_UPDATE"] = "1";
+  // A failing test is reported by the runner, not by a crash report.
+  env["FISH_CRASH_REPORTS"] = "0";
   if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
   if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
   // Clang's profile runtime writes the counts where this says, `%p` its process id.

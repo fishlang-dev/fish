@@ -1,6 +1,8 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
-import { catalogued, noted, type CompileError } from "./diag.fsh";
+import type { Type } from "./typing.fsh";
+import { cancelHazards } from "./cancels.fsh";
+import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { forEachChild, nodeIdOf } from "./walk.fsh";
@@ -10,8 +12,9 @@ import { STD_BASE } from "./std.fsh";
 import { isQueryCall } from "./taint.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
-// statements control can never reach, calls that block an async function's thread, and database
-// queries run once per row of another query.
+// statements control can never reach, calls that block an async function's thread, database
+// queries run once per row of another query, and state an await's cancellation could leave
+// half-changed.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
 // author can't change them.
@@ -28,7 +31,7 @@ export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode
 // them; every other node an instance's `locals` holds is a use of one. `broken`, `continued` and
 // `exhaustive` are the checker's: the targets a `break` leaves, the loops a `continue` repeats and
 // the switches whose cases cover what they test.
-export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
+export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, required: (b: Ref<Body>) => boolean, signed: (b: Ref<Body>) => boolean, mustUse: (t: Type) => string | undefined, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): CompileError[] {
   let used = new Set<LocalId>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
@@ -75,6 +78,10 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
   all = all.concat(queriesInLoops(tables, compiled));
+  all = all.concat(unusedThrows(tables, compiled, signed));
+  all = all.concat(unusedResults(tables, compiled, mustUse));
+  all = all.concat(rustBorrows(tables, compiled));
+  all = all.concat(cancelHazards(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -317,6 +324,38 @@ function deprecatedCalls(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): Comp
   return [...out.values()];
 }
 
+// Refuses the first call, `new`, accessor read or setter write of an `@unstable` declaration from
+// a package other than the one declaring it, std's included, unless the using package enables the
+// feature in its fish.toml. std's own uses, and what macros made, are std's and the macro's.
+/** @throws {CompileError} */
+export function refuseUnstable(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    for (const at of i.calls.ids()) {
+      const span = i.calls.spanById(at);
+      if (span !== undefined && !tables.generated.hasId(at)) unstableUse(tables, i.calls.getById(at)!, span);
+    }
+    for (const [e, callee] of i.setters) {
+      const written: Ref<Expr> = e;
+      if (!tables.generated.has(written)) unstableUse(tables, callee, { start: written.start, end: written.end });
+    }
+  }
+}
+
+/** @throws {CompileError} */
+function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
+  const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
+  if (b.unstable === undefined || inStd(tables, at.start)) return;
+  const user = tables.files.findLast((f) => at.start >= f.base);
+  const owner = inStd(tables, b.start) ? undefined : tables.files.findLast((f) => b.start >= f.base);
+  if (user === undefined || (owner !== undefined && owner!.pkg === user!.pkg)) return;
+  const { name, feature, note } = b.unstable;
+  if (user!.unstable !== undefined && user!.unstable!.includes(feature)) return;
+  let e = note !== "" ? catalogued("E0912", "warnings.unstableNote", [name, note, feature], at.start, at.end) : catalogued("E0912", "warnings.unstable", [name, feature], at.start, at.end);
+  e.note = noted("warnings.unstableHere", [name], b.start, b.end);
+  throw e;
+}
+
 function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: Mut<Map<usize, CompileError>>): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   if (b.deprecated === undefined || inStd(tables, at.start)) return;
@@ -324,6 +363,83 @@ function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: M
   let w = note !== "" ? catalogued("W0006", "warnings.deprecatedNote", [name, note], at.start, at.end) : catalogued("W0006", "warnings.deprecated", [name], at.start, at.end);
   w.note = noted("warnings.deprecatedHere", [name], b.start, b.end);
   out.set(at.start, w);
+}
+
+// Each `throws` clause, or JSDoc `@throws` tag, of a function no instance of which raises an error
+// to its caller. One `signed` says others must match keeps its clause: an export's, an interface
+// method's, an override's and an overridden method's, as Java's IDEs leave those alone.
+function unusedThrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, signed: (b: Ref<Body>) => boolean): CompileError[] {
+  // By where the clause is written, since a generic body's instances and a class's copies share it.
+  let found = new Map<usize, { name: string; at: Span; doc: boolean; raises: boolean }>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (b.throws === undefined || inStd(tables, b.start) || tables.generated.has(b)) continue;
+    if (b.foreign === true || b.js !== undefined || b.rust !== undefined || b.comptime !== undefined || b.abstract === true || b.signature === true) continue;
+    if ((b.closure !== undefined && b.closure!.made === true) || signed(b)) continue;
+    const [start, end] = [b.throws!.start, b.throws!.end];
+    const seen = found.get(start);
+    const name = b.closure !== undefined && b.closure!.self === undefined ? "" : b.name;
+    let entry = seen !== undefined ? seen : { name, at: { start, end }, doc: start < b.start, raises: false };
+    entry.raises = entry.raises || i.raises.size > 0;
+    found.set(start, entry);
+  }
+  let out: CompileError[] = [];
+  for (const e of found.values()) {
+    if (e.raises) continue;
+    const key = `warnings.throwsUnused${e.name === "" ? "Closure" : ""}${e.doc ? "Doc" : ""}`;
+    out.push(catalogued("W0007", key, e.name === "" ? [] : [e.name], e.at.start, e.at.end));
+  }
+  return out;
+}
+
+// Each expression statement whose call, `new` or awaited call gives what `@mustUse` marks, as a
+// function, method or class, and drops it. `void` before it drops it on purpose, as in TypeScript.
+function unusedResults(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, mustUse: (t: Type) => string | undefined): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    walk({ of: "stmts", node: b.body }, (n) => {
+      if (n.of !== "stmt" || n.node.kind !== "expr" || tables.discarded.has(n.node) || tables.generated.has(n.node)) return;
+      const awaited = n.node.expr.kind === "unary" && n.node.expr.op === "await";
+      const e: Ref<Expr> = n.node.expr.kind === "unary" && n.node.expr.op === "await" ? n.node.expr.operand : n.node.expr;
+      if (e.kind !== "call" && e.kind !== "new") return;
+      // A closure's calls are its own instance's, looked into on their own.
+      const callee = tables.arenas.instanceOf(i.calls.get(e));
+      if (callee === undefined) return;
+      const called = bodyOf(tables.arenas, callee);
+      const gives = awaited ? callee.returns : i.types.get(e) ?? callee.returns;
+      const typeNote = mustUse(gives);
+      const note = called.mustUse ?? typeNote;
+      if (note === undefined) return;
+      const what = called.mustUse !== undefined ? "Result" : e.kind === "new" ? "New" : "Given";
+      let args = called.mustUse !== undefined ? [called.name] : e.kind === "new" ? [tables.typing.show(gives)] : [tables.typing.show(gives), called.name];
+      if (note !== "") args.push(note);
+      out.set(e.start, catalogued("W0008", `warnings.mustUse${what}${note !== "" ? "Note" : ""}`, args, e.start, e.end));
+    });
+  }
+  return [...out.values()];
+}
+
+// A parameter typed like Rust's `&T`: TypeScript reads the leading '&' as an intersection of one
+// type, so the parameter takes its argument owned, which shows only at the caller's next use.
+function rustBorrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(id));
+    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    for (const p of b.params) {
+      if (p.type === undefined || out.has(p.type.start)) continue;
+      const before = textAt(tables.files, { start: p.pattern.end, end: p.type.start });
+      if (!before.trimEnd().endsWith("&")) continue;
+      const amp = p.pattern.end + (before.lastIndexOf("&") as usize);
+      const written = textAt(tables.files, { start: p.type.start, end: p.type.end });
+      out.set(p.type.start, catalogued("W0011", "warnings.rustBorrow", [written], amp, p.type.end));
+    }
+  }
+  return [...out.values()];
 }
 
 // Whether an offset is in std: its prelude, or one of its modules.

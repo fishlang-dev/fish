@@ -6,7 +6,7 @@ import { binaryType } from "./operators.fsh";
 import type { Expr, ObjectProp, PropertyName, TypeNode } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
-import { MAP_METHODS, SET_METHODS, TypeMap, tupleElements, isFloat, isInteger, isNumeric, range, type DynType, type BlockType, type SharedType, isTypedName, typedSize, type Typing, type HandleType } from "./typing.fsh";
+import { MAP_METHODS, SET_METHODS, TypeMap, tupleElements, tupleTail, isFloat, isInteger, isNumeric, range, type DynType, type BlockType, type SharedType, isTypedName, typedSize, type Typing, type HandleType } from "./typing.fsh";
 import type { ArrayType, VariantType, UnionType, ClassType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
@@ -687,9 +687,10 @@ export class Operations<C extends Context> {
     const match = this.typing().rec(type).match === true;
     let remade: ObjectType;
     if (this.typing().isTuple(type) && !match) {
+      const tail = tupleTail(fields.clone());
       const elements = tupleElements(fields);
       const count = elements.length;
-      remade = required !== undefined ? this.ctx.tables().typing.tupleType(elements, required, rest) : this.ctx.tables().typing.tupleType(elements, count, rest);
+      remade = this.ctx.tables().typing.tupleType(elements, required ?? count, rest, false, tail);
     } else remade = this.ctx.tables().typing.objectType(fields);
     this.ctx.types().set(e, remade);
     return remade;

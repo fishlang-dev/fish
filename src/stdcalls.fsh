@@ -347,6 +347,7 @@ export class StdCalls<H extends CodegenHost> {
     // std's __devKeep is a function the checker resolves like any other, so this comes first.
     if (e.callee.kind === "ident" && e.callee.name === "__devKeep" && this.host.tables.session.build?.dev === true) return this.futures().devKept(e);
     if (this.host.tables.memCalls.has(e)) return this.memCall(e, this.host.tables.memCalls.get(e)! === "swap");
+    if (this.host.tables.bitCalls.has(e)) return this.numbers().bitCall(e, this.host.tables.bitCalls.get(e)!);
     if (e.callee.kind === "ident" && e.callee.name === "__openapiText" && e.start >= STD_BASE) {
       const info = infoOf(this.host.file);
       return this.host.text(openapiOf(this.host.tables, info.title, info.version).document);
@@ -527,6 +528,7 @@ export class StdCalls<H extends CodegenHost> {
       if (this.host.tables.asserts.has(e)) return this.numbers().assertCall(e);
       if (this.host.tables.panics.has(e)) return this.numbers().explicitPanic(e, this.host.tables.panics.get(e)!);
       if (this.host.tables.fixedPrints.has(e)) return this.numbers().toFixed(e);
+      if (this.host.tables.precisionPrints.has(e)) return this.numbers().precisionText(e, this.host.tables.precisionPrints.get(e)!);
       if (this.host.tables.integerCalls.has(e)) return this.numbers().integerMethodCall(e);
       if (this.host.tables.integerConversions.has(e)) return this.numbers().integerConversion(e);
       if (this.host.tables.regexCalls.get(e) === "exec" || this.host.tables.regexCalls.get(e) === "execAt") return this.constants().regexExec(e);

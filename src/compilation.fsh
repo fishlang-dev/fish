@@ -104,8 +104,10 @@ export type OwnershipLint = { clones: Map<usize, CloneSite>; loops: Map<usize, C
 export type BuildFlag = { name: string; value: string | null };
 // `triple` is the one `--target` gave, or empty for the host. `dev` is `fishc dev`'s build of a
 // program's handlers, whose serve answers through the host that loads them. `overflowChecks` keeps
-// a release build's arithmetic overflow panics, as `--overflow-checks` asks.
-export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean };
+// a release build's arithmetic overflow panics, as `--overflow-checks` asks. `fuzzRoutes` is
+// `fishc fuzz routes`'s build, whose serve fuzzes its handler in place of listening, and `proxy`
+// `fishc proxy`'s, whose routers forward what no route takes.
+export type BuildInfo = { triple: string; release: boolean; flags: BuildFlag[]; dev?: boolean; overflowChecks?: boolean; fuzzRoutes?: boolean; proxy?: boolean };
 
 // The build `given` describes, made a release one or not, and for `triple` when one is given.
 export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | undefined, release: boolean, dev?: boolean): BuildInfo {
@@ -113,7 +115,9 @@ export function buildFor(given: Ref<BuildInfo | undefined>, triple: string | und
   if (given !== undefined) for (const f of given.flags) flags.push({ name: f.name, value: f.value });
   const handlers = dev ?? (given !== undefined && given.dev === true);
   const checks = given !== undefined && given.overflowChecks === true;
-  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks };
+  const fuzzing = given !== undefined && given.fuzzRoutes === true;
+  const proxying = given !== undefined && given.proxy === true;
+  return { triple: triple ?? (given !== undefined ? given.triple : ""), release, flags, dev: handlers, overflowChecks: checks, fuzzRoutes: fuzzing, proxy: proxying };
 }
 
 export function newSession(): Session {
@@ -150,7 +154,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     arenas: new Arenas(),
     counts: { enums: c.counts.enums, expansions: c.counts.expansions, constants: c.counts.constants, checks: c.counts.checks },
     upcasts: copied,
-    files: c.files.map((f) => ({ base: f.base, file: f.file, src: f.src, std: f.std })),
+    files: c.files.map((f) => ({ base: f.base, file: f.file, src: f.src, std: f.std, pkg: f.pkg, unstable: f.unstable === undefined ? undefined : [...f.unstable!] })),
     rust: { names: c.rust.names.copy(), classNodes: c.rust.classNodes.copy() },
     enumInits: c.enumInits.map(([a, b, name]): [usize, usize, string] => [a, b, name]),
     fileNames,
@@ -167,8 +171,10 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
 // under `path`. `method` is in upper case, `ALL` for every method; `router` and `child` are the
 // locals holding the routers; `body` and `response` are what a handler that says its types reads
 // the request's body as and answers with. What a call doesn't write as a string, or holds in
-// something other than a local, is left out. A `version` mount is an API version, `path` its name.
-export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; version?: true };
+// something other than a local, is left out. A `versioned` mount is an API version, `path` its name.
+// A `channel` route is a typed WebSocket protocol: `body` is what the client sends, `response` what
+// the server does, and `version` its version as written.
+export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; channel?: boolean; version?: string; versioned?: true };
 // A route a router declared in a body serves, in the order it is tried: its method in upper case,
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
 // the call adding it and the router's name.
@@ -293,6 +299,10 @@ export type Tables = {
   pairs: NodeSet<Expr>;
   // The `FixedArray.filled` calls, by the fixed array each makes.
   fixedFills: NodeSet<Expr>;
+  // `Array.from(fixed)` calls, an array of clones of a fixed array's elements.
+  fixedArrays: NodeSet<Expr>;
+  // `FixedArray.from(xs)` calls, a fixed array of clones of an array's elements when the length is right.
+  fixedFroms: NodeSet<Expr>;
   // SIMD constructors and methods, by the operation each lowers to: make, splat, a reduction,
   // a lane comparison, select, any, all or toArray.
   simdCalls: NodeMap<Expr, string>;
@@ -350,6 +360,11 @@ export type Tables = {
   // Where each function `spawnBlocking` runs starts, which the closures made of it share: they
   // run on the blocking pool, where blocking is what they are for.
   blockingTasks: Set<usize>;
+  // The expression statements `void` discards the value of, which no `@mustUse` warns about.
+  discarded: NodeSet<Stmt>;
+  // Each binding declared where one of the same name from an outer scope is in reach, by where
+  // each is declared; only regions that opt in warn about them.
+  shadows: { name: string; at: usize; outer: usize }[];
   // The `parseArgs` calls whose config has been turned into the arguments std's port takes.
   parsedArgs: NodeSet<Expr>;
   // The calls that add a route to one of std's routers or mount one router in another, which
@@ -378,6 +393,8 @@ export type Tables = {
   panics: NodeMap<Expr, string>;
   // Calls of std:mem's functions, which move values in and out of the places they lend.
   memCalls: NodeMap<Expr, "take" | "replace" | "swap">;
+  // Calls of std:math's bit operations, by function, each an LLVM intrinsic on its integer.
+  bitCalls: NodeMap<Expr, string>;
   regexStringCalls: NodeMap<Expr, string>;
   // The regex method calls, by method.
   regexCalls: NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">;
@@ -385,6 +402,8 @@ export type Tables = {
   regexNews: NodeSet<Expr>;
   // The `toFixed` calls.
   fixedPrints: NodeSet<Expr>;
+  // The `toPrecision` and `toExponential` calls, by which each is.
+  precisionPrints: NodeMap<Expr, "toPrecision" | "toExponential">;
   // The `Math` calls and constants, which codegen lowers itself.
   maths: NodeSet<Expr>;
   // The calls of the integer methods named for how they overflow, as `checkedAdd`.
@@ -584,6 +603,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     packed: new NodeSet<Expr>(),
     pairs: new NodeSet<Expr>(),
     fixedFills: new NodeSet<Expr>(),
+    fixedArrays: new NodeSet<Expr>(),
+    fixedFroms: new NodeSet<Expr>(),
     simdCalls: new NodeMap<Expr, string>(),
     stringBuilds: new NodeMap<Expr, "units" | "points">(),
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
@@ -610,6 +631,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     sameValues: new NodeSet<Expr>(),
     blockingRuns: new NodeSet<Expr>(),
     blockingTasks: new Set<usize>(),
+    discarded: new NodeSet<Stmt>(),
+    shadows: [],
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
     routeTable: [],
@@ -621,10 +644,12 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     dbgTexts: new NodeMap<Expr, string>(),
     panics: new NodeMap<Expr, string>(),
     memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
+    bitCalls: new NodeMap<Expr, string>(),
     regexStringCalls: new NodeMap<Expr, string>(),
     regexCalls: new NodeMap<Expr, "test" | "exec" | "testAt" | "execAt">(),
     regexNews: new NodeSet<Expr>(),
     fixedPrints: new NodeSet<Expr>(),
+    precisionPrints: new NodeMap<Expr, "toPrecision" | "toExponential">(),
     maths: new NodeSet<Expr>(),
     integerCalls: new NodeSet<Expr>(),
     integerConversions: new NodeSet<Expr>(),

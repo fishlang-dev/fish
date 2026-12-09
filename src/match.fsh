@@ -24,8 +24,9 @@ export type PatternTest =
   | { kind: "none" }
   | { kind: "or"; alternatives: Pattern[] }
   // An object pattern: the members of a union it can match, each holding every field it names,
-  // and for each field its name, its pattern and the field's type across those members.
-  | { kind: "object"; shapes: Type[]; fields: [string, Pattern, Type][] }
+  // and for each field its name, its pattern and the field's type across those members; with
+  // `...name`, that pattern and the object of the one shape's other fields it binds.
+  | { kind: "object"; shapes: Type[]; fields: [string, Pattern, Type][]; rest?: [Pattern, Type] }
   // An array of exactly this many elements, each tested by its pattern.
   | { kind: "array"; element: Type; items: Pattern[] }
   // A `member`, an integer type or `string`, from `low` to `high`, both included: the integer, or
@@ -66,7 +67,9 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
       };
       if (shapes.some((s) => getter(s))) throw unsupported("unsupported.objectPatternsReadingFieldGetterProvides", { start: p.start, end: p.end });
     }
-    return { ...info, type, shapes, fields: info.fields.map(([k, p, t]): [string, Pattern, Type] => [k, clonePattern(p), typing.lower(t)]) };
+    const fields = info.fields.map(([k, p, t]): [string, Pattern, Type] => [k, clonePattern(p), typing.lower(t)]);
+    if (info.rest === undefined) return { ...info, type, shapes, fields };
+    return { ...info, type, shapes, fields, rest: [clonePattern(info.rest[0]), typing.lower(info.rest[1])] };
   }
   if (info.kind === "array") return { ...info, type, element: typing.lower(info.element) };
   if (info.kind === "literal") return { ...info, type };
@@ -199,8 +202,11 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
       return bindings(p.patterns[0]!);
     case "variant":
       return p.args === undefined ? [] : p.args.flatMap((a) => bindings(a));
-    case "object":
-      return p.props.flatMap((prop) => bindings(prop.value));
+    case "object": {
+      let found = p.props.flatMap((prop) => bindings(prop.value));
+      if (p.rest !== undefined) found = found.concat(bindings(p.rest));
+      return found;
+    }
     case "array":
       return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] => (e !== undefined ? bindings(e) : []));
     case "template":

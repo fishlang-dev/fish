@@ -1350,7 +1350,7 @@ class Interpreter<H extends ComptimeHost> {
     let length = this.host.tables.typing.rec(type).required ?? count;
     for (let i = length; i < count; i++) if (this.unwrap(t.fields.get(String(i))) !== null) length = i + 1;
     const rest = t.fields.get("...");
-    return BigInt(length + (isItems(rest) ? rest.items.length : 0));
+    return BigInt(length + (isItems(rest) ? rest.items.length : 0) + this.host.tables.typing.tailOf(type).length);
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
@@ -1450,6 +1450,8 @@ class Interpreter<H extends ComptimeHost> {
         return this.integerValue(callee.name, bigOfValue(held), by, integer, type, e);
       }
       if (typeof held === "string") {
+        // A regex is held as its text here, so a string method given one would read it as a string.
+        for (const a of e.args) if (this.host.tables.typing.kindOf(this.typeOf(f, a)) === "regex") this.unsupported("comptime.unsupportedWithRegex", a, [callee.name]);
         let args: Value[] = [];
         for (const a of e.args) args.push(this.valueOf(f, a));
         return this.stringMethod(callee.name, held, args, e);
@@ -2029,6 +2031,15 @@ class Interpreter<H extends ComptimeHost> {
       return;
     }
     const subs = this.subPatterns(f, p);
+    // The alternative that matched binds the names every alternative shares.
+    if (kind === "or") {
+      for (const alt of subs) {
+        if (!this.tests(f, alt, copyValue(value))) continue;
+        this.bind(f, alt, value);
+        return;
+      }
+      return;
+    }
     const v = this.unwrap(value);
     if (kind === "some" || kind === "typed") {
       this.bind(f, subs[0]!, v);
@@ -2036,6 +2047,13 @@ class Interpreter<H extends ComptimeHost> {
     }
     if (kind === "variant" && isVariant(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, i < v.args.length ? copyValue(v.args[i]) : undefined);
     if (kind === "object" && isRecord(v)) for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, copyValue(v.fields.get(keys[i]!)));
+    if (info.kind === "object" && info.rest !== undefined && isRecord(v)) {
+      const restType = info.rest[1] as ObjectType;
+      let fields = new Map<string, Value>();
+      const kept = this.host.tables.typing.rec(restType).fields.map((field) => field.name);
+      for (const name of kept) fields.set(name, copyValue(v.fields.get(name)));
+      this.bind(f, clonePattern(info.rest[0]), { kind: "record", type: restType, fields });
+    }
     if (info.kind === "template" && typeof v === "string") {
       const bounds = templateBounds(v, info.quasis)!;
       for (let i: usize = 0; i < subs.length; i++) this.bind(f, subs[i]!, v.slice(bounds[i]![0], bounds[i]![1]));

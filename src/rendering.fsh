@@ -2,8 +2,9 @@ import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
+import { sourceOf, type Source } from "./diag.fsh";
 import { TypeSet, literalText, type ClassRecord, type FixedType, integerInfo, type ArrayType, type MapType, type DynType, type Field, isFloat, isInteger, type ClassType, type Integer, type ObjectType, type UnionType, type LiteralType, type VariantType, type BrandType, type Refinement, refinementWants, type Type } from "./typing.fsh";
-import { type CodegenHost, FARG, FARG_KINDS, JsonField, floatConstant, keyAt, quoted, typeOwner } from "./emit.fsh";
+import { type CodegenHost, FARG, FARG_KINDS, BUILT_IN, JsonField, floatConstant, keyAt, quoted, typeOwner } from "./emit.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Arrays } from "./arrays.fsh";
 import { Cells } from "./cells.fsh";
@@ -267,6 +268,14 @@ export class Rendering<H extends CodegenHost> {
       const many = this.host.temp();
       this.host.emit(`${many} = extractvalue ${this.host.llvm(t)} ${v}, ${rest.i}`);
       this.jsElements(b, many, rest.f.type as ArrayType, order.length > 0);
+      const tail = this.host.tupleTailOrder(t as ObjectType);
+      for (let k: usize = 0; k < tail.length; k++) {
+        if (k === 0) this.invocation().afterRest(many, order.length, comma);
+        else comma(this.host);
+        const x = this.host.temp();
+        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`);
+        this.jsTextInto(b, x, tail[k]!.f.type);
+      }
       return;
     }
     if (r.kind === "array" || r.kind === "fixed") {
@@ -422,8 +431,12 @@ export class Rendering<H extends CodegenHost> {
       }
       return node;
     };
-    // std's Date prints as its ISO string at any depth, as Node prints one.
-    const iso = r.kind === "class" ? this.host.instances.find((i) => this.host.bodyAt(i).name === `${r.name}.toISOString` && this.host.bodyAt(i).start >= STD_BASE) : undefined;
+    // std's Date prints as its ISO string at any depth, as Node prints one, and a std class with
+    // `__inspect` (Secret) as what that gives.
+    const iso = r.kind === "class" ? this.host.instances.find((i) => {
+      const at = this.host.bodyAt(i).start;
+      return (this.host.bodyAt(i).name === `${r.name}.toISOString` || this.host.bodyAt(i).name === `${r.name}.__inspect`) && inStd(this.host.src, this.host.file, this.host.sources, at);
+    }) : undefined;
     if (iso !== undefined) {
       const [self, text, node] = [this.host.alloca(this.host.llvm(t)), this.host.temp(), this.host.temp()];
       this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${self}`);
@@ -508,7 +521,9 @@ export class Rendering<H extends CodegenHost> {
       const [order, rest] = this.host.tupleOrder(object);
       const length = this.host.tables.typing.rec(object).required === undefined ? undefined : this.invocation().tupleLength(v, object);
       const node = this.host.temp();
-      this.host.emit(`${node} = call ptr @fsh_rt_insp_list(i32 3, i64 ${length !== undefined ? length : `${order.length}`})`);
+      // The elements after a rest are pushed, which counts nothing toward the size the list prints.
+      const tailed = order.length + this.host.tupleTailOrder(object).length;
+      this.host.emit(`${node} = call ptr @fsh_rt_insp_list(i32 3, i64 ${length !== undefined ? length : `${tailed}`})`);
       let nAt: usize = 0;
       for (const { i } of order) {
         const n = nAt;
@@ -526,6 +541,12 @@ export class Rendering<H extends CodegenHost> {
         this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${rest.i}`);
         const line9 = `call void @fsh_rt_insp_append(ptr ${node}, ptr ${this.inspectElements(x, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, next)})`;
         this.host.emit(line9);
+      }
+      for (const { i } of this.host.tupleTailOrder(object)) {
+        const x = this.host.temp();
+        this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${i}`);
+        const pushed = `call void @fsh_rt_insp_push(ptr ${node}, ptr ${this.inspectTree(x, as[i]!.type, next)})`;
+        this.host.emit(pushed);
       }
       return node;
     }
@@ -1645,4 +1666,9 @@ export class Rendering<H extends CodegenHost> {
     }
     this.host.startBlock(done);
   }
+}
+
+// Whether an offset is in std: its prelude, or one of its modules a program imported.
+function inStd(src: string, file: string, sources: Ref<Source[]>, offset: usize): boolean {
+  return offset >= STD_BASE || BUILT_IN.test(sourceOf(src, file, offset, sources).file);
 }

@@ -590,3 +590,176 @@ int64_t fsh_rt_os_parallelism(void) {
   return n > 0 ? n : 1;
 }
 
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/utsname.h>
+#endif
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#include <mach/mach.h>
+#endif
+#ifdef __linux__
+#include <sys/sysinfo.h>
+#endif
+
+// os.type() and os.release(): uname's sysname, as "Darwin", for 0, and its release for 1.
+const char *fsh_rt_os_uname(int64_t field) {
+  fsh_os_text[0] = 0;
+#if defined(__APPLE__) || defined(__linux__)
+  struct utsname u;
+  if (uname(&u) == 0) snprintf(fsh_os_text, sizeof fsh_os_text, "%s", field == 0 ? u.sysname : u.release);
+#else
+  (void)field;
+#endif
+  return fsh_os_text;
+}
+
+// os.totalmem() for 0, os.freemem() for 1, in bytes, as libuv reads them: free is Linux's
+// MemAvailable and macOS's free pages. 0 where the system gives none.
+int64_t fsh_rt_os_memory(int64_t free) {
+#if defined(__APPLE__) || defined(__linux__)
+  long page = sysconf(_SC_PAGESIZE);
+  if (!free) {
+    long pages = sysconf(_SC_PHYS_PAGES);
+    return pages > 0 && page > 0 ? (int64_t)pages * page : 0;
+  }
+#endif
+#ifdef __APPLE__
+  vm_statistics64_data_t vm;
+  mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+  if (host_statistics64(mach_host_self(), HOST_VM_INFO64, (host_info64_t)&vm, &count) != KERN_SUCCESS) return 0;
+  return (int64_t)vm.free_count * page;
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/meminfo", "r");
+  if (f) {
+    char line[256];
+    long long kb = -1;
+    while (fgets(line, sizeof line, f)) if (sscanf(line, "MemAvailable: %lld kB", &kb) == 1) break;
+    fclose(f);
+    if (kb >= 0) return (int64_t)kb * 1024;
+  }
+  long pages = sysconf(_SC_AVPHYS_PAGES);
+  return pages > 0 && page > 0 ? (int64_t)pages * page : 0;
+#else
+  (void)free;
+  return 0;
+#endif
+}
+
+// os.uptime(): seconds since the system booted, 0 where it can't be read.
+double fsh_rt_os_uptime(void) {
+#ifdef __APPLE__
+  struct timeval boot;
+  size_t size = sizeof boot;
+  int mib[2] = {CTL_KERN, KERN_BOOTTIME};
+  struct timespec now;
+  if (sysctl(mib, 2, &boot, &size, NULL, 0) != 0 || clock_gettime(CLOCK_REALTIME, &now) != 0) return 0;
+  return (double)(now.tv_sec - boot.tv_sec) + (now.tv_nsec / 1000 - boot.tv_usec) / 1e6;
+#elif defined(__linux__)
+  struct timespec up;
+  if (clock_gettime(CLOCK_BOOTTIME, &up) != 0) return 0;
+  return (double)up.tv_sec + up.tv_nsec / 1e9;
+#else
+  return 0;
+#endif
+}
+
+// os.userInfo()'s strings for the effective user: 0 its name, 1 its home directory, 2 its shell,
+// empty where the password database has no entry. ids gets its uid and gid, -1 where there are none.
+const char *fsh_rt_os_user(int64_t field, int64_t *ids) {
+  fsh_os_text[0] = 0;
+  ids[0] = -1;
+  ids[1] = -1;
+#if defined(__APPLE__) || defined(__linux__)
+  ids[0] = geteuid();
+  ids[1] = getegid();
+  struct passwd entry, *found = NULL;
+  char buffer[4096];
+  if (getpwuid_r(geteuid(), &entry, buffer, sizeof buffer, &found) == 0 && found) snprintf(fsh_os_text, sizeof fsh_os_text, "%s", field == 0 ? found->pw_name : field == 1 ? found->pw_dir : found->pw_shell);
+#else
+  (void)field;
+#endif
+  return fsh_os_text;
+}
+
+// os.cpus(): each logical CPU's times in milliseconds, five to a CPU in times (user, nice, sys,
+// idle, irq), for at most max CPUs; gives how many it wrote, 0 where it can't read them.
+int64_t fsh_rt_os_cpu_times(int64_t *times, int64_t max) {
+#ifdef __APPLE__
+  natural_t n = 0;
+  processor_info_array_t info;
+  mach_msg_type_number_t count;
+  if (host_processor_info(mach_host_self(), PROCESSOR_CPU_LOAD_INFO, &n, &info, &count) != KERN_SUCCESS) return 0;
+  int64_t tick = 1000 / sysconf(_SC_CLK_TCK);
+  int64_t written = 0;
+  for (natural_t i = 0; i < n && (int64_t)i < max; i++, written++) {
+    unsigned int *t = (unsigned int *)&info[i * CPU_STATE_MAX];
+    times[i * 5 + 0] = (int64_t)t[CPU_STATE_USER] * tick;
+    times[i * 5 + 1] = (int64_t)t[CPU_STATE_NICE] * tick;
+    times[i * 5 + 2] = (int64_t)t[CPU_STATE_SYSTEM] * tick;
+    times[i * 5 + 3] = (int64_t)t[CPU_STATE_IDLE] * tick;
+    times[i * 5 + 4] = 0;
+  }
+  vm_deallocate(mach_task_self(), (vm_address_t)info, count * sizeof(integer_t));
+  return written;
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/stat", "r");
+  if (!f) return 0;
+  int64_t tick = 1000 / sysconf(_SC_CLK_TCK);
+  char line[512];
+  int64_t written = 0;
+  while (written < max && fgets(line, sizeof line, f)) {
+    unsigned long long user, nice, sys, idle, iowait, irq;
+    int cpu;
+    // Each CPU's line, as "cpu3 ...", after the "cpu " line totalling them.
+    if (line[3] < '0' || line[3] > '9' || sscanf(line, "cpu%d %llu %llu %llu %llu %llu %llu", &cpu, &user, &nice, &sys, &idle, &iowait, &irq) != 7) continue;
+    times[written * 5 + 0] = (int64_t)user * tick;
+    times[written * 5 + 1] = (int64_t)nice * tick;
+    times[written * 5 + 2] = (int64_t)sys * tick;
+    times[written * 5 + 3] = (int64_t)idle * tick;
+    times[written * 5 + 4] = (int64_t)irq * tick;
+    written++;
+  }
+  fclose(f);
+  return written;
+#else
+  (void)times;
+  (void)max;
+  return 0;
+#endif
+}
+
+// os.cpus()'s model and speed in MHz, the same for every CPU: macOS's brand string and
+// hw.cpufrequency, which Apple silicon doesn't give (0); Linux's first "model name" and "cpu MHz"
+// in /proc/cpuinfo, which ARM's doesn't have ("unknown", 0).
+const char *fsh_rt_os_cpu_model(int64_t *speed) {
+  snprintf(fsh_os_text, sizeof fsh_os_text, "unknown");
+  *speed = 0;
+#ifdef __APPLE__
+  size_t size = sizeof fsh_os_text;
+  if (sysctlbyname("machdep.cpu.brand_string", fsh_os_text, &size, NULL, 0) != 0) snprintf(fsh_os_text, sizeof fsh_os_text, "unknown");
+  uint64_t hz = 0;
+  size = sizeof hz;
+  if (sysctlbyname("hw.cpufrequency", &hz, &size, NULL, 0) == 0) *speed = (int64_t)(hz / 1000000);
+#elif defined(__linux__)
+  FILE *f = fopen("/proc/cpuinfo", "r");
+  if (!f) return fsh_os_text;
+  char line[512];
+  int named = 0, timed = 0;
+  while ((!named || !timed) && fgets(line, sizeof line, f)) {
+    double mhz;
+    char *colon = strchr(line, ':');
+    if (!colon) continue;
+    if (!named && strncmp(line, "model name", 10) == 0) {
+      snprintf(fsh_os_text, sizeof fsh_os_text, "%s", colon + 2);
+      fsh_os_text[strcspn(fsh_os_text, "\n")] = 0;
+      named = 1;
+    } else if (!timed && strncmp(line, "cpu MHz", 7) == 0 && sscanf(colon + 1, "%lf", &mhz) == 1) {
+      *speed = (int64_t)mhz;
+      timed = 1;
+    }
+  }
+  fclose(f);
+#endif
+  return fsh_os_text;
+}
+

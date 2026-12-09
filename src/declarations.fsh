@@ -2,7 +2,7 @@ import type { CompileError } from "./diag.fsh";
 import { expression, leftHandSide, sequence } from "./expressions.fsh";
 import { isToken, type Token } from "./lexer.fsh";
 import {
-  accessorOf, block, decorated, documentedArrow, NEST_BODY, documentedThrows, isModifier, modifierOf, endStatement, func, statement, type ClassMember, type ClassNode, type Cursor, type EnumMember, type Expr, type Modifier,
+  accessorOf, block, decorated, documentedArrow, NEST_BODY, documentedThrows, isModifier, modifierOf, endStatement, func, splitMarks, statement, type ClassMember, type ClassNode, type Cursor, type EnumMember, type Expr, type Modifier,
   type PropertyName, type Specifier, type Stmt, type TypeNode, type TypeParam,
 } from "./parser.fsh";
 import { annotation, parameters, propertyName, returnAnnotation, throwsClause, type, typeParameters, typeReference } from "./types.fsh";
@@ -107,7 +107,10 @@ export function classNode(c: Mut<Cursor>, start: usize, abstract: boolean, decor
     if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
     if (!c.eat(";")) members.push(classMember(c));
   }
-  return { kind: "class", id: nextId(c.ids), name, abstract, decorators, typeParams, extends: heritage, implements: implemented, members, start, end: c.end() };
+  const { macros, marks } = splitMarks(c, decorators);
+  let node: ClassNode & { kind: "class" } = { kind: "class", id: nextId(c.ids), name, abstract, decorators: macros, typeParams, extends: heritage, implements: implemented, members, start, end: c.end() };
+  if (marks !== undefined) node.marks = marks;
+  return node;
 }
 
 // Any left-hand-side expression, as in `extends mixin(Base)`; type arguments after it, as
@@ -126,7 +129,8 @@ function baseClass(c: Mut<Cursor>): Expr {
 function classMember(c: Mut<Cursor>): ClassMember {
   const start = c.peek().start;
   const jsdoc = c.doc();
-  const decorators = decoratorList(c);
+  const written = decoratorList(c);
+  const { macros: decorators, marks } = splitMarks(c, written);
   const startsName = (t: Ref<Token>) => ["ident", "string", "int", "float", "bigint", "private"].includes(t.kind) || isToken(t, "[") || isToken(t, "*");
   // A modifier is one only when a member follows it on the same line: `static() {}` is a
   // method named `static`, and `readonly: boolean` a field named `readonly`.
@@ -138,7 +142,7 @@ function classMember(c: Mut<Cursor>): ClassMember {
   if (modifiers.length === 1 && modifiers[0] === "static" && c.at("{")) {
     return { id: nextId(c.ids), modifiers: [], decorators, start, kind: "staticBlock", body: block(c), end: c.end() };
   }
-  const member = { modifiers, decorators, start, doc: jsdoc };
+  const member = { modifiers, decorators, start, doc: jsdoc, marks };
   if (c.at("[") && c.peek(1).kind === "ident" && isToken(c.peek(2), ":")) {
     c.next();
     const params = parameters(c, "]");

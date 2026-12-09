@@ -861,11 +861,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     // `readonly [A, B]` is the tuple with its positions read-only, a value like any tuple.
     if (t.kind === "operator" && t.op === "readonly" && t.type.kind === "tuple") {
       const tuple = this.resolveType(t.type) as ObjectType;
-      const required = this.host.tables.typing.rec(tuple).required;
-      const rest = this.host.tables.typing.rec(tuple).rest;
-      const elements = this.host.tables.typing.elementsOf(tuple);
-      const count = elements.length;
-      return this.host.tables.typing.tupleType(elements, required ?? count, rest, true);
+      return this.host.tables.typing.readonlyOf(tuple);
     }
     if (t.kind === "operator" && t.op === "keyof") {
       const of = this.resolveType(t.type);
@@ -959,7 +955,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (t.kind === "tuple") {
       let rest: usize | undefined = undefined;
       for (let k: usize = 0; k < t.elements.length; k++) if (rest === undefined && t.elements[k]!.rest) rest = k;
-      if (rest !== undefined && rest < t.elements.length - 1) throw unsupported("unsupported.restElementsBeforeEndTupleType", t.elements[rest]!);
+      for (let k: usize = (rest ?? t.elements.length) + 1; k < t.elements.length; k++) {
+        const late: Ref<TupleElement> = t.elements[k]!;
+        if (late.rest) throw catalogued("E0117", "resolve.tupleTwoRests", [], late.start, late.end);
+        if (late.optional) throw catalogued("E0117", "resolve.tupleOptionalAfterRest", [], late.start, late.end);
+      }
       const fixed: usize = rest === undefined ? t.elements.length : rest;
       let required: usize | undefined = undefined;
       for (let k: usize = 0; k < fixed; k++) if (required === undefined && t.elements[k]!.optional) required = k;
@@ -981,8 +981,16 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         const held = storable(this.host.tables.typing, element, e);
         elements.push(e.optional ? this.host.tables.typing.unionType([held, "null"]) : held);
       }
+      // The elements after a rest, as in `[A, ...B[], C]`, are counted from the end.
+      let tail: Type[] = [];
+      for (let k: usize = (rest ?? t.elements.length) + 1; k < t.elements.length; k++) {
+        const e: Ref<TupleElement> = t.elements[k]!;
+        const element = this.resolveType(e.type);
+        const held = storable(this.host.tables.typing, element, e);
+        tail.push(held);
+      }
       const count = elements.length;
-      return this.host.tables.typing.tupleType(elements, required ?? count, restOf);
+      return this.host.tables.typing.tupleType(elements, required ?? count, restOf, false, tail);
     }
     // `typeof x`: a variable's type, the one in sight first, else a top-level function's or const's.
     if (t.kind === "query") {

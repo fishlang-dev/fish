@@ -852,7 +852,7 @@ static void fsh_site(fsh_block *b);
 // acted on when the poll it happened in ends, where no lock is held: the request's signal aborts.
 typedef struct fsh_budget {
   int64_t refs;
-  int64_t bytes, tasks, cpu_ns;
+  int64_t bytes, allocs, tasks, cpu_ns;
   int64_t max_bytes, max_tasks, max_cpu_ns;
   // Which limit went first: 1 bytes, 2 tasks, 3 CPU; and whether the signal was aborted for it.
   int32_t over, aborted;
@@ -866,6 +866,7 @@ static void fsh_budget_over(fsh_budget *b, int32_t which) {
 }
 
 static void fsh_budget_charge(fsh_budget *b, int64_t size) {
+  __atomic_add_fetch(&b->allocs, 1, __ATOMIC_RELAXED);
   if (__atomic_add_fetch(&b->bytes, size, __ATOMIC_RELAXED) > b->max_bytes && b->max_bytes > 0) fsh_budget_over(b, 1);
 }
 

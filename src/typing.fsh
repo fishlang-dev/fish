@@ -403,6 +403,12 @@ export function tupleElements(fields: Field[]): Type[] {
   return fields.filter((f) => /^\d+$/.test(f.name)).toSorted((a, b) => Number(a.name)! - Number(b.name)!).map((f) => f.type);
 }
 
+// The elements after a tuple's rest, as in `[A, ...B[], C]`, in order: each a field named by its
+// place counted from the end, `-1` the last.
+export function tupleTail(fields: Field[]): Type[] {
+  return fields.filter((f) => /^-\d+$/.test(f.name)).toSorted((a, b) => Number(a.name)! - Number(b.name)!).map((f) => f.type);
+}
+
 // The values an integer type holds.
 export function range(t: Integer): [bigint, bigint] {
   const { bits, signed } = integerInfo(t);
@@ -1283,6 +1289,10 @@ export class Typing {
     return tupleElements(this.rec(t).fields);
   }
 
+  tailOf(t: ObjectType): Type[] {
+    return tupleTail(this.rec(t).fields);
+  }
+
   isTuple(t: Type): boolean {
     const r = this.recOf(t);
     return r?.kind === "object" && r.tuple === true;
@@ -1652,7 +1662,8 @@ export class Typing {
     if (r.kind === "object") {
       const elements = this.elementsOf(t as ObjectType).map((u) => this.jsView(u));
       const rest = r.rest === undefined ? undefined : this.jsView(r.rest);
-      return this.retuple(t as ObjectType, elements, rest);
+      const tail = this.tailOf(t as ObjectType).map((u) => this.jsView(u));
+      return this.retuple(t as ObjectType, elements, rest, tail);
     }
     if (r.kind === "union") {
       const members = r.members.map((u) => this.jsView(u));
@@ -3150,7 +3161,8 @@ export class Typing {
       else if (r.kind === "object" && r.tuple === true) {
         const elements = this.elementsOf(t as ObjectType).map((u) => this.lower(u));
         const rest = r.rest === undefined ? undefined : this.lower(r.rest);
-        found = this.retuple(t as ObjectType, elements, rest);
+        const tail = this.tailOf(t as ObjectType).map((u) => this.lower(u));
+        found = this.retuple(t as ObjectType, elements, rest, tail);
       } else if (r.kind === "union") {
         const members = r.members.map((t) => this.lower(t));
         found = this.unionType(members, r.name);
@@ -3307,7 +3319,8 @@ export class Typing {
     if (r.kind === "object" && r.tuple === true && r.match !== true) {
       const elements = this.elementsOf(t as ObjectType).map((e) => this.lowerKeepingBrands(e));
       const rest = r.rest === undefined ? undefined : this.lowerKeepingBrands(r.rest);
-      return this.retuple(t as ObjectType, elements, rest);
+      const tail = this.tailOf(t as ObjectType).map((u) => this.lowerKeepingBrands(u));
+      return this.retuple(t as ObjectType, elements, rest, tail);
     }
     if (r.kind === "object" && r.match !== true) {
       const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lowerKeepingBrands(f.type) }));
@@ -3401,6 +3414,18 @@ export class Typing {
       const to = this.replaced(r.to, swap);
       return this.refType(to, r.mutable, r.life);
     }
+    // `Promise<T>` is no generic interface: it is made again from what it gives, replaced.
+    const gives = r.kind === "interface" ? this.promised.get(t as InterfaceType) : undefined;
+    if (gives !== undefined) {
+      const rep = this.replaced(gives, swap);
+      if (rep === gives) return t;
+      if (!this.borrowing.has(t as InterfaceType)) {
+        const held = this.heldArgument(rep);
+        return this.promiseInterface(held);
+      }
+      this.lentPromise(rep);
+      return this.lent.get(this.part(rep))!;
+    }
     if (r.kind === "interface" && r.generic !== undefined) {
       const args = r.generic.args.map((a) => {
         const rep = this.replaced(a, swap);
@@ -3477,7 +3502,8 @@ export class Typing {
     if (r.kind === "object" && r.tuple === true) {
       const elements = this.elementsOf(t as ObjectType).map((e) => this.replaced(e, swap));
       const rest = r.rest === undefined ? undefined : this.replaced(r.rest, swap);
-      return this.retuple(t as ObjectType, elements, rest);
+      const tail = this.tailOf(t as ObjectType).map((u) => this.replaced(u, swap));
+      return this.retuple(t as ObjectType, elements, rest, tail);
     }
     if (r.kind === "union") {
       const members = r.members.map((m) => this.replaced(m, swap));
@@ -3621,12 +3647,17 @@ export class Typing {
 
   // `[A, B]`: laid out as an object of fields `0` and `1`, but a type of its own.
   // A readonly one, `readonly [A, B]`, has every position a readonly field.
-  tupleType(this: Mut<this>, elements: Type[], required: usize = elements.length, rest?: Type, readonly = false): ObjectType {
-    const key = `${readonly ? "readonly " : ""}tuple ${elements.map((t) => this.part(t)).join(",")}${required < elements.length ? `?${required}` : ""}${rest === undefined ? "" : `...${this.part(rest)}`}`;
+  tupleType(this: Mut<this>, elements: Type[], required: usize = elements.length, rest?: Type, readonly = false, tail: Type[] = []): ObjectType {
+    const after = tail.length > 0 ? `|${tail.map((t) => this.part(t)).join(",")}` : "";
+    const key = `${readonly ? "readonly " : ""}tuple ${elements.map((t) => this.part(t)).join(",")}${required < elements.length ? `?${required}` : ""}${rest === undefined ? "" : `...${this.part(rest)}`}${after}`;
     let t = this.interned.get(key);
     if (t === undefined) {
       let fields: Field[] = elements.map((type, i): Field => (readonly ? { name: String(i), type, readonly: true } : { name: String(i), type }));
       if (rest !== undefined) fields.push(readonly ? { name: "...", type: this.arrayType(rest), readonly: true } : { name: "...", type: this.arrayType(rest) });
+      for (let i: usize = 0; i < tail.length; i++) {
+        const name = `-${tail.length - i}`;
+        fields.push(readonly ? { name, type: tail[i]!, readonly: true } : { name, type: tail[i]! });
+      }
       const shape = this.objectType(fields);
       t = this.made<ObjectType>({ kind: "object", fields: this.rec(shape).fields.map((f) => ({ ...f })), tuple: true, shape }, key, true);
       if (required < elements.length || rest !== undefined) {
@@ -3658,14 +3689,24 @@ export class Typing {
     const { required, rest } = this.rec(t as ObjectType);
     const elements = this.elementsOf(t as ObjectType);
     const req = required ?? elements.length;
-    return this.tupleType(elements, req, rest);
+    const tail = this.tailOf(t as ObjectType);
+    return this.tupleType(elements, req, rest, false, tail);
+  }
+
+  // `readonly [A, B]`: the tuple with its positions read-only.
+  readonlyOf(this: Mut<this>, t: ObjectType): ObjectType {
+    const { required, rest } = this.rec(t);
+    const elements = this.elementsOf(t);
+    const req = required ?? elements.length;
+    const tail = this.tailOf(t);
+    return this.tupleType(elements, req, rest, true, tail);
   }
 
   // The same tuple shape over mapped elements and rest.
-  retuple(this: Mut<this>, t: ObjectType, elements: Type[], rest: Type | undefined): ObjectType {
+  retuple(this: Mut<this>, t: ObjectType, elements: Type[], rest: Type | undefined, tail: Type[]): ObjectType {
     const { required } = this.rec(t);
     const req = required ?? elements.length;
-    return this.tupleType(elements, req, rest, this.readonlyTuple(t));
+    return this.tupleType(elements, req, rest, this.readonlyTuple(t), tail);
   }
 
   // What `re.exec(s)` gives when it matches: the whole match and each capture, a capture that
@@ -3741,7 +3782,7 @@ export class Typing {
     let found = this.shapeKeys.get(t);
     if (found === undefined) {
       const r = this.rec(t);
-      if (r.kind === "object" && r.tuple === true) found = `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${this.elementsOf(t as ObjectType).map((t) => this.shapeKey(t)).join(",")}${r.required === undefined ? "" : `?${r.required}`}${r.rest === undefined ? "" : `...${this.shapeKey(r.rest)}`}]`;
+      if (r.kind === "object" && r.tuple === true) found = `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${this.elementsOf(t as ObjectType).map((t) => this.shapeKey(t)).join(",")}${r.required === undefined ? "" : `?${r.required}`}${r.rest === undefined ? "" : `...${this.shapeKey(r.rest)}`}${this.tailOf(t as ObjectType).map((u) => `,${this.shapeKey(u)}`).join("")}]`;
       else if (r.kind === "object") {
         const fields = r.fields.map((f) => `${f.readonly === true ? "readonly " : ""}${JSON.stringify(f.name)}:${this.shapeKey(f.type)}`).join(",");
         found = `\u0001${this.numbered(fields, true)}\u0002`;
@@ -3892,7 +3933,7 @@ export class Typing {
       const a = this.rec(from as ObjectType);
       const b = this.rec(to as ObjectType);
       // A tuple fits one of its shape, giving at least the elements that one requires.
-      const shaped = a.fields.length === b.fields.length && (a.rest === undefined) === (b.rest === undefined);
+      const shaped = a.fields.length === b.fields.length && (a.rest === undefined) === (b.rest === undefined) && this.tailOf(from as ObjectType).length === this.tailOf(to as ObjectType).length;
       return shaped && (a.required ?? a.fields.length) >= (b.required ?? b.fields.length) && b.fields.every((f) => this.fits(this.field(from as ObjectType, f.name)!.type, f.type));
     }
     // An interface is satisfied by members, which only the checker can look up.
@@ -3999,7 +4040,7 @@ export class Typing {
         return `${this.showWithoutNull(e)}?`;
       });
       let restPart: string[] = [];
-      if (r.rest !== undefined) restPart = [`...${this.showArray(r.rest)}`];
+      if (r.rest !== undefined) restPart = [`...${this.showArray(r.rest)}`, ...this.tailOf(t as ObjectType).map((u) => this.show(u))];
       return `${this.readonlyTuple(t as ObjectType) ? "readonly " : ""}[${[...elems, ...restPart].join(", ")}]`;
     }
     if (r.fields.length === 0) return "{}";

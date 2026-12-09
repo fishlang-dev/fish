@@ -142,3 +142,23 @@ function main() {
 function main() {
   console.assert(1, "one");
 }
+// case: console_missing_method
+// error: 'console' has no member 'nope'; it has 'log',
+function main() {
+  console.nope("hi");
+}
+// case: console_missing_property
+// error: 'console' has no member 'nope'
+function main() {
+  const f = console.nope;
+}
+// case: global_missing_member
+// error: 'JSON' has no member 'nope'
+function main() {
+  console.log(JSON.nope("{}"));
+}
+// case: missing_global_still_missing
+// error: cannot find name 'nowhere'
+function main() {
+  console.log(nowhere.nope());
+}

@@ -12,7 +12,7 @@ import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_
 import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
-import { ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
+import { FIXED_METHODS, ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, writtenEmpty, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -675,6 +675,13 @@ export class Library<C extends Context> {
       const x = given.shift();
       if (x !== undefined && x !== null) parts.push(x);
     }
+    // The elements after a rest are the literal's last ones, in either form.
+    const tail = this.typing().tailOf(tuple);
+    const least0 = (this.typing().rec(tuple).required ?? elements.length) + tail.length;
+    if (parts.length < least0 && tail.length > 0) throw catalogued("E0117", "expr.tupleAtLeast", [this.typing().show(tuple), `${least0}`, `${parts.length}`], e.start, e.end);
+    let ending: Expr[] = [];
+    for (let k: usize = 0; k < tail.length; k++) ending.unshift(parts.pop()!);
+    for (const x of ending) if (x.kind === "spread") throw unsupported("unsupported.spreadInTupleLiterals", x);
     const restLast = this.typing().rec(tuple).rest !== undefined && e.kind === "object";
     let last: Expr[] = [];
     if (restLast && parts.length > 0) last.push(parts.pop()!);
@@ -709,6 +716,10 @@ export class Library<C extends Context> {
       this.ctx.coerceAs(extra, t, rest, "expr.typeNotAssignable", []);
       fixed.push(extra);
     }
+    for (let k: usize = 0; k < ending.length; k++) {
+      const t = this.ctx.value(ending[k]!);
+      this.ctx.coerceAs(ending[k]!, t, tail[k]!, "expr.typeNotAssignable", []);
+    }
     if (e.kind === "array") {
       let props: ObjectProp[] = [];
       let i: usize = 0;
@@ -717,6 +728,11 @@ export class Library<C extends Context> {
         const id = nextId(this.ctx.tables().ids);
         props.push({ id, kind: "property", key: i < elements.length ? `${i}` : "...", start: value.start, end: value.end, value });
         i++;
+      }
+      while (ending.length > 0) {
+        const key = `-${ending.length}`;
+        const value = ending.shift()!;
+        props.push({ id: nextId(this.ctx.tables().ids), kind: "property", key, start: value.start, end: value.end, value });
       }
       const tables = this.ctx.tables();
       const made = tables.rewrites.replace(e, { id: 0, kind: "object", props, start: e.start, end: e.end });
@@ -892,12 +908,15 @@ export class Library<C extends Context> {
   // `FixedArray.filled<T, N>(v)`: N copies of `v`, its type written or the one expected.
   /** @throws {CompileError} */
   filled(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
-    if (callee.name !== "filled") throw catalogued("E0502", "expr.fixedArrayStatic", [callee.name], callee.start, callee.end);
+    if (callee.name !== "filled" && callee.name !== "from") throw catalogued("E0502", "expr.fixedArrayStatic", [callee.name], callee.start, callee.end);
     let written: Type | undefined;
     if (e.typeArgs.length > 0) {
       const refId = nextId(this.ctx.tables().ids);
       written = this.ctx.resolveType({ id: refId, kind: "ref", name: "FixedArray", args: cloneTypeNodes(e.typeArgs), start: e.start, end: e.end });
     } else written = this.ctx.exprsState.wanted.get(e);
+    const wantedRec = written === undefined ? undefined : recOf(this.typing(), written);
+    if (callee.name === "from" && wantedRec?.kind === "union") written = wantedRec.members.find((m) => isFixed(this.typing(), m));
+    if (callee.name === "from") return this.fixedFrom(e, written);
     if ((written === undefined) || !isFixed(this.typing(), written)) throw catalogued("E0104", "expr.fixedArrayFillWhich", [], e.start, e.end);
     if (e.args.length !== 1) throw catalogued("E0504", "expr.fixedArrayFillArgs", [], e.start, e.end);
     this.receivers().clonable(this.typing().rec(written).element, { start: e.start, end: e.end }, "FixedArray.filled");
@@ -908,6 +927,46 @@ export class Library<C extends Context> {
     this.ctx.tables().fixedFills.addId(e.id);
     this.ctx.types().set(e, written);
     return { type: written, what: "'FixedArray.filled'" };
+  }
+
+  // `FixedArray.from<T, N>(xs)`: clones of xs's elements as a fixed array, or null when xs doesn't
+  // hold exactly N, so the length is checked where it can't be known while compiling.
+  /** @throws {CompileError} */
+  fixedFrom(this: Mut<this>, e: Ref<Call>, written: Type | undefined): { type: Type; what: string } {
+    if ((written === undefined) || !isFixed(this.typing(), written)) throw catalogued("E0104", "expr.fixedArrayFromWhich", [], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.fixedArrayFromArgs", [], e.start, e.end);
+    const element = this.typing().rec(written).element;
+    this.receivers().clonable(element, { start: e.start, end: e.end }, "FixedArray.from");
+    const array = this.ctx.tables().typing.arrayType(element);
+    this.ctx.expect(e.args[0]!, array);
+    const t = this.ctx.value(e.args[0]!);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    if (!isArray(this.typing(), held) || this.typing().rec(held).element !== element) {
+      throw catalogued("E0101", "expr.argumentNotAssignable", [this.typing().show(t), this.typing().show(array)], e.args[0]!.start, e.args[0]!.end);
+    }
+    this.ctx.tables().fixedFroms.addId(e.id);
+    const result = this.ctx.tables().typing.unionType([written, "null"]);
+    this.ctx.types().set(e, result);
+    return { type: result, what: "'FixedArray.from'" };
+  }
+
+  // A FixedArray's array methods: `a.m(...)` is `Array.from(a).m(...)`, an array of clones of its
+  // elements, so what changes the array in place is refused rather than lost on the copy.
+  // ponytail: clones every element first; a method that only reads could read the fixed array in place.
+  /** @throws {CompileError} */
+  fixedMethod(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (CHANGING_METHODS.has(callee.name) || callee.name === "push" || callee.name === "pop" || callee.name === "sort") {
+      throw catalogued("E0502", "expr.fixedArrayInPlace", [], callee.start, callee.end);
+    }
+    if (!FIXED_METHODS.has(callee.name)) throw catalogued("E0502", "expr.fixedArrayNoMethod", [callee.name], callee.start, callee.end);
+    const [start, end] = [callee.start, callee.end];
+    const arrayName: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Array", start, end };
+    const fromCallee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: arrayName, name: "from", optional: false, start, end };
+    const from: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: fromCallee, args: [cloneExpr(callee.object)], typeArgs: [], optional: false, start, end };
+    const method: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: from, name: callee.name, optional: false, start, end };
+    const args: Expr[] = e.args.map((a) => cloneExpr(a));
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: method, args, typeArgs: cloneTypeNodes(e.typeArgs), optional: false, start: e.start, end: e.end });
+    return this.receivers().callMade(made);
   }
 
   // `Array.of(a, b)` is the array literal `[a, b]`; `Array.from(x, f?)` is the array of what x
@@ -923,6 +982,20 @@ export class Library<C extends Context> {
     const t = this.ctx.value(e.args[0]!);
     if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64")) throw catalogued("E0504", "expr.toFixedDigits", [this.typing().show(t)], e.args[0]!.start, e.args[0]!.end);
     return { type: "string", what: "'toFixed'" };
+  }
+
+  // `x.toPrecision(digits)` and `x.toExponential(digits)` print a number as JavaScript does: that
+  // many significant digits, or digits after an exponent's point.
+  /** @throws {CompileError} */
+  toPrecision(this: Mut<this>, e: Ref<Call>, name: "toPrecision" | "toExponential"): { type: Type; what: string } {
+    const what = `'${name}'`;
+    if (e.args.length > 1) throw catalogued("E0504", name === "toPrecision" ? "expr.toPrecisionArgs" : "expr.toExponentialArgs", [], e.start, e.end);
+    if (e.callee.kind === "member") this.coercion().loaded(e.callee.object, this.ctx.held().types.get(e.callee.object)!);
+    this.ctx.tables().precisionPrints.setId(e.id, name);
+    if (e.args.length === 0) return { type: "string", what };
+    const t = this.ctx.value(e.args[0]!);
+    if (t !== "i64" && !this.ctx.adapt(e.args[0]!, "i64")) throw catalogued("E0504", "expr.digitsI64", [name, this.typing().show(t)], e.args[0]!.start, e.args[0]!.end);
+    return { type: "string", what };
   }
 
   // `x.toString(radix?)`: String(x), or its digits in the radix given, as JavaScript prints them.
@@ -1114,14 +1187,30 @@ export class Library<C extends Context> {
     return callee.name === "stringify" ? "stringify" : callee.name === "parse" ? "parse" : undefined;
   }
 
-  // `JSON.stringify(x)`: x written as JSON text, which its type decides.
+  // `JSON.stringify(x, keys?, indent?)`: x written as JSON text, which its type decides, keeping
+  // only the keys a list names, in its order, and indented by a number of spaces or a string.
   /** @throws {CompileError} */
   stringify(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.jsonStringifyTypeArgs", [], e.start, e.end);
-    if (e.args.length > 1) throw unsupported("unsupported.jsonStringifyReplacerAndIndentArguments", e.args[1]!);
     if (e.args.length === 0) throw catalogued("E0509", "expr.jsonStringifyArgs", [], e.start, e.end);
+    if (e.args.length > 3) throw catalogued("E0504", "expr.jsonStringifyArgsMany", [], e.args[3]!.start, e.args[3]!.end);
     const read = this.ctx.read(e.args[0]!);
     this.interop().jsonable(read, { start: e.args[0]!.start, end: e.args[0]!.end }, "written as");
+    if (e.args.length > 1) {
+      const list: Ref<Expr> = e.args[1]!;
+      if (list.kind === "arrow" || list.kind === "function") throw unsupported("unsupported.jsonStringifyReplacerFunctions", list);
+      const keys = this.ctx.tables().typing.arrayType("string");
+      if (!writtenEmpty(list, this.ctx.locals())) this.ctx.expect(list, keys);
+      const t = this.ctx.read(list);
+      if (t !== "null") this.ctx.coerceAs(list, t, keys, "expr.jsonStringifyKeys", []);
+    }
+    if (e.args.length > 2) {
+      const indent: Ref<Expr> = e.args[2]!;
+      const t = this.ctx.read(indent);
+      const r = typeof t === "string" ? undefined : this.typing().rec(t);
+      const literal = r !== undefined && r.kind === "literal" && r.owner === undefined && typeof r.value !== "boolean";
+      if (t !== "null" && t !== "string" && !isNumeric(t) && !literal) throw catalogued("E0509", "expr.jsonStringifyIndent", [this.typing().show(t)], indent.start, indent.end);
+    }
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "stringify");
     return { type: "string", what: "'JSON.stringify'" };
   }
@@ -1139,6 +1228,7 @@ export class Library<C extends Context> {
     if (this.typing().holdsRef(t)) throw catalogued("E0509", "expr.jsonParseRefs", [this.typing().show(t)], written.start, written.end);
     if (this.ctx.tables().typing.holdsPattern(t)) throw unsupported("unsupported.templateLiteralPatternTypesInJson", written);
     if (this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "fixed")) throw unsupported("unsupported.fixedSizeArraysInJsonParse", written);
+    if (this.typing().holdsPart(t, (u) => this.typing().isTuple(u) && this.typing().tailOf(u as ObjectType).length > 0)) throw unsupported("unsupported.tuplesWithElementsAfterRestInJsonParse", written);
     // Reading builds an instance without its constructor, so nothing would say it is one to dispose.
     if (this.typing().holdsPart(t, (u) => this.typing().disposable(u))) throw catalogued("E0509", "expr.jsonParseDisposable", [], written.start, written.end);
     const hidden = this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "class" && this.typing().rec(u).fields.some((f) => f.name.startsWith("#")));
@@ -1150,6 +1240,35 @@ export class Library<C extends Context> {
     this.ctx.raise(e, error, "'JSON.parse'");
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "parse");
     return { type: t, what: "'JSON.parse'" };
+  }
+
+  // `structuredClone(x)`: a deep copy, which is `x.clone()`. JavaScript's can't copy a function,
+  // so this refuses one too, though a closure can be cloned.
+  /** @throws {CompileError} */
+  structuredClone(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.optional) throw catalogued("E0505", "expr.alwaysThere", ["structuredClone"], e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.structuredCloneTypeArgs", [], e.start, e.end);
+    if (e.args.length === 0) throw catalogued("E0504", "expr.structuredCloneArgs", [], e.start, e.end);
+    if (e.args.length > 1) throw unsupported("unsupported.structuredCloneOptions", e.args[1]!);
+    const x: Ref<Expr> = e.args[0]!;
+    if (x.kind === "spread") throw catalogued("E0504", "expr.structuredCloneSpread", [], x.start, x.end);
+    const at = { start: e.start, end: e.end };
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(x), name: "clone", optional: false, ...at };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee, args: [], typeArgs: [], optional: false, ...at });
+    let result: { type: Type; what: string } | undefined = undefined;
+    try {
+      result = this.receivers().callMade(made);
+    } catch (err) {
+      if (err instanceof CompileError && err.code === "E0213") throw catalogued("E0213", "expr.structuredCloneAsClone", [err.message], x.start, x.end);
+      throw err;
+    }
+    const stored = this.ctx.tables().typing.lower(result!.type);
+    for (const u of this.typing().partsOf(stored)) {
+      const kind = typeof u === "string" ? undefined : this.typing().kindOf(u);
+      if (kind !== "closure" && kind !== "function") continue;
+      throw u === stored ? catalogued("E0213", "expr.structuredCloneFunction", [], x.start, x.end) : catalogued("E0213", "expr.structuredCloneHoldsFunction", [this.typing().show(u)], x.start, x.end);
+    }
+    return { type: result!.type, what: "'structuredClone'" };
   }
 
   // The global `Number`, unless a name of the program's hides it.

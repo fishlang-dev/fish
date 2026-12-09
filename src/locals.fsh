@@ -1,5 +1,5 @@
 import { catalogued, CompileError, type Names } from "./diag.fsh";
-import type { ClassMember, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import type { ClassMember, Declarator, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { dup, forEachChild, nextId, nodeIdOf, reborrowNode, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneObjectProp, cloneParam, clonePattern, cloneStmt, cloneStmts, cloneTypeNode, cloneTypeParam, rebuiltClassMember, rebuiltStmt, rebuiltStmts } from "./rebuild.fsh";
 
@@ -894,4 +894,30 @@ export function lowerObjectMethods(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
   let out = [...top, ...program];
   rebuiltStmts(out, c.rewrites);
   return out;
+}
+
+// `const C = class { ... }` is the class declaration `class C { ... }`, wherever it is written,
+// so hoisting and checking see a declaration. A class expression anywhere else stays refused.
+/** @throws {CompileError} */
+export function lowerClassExpressions(program: Mut<Stmt[]>): void {
+  const any = someNode({ of: "stmts", node: program }, (n) => n.of === "expr" && n.node.kind === "class");
+  if (!any) return;
+  let rewrites = new Rewrites();
+  let failed: CompileError | undefined = undefined;
+  walk({ of: "stmts", node: program }, (n) => {
+    if (failed !== undefined || n.of !== "stmt" || n.node.kind !== "let" || n.node.keyword !== "const" || n.node.declarations.length !== 1) return;
+    const s = n.node;
+    const d: Ref<Declarator> = s.declarations[0]!;
+    if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined) return;
+    const name = d.target.name;
+    const e = cloneExpr(d.init!);
+    if (e.kind !== "class") return;
+    if (e.name !== undefined && e.name !== name) {
+      failed = catalogued("E0801", "unsupported.namedClassExpressions", [], e.start, e.end);
+      return;
+    }
+    rewrites.replaceStmt(s, { ...e, kind: "class", name, start: s.start, end: s.end, doc: s.doc });
+  });
+  if (failed !== undefined) throw failed!;
+  rebuiltStmts(program, rewrites);
 }

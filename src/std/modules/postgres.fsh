@@ -1,4 +1,5 @@
 import type { CompiledQuery } from "std:query";
+import { DatabaseError, __numbered, type DbValue, type Dialect } from "std:db";
 import { __migrationOrder, __migrationScript, type Migration, type MigrationError } from "std:migrations";
 import { __jobSettings, __queueSettings, __retryDelay, __LEASE_LAPSED, type DeadJob, type EnqueueOptions, type Job, type QueueOptions, type QueueSettings } from "std:jobs";
 declare function fsh_rt_crypto_digest(which: i64, key: Ptr<u8>, keyLength: i64, data: Ptr<u8>, length: i64, rounds: i64, out: MutPtr<u8>): i64;
@@ -35,7 +36,7 @@ export class RowError extends Error {
 
 // What a URL asks for; ca is PEM certificates to trust in place of the system's, from sslrootcert.
 // connectTimeout and idleTimeout are seconds, 0 for none; applicationName is "" when not given.
-type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64; connectTimeout: i64; applicationName: string; idleTimeout: i64 };
+type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64; connectTimeout: i64; applicationName: string; idleTimeout: i64; replication: boolean };
 
 // One message from the server: its type byte and its body.
 type Message = { kind: u8; body: u8[] };
@@ -223,6 +224,11 @@ class Conn {
     if (config.applicationName.length > 0) {
       putCString(start, "application_name");
       putCString(start, config.applicationName);
+    }
+    // A walsender for logical replication that also runs SQL, as Replication uses.
+    if (config.replication) {
+      putCString(start, "replication");
+      putCString(start, "database");
     }
     start.push(0);
     await conn.send(framed(0, start));
@@ -441,6 +447,7 @@ class Conn {
     putCString(body, sql);
     await this.send(framed(81, body));
     let failed: PostgresError | null = null;
+    let tag = "";
     while (true) {
       const m = await this.next();
       if (m.kind === 90) {
@@ -448,10 +455,13 @@ class Conn {
         this.status = m.body[0];
         const refused = failed;
         if (refused !== null) return refused;
-        return { names: [], types: [], rows: [], tag: "" };
+        return { names: [], types: [], rows: [], tag: tag };
       }
       if (m.kind === 69) failed = serverError(m.body);
-      else if (m.kind === 71) {
+      else if (m.kind === 67) {
+        const [last, _] = getCString(m.body, 0);
+        tag = last;
+      } else if (m.kind === 71) {
         let refusal: u8[] = [];
         putCString(refusal, "COPY FROM STDIN isn't supported by Fish's postgres module");
         await this.send(framed(102, refusal));
@@ -502,12 +512,7 @@ function columnJson(type: i64, value: Ref<u8[] | null>): string {
 function rowsAs<T>(outcome: Ref<Outcome>): T[] throws RowError {
   let rows: T[] = [];
   for (const row of outcome.rows) {
-    let json = "{";
-    for (let i: usize = 0; i < outcome.names.length; i++) {
-      if (i > 0) json += ",";
-      json += JSON.stringify(outcome.names[i]) + ":" + columnJson(outcome.types[i], row[i]);
-    }
-    json += "}";
+    const json = rowJson(outcome, row);
     try {
       rows.push(JSON.parse<T>(json));
     } catch (e) {
@@ -515,6 +520,33 @@ function rowsAs<T>(outcome: Ref<Outcome>): T[] throws RowError {
     }
   }
   return rows;
+}
+
+// A row as the JSON object it is read through, its columns by name.
+function rowJson(outcome: Ref<Outcome>, row: Ref<(u8[] | null)[]>): string {
+  let json = "{";
+  for (let i: usize = 0; i < outcome.names.length; i++) {
+    if (i > 0) json += ",";
+    json += JSON.stringify(outcome.names[i]) + ":" + columnJson(outcome.types[i], row[i]);
+  }
+  return json + "}";
+}
+
+// std:db's values as this module's, which also take a Date.
+function widened(params: Ref<DbValue[]>): SqlValue[] {
+  let out: SqlValue[] = [];
+  for (const p of params) out.push(p.clone());
+  return out;
+}
+
+// A failure as std:db's Database gives it: the server's error as a DatabaseError, an abort as an
+// IoError coded ABORT_ERR.
+function asDatabaseError(e: PostgresError | IoError | AbortError): DatabaseError | IoError {
+  if (e instanceof PostgresError) return new DatabaseError(e.message, e.code);
+  if (e instanceof IoError) return e;
+  let aborted = new IoError(e.message);
+  aborted.code = "ABORT_ERR";
+  return aborted;
 }
 
 // A JSON reading error put in terms of columns: "missing field 'x' at $" is column x missing,
@@ -571,7 +603,7 @@ function config(url: string): Config throws TypeError | IoError {
   const idleTimeout = seconds(u.searchParams.get("idle_timeout"), "idle_timeout, how long an unused connection is kept");
   const applicationName = u.searchParams.get("application_name") ?? "";
   const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max, connectTimeout: connectTimeout, applicationName: applicationName, idleTimeout: idleTimeout };
+  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max, connectTimeout: connectTimeout, applicationName: applicationName, idleTimeout: idleTimeout, replication: false };
 }
 
 // A URL option's whole number of seconds, 0 when it isn't given; 0 means no limit, as libpq reads it.
@@ -684,6 +716,43 @@ export class Pool {
     return applied;
   }
 
+  // std:db's Database, whose query, queryOne, execute and exec call these, the error as a value.
+  // Its ? placeholders are numbered $1, $2 and on.
+  dialect(): Dialect {
+    return "postgres";
+  }
+
+  async rowsJson(this: Ref<this>, sql: string, params: DbValue[]): Promise<string[] | DatabaseError | IoError> {
+    const values = widened(params);
+    try {
+      const outcome = await this.run(__numbered(sql), values);
+      let rows: string[] = [];
+      for (const row of outcome.rows) rows.push(rowJson(outcome, row));
+      return rows;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
+  async changes(this: Ref<this>, sql: string, params: DbValue[]): Promise<i64 | DatabaseError | IoError> {
+    const values = widened(params);
+    try {
+      const outcome = await this.run(__numbered(sql), values);
+      return affected(outcome.tag);
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
+  async script(this: Ref<this>, sql: string): Promise<DatabaseError | IoError | null> {
+    try {
+      await this.exec(sql);
+      return null;
+    } catch (e) {
+      return asDatabaseError(e);
+    }
+  }
+
   private async run(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean = false): Promise<Outcome> throws PostgresError | IoError | AbortError {
     let traced = __traceQuery("postgresql", sql.clone());
     try {
@@ -699,34 +768,185 @@ export class Pool {
   private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws PostgresError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
-    if (state.closed.load()) throw new IoError("the pool is closed; connect a new one with Pool.connect");
-    let found: Conn | null = null;
-    while (found === null) {
-      const idle = state.idle.update((cs) => cs.pop());
-      if (idle === null) break;
-      if (this.config.idleTimeout > 0 && Date.now() - idle.idleSince > this.config.idleTimeout * 1000) await idle.terminate();
-      else found = idle;
-    }
-    let conn: Conn;
-    if (found === null) conn = await Conn.open(this.config);
-    else conn = found;
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
     let result: Outcome | PostgresError;
     if (simple) result = await conn.simple(sql);
     else result = await conn.run(sql, params);
-    // The server answered, so the connection is whole: it goes back once it is idle again. A
-    // transaction the statement began, or one it failed, is rolled back, since the pool's next
-    // statement may run on another connection.
-    if (conn.status !== 73) await conn.rollback();
-    if (conn.status === 73) {
-      conn.idleSince = Date.now();
-      state.idle.update((cs) => cs.push(conn));
-      // A pool closed while this ran may have drained before the connection came back.
-      if (state.closed.load()) await drain(state);
-    }
+    await returned(state, conn);
     if (result instanceof PostgresError) throw result;
     return result;
   }
+
+  // A transaction on a connection of its own, begun now. It holds one of the pool's max
+  // connections until it commits or rolls back.
+  async begin(this: Ref<this>): Promise<Transaction> throws PostgresError | IoError | AbortError {
+    const state = this.state.clone();
+    const permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const begun = await conn.simple("BEGIN");
+    if (begun instanceof PostgresError) {
+      await returned(state, conn);
+      throw begun;
+    }
+    return new Transaction(conn, permit, state);
+  }
 }
+
+const CLOSED = "the pool is closed; connect a new one with Pool.connect";
+
+// An idle connection of the pool's, or a new one; one idle longer than idle_timeout is ended
+// rather than used.
+async function taken(state: Ref<shared<Shared>>, config: Ref<Config>): Promise<Conn> throws PostgresError | IoError | AbortError {
+  while (true) {
+    const idle = state.idle.update((cs) => cs.pop());
+    if (idle === null) return await Conn.open(config);
+    if (config.idleTimeout > 0 && Date.now() - idle.idleSince > config.idleTimeout * 1000) await idle.terminate();
+    else return idle;
+  }
+}
+
+// A connection whose server answered goes back among the idle ones once it is idle again: a
+// transaction left open, or failed, is rolled back, since the pool's next statement may run on
+// another connection.
+async function returned(state: Ref<shared<Shared>>, conn: Conn): Promise<void> throws IoError | AbortError {
+  let c = conn;
+  if (c.status !== 73) await c.rollback();
+  if (c.status !== 73) return;
+  c.idleSince = Date.now();
+  state.idle.update((cs) => cs.push(c));
+  // A pool closed while this ran may have drained before the connection came back.
+  if (state.closed.load()) await drain(state);
+}
+
+// A savepoint's name, which goes into the SQL as it is, so only an identifier's letters are taken.
+function savepointName(name: string): string throws TypeError {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError("a savepoint's name is letters, digits and underscores, not starting with a digit, so '" + name + "' can't be one");
+  return name;
+}
+
+// Statements on one connection inside a transaction Pool.begin began, until commit or rollback,
+// after which a call throws. 'await using' one rolls it back at the end of its scope unless it
+// was committed; one dropped unfinished closes its connection, which ends the transaction on the
+// server without committing it.
+export class Transaction {
+  private conn: Conn[];
+  private permit: Permit[];
+  private state: shared<Shared>;
+
+  constructor(conn: Conn, permit: Permit, state: shared<Shared>) {
+    this.conn = [conn];
+    this.permit = [permit];
+    this.state = state;
+  }
+
+  // The rows sql gives, each read by column name into a T.
+  async query<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T[]> throws PostgresError | RowError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return rowsAs<T>(outcome);
+  }
+
+  // The first row sql gives as a T, or null when it gives none.
+  async queryOne<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T | null> throws PostgresError | RowError | IoError | AbortError {
+    let rows = await this.query<T>(sql, params);
+    let first = rows.splice(0, 1);
+    return first.pop();
+  }
+
+  // How many rows sql inserted, updated, deleted or gave.
+  async execute(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<i64> throws PostgresError | IoError | AbortError {
+    const outcome = await this.exchange(sql, params, false);
+    return affected(outcome.tag);
+  }
+
+  // Runs every statement in sql in order, stopping at the first that fails.
+  async exec(this: Mut<this>, sql: string): Promise<void> throws PostgresError | IoError | AbortError {
+    const none: SqlValue[] = [];
+    await this.exchange(sql, none, true);
+  }
+
+  // Marks a point rollbackTo can undo the transaction back to, keeping what came before it.
+  async savepoint(this: Mut<this>, name: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    await this.exec("SAVEPOINT " + savepointName(name));
+  }
+
+  // Undoes what ran since the savepoint, which stays, and ends a failure since then, so the
+  // transaction can go on.
+  async rollbackTo(this: Mut<this>, name: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    await this.exec("ROLLBACK TO SAVEPOINT " + savepointName(name));
+  }
+
+  // Forgets a savepoint and those after it, keeping what ran since.
+  async release(this: Mut<this>, name: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    await this.exec("RELEASE SAVEPOINT " + savepointName(name));
+  }
+
+  // Makes what the transaction did last. A transaction a failed statement left failed can't
+  // commit: the server rolls it back instead, and this throws.
+  async commit(this: Mut<this>): Promise<void> throws PostgresError | IoError | AbortError {
+    const outcome = await this.finish("COMMIT");
+    if (outcome.tag === "ROLLBACK") throw new PostgresError("the transaction was rolled back rather than committed, as a statement in it failed", "25P02", null, "ERROR");
+  }
+
+  // Undoes everything the transaction did.
+  async rollback(this: Mut<this>): Promise<void> throws PostgresError | IoError | AbortError {
+    await this.finish("ROLLBACK");
+  }
+
+  // What 'await using' a transaction awaits at the end of its scope: a rollback, unless it ended.
+  async [Symbol.asyncDispose](this: Mut<this>): Promise<void> {
+    if (this.conn.length === 0) return;
+    try {
+      await this.rollback();
+    } catch (_e) {}
+  }
+
+  private async exchange(this: Mut<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let conn = this.conn.pop();
+    if (conn === null) throw new IoError(ENDED);
+    let traced = __traceQuery("postgresql", sql.clone());
+    let result: Outcome | PostgresError;
+    try {
+      if (simple) result = await conn.simple(sql);
+      else result = await conn.run(sql, params);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+    this.conn.push(conn);
+    if (result instanceof PostgresError) {
+      __traceDone(traced, result.message);
+      throw result;
+    }
+    __traceDone(traced, null);
+    return result;
+  }
+
+  // Ends the transaction with sql, giving the connection back to the pool, then the pool's place.
+  private async finish(this: Mut<this>, sql: string): Promise<Outcome> throws PostgresError | IoError | AbortError {
+    let conn = this.conn.pop();
+    if (conn === null) throw new IoError(ENDED);
+    let traced = __traceQuery("postgresql", sql.clone());
+    let result: Outcome | PostgresError;
+    try {
+      result = await conn.simple(sql);
+      await returned(this.state, conn);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+    this.permit.pop();
+    if (result instanceof PostgresError) {
+      __traceDone(traced, result.message);
+      throw result;
+    }
+    __traceDone(traced, null);
+    return result;
+  }
+}
+
+const ENDED = "the transaction has ended; begin another with Pool.begin";
 
 const PG_SCHEMA = "CREATE TABLE IF NOT EXISTS fish_jobs (id BIGSERIAL PRIMARY KEY, queue TEXT NOT NULL, payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'ready', attempts BIGINT NOT NULL DEFAULT 0, max_attempts BIGINT NOT NULL, run_at TIMESTAMPTZ NOT NULL, last_error TEXT);\nCREATE INDEX IF NOT EXISTS fish_jobs_due ON fish_jobs (queue, run_at) WHERE state = 'ready'";
 
@@ -795,5 +1015,285 @@ export class PostgresQueue {
   async retry(this: Ref<this>, id: i64): Promise<boolean> throws PostgresError | IoError | AbortError {
     const revived = await this.pool.execute("UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), last_error = NULL WHERE id = $1 AND state = 'dead'", [id]);
     return revived > 0;
+  }
+}
+
+// What a committed change did to a row.
+export type ChangeKind = "insert" | "update" | "delete" | "truncate";
+
+// One row's change from logical replication. row<T>() reads the row as it is after an insert or
+// update, or the key, or whole row with REPLICA IDENTITY FULL, a delete removed; old<T>() the row
+// before an update, when the table's replica identity sends it. A truncate has no row.
+// Columns are read by name as query<T> reads them; a TOASTed value an update left unchanged isn't
+// sent, so it is missing from the row.
+export class RowChange {
+  readonly kind: ChangeKind;
+  readonly schema: string;
+  readonly table: string;
+  private after: string;
+  private before: string;
+
+  constructor(kind: ChangeKind, schema: string, table: string, after: string, before: string) {
+    this.kind = kind;
+    this.schema = schema;
+    this.table = table;
+    this.after = after;
+    this.before = before;
+  }
+
+  row<T>(this: Ref<this>): T throws RowError {
+    const json = this.after !== "" ? this.after : this.before;
+    if (json === "") throw new RowError(`a ${this.kind} of ${this.schema}.${this.table} carries no row`);
+    try {
+      return JSON.parse<T>(json);
+    } catch (e) {
+      throw new RowError(`the ${this.kind} of ${this.schema}.${this.table} can't be read as the row type: ${e.message}`);
+    }
+  }
+
+  old<T>(this: Ref<this>): T | null throws RowError {
+    if (this.before === "" || this.after === "") return null;
+    try {
+      return JSON.parse<T>(this.before);
+    } catch (e) {
+      throw new RowError(`the old row of ${this.schema}.${this.table} can't be read as the row type: ${e.message}`);
+    }
+  }
+}
+
+// One committed transaction's changes, in commit order. lsn is where it ended, as Postgres writes
+// one (`0/16B3748`); ack(lsn) tells the slot it's handled.
+export type CommittedChanges = { lsn: string; xid: i64; committedAt: Date; changes: RowChange[] };
+
+// A replication slot's settings: the publication it reads, made FOR ALL TABLES or for tables when
+// missing (named after the slot when not given).
+export type ReplicationOptions = { publication?: string; tables?: string[] };
+
+type Relation = { schema: string; table: string; names: string[]; types: i64[] };
+
+function get64(bytes: Ref<u8[]>, at: i64): i64 {
+  return (get32(bytes, at) << 32) | (get32(bytes, at + 4) & 4294967295);
+}
+
+function put64(out: Mut<u8[]>, n: i64) {
+  put32(out, n >> 32);
+  put32(out, n & 4294967295);
+}
+
+function lsnText(lsn: i64): string {
+  return `${((lsn >> 32) & 4294967295).toString(16).toUpperCase()}/${(lsn & 4294967295).toString(16).toUpperCase()}`;
+}
+
+function lsnOf(text: string): i64 throws TypeError {
+  const m = /^([0-9A-Fa-f]{1,8})\/([0-9A-Fa-f]{1,8})$/.exec(text);
+  if (m === null) throw new TypeError(`'${text}' isn't an LSN, which reads like 0/16B3748`);
+  return ((parseInt(m[1]!, 16) ?? 0) << 32) | (parseInt(m[2]!, 16) ?? 0);
+}
+
+// A name as an SQL identifier, each dot-separated part quoted.
+function ident(name: string): string {
+  return name.split(".").map((part) => '"' + part.replaceAll('"', '""') + '"').join(".");
+}
+
+// Microseconds since 2000-01-01, Postgres's epoch, for a standby status update.
+function pgNow(): i64 {
+  return (Date.now() - 946684800000) * 1000;
+}
+
+// pgoutput's TupleData from at, as a row's JSON by the relation's column names and types, and where
+// it ends.
+function tupleJson(body: Ref<u8[]>, at: i64, rel: Ref<Relation>): [string, i64] throws IoError {
+  const size = body.length as i64;
+  wellFormed(at + 2 <= size);
+  const count = get16(body, at);
+  let p = at + 2;
+  let json = "{";
+  let first = true;
+  for (let i: i64 = 0; i < count; i++) {
+    wellFormed(p < size && i < (rel.names.length as i64));
+    const kind = body[p as usize];
+    p += 1;
+    let value: u8[] | null = null;
+    if (kind === 117) continue;
+    if (kind === 116) {
+      wellFormed(p + 4 <= size);
+      const length = get32(body, p);
+      wellFormed(length >= 0 && p + 4 + length <= size);
+      value = body.slice(p + 4, p + 4 + length);
+      p += 4 + length;
+    } else wellFormed(kind === 110);
+    if (!first) json += ",";
+    first = false;
+    json += JSON.stringify(rel.names[i as usize]) + ":" + columnJson(rel.types[i as usize], value);
+  }
+  return [json + "}", p];
+}
+
+// Committed row changes from a logical replication slot, decoded from pgoutput. connect makes the
+// publication and the slot when they're missing, and streams from where the slot was last acked,
+// so a restart resends what wasn't. The server needs wal_level = logical, and the user the
+// REPLICATION attribute.
+export class Replication {
+  private conn: Conn;
+  private relations: Map<i64, Relation> = new Map();
+  private acked: i64 = 0;
+  readonly slot: string;
+  readonly publication: string;
+
+  private constructor(conn: Conn, slot: string, publication: string) {
+    this.conn = conn;
+    this.slot = slot;
+    this.publication = publication;
+  }
+
+  static async connect(url: string, slot: string, options: ReplicationOptions = {}): Promise<Replication> throws PostgresError | IoError | AbortError | TypeError {
+    if (!/^[a-z0-9_]{1,63}$/.test(slot)) throw new TypeError(`a replication slot's name is 1 to 63 lowercase letters, digits and underscores, not '${slot}'`);
+    let c = config(url);
+    c.replication = true;
+    let conn = await Conn.open(c);
+    const publication = options.publication ?? slot;
+    const tables: string[] = options.tables !== undefined ? options.tables.clone() : [];
+    const target = tables.length === 0 ? "ALL TABLES" : "TABLE " + tables.map((t) => ident(t)).join(", ");
+    const literal = "'" + publication.replaceAll("'", "''") + "'";
+    const made = await conn.simple(`DO $fish$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = ${literal}) THEN CREATE PUBLICATION ${ident(publication)} FOR ${target}; END IF; END $fish$`);
+    if (made instanceof PostgresError) throw made;
+    const created = await conn.simple(`CREATE_REPLICATION_SLOT ${slot} LOGICAL pgoutput`);
+    if (created instanceof PostgresError && created.code !== "42710") throw created;
+    const started = await Replication.start(conn, slot, publication);
+    if (started !== null) throw started;
+    return new Replication(conn, slot, publication);
+  }
+
+  // Starts streaming: the server answers with CopyBothResponse, or an error and ReadyForQuery.
+  private static async start(conn: Mut<Conn>, slot: string, publication: string): Promise<PostgresError | null> throws IoError | AbortError {
+    let body: u8[] = [];
+    putCString(body, `START_REPLICATION SLOT ${slot} LOGICAL 0/0 (proto_version '1', publication_names '${ident(publication).replaceAll("'", "''")}')`);
+    await conn.send(framed(81, body));
+    let failed: PostgresError | null = null;
+    while (true) {
+      const m = await conn.next();
+      if (m.kind === 87) return null;
+      if (m.kind === 69) failed = serverError(m.body);
+      else if (m.kind === 90) return failed ?? new PostgresError("the server ended START_REPLICATION without streaming", "", null, "ERROR");
+    }
+  }
+
+  // The next committed transaction, waiting for one. Keepalives asking for a reply are answered with
+  // the last acked position.
+  async next(this: Mut<this>): Promise<CommittedChanges> throws PostgresError | IoError | AbortError {
+    let changes: RowChange[] = [];
+    let xid: i64 = 0;
+    while (true) {
+      const m = await this.conn.next();
+      if (m.kind === 69) throw serverError(m.body);
+      if (m.kind === 99 || m.kind === 67) throw new IoError("the Postgres server ended the replication stream");
+      if (m.kind !== 100 || m.body.length === 0) continue;
+      const tag = m.body[0];
+      if (tag === 107) {
+        wellFormed(m.body.length >= 18);
+        if (m.body[17] === 1) await this.status();
+        continue;
+      }
+      if (tag !== 119) continue;
+      wellFormed(m.body.length >= 26);
+      const data = m.body.slice(25, m.body.length as i64);
+      const kind = data[0];
+      if (kind === 66) {
+        wellFormed(data.length >= 21);
+        xid = get32(data, 17);
+        changes = [];
+      } else if (kind === 67) {
+        wellFormed(data.length >= 26);
+        const end = get64(data, 10);
+        const at = new Date(get64(data, 18) / 1000 + 946684800000);
+        return { lsn: lsnText(end), xid: xid, committedAt: at, changes: changes };
+      } else if (kind === 82) this.relation(data);
+      else if (kind === 73 || kind === 85 || kind === 68) changes.push(this.change(data));
+      else if (kind === 84) {
+        wellFormed(data.length >= 6);
+        const count = get32(data, 1);
+        wellFormed((data.length as i64) >= 6 + count * 4);
+        for (let i: i64 = 0; i < count; i++) {
+          const rel = this.relations.get(get32(data, 6 + i * 4));
+          if (rel !== undefined) changes.push(new RowChange("truncate", rel.schema.clone(), rel.table.clone(), "", ""));
+        }
+      }
+    }
+  }
+
+  private relation(this: Mut<this>, data: Ref<u8[]>): void throws IoError {
+    wellFormed(data.length >= 5);
+    const id = get32(data, 1);
+    const [schema, afterSchema] = getCString(data, 5);
+    const [table, afterTable] = getCString(data, afterSchema);
+    wellFormed(afterTable + 3 <= (data.length as i64));
+    const count = get16(data, afterTable + 1);
+    let at = afterTable + 3;
+    let rel: Relation = { schema: schema, table: table, names: [], types: [] };
+    for (let i: i64 = 0; i < count; i++) {
+      const [name, next] = getCString(data, at + 1);
+      wellFormed(next + 8 <= (data.length as i64));
+      rel.names.push(name);
+      rel.types.push(get32(data, next));
+      at = next + 8;
+    }
+    this.relations.set(id, rel);
+  }
+
+  // An Insert, Update or Delete message as the change it describes.
+  private change(this: Ref<this>, data: Ref<u8[]>): RowChange throws IoError {
+    wellFormed(data.length >= 6);
+    const kind = data[0];
+    const rel = this.relations.get(get32(data, 1));
+    if (rel === undefined) throw new IoError("the Postgres server sent a change for a relation it hadn't described");
+    let at: i64 = 5;
+    let before = "";
+    let after = "";
+    if (data[at as usize] === 75 || data[at as usize] === 79) {
+      const [json, next] = tupleJson(data, at + 1, rel);
+      before = json;
+      at = next;
+    }
+    if (kind !== 68) {
+      wellFormed(at < (data.length as i64) && data[at as usize] === 78);
+      const [json, _] = tupleJson(data, at + 1, rel);
+      after = json;
+    }
+    const what: ChangeKind = kind === 73 ? "insert" : kind === 85 ? "update" : "delete";
+    return new RowChange(what, rel.schema.clone(), rel.table.clone(), after, before);
+  }
+
+  // Tells the server everything up to lsn, a CommittedChanges' own, is handled, so the slot moves
+  // past it and Postgres may recycle that WAL. What isn't acked is sent again after a reconnect.
+  async ack(this: Mut<this>, lsn: string): Promise<void> throws IoError | AbortError | TypeError {
+    const at = lsnOf(lsn);
+    if (at > this.acked) this.acked = at;
+    await this.status();
+  }
+
+  private async status(this: Ref<this>): Promise<void> throws IoError | AbortError {
+    let update: u8[] = [114];
+    put64(update, this.acked);
+    put64(update, this.acked);
+    put64(update, this.acked);
+    put64(update, pgNow());
+    update.push(0);
+    await this.conn.send(framed(100, update));
+  }
+
+  // Ends the stream; the slot stays, and keeps WAL from its acked position until it's dropped.
+  async close(this: Ref<this>): Promise<void> {
+    await this.conn.terminate();
+  }
+
+  // Drops a slot, which stops it holding WAL back; a slot that doesn't exist is no failure.
+  static async dropSlot(url: string, slot: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    if (!/^[a-z0-9_]{1,63}$/.test(slot)) throw new TypeError(`a replication slot's name is 1 to 63 lowercase letters, digits and underscores, not '${slot}'`);
+    let c = config(url);
+    c.replication = true;
+    let conn = await Conn.open(c);
+    const dropped = await conn.simple(`DROP_REPLICATION_SLOT ${slot} WAIT`);
+    await conn.terminate();
+    if (dropped instanceof PostgresError && dropped.code !== "42704") throw dropped;
   }
 }

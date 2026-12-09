@@ -10,6 +10,7 @@ import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
 import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
+import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Numbers } from "./numbers.fsh";
@@ -690,6 +691,7 @@ export class Statements<H extends CodegenHost> {
         else this.host.emit(`br label %${loop}`);
         this.host.startBlock(loop);
         this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+        this.proveIndexes(s);
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${next}`);
         this.host.startBlock(next);
@@ -1024,12 +1026,31 @@ export class Statements<H extends CodegenHost> {
         // A variable declared without a value starts empty, as a moved-out one is.
         const init: Ref<Expr | undefined> = s.declarations[0]!.init;
         const part8 = this.host.loc(local).type;
-        const line6 = `store ${this.host.llvm(part8)} ${init !== undefined ? this.transfers().owned(init) : "zeroinitializer"}, ptr ${this.slot(local)}`;
+        this.host.boxed = undefined;
+        const given = init !== undefined ? this.transfers().owned(init) : "zeroinitializer";
+        if (s.keyword === "const" && this.host.boxed !== undefined && this.host.boxed!.dyn === given) this.host.knownTables.set(local, this.host.boxed!.vtable);
+        const line6 = `store ${this.host.llvm(part8)} ${given}, ptr ${this.slot(local)}`;
         this.host.emit(line6);
         this.transfers().settle();
         return;
       }
     }
+  }
+
+  // Notes the indexes a counting loop's condition proves in bounds. Its counter can't be negative:
+  // a usize, or an i64 counted up from a literal 0 or more, which reaches the length long before it
+  // could overflow.
+  proveIndexes(this: Mut<this>, s: Ref<Stmt>): void {
+    const loop = counting(s, this.host.cur().locals);
+    if (loop === undefined) return;
+    const type = this.host.loc(loop.i).type;
+    const natural = type === "usize" || (type === "i64" && loop.from !== undefined && loop.from! >= 0n);
+    const array = this.host.loc(loop.xs).type;
+    const held = this.host.referent(array);
+    if (!natural || this.host.recOf(held)?.kind !== "array") return;
+    if (captured(this.host.bodyAt(this.host.current).body, loop.name)) return;
+    const found = proven(s, this.host.cur().locals, loop);
+    for (const id of found) this.host.proven.add(id);
   }
 
   // The hash dispatch of a switch whose every case tests a string literal.
@@ -1075,17 +1096,21 @@ export class Statements<H extends CodegenHost> {
     let subject: string;
     let at: string | undefined;
     const owning = this.host.fresh(e.subject);
+    // A match whose arms pause keeps what lives across the pause in the frame.
+    const kept = this.host.resuming !== undefined ? this.host.cur().frame!.matches.get(e) : undefined;
     if (owning) {
       subject = this.host.value(e.subject, true);
-      at = this.host.alloca(this.host.llvm(type));
+      at = kept !== undefined ? `%match${kept}` : this.host.alloca(this.host.llvm(type));
       this.transfers().own(at, type);
       this.host.emit(`store ${this.host.llvm(type)} ${subject}, ptr ${at}`);
+      if (kept !== undefined) this.transfers().settle();
     } else {
       subject = this.host.value(e.subject, false);
       at = this.host.lendable(e.subject, false) && !this.host.cur().coercions.has(e.subject) && this.host.stored(e.subject) === type ? this.host.address(e.subject) : undefined;
     }
     const result = wanted ? this.host.cur().types.get(e) : undefined;
-    const slot = (result !== undefined ? this.host.alloca(this.host.llvm(result)) : undefined);
+    const keptSlot = kept !== undefined && result !== undefined && result !== "void" && result !== "never" ? `%match${kept + 1}` : undefined;
+    const slot = (result !== undefined ? (keptSlot ?? this.host.alloca(this.host.llvm(result))) : undefined);
     const end = this.host.label();
     // Many arms of string literals before any other are entered by the subject's hash, at the
     // first arm testing its string; any other hash goes to the first arm that isn't one.
@@ -1149,6 +1174,8 @@ export class Statements<H extends CodegenHost> {
     if (result === undefined || (slot === undefined || slot === "")) return undefined;
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(result)}, ptr ${slot}`);
+    // Taken out, so a drop of the frame doesn't drop it again.
+    if (slot === keptSlot) this.host.emit(`store ${this.host.llvm(result)} zeroinitializer, ptr ${slot}`);
     return v;
   }
 
@@ -1397,18 +1424,21 @@ export class Statements<H extends CodegenHost> {
   // Binds the names a pattern gives, in the arm's scope: a pointer into where the value lives,
   // for a borrowing binding; otherwise the value, moved out of a temporary the match owns, or a
   // copy. A part with no place of its own to point at is pointed at in a copy of its bits.
-  bindAll(this: Mut<this>, p: Ref<Pattern>, v: string, at: string | undefined, move: boolean): void {
+  bindAll(this: Mut<this>, p: Ref<Pattern>, v: string, at: string | undefined, move: boolean, again = false): void {
     const info = this.host.cur().patterns.get(p)!;
     if (info.kind === "any" && p.kind === "ident") {
       const local = this.host.resolved(keyAt(p.id, p.start, p.end));
-      this.reserve(local);
+      // A later alternative's name is the first's binding, whose slot is already reserved.
+      if (!again) this.reserve(local);
       // A binding borrowing the part points where it lives; one of a part that is itself a
       // reference, like a `Mut` field, holds that reference.
       const part2 = this.host.loc(local).type;
       if (this.host.isRef(part2) && this.host.loc(local).type !== info.type) {
         let pointer = at;
         if ((pointer === undefined || pointer === "")) {
-          pointer = this.host.alloca(this.host.llvm(info.type));
+          // Across a pause in a coroutine, the copy lives in its frame.
+          const copy = this.host.resuming !== undefined ? this.host.cur().frame!.copies.get(local) : undefined;
+          pointer = copy !== undefined ? `%copy${copy}` : this.host.alloca(this.host.llvm(info.type));
           this.host.emit(`store ${this.host.llvm(info.type)} ${v}, ptr ${pointer}`);
         }
         const line = `store ptr ${pointer}, ptr ${this.slot(local)}`;
@@ -1417,12 +1447,29 @@ export class Statements<H extends CodegenHost> {
       }
       const slot2 = this.slot(local);
       const part = this.host.loc(local).type;
-      this.transfers().own(slot2, part);
+      if (!again) this.transfers().own(slot2, part);
       const taken = move && (at !== undefined && at !== "") && this.host.needsDrop(info.type);
       if (taken) this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at!}`);
       const part3 = this.host.loc(local).type;
       const line2 = `store ${this.host.llvm(part3)} ${taken ? v : this.copied(v, info.type)}, ptr ${this.slot(local)}`;
       this.host.emit(line2);
+      return;
+    }
+    // Which alternative matched is tested again, and its parts bound to the names every
+    // alternative shares.
+    if (info.kind === "or") {
+      if (bindings(p).length === 0) return;
+      const done = this.host.label();
+      for (let i: usize = 0; i < info.alternatives.length; i++) {
+        const alt: Ref<Pattern> = info.alternatives[i]!;
+        const last = i + 1 === info.alternatives.length;
+        const next = last ? done : this.host.label();
+        if (!last) this.tested(alt, v, next);
+        this.bindAll(alt, v, at, move, again || i > 0);
+        this.host.emit(`br label %${done}`);
+        if (!last) this.host.startBlock(next);
+      }
+      this.host.startBlock(done);
       return;
     }
     if (info.kind === "variant") {
@@ -1436,7 +1483,7 @@ export class Statements<H extends CodegenHost> {
         const field = this.host.temp();
         this.host.emit(`${field} = extractvalue ${this.host.llvm(info.variant)} ${payload}, ${i}`);
         const chosen = payloadAt !== undefined ? this.partAt(this.host.llvm(info.variant), payloadAt, i as usize) : undefined;
-        this.bindAll(arg, field, chosen, move);
+        this.bindAll(arg, field, chosen, move, again);
       }
       return;
     }
@@ -1455,18 +1502,19 @@ export class Statements<H extends CodegenHost> {
           this.host.emit(`${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt}, i32 0, ${this.host.tables.typing.fieldPath(single, key).map((i) => `i32 ${i}`).join(", ")}`);
         }
         const fieldOf2 = this.fieldOf(held, holder, key, type);
-        this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined);
+        this.bindAll(sub, fieldOf2, fieldAt, move && fieldAt !== undefined, again);
       }
+      if (info.rest !== undefined) this.bindRest(info.rest[0], info.rest[1], held, holder, single !== undefined ? holderAt : undefined, move, again);
       return;
     }
     if (info.kind === "at") {
-      this.bindAll(info.pattern, v, at, move);
-      this.bindAll(info.target, v, at, move);
+      this.bindAll(info.pattern, v, at, move, again);
+      this.bindAll(info.target, v, at, move, again);
       return;
     }
     if (info.kind === "typed") {
       if (info.inner === info.type) {
-        this.bindAll(info.arg, v, at, move);
+        this.bindAll(info.arg, v, at, move, again);
         return;
       }
       const converted = this.host.convert(v, info.type, info.inner);
@@ -1474,15 +1522,15 @@ export class Statements<H extends CodegenHost> {
       // their own, as a multi-member Option's are.
       if (info.held.length === 1) {
         const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
-        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined);
+        this.bindAll(info.arg, converted, innerAt, move && innerAt !== undefined, again);
       } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
         const innerAt = this.host.alloca(this.host.llvm(info.inner));
         this.transfers().own(innerAt, info.inner);
         this.host.emit(`store ${this.host.llvm(info.inner)} ${converted}, ptr ${innerAt}`);
         this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
-        this.bindAll(info.arg, converted, innerAt, true);
+        this.bindAll(info.arg, converted, innerAt, true, again);
       } else {
-        this.bindAll(info.arg, converted, undefined, false);
+        this.bindAll(info.arg, converted, undefined, false, again);
       }
       return;
     }
@@ -1496,7 +1544,7 @@ export class Statements<H extends CodegenHost> {
         const [part, slot] = [this.host.temp(), this.host.alloca("ptr")];
         this.host.emit(`${part} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${bounds[k]![0]}, i64 ${bounds[k]![1]}, i32 1)`);
         this.host.emit(`store ptr ${part}, ptr ${slot}`);
-        this.bindAll(hole, part, slot, true);
+        this.bindAll(hole, part, slot, true, again);
       }
       return;
     }
@@ -1508,7 +1556,7 @@ export class Statements<H extends CodegenHost> {
         const i = iAt2;
         iAt2++;
         const { v: element, at: elementAt } = this.loadElement(data, info.element, i as usize);
-        this.bindAll(item, element, elementAt, move);
+        this.bindAll(item, element, elementAt, move, again);
       }
       return;
     }
@@ -1519,17 +1567,47 @@ export class Statements<H extends CodegenHost> {
       const convert2 = this.host.convert(v, info.type, info.inner);
       if (alone) {
         const innerAt = (at !== undefined && at !== "") ? this.partAt(this.host.llvm(info.type), at, 1) : undefined;
-        this.bindAll(info.arg, convert2, innerAt, move && innerAt !== undefined);
+        this.bindAll(info.arg, convert2, innerAt, move && innerAt !== undefined, again);
       } else if (move && (at !== undefined && at !== "") && this.host.needsDrop(info.inner)) {
         const innerAt = this.host.alloca(this.host.llvm(info.inner));
         this.transfers().own(innerAt, info.inner);
         this.host.emit(`store ${this.host.llvm(info.inner)} ${convert2}, ptr ${innerAt}`);
         this.host.emit(`store ${this.host.llvm(info.type)} zeroinitializer, ptr ${at}`);
-        this.bindAll(info.arg, convert2, innerAt, true);
+        this.bindAll(info.arg, convert2, innerAt, true, again);
       } else {
-        this.bindAll(info.arg, convert2, undefined, false);
+        this.bindAll(info.arg, convert2, undefined, false, again);
       }
     }
+  }
+
+  // Binds an object pattern's `...rest` to an object of the fields it names. A moving match takes
+  // them out of the subject, where `holderAt` is its one shape's place; otherwise the object is a
+  // copy, which a borrowing binding points at.
+  bindRest(this: Mut<this>, named: Ref<Pattern>, restType: Type, held: string, holder: Type, holderAt: string | undefined, move: boolean, again: boolean): void {
+    const shape = this.host.tables.typing.rec(restType as ObjectType);
+    const t = this.host.llvm(restType);
+    let value = "zeroinitializer";
+    for (const f of shape.fields) {
+      const part = this.fieldOf(held, holder, f.name, f.type);
+      const next = this.host.temp();
+      this.host.emit(`${next} = insertvalue ${t} ${value}, ${this.host.llvm(f.type)} ${part}, ${this.host.tables.typing.fieldPath(restType as ObjectType, f.name).join(", ")}`);
+      value = next;
+    }
+    const taking = move && holderAt !== undefined && holderAt !== "";
+    if (!taking) {
+      this.bindAll(named, value, undefined, false, again);
+      return;
+    }
+    const single = holder as ObjectType | ClassType;
+    for (const f of shape.fields) {
+      if (!this.host.needsDrop(f.type)) continue;
+      const fieldAt = this.host.temp();
+      this.host.emit(`${fieldAt} = getelementptr ${this.host.llvm(single)}, ptr ${holderAt!}, i32 0, ${this.host.tables.typing.fieldPath(single, f.name).map((i) => `i32 ${i}`).join(", ")}`);
+      this.host.emit(`store ${this.host.llvm(f.type)} zeroinitializer, ptr ${fieldAt}`);
+    }
+    const restAt = this.host.alloca(t);
+    this.host.emit(`store ${t} ${value}, ptr ${restAt}`);
+    this.bindAll(named, value, restAt, true, again);
   }
 
   // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds
