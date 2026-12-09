@@ -213,7 +213,8 @@ export class Calls<C extends Context> {
     }
     const asserting = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (asserting === "ok") return this.assertion(e);
-    if (asserting !== undefined) return this.assertionOf(e, asserting, target!.name);
+    // `__threw`, the helper `throws` is lowered to, is an ordinary call.
+    if (asserting !== undefined && asserting !== "__threw") return this.assertionOf(e, asserting, target!.name);
     const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
     if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);

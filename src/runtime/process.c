@@ -925,8 +925,18 @@ static int64_t fsh_exit_hook_count = 0, fsh_exit_hook_capacity = 0;
 // Set once the exit listeners start, so process.exit() inside one exits at once.
 static int32_t fsh_exit_hooks_running = 0;
 
+// Drops the listeners no exit ran, unrun.
+static void fsh_exit_hooks_drop(void) {
+  for (int64_t at = 0; at < fsh_exit_hook_count; at++) ((void (*)(void *))fsh_exit_hooks[at].vtable[0])(fsh_exit_hooks[at].block);
+  fsh_exit_hook_count = 0;
+  free(fsh_exit_hooks);
+  fsh_exit_hooks = NULL;
+  fsh_exit_hook_capacity = 0;
+}
+
 void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
   pthread_mutex_lock(&fsh_exit_hooks_lock);
+  fsh_exit_hooks_end = fsh_exit_hooks_drop;
   if (fsh_exit_hook_count == fsh_exit_hook_capacity) {
     fsh_exit_hook_capacity = fsh_exit_hook_capacity ? fsh_exit_hook_capacity * 2 : 4;
     fsh_exit_hooks = realloc(fsh_exit_hooks, fsh_exit_hook_capacity * sizeof(fsh_exit_hook));
