@@ -1094,3 +1094,32 @@ int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_st
   }
 }
 
+
+// dns.lookup: a host name's addresses as text, one per line in the order getaddrinfo gives them,
+// IPv4 only for family 4 and IPv6 only for 6. Gives how many, -1 for a name with no address and
+// -2 for a resolver that couldn't answer, as Node's ENOTFOUND and EAI_AGAIN. Called on the
+// blocking pool; addresses past the buffer's end are left out.
+int64_t fsh_rt_dns_lookup(const char *host, int64_t family, char *out, int64_t size) {
+  struct addrinfo hints, *found = NULL;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = family == 4 ? AF_INET : family == 6 ? AF_INET6 : AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  int error = getaddrinfo(host, NULL, &hints, &found);
+  if (error) return error == EAI_AGAIN ? -2 : -1;
+  int64_t count = 0, at = 0;
+  out[0] = 0;
+  for (struct addrinfo *a = found; a; a = a->ai_next) {
+    if (a->ai_family != AF_INET && a->ai_family != AF_INET6) continue;
+    char text[INET6_ADDRSTRLEN] = "";
+    int v6 = a->ai_family == AF_INET6;
+    inet_ntop(a->ai_family, v6 ? (void *)&((struct sockaddr_in6 *)a->ai_addr)->sin6_addr : (void *)&((struct sockaddr_in *)a->ai_addr)->sin_addr, text, sizeof text);
+    int64_t n = (int64_t)strlen(text);
+    if (at + n + 2 > size) break;
+    if (count) out[at++] = '\n';
+    memcpy(out + at, text, n + 1);
+    at += n;
+    count++;
+  }
+  freeaddrinfo(found);
+  return count ? count : -1;
+}

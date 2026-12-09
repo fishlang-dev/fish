@@ -223,6 +223,9 @@ export const STD_MODULES: Record<string, string> = {
   // readFile(path, "utf8"), is linked to readFileText, which gives a string.
   "fs/promises": readText("src/std/modules/fs-promises.fsh") + FILES.replaceAll("export ", "") + readText("src/std/modules/fs-promises-end.fsh"),
   fs: readText("src/std/modules/fs.fsh") + FILES + readText("src/std/modules/fs-end.fsh"),
+  // Host names looked up on the blocking pool, as node:dns/promises' lookup. A call naming
+  // all: true is linked to lookupAll, which gives every address.
+  "dns/promises": readText("src/std/modules/dns-promises.fsh"),
   // Whole-buffer compression and decompression over the system zlib, which links into a program
   // only when it calls these. The async forms run the sync ones on the blocking pool.
   zlib: readText("src/std/modules/zlib.fsh"),
