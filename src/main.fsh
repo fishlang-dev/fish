@@ -62,7 +62,7 @@ import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { formatUnused, unused } from "./unused.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
-import { explain } from "./codes.fsh";
+import { explain, explainAll } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
 import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
@@ -4812,7 +4812,11 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "explain") {
-    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("explain"));
+    if (positionals.length > 2 || flags.some((k) => k !== "panic")) fail(usageOf("explain"));
+    if (named === undefined) {
+      console.log(explainAll());
+      process.exit(0);
+    }
     const text = explain(named!);
     if (text === undefined) fail(`fishc explain: '${named ?? ""}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`);
     console.log(text);

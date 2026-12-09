@@ -1373,3 +1373,10 @@ export function explain(code: string): string | undefined {
   const fails = name.startsWith("W") ? "warns" : "fails";
   return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}`;
 }
+
+// What 'fishc explain' prints with no code: every code and its title, one per line, in order.
+export function explainAll(): string {
+  let codes = Object.keys(CODES);
+  codes.sort();
+  return codes.map((code) => `${code}: ${CODES[code]!.title}`).join("\n");
+}
