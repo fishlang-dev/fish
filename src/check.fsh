@@ -5707,6 +5707,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return this.statement(empty) as undefined;
   }
 
+  // Whether a function written in a body takes an interface, or a reference to one, which makes
+  // it generic as a declared function's interface parameter does: one instance per concrete type.
+  /** @throws {CompileError} */
+  takesInterface(this: Mut<this>, params: Ref<Param[]>): boolean {
+    for (const p of params) {
+      if (p.type === undefined || p.optional || p.rest || p.default !== undefined) continue;
+      const t = this.cx.resolver().resolveType(p.type!);
+      const to = this.cx.isRef(t) ? this.cx.tables.typing.rec(t).to : t;
+      if (this.cx.kindOf(to) === "interface") return true;
+    }
+    return false;
+  }
+
   // A generic arrow written as a value is a generic function of its own, as one a const holds
   // is, and the arrow becomes its name.
   /** @throws {CompileError} */

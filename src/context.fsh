@@ -363,6 +363,9 @@ export interface Context {
   // A closure written inside `unsafe` is checked inside it too.
   /** @throws {CompileError} */
   closure(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>, expected: FunctionType | undefined, unsafe: boolean | undefined, owning: boolean | undefined): ClosureType;
+  // Whether a function written in a body takes an interface, which makes it generic.
+  /** @throws {CompileError} */
+  takesInterface(this: Mut<this>, params: Ref<Param[]>): boolean;
   // Makes a generic arrow written as a value a generic function of its own, the arrow its name.
   /** @throws {CompileError} */
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr;
