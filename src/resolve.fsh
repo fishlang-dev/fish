@@ -7,6 +7,7 @@ import { forEachChild, nextId, NodeMap, reborrowNode, walkWhile, type AnyNode, t
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, familyHeld, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
+import { KEPT_LOCAL, rustClassOf } from "./rust.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
@@ -2626,7 +2627,7 @@ export function shareable(typing: Mut<Typing>, given: Type, at: Ref<Span>): Shar
   for (const u of typing.partsOf(held)) if (blocker === undefined && unlocked(typing, u)) blocker = u;
   if (typing.holdsHandle(held)) throw new CompileError("E0303", "a 'shared' value can't hold a JoinHandle: every clone could await it, and a task's result can be awaited in one place only", at.start, at.end);
   if (blocker !== undefined) {
-    const why = kindOf(typing, blocker) === "interior" ? "changes without a lock; use an 'Atomic' or a 'Lock' instead" : kindOf(typing, blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : kindOf(typing, blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from one place, which other threads can't keep alive";
+    const why = rustClassOf(typing, blocker)?.local === true ? KEPT_LOCAL : kindOf(typing, blocker) === "interior" ? "changes without a lock; use an 'Atomic' or a 'Lock' instead" : kindOf(typing, blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : kindOf(typing, blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from one place, which other threads can't keep alive";
     throw new CompileError("E0303", `a 'shared' value is used from many threads at once, so it can't hold a '${typing.show(blocker)}', which ${why}`, at.start, at.end);
   }
   return typing.sharedType(of);
@@ -2661,7 +2662,7 @@ export function channel(typing: Mut<Typing>, given: Type, at: Ref<Span>): BlockT
   const lowered = typing.lower(of);
   let blocker: Type | undefined = undefined;
   for (const u of typing.partsOf(lowered)) if (blocker === undefined && unlocked(typing, u)) blocker = u;
-  if (blocker !== undefined) throw new CompileError("E0303", `a 'Channel' carries values to other tasks, so it can't carry a '${typing.show(blocker)}', which ${kindOf(typing, blocker) === "interior" ? "changes without a lock" : kindOf(typing, blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : kindOf(typing, blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from where it was made"}`, at.start, at.end);
+  if (blocker !== undefined) throw new CompileError("E0303", `a 'Channel' carries values to other tasks, so it can't carry a '${typing.show(blocker)}', which ${rustClassOf(typing, blocker)?.local === true ? KEPT_LOCAL : kindOf(typing, blocker) === "interior" ? "changes without a lock" : kindOf(typing, blocker) === "pointer" ? "is a raw pointer no thread can vouch for" : kindOf(typing, blocker) === "shared" ? COUNTED_UNLOCKED : "borrows from where it was made"}`, at.start, at.end);
   return typing.blockType("Channel", of);
 }
 
@@ -2673,7 +2674,7 @@ export const COUNTED_UNLOCKED = "counts its owners without atomics, so only one 
 function unlocked(typing: Ref<Typing>, u: Type): boolean {
   if (typeof u === "string") return false;
   const r = typing.rec(u);
-  return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared");
+  return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared") || (r.kind === "class" && r.rust?.local === true);
 }
 
 const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
