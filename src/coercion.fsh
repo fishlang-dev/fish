@@ -899,6 +899,17 @@ export class Coercion<C extends Context> {
     return type;
   }
 
+  // A write through a setter that throws raises at the assignment, apart from the read a compound
+  // update makes of the same place, which a getter that throws raises at the place itself.
+  /** @throws {CompileError} */
+  setterRaises(this: Mut<this>, at: Ref<Expr>, target: Ref<Expr>): void {
+    const place = this.expecting().bare(target);
+    const setter = this.ctx.held().setters.get(place);
+    if (setter === undefined || place.kind !== "member") return;
+    const error = this.ctx.errorOf(setter);
+    if (error !== undefined) this.ctx.raise(at, error, `the setter '${place.name}'`);
+  }
+
   // Whether the class whose constructor or method this is declares a field of this name.
   private selfDeclares(this: Mut<this>, name: string): boolean {
     const self = this.ctx.st.self?.type;

@@ -155,7 +155,9 @@ function classMember(c: Mut<Cursor>): ClassMember {
     const name = memberName(c);
     const params = parameters(c);
     const returnType = returnAnnotation(c);
-    const throws = documentedThrows(c, start, undefined);
+    const written = throwsClause(c);
+    const doc = documentedThrows(c, start, written);
+    const throws = written ?? doc;
     let accessor: Extract<ClassMember, { kind: "get" | "set" }> = { id: nextId(c.ids), ...member, kind, name, params, returnType, body: memberBody(c), end: c.end() };
     if (throws !== undefined) accessor.throws = throws;
     return accessor;

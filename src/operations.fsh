@@ -416,6 +416,9 @@ export class Operations<C extends Context> {
       const returnsFrom = declared !== undefined ? declared.bodyId : getterId;
       const run = this.ctx.instanceOf(returnsFrom, undefined);
       const returns = this.ctx.returnOf(run, e);
+      // As with a method, the error is the implementation's own, or what an abstract declaration says.
+      const error = this.ctx.errorOf(instance) ?? (returnsFrom !== getterId ? this.ctx.errorOf(run) : undefined);
+      if (error !== undefined) this.ctx.raise(e, error, `the getter '${e.name}'`);
       // A getter's reference borrows from its object.
       if (this.typing().holdsRef(returns)) this.expecting().borrowsAt(e, [cloneExpr(e.object)]);
       return this.receivers().linked(e) ? this.receivers().optional(returns, { start: e.start, end: e.end }) : returns;
@@ -615,6 +618,7 @@ export class Operations<C extends Context> {
     }
     const target = this.coercion().assignable(e.target, op !== "=");
     const place = this.expecting().bare(e.target);
+    this.coercion().setterRaises(e, e.target);
     const untyped = op === "=" ? this.ctx.untyped(place) : undefined;
     if (untyped?.waiting === true) return this.typesFirst(e, place);
     if (op === "=") this.ctx.expect(e.value, target);

@@ -832,6 +832,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   expr(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
     this.exprIn(cx, e, consume, discarded);
+    // A getter or a setter that throws raises where it is read or written.
+    if ((e.kind === "member" || e.kind === "assign" || e.kind === "update") && cx.instance.raises.has(e)) this.raising(cx);
     if (this.bases.has(e.id) && !this.afterBase.has(e.id)) this.afterBase.set(e.id, join(this.state, null));
   }
 
