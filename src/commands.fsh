@@ -19,6 +19,7 @@ export const COMMANDS: Command[] = [
   },
   { name: "check", summary: "check a program without building it", usage: ["fishc check [<file.fsh>] [-p <member>] [--offline] [--timings] [--timings-json <path>] [--no-check-cache] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]..."] },
   { name: "run", summary: "build a program and run it, or run a script fish.toml names", usage: ["fishc run [<file.fsh>] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--timings] [--timings-json <path>] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]", "fishc run <script> [<args>...]"] },
+  { name: "debug", summary: "build a program with debug info and open it in lldb, showing Fish values", usage: ["fishc debug [<file.fsh>] [--release] [--offline] [--locked] [-- <args>...]"] },
   { name: "watch", summary: "rebuild and rerun a program whenever its files change", usage: ["fishc watch [<file.fsh>] [--release] [-g] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--timings] [--clear] [--debounce <ms>] [--watch <path>]... [--flag <name>[=<value>]]... [-- <args>...]", "fishc watch [<file.fsh>] --check [--timings]"] },
   { name: "dev", summary: "serve a program, swapping in its changed handlers while connections and state stay", usage: ["fishc dev [<file.fsh>] [--locked]"] },
   { name: "repl", summary: "try lines of Fish one at a time", usage: ["fishc repl"] },

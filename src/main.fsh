@@ -86,7 +86,7 @@ import { split, syncUnwind } from "./split.fsh";
 import { allocators, allocs, allocsDiff, allocsJson, formatAllocs, readAllocs } from "./allocs.fsh";
 import { formatLayouts, laidOutCheck, layoutsJson, layoutsOf, probedType, probing } from "./typelayout.fsh";
 import { binaryFunctions, bloat, bloatDiff, bloatJson, formatBloat, irFunctions, readBloat, type Sized } from "./bloat.fsh";
-import { withDebugInfo } from "./debuginfo.fsh";
+import { LLDB_RULES, withDebugInfo } from "./debuginfo.fsh";
 import { coverageReport, withCoverage } from "./coverage.fsh";
 import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
@@ -4758,7 +4758,7 @@ async function main(): Promise<void> {
   // `<name>.fsh` is here to run instead.
   const dashes = given.indexOf("--");
   const called = command === "run" && named !== undefined && !named.endsWith(".fsh") && (dashes === -1 || given.indexOf(named!) < dashes) ? scriptCalled(named!) : undefined;
-  const file = called !== undefined && existsSync(`${named!}.fsh`) ? `${named!}.fsh` : (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
+  const file = called !== undefined && existsSync(`${named!}.fsh`) ? `${named!}.fsh` : (command === "run" || command === "watch" || command === "debug") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
   if (called !== undefined && file === undefined) process.exit(ranScript(called!, positionals.slice(2)));
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
@@ -5500,7 +5500,7 @@ async function main(): Promise<void> {
   let target = file;
   let out = values.out;
   // With no file, the package around the working directory is built, as cargo builds one.
-  if ((command === "build" || command === "check" || command === "run" || command === "watch" || command === "dev") && file === undefined && lib === undefined) {
+  if ((command === "build" || command === "check" || command === "run" || command === "watch" || command === "dev" || command === "debug") && file === undefined && lib === undefined) {
     const found = findManifest(process.cwd()) ?? fail(`fishc ${command ?? ""}: no ${MANIFEST} here or in any directory above; give a file to build, or make a package with 'fishc new <name>' or 'fishc init'`);
     try {
       const manifest = loadManifest(found, "entry");
@@ -5595,6 +5595,28 @@ async function main(): Promise<void> {
       else console.error((e as { message: string }).message);
     } finally {
       if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+    }
+    process.exit(code);
+  }
+  if (command === "debug" && target !== undefined) {
+    if (values.out !== undefined || flags.some((k) => k !== "panic" && k !== "debug" && k !== "release" && k !== "offline" && k !== "locked")) fail(usageOf("debug"));
+    const lldb = Bun.which("lldb") ?? fail("fishc debug: no lldb on PATH; install LLVM's lldb, or on macOS the Xcode command line tools");
+    // The display rules, and a lone file's binary, go in a scratch directory removed once lldb exits.
+    const scratch = mkdtempSync(join(tmpdir(), "fishc-debug-"));
+    const binary = out ?? join(scratch, basename(target, ".fsh"));
+    const rules = join(scratch, "fish_lldb.py");
+    let code = 1;
+    try {
+      writeFileSync(rules, LLDB_RULES);
+      let looked: string[] = [];
+      const made = built(sessionFor(), target, binary, release, panic, [...links], linking({ ...hostTarget(), package: dirname(resolve(target)) }), false, true, looked);
+      for (const w of made.warnings) console.error(painted(w, target, readFileSync(target, "utf8"), "warning"));
+      code = ranProgram(lldb, ["-o", `command script import ${JSON.stringify(rules)}`, "--", binary, ...programArgs]);
+    } catch (e) {
+      if (e instanceof CompileError) console.error(painted(e, target, readFileSync(target, "utf8")));
+      else console.error((e as { message: string }).message);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
     }
     process.exit(code);
   }
