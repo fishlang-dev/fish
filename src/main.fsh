@@ -48,6 +48,7 @@ import { git } from "./git.fsh";
 import { createHash } from "node:crypto";
 import { directive, fix, migrations, REJECTS, type Hit, type Imported } from "./migrate.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
+import { explainRule, ruleList } from "./lintrules.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
@@ -3996,6 +3997,7 @@ async function main(): Promise<void> {
           shadow: { type: "boolean" },
           sanitize: { type: "string", multiple: true },
           rule: { type: "string", multiple: true },
+          explain: { type: "string" },
           "pgo-instrument": { type: "boolean" },
           pgo: { type: "string", multiple: true },
           timeout: { type: "string" },
@@ -4354,7 +4356,14 @@ async function main(): Promise<void> {
   }
   if (command === "lint") {
     let paths = positionals.slice(1);
-    if (flags.some((k) => k !== "panic" && k !== "fix" && k !== "rule" && k !== "json") || values.panic !== "unwind") fail(usageOf("lint"));
+    if (values.panic !== "unwind") fail(usageOf("lint"));
+    if (values.list === true || values.explain !== undefined) {
+      if (paths.length > 0 || flags.some((k) => k !== "panic" && k !== "list" && k !== "explain") || (values.list === true && values.explain !== undefined)) fail(usageOf("lint"));
+      if (values.list === true) console.log(ruleList());
+      else console.log(explainRule(values.explain!) ?? fail(`fishc lint: '${values.explain!}' isn't a rule; the rules are ${RULES.join(", ")}`));
+      process.exit(0);
+    }
+    if (flags.some((k) => k !== "panic" && k !== "fix" && k !== "rule" && k !== "json")) fail(usageOf("lint"));
     const rules = values.rule === undefined ? undefined : [...values.rule];
     const unknown = rules === undefined ? undefined : rules.find((r) => !RULES.includes(r));
     if (unknown !== undefined) fail(`fishc lint: '${unknown}' isn't a rule; the rules are ${RULES.join(", ")}`);
