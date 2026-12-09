@@ -65,6 +65,7 @@ export class Builtins<C extends Context> {
       this.ctx.tables().kindTests.setId(e.id, "Array");
       return { type: "boolean", what: "'Array.isArray'" };
     }
+    if (callee.name === "fromAsync") return this.fromAsync(e, at);
     if (callee.name !== "from") throw catalogued("E0502", "expr.arrayNoStatic", [callee.name], callee.start, callee.end);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.arrayFromTypeArgs", [], e.start, e.end);
     if (e.args.length < 1 || e.args.length > 2) throw catalogued("E0504", "expr.arrayFromArgs", [], e.start, e.end);
@@ -117,6 +118,32 @@ export class Builtins<C extends Context> {
     const madeId = idOfExpr(made);
     const replaced = this.ctx.tables().rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
     return this.receivers().callMade(replaced);
+  }
+
+  // `Array.fromAsync(xs)`: an async generator collected in order by the prelude's helper, or an
+  // array of promises, which already run, awaited together as `Promise.all` of it.
+  /** @throws {CompileError} */
+  private fromAsync(this: Mut<this>, e: Ref<Call>, at: Ref<Span>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["Array.fromAsync"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.arrayFromAsyncArgs", [], e.start, e.end);
+    const source: Ref<Expr> = e.args[0]!;
+    let promises = source.kind === "array";
+    if (!promises) {
+      const t = this.ctx.value(source);
+      const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const r = recOf(this.typing(), held);
+      const er = isArray(this.typing(), held) ? recOf(this.typing(), this.typing().rec(held as ArrayType).element) : undefined;
+      promises = er !== undefined && er.kind === "dyn" && this.typing().promiseElement(er.of) !== undefined;
+      if (!promises && (r === undefined || r.kind === "dyn" || this.typing().yieldsOf(held, true) === undefined)) throw catalogued("E0119", "expr.arrayFromAsyncSource", [this.typing().show(t)], source.start, source.end);
+    }
+    let callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "array collect async", start: at.start, end: at.end };
+    if (promises) {
+      if (!this.ctx.view().awaitedNow.has(e)) throw catalogued("E0305", "expr.arrayFromAsyncAwaited", [], e.start, e.end);
+      const promise: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Promise", start: at.start, end: at.end };
+      callee = { id: nextId(this.ctx.tables().ids), kind: "member", object: promise, name: "all", optional: false, start: at.start, end: at.end };
+    }
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee, args: [cloneExpr(source)], typeArgs: [], optional: false, start: e.start, end: e.end });
+    return this.receivers().callMade(made);
   }
 
   // `Array.from(fixed)` clones a fixed array's elements onto a new array; with a function, it is
