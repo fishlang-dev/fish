@@ -220,8 +220,23 @@ int64_t fsh_rt_restart_wait(int64_t fd, int64_t ms) {
   return said;
 }
 
+// serve's reusePort: this thread's next TCP bind sets SO_REUSEPORT. TcpListener.bind binds in its
+// first poll, on the thread that asked, so the mark is taken by that bind and no other. Gives 0
+// where the system has no SO_REUSEPORT.
+static _Thread_local int fsh_reuse_port_next = 0;
+int32_t fsh_rt_tcp_reuse_port(void) {
+#ifdef SO_REUSEPORT
+  fsh_reuse_port_next = 1;
+  return 1;
+#else
+  return 0;
+#endif
+}
+
 // 'TcpListener.bind(host, port)': listening at once, or 5 with the reason.
 int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str **message) {
+  int reuse_port = fsh_reuse_port_next;
+  fsh_reuse_port_next = 0;
   fsh_sim_init();
   if (fsh_sim_active) {
     char norm[64];
@@ -254,6 +269,15 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
   if (fd < 0) return fsh_io_failed(message, "can't make a socket", "socket");
   int on = 1, off = 0;
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+#ifdef SO_REUSEPORT
+  if (reuse_port && setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on) < 0) {
+    int32_t failed = fsh_io_failed(message, "can't share the port", "setsockopt");
+    close(fd);
+    return failed;
+  }
+#else
+  (void)reuse_port;
+#endif
   // "::" takes IPv4 clients too, unless asked for IPv6 only.
   if (at.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
   if (bind(fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0 || listen(fd, 128) < 0) {

@@ -1419,8 +1419,10 @@ type ServeInfo = { hostname: string; port: i64 };
 // Server-Timing header res.timing adds, which tells clients how the server spends its time; it
 // is on unless NODE_ENV is production, as Express treats that variable. error builds the
 // response for a handler that panicked, given the panic, as Bun's does, in place of an empty 500;
-// it runs as a task of its own, and if it panics too the client gets the empty 500.
-type ServeOptions = { listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; maxHeaderSize?: i64; headerTimeout?: i64; idleTimeout?: i64; writeTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean; error?: ServeErrorHandler };
+// it runs as a task of its own, and if it panics too the client gets the empty 500. reusePort:
+// true binds with SO_REUSEPORT, so several processes, or servers, can listen on one port and the
+// system shares connections among them, as Bun's does; each binding the port must ask for it.
+type ServeOptions = { reusePort?: boolean; listen?: { hostname?: string; port?: i64 }[]; port?: i64; hostname?: string; unix?: string; tls?: { cert: string; key: string }; listener?: TlsListener; signal?: AbortSignal; onListen?: (info: ServeInfo) => void; maxBodySize?: i64; maxHeaderSize?: i64; headerTimeout?: i64; idleTimeout?: i64; writeTimeout?: i64; trace?: boolean; restart?: boolean; trustProxy?: string[]; server?: string; limits?: { maxRequestBytes?: i64; maxRequestTasks?: i64; maxRequestCpuMs?: i64 }; maxConnections?: i64; serverTiming?: boolean; error?: ServeErrorHandler };
 type ServeHandler = (req: Request) => Promise<Response>;
 type ServeErrorHandler = (e: TaskPanic) => Response;
 // What serve's options settle for each connection, under a name no program can write.
@@ -1510,6 +1512,8 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   const addresses = options.listen;
   if (addresses !== null && (unix !== null || ready !== null || options.port !== null || options.hostname !== null)) throw new IoError("serve takes 'listen' in place of 'port', 'hostname', 'unix' and 'listener', not beside them");
   if (addresses !== null && addresses.length === 0) throw new IoError("serve's 'listen' lists no addresses; give at least one");
+  const reusePort = options.reusePort === true;
+  if (reusePort && (unix !== null || ready !== null)) throw new IoError("serve's reusePort shares a TCP port; it can't go beside 'unix' or 'listener'");
   let hostname = "0.0.0.0";
   const h = options.hostname;
   if (h !== null) hostname = h;
@@ -1575,6 +1579,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   } else if (addresses !== null) {
     for (const a of addresses) {
       const name = a.hostname ?? "0.0.0.0";
+      if (reusePort) __serveReusePort();
       const made = await TcpListener.bind(name, a.port ?? 8000);
       listeners.push(__serveTls(made, cert.clone(), key.clone()));
       names.push(name);
@@ -1582,7 +1587,10 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   } else {
     let made: TcpListener;
     if (unix !== null) made = await TcpListener.unix(unix);
-    else made = await TcpListener.bind(hostname, port);
+    else {
+      if (reusePort) __serveReusePort();
+      made = await TcpListener.bind(hostname, port);
+    }
     listeners.push(__serveTls(made, cert.clone(), key.clone()));
     names.push(hostname);
   }
@@ -1613,6 +1621,13 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
     socket = null;
   }
   return new HttpServer(bound, stopper, ended);
+}
+
+declare function fsh_rt_tcp_reuse_port(): i32;
+
+// Has the bind awaited next on this thread set SO_REUSEPORT; nothing may be awaited between.
+function __serveReusePort(): void throws IoError {
+  if (unsafe { fsh_rt_tcp_reuse_port() } === 0) throw new IoError("serve's reusePort needs SO_REUSEPORT, which this system doesn't have");
 }
 
 function __serveErrorOf(given: ServeErrorHandler | null): __serveError {

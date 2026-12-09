@@ -70,3 +70,49 @@ async function main(): Promise<void> {
   const res = await redirect(bad);
   console.log(res.status);
 }
+// case: serve_reuse_port
+// expect: HTTP/1.1 200 OK|one
+// expect: HTTP/1.1 200 OK|two
+// expect: refused
+// expect: serve's reusePort shares a TCP port; it can't go beside 'unix' or 'listener'
+// reusePort lets a second server listen on a port the first holds, while one not asking for it
+// is still refused. The second server stops first, so the last request reaches the first.
+async function ask(port: i64): Promise<string> throws IoError | AbortError {
+  const conn = await TcpStream.connect("127.0.0.1", port);
+  await conn.write(new TextEncoder().encode("GET / HTTP/1.1\r\nHost: h\r\nConnection: close\r\n\r\n"));
+  let all: u8[] = [];
+  while (true) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) break;
+    for (const b of got) all.push(b);
+  }
+  const text = new TextDecoder().decode(all);
+  return text.split("\r\n")[0] + "|" + text.split("\r\n\r\n")[1];
+}
+
+async function main(): Promise<void> throws IoError | AbortError {
+  const first = await serve({ hostname: "127.0.0.1", port: 0, reusePort: true }, async (req: Request) => new Response("one"));
+  const port = first.port;
+  const second = await serve({ hostname: "127.0.0.1", port: port, reusePort: true }, async (req: Request) => new Response("two"));
+  second.stop();
+  await second.finished;
+  console.log(await ask(port));
+  const third = await serve({ hostname: "127.0.0.1", port: port, reusePort: true }, async (req: Request) => new Response("two"));
+  first.stop();
+  await first.finished;
+  console.log(await ask(port));
+  try {
+    await serve({ hostname: "127.0.0.1", port: port }, async (req: Request) => new Response("three"));
+    console.log("served");
+  } catch (e) {
+    console.log("refused");
+  }
+  third.stop();
+  await third.finished;
+  try {
+    await serve({ unix: "/tmp/fish-reuse-port.sock", reusePort: true }, async (req: Request) => new Response("four"));
+    console.log("served");
+  } catch (e) {
+    console.log(e.message);
+  }
+}
