@@ -247,16 +247,103 @@ function main() {
   sure(x > 5, "big");
 }
 // case: assert_node_other_names
-// error: 'std:assert' has no export named 'equal'
-import { equal } from "node:assert";
+// error: 'std:assert' has no export named 'notStrictEqual'
+import { notStrictEqual } from "node:assert";
 function main() {
-  equal(1, 1);
+  notStrictEqual(1, 2);
 }
-// case: assert_node_other_members
-// error: 'std:assert' has no export named 'strictEqual'; it has 'ok'
+// case: assert_node_comparisons_pass
+// expect: done 3
+import assert from "node:assert";
+import { equal, notEqual, strictEqual, deepStrictEqual } from "node:assert";
+@derive(Eq)
+class Point {
+  constructor(public x: i64, public y: i64) {}
+}
+function main() {
+  const xs = [1, 2, 3];
+  const [a, b]: [string, string] = ["a", "b"];
+  equal(1 + 1, 2);
+  notEqual(a, b);
+  strictEqual(0.0 / 0.0, 0.0 / 0.0);
+  deepStrictEqual(xs, [1, 2, 3]);
+  deepStrictEqual({ a: 1, b: "x" }, { a: 1, b: "x" });
+  assert.deepStrictEqual(new Point(1, 2), new Point(1, 2), "points");
+  assert.strictEqual(xs.length, 3);
+  console.log("done", xs.length);
+}
+// case: assert_node_strict_equal_fails
+// panic: assert_node_strict_equal_fails.fsh:6:3:
+// panic: assertion failed: n * 2 === 5
+import { strictEqual } from "node:assert";
+function main() {
+  const n = 2;
+  strictEqual(n * 2, 5);
+}
+// case: assert_node_deep_equal_message
+// panic: assert_node_deep_equal_message.fsh:5:3:
+// panic: lists differ
 import assert from "node:assert";
 function main() {
-  assert.strictEqual(1, 1);
+  assert.deepStrictEqual([1, 2], [1, 3], "lists differ");
+}
+// case: assert_node_not_equal_fails
+// panic: assertion failed: name !== "fish"
+import * as check from "assert";
+function main() {
+  const name = "fish";
+  check.notEqual(name, "fish");
+}
+// case: assert_node_equal_types
+// error: have no overlap
+import { equal } from "node:assert";
+function main() {
+  const n: i64 = 1;
+  equal(n, "1");
+}
+// case: assert_node_equal_arguments
+// error: 'strictEqual' takes the actual value, the expected one and an optional message
+import { strictEqual } from "node:assert";
+function main() {
+  strictEqual(1);
+}
+// case: assert_node_throws_pass
+// expect: threw
+import assert from "node:assert";
+class ParseError {
+  constructor(public at: i64) {}
+}
+function parse(s: string): i64 throws ParseError {
+  if (s === "") throw new ParseError(0);
+  return s.length;
+}
+function main() {
+  assert.throws(() => parse(""));
+  assert.throws((): void throws string => { throw "no"; }, "strings too");
+  console.log("threw");
+}
+// case: assert_node_throws_fails
+// panic: assert_node_throws_fails.fsh:9:3:
+// panic: Missing expected exception.
+import { throws } from "node:assert";
+function parse(s: string): i64 throws string {
+  if (s === "") throw "empty";
+  return s.length;
+}
+function main() {
+  throws(() => parse("fish"));
+}
+// case: assert_node_throws_message
+// panic: Missing expected exception: parse accepts it
+import { throws } from "node:assert";
+function main() {
+  throws((): void throws string => { if (1 > 2) throw "no"; }, "parse accepts it");
+}
+// case: assert_node_throws_cannot_throw
+// error: 'throws' takes a function that can throw, and this one can't, so the assertion would always fail
+import { throws } from "node:assert";
+function main() {
+  throws(() => 5);
 }
 // case: skip_own_function
 // expect: skipped 3

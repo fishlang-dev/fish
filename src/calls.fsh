@@ -5,7 +5,7 @@ import { rustClassOf } from "./rust.fsh";
 import { cloneSignature } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean, suggestion } from "./suggest.fsh";
-import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
+import type { BinaryOp, Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
 import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -211,7 +211,9 @@ export class Calls<C extends Context> {
       const viewed = this.ctx.tables().typing.jsView(held);
       throw new CompileError(callable ? "E1005" : "E0503", callable ? `'${target.js.name}' from '${target.js.module}' holds a function, and functions crossing between Fish and JS aren't supported yet` : `this expression is not callable: type '${this.typing().show(viewed)}' has no call signatures`, e.start, e.end);
     }
-    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "ok" && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert") return this.assertion(e);
+    const asserting = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert" ? target.name.replace(/-fsh\d+$/, "") : undefined;
+    if (asserting === "ok") return this.assertion(e);
+    if (asserting !== undefined) return this.assertionOf(e, asserting, target!.name);
     const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
     if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
@@ -1167,6 +1169,48 @@ export class Calls<C extends Context> {
     const tb = this.ctx.tables();
     tb.asserts.setId(e.id, textAt(tb.files, { start: e.args[0]!.start, end: e.args[0]!.end }));
     return { type: "void", what: "'assert'" };
+  }
+
+  // node:assert's comparisons and `throws`, made assertions so they panic at the call. Each
+  // comparison is `===` (`!==` for notEqual), Fish's value equality; the strict ones compare floats
+  // as SameValue, as Node's do. `throws` asserts std's `__threw(fn)`, failing as Node words it.
+  /** @throws {CompileError} */
+  private assertionOf(this: Mut<this>, e: Ref<Call>, name: string, stdName: string): { type: Type; what: string } {
+    const takes: usize = name === "throws" ? 1 : 2;
+    if (e.typeArgs.length > 0 || e.args.length < takes || e.args.length > takes + 1 || e.args.some((a) => a.kind === "spread")) {
+      const usage = name === "throws" ? "a function that throws and an optional message, as in 'throws(() => parse(\"\"))'" : "the actual value, the expected one and an optional message, as in 'strictEqual(sum, 3)'";
+      throw new CompileError("E0504", `'${name}' takes ${usage}`, e.start, e.end);
+    }
+    const first: Ref<Expr> = e.args[0]!;
+    const given: Ref<Expr> | undefined = e.args.length > takes ? e.args[takes]! : undefined;
+    if (name !== "throws") {
+      const second: Ref<Expr> = e.args[1]!;
+      const op: BinaryOp = name === "notEqual" ? "!==" : "===";
+      const compared: Expr = { id: this.nextNode(), kind: "binary", op, left: cloneExpr(first), right: cloneExpr(second), start: first.start, end: second.end };
+      if (name !== "equal" && name !== "notEqual") this.ctx.tables().sameValues.addId(compared.id);
+      const shown = `${textAt(this.ctx.tables().files, { start: first.start, end: first.end })} ${op} ${textAt(this.ctx.tables().files, { start: second.start, end: second.end })}`;
+      const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: cloneExpr(e.callee), typeArgs: [], args: given === undefined ? [compared] : [compared, cloneExpr(given)], optional: e.optional, start: e.start, end: e.end });
+      if (made.kind !== "call") throw new CompileError("E0504", `'${name}' compares two values`, e.start, e.end);
+      const checked = this.assertion(made);
+      this.ctx.tables().asserts.setId(made.id, shown);
+      return checked;
+    }
+    const threw: Expr = { id: this.nextNode(), kind: "call", callee: { id: this.nextNode(), kind: "ident", name: stdName.replace("throws", "__threw"), start: first.start, end: first.end }, typeArgs: [], args: [cloneExpr(first)], optional: false, start: first.start, end: first.end };
+    const missing: Expr = { id: this.nextNode(), kind: "string", value: given === undefined ? "Missing expected exception." : "Missing expected exception: ", start: e.start, end: e.end };
+    const message: Expr = given === undefined ? missing : { id: this.nextNode(), kind: "binary", op: "+", left: missing, right: cloneExpr(given), start: given.start, end: given.end };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: cloneExpr(e.callee), typeArgs: [], args: [threw, message], optional: e.optional, start: e.start, end: e.end });
+    if (made.kind !== "call") throw new CompileError("E0504", "'throws' takes a function", e.start, e.end);
+    try {
+      return this.assertion(made);
+    } catch (err) {
+      // `__threw` infers what the function throws, which one that can't throw doesn't say.
+      if (err instanceof CompileError && err.code === "E0104" && err.start === first.start) throw new CompileError("E0504", "'throws' takes a function that can throw, and this one can't, so the assertion would always fail", first.start, first.end);
+      throw err;
+    }
+  }
+
+  private nextNode(this: Mut<this>): usize {
+    return nextId(this.ctx.tables().ids);
   }
 
   // The message names both types, and rendering them on every argument was a large share of
