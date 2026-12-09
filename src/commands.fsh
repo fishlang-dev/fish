@@ -22,6 +22,7 @@ export const COMMANDS: Command[] = [
   { name: "watch", summary: "rebuild and rerun a program whenever its files change", usage: ["fishc watch [<file.fsh>] [--release] [-g] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--timings] [--clear] [--debounce <ms>] [--watch <path>]... [--flag <name>[=<value>]]... [-- <args>...]", "fishc watch [<file.fsh>] --check [--timings]"] },
   { name: "dev", summary: "serve a program, swapping in its changed handlers while connections and state stay", usage: ["fishc dev [<file.fsh>] [--locked]"] },
   { name: "repl", summary: "try lines of Fish one at a time", usage: ["fishc repl"] },
+  { name: "jupyter", summary: "run a Jupyter kernel for Fish notebooks, or install its kernelspec", usage: ["fishc jupyter <connection-file>", "fishc jupyter install"] },
   { name: "new", summary: "make a package in a new directory", usage: ["fishc new <name> [--template api]"] },
   { name: "init", summary: "make a package in this directory", usage: ["fishc init [<name>] [--template api]"] },
   { name: "add", summary: "add a dependency from the registry, a path or git", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
