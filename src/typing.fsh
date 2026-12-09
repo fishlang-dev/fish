@@ -680,7 +680,9 @@ export const SLEEP = 21 as FutureType;
 // Over an array of `Promise<T>` values, `array` is its type, and the frame holds the array, the
 // values and a flag per future instead. `aggregate` is the AggregateError an `any` throws when
 // every future fails.
-export type Combined = { kind: "all" | "race" | "allSettled" | "any"; futures: (FutureType | HandleType | DynType)[]; array?: ArrayType; aggregate?: ClassType; at: { start: usize; end: usize } };
+// `select` is a race whose value says which future won; `signals` marks the AbortSignals in its
+// list, each waited on as a sleep that never ends unless the signal aborts.
+export type Combined = { kind: "all" | "race" | "allSettled" | "any" | "select"; futures: (FutureType | HandleType | DynType)[]; array?: ArrayType; aggregate?: ClassType; signals?: boolean[]; at: { start: usize; end: usize } };
 
 // `yieldNow()`'s future, which is pending once, then done.
 export const YIELD_NOW = 22 as FutureType;
@@ -1992,10 +1994,23 @@ export class Typing {
       const r = this.rec(f);
       if (r.kind === "future") for (const p of r.params) params.push({ ...p });
     }
-    const key = this.declaredKey("future", `Promise.${c.kind} ${c.futures.map((f) => this.part(f)).join(",")}`, "", true);
+    const signals = c.signals !== undefined ? ` ${c.signals.map((x) => (x ? "s" : "f")).join("")}` : "";
+    const key = this.declaredKey("future", `Promise.${c.kind} ${c.futures.map((f) => this.part(f)).join(",")}${signals}`, "", true);
     const t = this.made<FutureType>({ kind: "future", name: `Promise.${c.kind}`, gives, throws, fields: [], params, frame, concrete: true }, key);
     this.combinedOf.set(t, c);
     return t;
+  }
+
+  // What `select` gives: `{ index, value }` for each future in its list by its position there,
+  // the AbortSignals' positions left out.
+  selectedType(this: Mut<this>, combined: Ref<Combined>): Type {
+    let members: Type[] = [];
+    for (let i: usize = 0; i < combined.futures.length; i++) {
+      if (combined.signals !== undefined && combined.signals[i] === true) continue;
+      const [index, value] = [this.literalType(BigInt(i)), this.givenBy(combined.futures[i]!)];
+      members.push(this.objectType([{ name: "index", type: index }, { name: "value", type: value }]));
+    }
+    return this.unionType(members);
   }
 
   combinedFuture(this: Mut<this>, combined: Combined): FutureType {
@@ -2028,6 +2043,10 @@ export class Typing {
     if (kind === "allSettled") {
       const tuple = this.tupleType(kept);
       return this.makeCombinedFuture(combined, tuple, undefined, frame);
+    }
+    if (kind === "select") {
+      const selected = this.selectedType(combined);
+      return this.makeCombinedFuture(combined, selected, allThrown, frame);
     }
     const gives = this.unionType(combined.futures.map((t) => this.givenBy(t)));
     if (kind === "race") return this.makeCombinedFuture(combined, gives, allThrown, frame);

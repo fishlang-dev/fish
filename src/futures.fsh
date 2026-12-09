@@ -395,7 +395,7 @@ export class Futures<H extends CodegenHost> {
     const line = `${this.host.tables.typing.described(t)} ${this.host.siteName({ start: site.start, end: site.end })}`;
     const name = `@fsh.combine.${this.host.stableId("combine", line, typeOwner(t))}`;
     this.host.combinePolls.set(t, name);
-    const { kind, futures, at, array } = this.host.tables.typing.combinedOf.get(t)!;
+    const { kind, futures, at, array, signals } = this.host.tables.typing.combinedOf.get(t)!;
     if (array !== undefined) return this.combineArray(t, name, kind, array, { start: at.start, end: at.end });
     const saved = this.host.setAside();
     const field = (cg: Mut<H>, i: usize) => {
@@ -460,7 +460,18 @@ export class Futures<H extends CodegenHost> {
       const v = step.value(this.host) ?? "zeroinitializer";
       finished(this.host, futureAt, f);
       this.host.emit(`store i32 2, ptr ${doneAt}`);
-      if (kind === "race" || kind === "any") {
+      if (signals !== undefined && signals[i] === true) this.host.emit("unreachable");
+      else if (kind === "select") {
+        // The winner's value, tagged with its place in the list.
+        cancelOthers(this.host, i);
+        const value = valueOf(this.host, f);
+        const index = this.host.tables.typing.literalType(BigInt(i));
+        const member = this.host.tables.typing.objectType([{ name: "index", type: index }, { name: "value", type: value }]);
+        // The index is a literal type, which holds nothing; the member it is in says it.
+        const made = this.objectOf(member, "value", v);
+        const picked = this.host.convert(made, member, this.host.tables.typing.rec(t).gives);
+        finishWith(this.host, 1, picked);
+      } else if (kind === "race" || kind === "any") {
         cancelOthers(this.host, i);
         const valueOf3 = valueOf(this.host, f);
         const convert2 = this.host.convert(v, valueOf3, this.host.tables.typing.rec(t).gives);
@@ -481,7 +492,7 @@ export class Futures<H extends CodegenHost> {
         const error = step.error(this.host);
         finished(this.host, futureAt, f);
         this.host.emit(`store i32 2, ptr ${doneAt}`);
-        if (kind === "all" || kind === "race") {
+        if (kind === "all" || kind === "race" || kind === "select") {
           cancelOthers(this.host, i);
           const convert3 = this.host.convert(error, thrown, this.host.tables.typing.rec(t).throws!);
           finishWith(this.host, 2, undefined, convert3);
@@ -497,7 +508,7 @@ export class Futures<H extends CodegenHost> {
       } else this.host.emit("unreachable");
       this.host.startBlock(skip);
     }
-    if (kind === "race") finishWith(this.host, 0);
+    if (kind === "race" || kind === "select") finishWith(this.host, 0);
     else {
       let all = "true";
       let iAt2: usize = 0;
@@ -713,7 +724,7 @@ export class Futures<H extends CodegenHost> {
 
   // `combinePoll` over an array of `Promise<T>` values. Its first poll makes the values array and
   // a flag per future, every one zero.
-  combineArray(this: Mut<this>, t: FutureType, name: string, kind: "all" | "race" | "allSettled" | "any", array: ArrayType, at: Ref<Span>): string {
+  combineArray(this: Mut<this>, t: FutureType, name: string, kind: "all" | "race" | "allSettled" | "any" | "select", array: ArrayType, at: Ref<Span>): string {
     const saved = this.host.setAside();
     const dyn = this.host.tables.typing.rec(array).element as DynType;
     const given = this.host.tables.typing.promiseElement(this.host.tables.typing.rec(dyn).of)!;

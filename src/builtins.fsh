@@ -814,14 +814,16 @@ export class Builtins<C extends Context> {
   }
 
   // `new Semaphore(n)` with n slots, and `new Channel<T>(capacity)`, of its type argument or the
-  // type expected of it.
+  // type expected of it; with no capacity a channel is unbounded and its `send` never waits.
   /** @throws {CompileError} */
   blockNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, which: "Semaphore" | "Channel", list: Ref<Expr[]>): Type {
-    const what = which === "Semaphore" ? "the number of slots it hands out, as in 'new Semaphore(4)'" : "how many values it holds before 'send' waits, as in 'new Channel<string>(8)'";
-    if (list.length !== 1 || e.typeArgs.length > (which === "Channel" ? 1 : 0)) throw new CompileError("E0504", `'${which}' takes ${what}`, e.start, e.end);
-    this.ctx.expect(list[0]!, "i64");
-    const t = this.ctx.value(list[0]!);
-    this.ctx.coerceAs(list[0]!, t, "i64", "argument of type ", " is not assignable to parameter of type ", "");
+    const what = which === "Semaphore" ? "the number of slots it hands out, as in 'new Semaphore(4)'" : "how many values it holds before 'send' waits, as in 'new Channel<string>(8)', or nothing for no limit";
+    if (list.length > 1 || (list.length === 0 && which === "Semaphore") || e.typeArgs.length > (which === "Channel" ? 1 : 0)) throw new CompileError("E0504", `'${which}' takes ${what}`, e.start, e.end);
+    if (list.length === 1) {
+      this.ctx.expect(list[0]!, "i64");
+      const t = this.ctx.value(list[0]!);
+      this.ctx.coerceAs(list[0]!, t, "i64", "argument of type ", " is not assignable to parameter of type ", "");
+    }
     if (which === "Semaphore") return this.ctx.tables().typing.blockType("Semaphore");
     const expected = this.ctx.exprsState.wanted.get(e);
     const r = recOf(this.typing(), expected);

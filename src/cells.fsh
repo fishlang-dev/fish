@@ -288,6 +288,15 @@ export class Cells<H extends CodegenHost> {
       this.host.emit(`${made} = call ptr @fsh_rt_signal_new()`);
       return made;
     }
+    // `new Channel<T>()` is unbounded, which the runtime takes a capacity of 0 for.
+    if (e.args === undefined || e.args.length === 0) {
+      const [end, size] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${end} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr null, i64 1`);
+      this.host.emit(`${size} = ptrtoint ptr ${end} to i64`);
+      const drop = this.dynamic().elementDrop(this.host.tables.typing.rec(t).of);
+      this.host.emit(`${made} = call ptr @fsh_rt_channel_new(i64 0, i64 ${size}, ptr ${drop})`);
+      return made;
+    }
     const n = this.host.value(e.args![0]!, false);
     if (this.host.tables.typing.rec(t).which === "Semaphore") {
       const negative = this.host.temp();

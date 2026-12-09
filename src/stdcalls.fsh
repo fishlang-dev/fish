@@ -23,6 +23,8 @@ import { Glue } from "./glue.fsh";
 import { Constants } from "./constants.fsh";
 import { Rendering } from "./rendering.fsh";
 
+const I64_MAX_TEXT = "9223372036854775807";
+
 // std's calls: files and processes, the methods of std's values and strings, panics and bounds,
 // and kept names.
 export class StdCalls<H extends CodegenHost> {
@@ -38,6 +40,21 @@ export class StdCalls<H extends CodegenHost> {
 
   futures(this: Mut<this>): Futures<H> {
     return new Futures(this.host);
+  }
+
+  // An AbortSignal in `select`'s list: a sleep that never ends on its own, holding a count on the
+  // signal, so only its abort settles it.
+  endlessSleep(this: Mut<this>, x: Ref<Expr>, future: FutureType): string {
+    const [made, handle, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const llvm = this.host.llvm(future);
+    this.host.emit(`${made} = insertvalue ${llvm} zeroinitializer, i64 ${I64_MAX_TEXT}, 1`);
+    const lent = this.host.value(x, false);
+    this.host.emit(`${handle} = load ptr, ptr ${lent}`);
+    const signal = this.host.tables.typing.blockType("AbortSignal");
+    const counted = this.host.copied(handle, signal);
+    const at = this.host.tables.typing.rec(future).frame.length - 2;
+    this.host.emit(`${next} = insertvalue ${llvm} ${made}, ptr ${counted}, ${at}`);
+    return next;
   }
 
   dynamic(this: Mut<this>): Dynamic<H> {
@@ -440,14 +457,15 @@ export class StdCalls<H extends CodegenHost> {
           return made;
         }
         const list = ((e.args.length > 0 ? e.args[0]! : undefined) as Extract<Expr, { kind: "array" }>).elements;
-        const given = list.map((x) => this.transfers().owned(x!));
+        const { futures, signals } = this.host.tables.typing.combinedOf.get(t)!;
+        const given = list.map((x, i) => (signals !== undefined && signals[i as usize] === true ? this.endlessSleep(x!, futures[i as usize] as FutureType) : this.transfers().owned(x!)));
         let frame = "zeroinitializer";
         let iAt2: usize = 0;
         for (const v of given) {
           const i = iAt2;
           iAt2++;
           const next = this.host.temp();
-          this.host.emit(`${next} = insertvalue ${this.host.llvm(t)} ${frame}, ${this.host.llvm(this.host.valueType(list[i]!))} ${v}, ${1 + 3 * i}`);
+          this.host.emit(`${next} = insertvalue ${this.host.llvm(t)} ${frame}, ${this.host.llvm(signals !== undefined && signals[i] === true ? futures[i]! : this.host.valueType(list[i]!))} ${v}, ${1 + 3 * i}`);
           frame = next;
         }
         return frame;
