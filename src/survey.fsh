@@ -1,5 +1,6 @@
-import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CompileError, locate } from "./diag.fsh";
 import { boundImport } from "./dynimports.fsh";
 import { countOf, dependencies, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
@@ -492,6 +493,136 @@ export function formatReadiness(all: Ref<Readiness[]>): string {
     lines.push("");
     lines.push("waiting on Fish, fewest blockers first");
     for (const r of waiting) lines.push(readinessLine(r));
+  }
+  return lines.join("\n");
+}
+
+// A V8 CPU profile's fields as read back, as Node's and Bun's `--cpu-prof` write them: each node's
+// frame, the node each sample landed in, and the span sampled in microseconds. A profile without
+// `samples` carries its counts in each node's `hitCount`.
+type ProfileFrame = { url?: string };
+type ProfileNode = { id?: i64; callFrame?: ProfileFrame; hitCount?: i64 };
+type CpuProfile = { nodes?: ProfileNode[]; samples?: i64[]; startTime?: f64; endTime?: f64 };
+
+// A file ranked by the time a profile spent in it: `share` of every sample, `ms` its estimated self
+// time.
+export type Profiled = { file: string; lines: usize; read: boolean; rewrites: usize; blockers: Blocker[]; samples: usize; share: f64; ms: f64 };
+// `elsewhere` is the share sampled outside the project's files: dependencies, the runtime, idle.
+export type ProfileRanking = { samples: usize; ms: f64; elsewhere: f64; unsampled: usize; files: Profiled[] };
+
+// The project's files a profile spent time in, by where porting pays most: those waiting on nothing
+// in Fish first, then the rest, each by most samples per line. Self time only, since porting a file
+// moves its own time, not its callees'.
+/** @throws {Error} */
+export function profileRanking(dir: string, text: string): ProfileRanking {
+  const bad = "it isn't a V8 CPU profile (.cpuprofile, as --cpu-prof writes)";
+  if (!text.trimStart().startsWith("{")) throw new Error(bad);
+  let p: CpuProfile = {};
+  try {
+    p = JSON.parse<CpuProfile>(text);
+  } catch (_e) {
+    throw new Error(bad);
+  }
+  const nodes: Ref<ProfileNode[] | undefined> = p.nodes;
+  if (nodes === undefined || !Array.isArray(nodes)) throw new Error(bad);
+  let hits = new Map<i64, usize>();
+  let urls = new Map<i64, string>();
+  for (const n of nodes) {
+    if (!isObject(n) || n.id === undefined) throw new Error(bad);
+    urls.set(n.id!, n.callFrame !== undefined && n.callFrame!.url !== undefined ? n.callFrame!.url! : "");
+    if (p.samples === undefined && n.hitCount !== undefined && n.hitCount! > 0) hits.set(n.id!, n.hitCount! as usize);
+  }
+  if (p.samples !== undefined) {
+    for (const id of p.samples!) {
+      const had = hits.get(id);
+      hits.set(id, (had !== undefined ? had : 0) + 1);
+    }
+  }
+  let ready = new Map<string, Readiness>();
+  for (const r of readiness(dir)) ready.set(r.file, r.clone());
+  let roots = [dir];
+  try {
+    const real = realpathSync(dir);
+    if (real !== dir) roots.push(real);
+  } catch (_e) {}
+  let perFile = new Map<string, usize>();
+  let total: usize = 0;
+  for (const [id, count] of hits) {
+    total += count;
+    const file = projectFile(urls.get(id) ?? "", roots, ready);
+    if (file === undefined) continue;
+    const had = perFile.get(file!);
+    perFile.set(file!, (had !== undefined ? had : 0) + count);
+  }
+  const span = p.startTime !== undefined && p.endTime !== undefined && p.endTime! > p.startTime! ? (p.endTime! - p.startTime!) / 1000 : 0;
+  let files: Profiled[] = [];
+  let inside: usize = 0;
+  for (const [file, samples] of perFile) {
+    inside += samples;
+    const r = ready.get(file)!;
+    const share = (samples as f64) / (total as f64);
+    files.push({ file, lines: r.lines, read: r.read, rewrites: r.rewrites, blockers: r.blockers.map((b) => ({ name: b.name, count: b.count })), samples, share, ms: share * span });
+  }
+  files.sort((a, b) => {
+    const waits = (a.blockers.length > 0 ? 1 : 0) - (b.blockers.length > 0 ? 1 : 0);
+    if (waits !== 0) return waits;
+    const dense = density(b) - density(a);
+    if (dense !== 0) return dense > 0 ? 1 : -1;
+    if (a.samples !== b.samples) return (b.samples as i64) - (a.samples as i64);
+    return a.file < b.file ? -1 : a.file > b.file ? 1 : 0;
+  });
+  return { samples: total, ms: span, elsewhere: total > 0 ? ((total - inside) as f64) / (total as f64) : 0, unsampled: ready.size - files.length, files };
+}
+
+// The project file a frame's URL names, by its path under the directory as given or its real path.
+function projectFile(url: string, roots: Ref<string[]>, ready: Ref<Map<string, Readiness>>): string | undefined {
+  let path = url;
+  if (url.startsWith("file://")) {
+    try {
+      path = fileURLToPath(url);
+    } catch (_e) {
+      return undefined;
+    }
+  }
+  if (!isAbsolute(path)) return undefined;
+  for (const root of roots) {
+    const rel = relative(root, path);
+    if (ready.has(rel)) return rel;
+  }
+  return undefined;
+}
+
+function density(f: Ref<Profiled>): f64 {
+  return (f.samples as f64) / ((f.lines > 0 ? f.lines : 1) as f64);
+}
+
+function percent(share: f64): string {
+  return `${(share * 100).toFixed(1)}%`;
+}
+
+function profiledLine(f: Ref<Profiled>, timed: boolean): string {
+  const time = timed ? `${percent(f.share)} (${Math.round(f.ms)} ms)` : percent(f.share);
+  const waits = f.blockers.map((b) => `${b.name} (${b.count})`).join(", ");
+  return `  ${f.file}  ${time}, ${plural(f.lines, "line")}, ${plural(f.rewrites, "rewrite")}${waits !== "" ? `: ${waits}` : ""}`;
+}
+
+// The ranking as text: the files ready to port, then those waiting on Fish, most time per line first.
+export function formatProfile(r: Ref<ProfileRanking>): string {
+  const timed = r.ms > 0;
+  const span = timed ? ` over ${Math.round(r.ms)} ms` : "";
+  let lines = [`fishc survey --profile: ${plural(r.samples, "sample")}${span}, ${percent(1 - r.elsewhere)} in ${plural(r.files.length, "file")} of the project, ${percent(r.elsewhere)} elsewhere`];
+  if (r.unsampled > 0) lines.push(`${plural(r.unsampled, "file")} took no sampled time`);
+  const ready = r.files.filter((f) => f.blockers.length === 0);
+  const waiting = r.files.filter((f) => f.blockers.length > 0);
+  if (ready.length > 0) {
+    lines.push("");
+    lines.push("ready to port, most time per line first");
+    for (const f of ready) lines.push(profiledLine(f, timed));
+  }
+  if (waiting.length > 0) {
+    lines.push("");
+    lines.push("waiting on Fish, most time per line first");
+    for (const f of waiting) lines.push(profiledLine(f, timed));
   }
   return lines.join("\n");
 }
