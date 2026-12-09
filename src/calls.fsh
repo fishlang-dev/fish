@@ -412,6 +412,20 @@ export class Calls<C extends Context> {
         if (filled.kind === "call") return this.calleeUtil(filled, targetId, util);
       }
     }
+    // So is a call leaving out comptime parameters with defaults, which their instance is made for.
+    const comptimeLeft: Ref<Param> | undefined = target.foreign !== true && e.args.length < target.params.length ? target.params[e.args.length]! : undefined;
+    if (comptimeLeft !== undefined && comptimeLeft.comptime && comptimeLeft.default !== undefined && !e.args.some((a) => a.kind === "spread")) {
+      let args: Expr[] = [];
+      for (const a of e.args) args.push(cloneExpr(a));
+      for (let i = e.args.length; i < target.params.length; i++) {
+        const p: Ref<Param> = target.params[i]!;
+        if (!p.comptime || p.default === undefined) break;
+        args.push(renumbered(cloneExpr(p.default), this.ctx.tables().ids));
+      }
+      const tb = this.ctx.tables();
+      const filled = tb.rewrites.replace(e, { ...callNode(e), args });
+      if (filled.kind === "call") return this.calleeUtil(filled, targetId, util);
+    }
     if (target.foreign === true && target.rust === undefined) {
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;

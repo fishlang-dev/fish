@@ -91,7 +91,12 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
     if (p.optional) throw new CompileError("E0408", "a parameter can't be both optional and have a default; the default already lets callers leave it out", p.start, p.end);
     if (kind === "set") throw new CompileError("E0408", "a setter's parameter can't have a default; an assignment always gives it a value", p.start, p.end);
     if (p.rest) throw new CompileError("E0408", "a rest parameter can't have a default; it is an empty array when nothing is passed", p.start, p.end);
-    if (p.comptime) throw new CompileError("E0801", "comptime parameters can't have defaults yet", p.start, p.end);
+    // A comptime parameter's default is given in place of the argument at each call leaving it
+    // out, which checks and runs it there, so it is a literal naming nothing the caller can't see.
+    if (p.comptime) {
+      if (!comptimeLiteral(p.default)) throw new CompileError("E0408", "a comptime parameter's default is given in place of the argument at each call leaving it out, so it is a literal: an integer, a boolean, a string or an array of strings, as in '= 3'", p.default.start, p.default.end);
+      continue;
+    }
     const type = p.type !== undefined ? cloneTypeNode(p.type) : literalType(tables.ids, p.default);
     // A destructured parameter with a default is a defaulted one under a hidden name, destructured next.
     const destructured = p.pattern.kind !== "ident";
@@ -123,6 +128,12 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
     firsts.push({ id: nextId(tables.ids), kind: "return", value: cloneExpr(value), start: value.start, end: value.end });
   }
   return firsts;
+}
+
+function comptimeLiteral(e: Ref<Expr>): boolean {
+  if (e.kind === "unary" && e.op === "-") return e.operand.kind === "int";
+  if (e.kind === "array") return e.elements.every((x) => x !== undefined && x.kind === "string");
+  return e.kind === "int" || e.kind === "bool" || e.kind === "string" || (e.kind === "template" && e.exprs.length === 0);
 }
 
 // The type a literal default says: `1` an i64, `1.5` an f64, `"a"` a string, `true` a boolean.
