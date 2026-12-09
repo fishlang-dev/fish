@@ -1134,3 +1134,23 @@ test("--files lists the files waiting on nothing first, then by fewest blockers"
   assert(md.code === 2 && md.err.includes("--files prints as text or json"), md.err);
   done(dir);
 });
+
+test("require calls and the Buffer and process globals count as built-in uses, with what of each is used", () => {
+  const dir = project([
+    ["a.ts", 'const fs = require("fs");\nexport const t = fs.readFileSync("x", "utf8");\n'],
+    ["b.ts", 'const { spawn } = require("child_process");\nexport const p = process.argv.length + process.hrtime()[0];\nexport const b = Buffer.from("a").length + Buffer.poolSize;\n'],
+    ["c.ts", 'import { readFileSync, watchFile } from "node:fs";\n'],
+  ]);
+  const r = survey(dir);
+  const all: Ref<Builtin[] | undefined> = r.builtins;
+  list(all !== undefined ? all.map((b) => `${b.module} ${b.files}/${b.used}: ${b.functions.map((f) => `${f.name} ${f.files}${f.fish ? "" : " (not in Fish)"}`).join(", ")}`) : [], [
+    "fs 2/2: readFileSync 2, watchFile 1 (not in Fish)",
+    "buffer 1/1: from 1, poolSize 1 (not in Fish)",
+    "child_process 1/1: spawn 1 (not in Fish)",
+    "process 0/1: argv 1, hrtime 1 (not in Fish)",
+  ], "the built-ins");
+  const text = formatReport(r);
+  assert(text.includes("                         readFileSync 2, watchFile 1 (not in Fish)"), text);
+  assert(/  process\s+1 file   in std: std:process, .*, none waiting/.test(text), text);
+  done(dir);
+});
