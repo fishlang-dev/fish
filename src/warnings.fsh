@@ -12,9 +12,9 @@ import { STD_BASE } from "./std.fsh";
 import { isQueryCall } from "./taint.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
-// statements control can never reach, calls that block an async function's thread, database
-// queries run once per row of another query, and state an await's cancellation could leave
-// half-changed.
+// `let`s nothing changes, statements control can never reach, calls that block an async function's
+// thread, database queries run once per row of another query, and state an await's cancellation
+// could leave half-changed.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
 // author can't change them.
@@ -45,7 +45,8 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   }
   // By where the name is written, since a generic body's instances, and a body checked again,
   // each declare it anew: it is unused only when no declaration of it is used.
-  let found = new Map<usize, { name: string; param: boolean; used: boolean }>();
+  // A `let` could be a `const` when no declaration of it is changed and `const` could declare each.
+  let found = new Map<usize, { name: string; param: boolean; used: boolean; constable: boolean }>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
@@ -61,8 +62,9 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
       const at = l.param ? paramPattern(node) : variable(node);
       if (at === undefined || at.kind !== "ident" || tables.generated.has(at) || tables.generated.hasId(node.id) || !warnable(at.name)) continue;
       const seen = found.get(at.start);
-      let entry = seen !== undefined ? seen : { name: at.name, param, used: false };
+      let entry = seen !== undefined ? seen : { name: at.name, param, used: false, constable: !param };
       entry.used = entry.used || used.has(lid);
+      entry.constable = entry.constable && tables.constable.has(lid) && !tables.changed.has(lid);
       found.set(at.start, entry);
     }
   }
@@ -73,7 +75,10 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
     if (!inStd(tables, b.start) && !tables.generated.has(b)) unreachableIn(tables, b.body, i, broken, continued, exhaustive, unreachable);
   }
   let all: CompileError[] = [];
-  for (const [start, e] of found) if (!e.used) all.push(catalogued("W0001", e.param ? "warnings.unusedParameter" : "warnings.unusedVariable", [e.name], start, start + e.name.length));
+  for (const [start, e] of found) {
+    if (!e.used) all.push(catalogued("W0001", e.param ? "warnings.unusedParameter" : "warnings.unusedVariable", [e.name], start, start + e.name.length));
+    else if (e.constable) all.push(catalogued("W0014", "warnings.couldBeConst", [e.name], start, start + e.name.length));
+  }
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));

@@ -439,3 +439,33 @@ function main() {
   console.log(marked());
   console.log(unmarked());
 }
+
+// case: warn_could_be_const
+// expect: 3 4 hi 2 1 5 7
+// warning: warn_could_be_const.fsh:15:7: warning[W0014]: 'total' is never reassigned or changed; declare it with 'const'
+// A 'let' nothing assigns, writes a field of, lends mutably or changes through a method warns;
+// one 'const' would give a narrower type, as a string literal, doesn't.
+class Counter {
+  n: i64 = 0;
+  bump(this: Mut<this>): void {
+    this.n++;
+  }
+}
+function grow(xs: Mut<i64[]>): void {
+  xs.push(4);
+}
+function main() {
+  let total = 1 + 2;
+  let reassigned = 1;
+  reassigned = 4;
+  let word = "hi";
+  let xs = [1];
+  grow(xs);
+  let c = new Counter();
+  c.bump();
+  let p = { x: 1 };
+  p.x = 5;
+  // fish-ignore-next-line prefer-const
+  let kept = 7;
+  console.log(total, reassigned, word, xs.length, c.n, p.x, kept);
+}
