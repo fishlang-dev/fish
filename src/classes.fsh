@@ -69,6 +69,12 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     r.hash = true;
     tables.typing.setRec(type, r);
   }
+  // std's RawJSON, whose text JSON writes as it is; a program's own class of the name isn't it.
+  if (node.start >= STD_BASE && (node.name === "RawJSON" || node.name === "std RawJSON")) {
+    let r = tables.typing.rec(type);
+    r.raw = true;
+    tables.typing.setRec(type, r);
+  }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
   const shared = node.typeParams.length > 0 ? tables.genericStatics.get(node) : undefined;
   refuseSelfCapture(node);

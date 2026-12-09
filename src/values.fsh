@@ -303,6 +303,8 @@ export class Expressions<C extends Context> implements Union<C> {
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw catalogued("E0505", "expr.jsonAlwaysThere", [], e.start, e.end);
     if (json === "stringify") return this.library().stringify(e);
     if (json === "parse") return this.library().jsonParse(e);
+    if (json === "rawJSON") return this.library().rawJson(e);
+    if (json === "isRawJSON") return this.library().isRawJson(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && (callee.name === "from" || callee.name === "saturate")) {
       const target = integerNamed(callee.object.name);
       if (target !== undefined && this.library().unhidden(callee.object.name)) return this.library().integerConversion(e, callee, target);

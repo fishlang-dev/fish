@@ -1180,11 +1180,37 @@ export class Library<C extends Context> {
     return owner === "Date" ? "Date.now" : "performance.now";
   }
 
-  // `JSON.stringify` and `JSON.parse`, unless a name of the program's hides `JSON`.
-  jsonOf(this: Mut<this>, callee: Ref<Expr>): "stringify" | "parse" | undefined {
+  // `JSON.stringify`, `JSON.parse`, `JSON.rawJSON` and `JSON.isRawJSON`, unless a name of the
+  // program's hides `JSON`.
+  jsonOf(this: Mut<this>, callee: Ref<Expr>): "stringify" | "parse" | "rawJSON" | "isRawJSON" | undefined {
     if (callee.kind !== "member" || callee.object.kind !== "ident" || callee.object.name !== "JSON") return undefined;
     if ((this.ctx.lookup("JSON", undefined) !== undefined) || this.ctx.classes().has("JSON") || this.ctx.byName().has("JSON") || this.ctx.byName().has("const JSON") || this.ctx.enums().has("JSON")) return undefined;
-    return callee.name === "stringify" ? "stringify" : callee.name === "parse" ? "parse" : undefined;
+    const name = callee.name;
+    return name === "stringify" ? "stringify" : name === "parse" ? "parse" : name === "rawJSON" ? "rawJSON" : name === "isRawJSON" ? "isRawJSON" : undefined;
+  }
+
+  // `JSON.rawJSON(text)`: std's RawJSON holding text, which must be one JSON primitive.
+  /** @throws {CompileError} */
+  rawJson(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["JSON.rawJSON"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.jsonRawArgs", [], e.start, e.end);
+    const by = this.interop().stdHelper("JSON.rawJSON", "json raw json", [cloneExpr(e.args[0]!)], e);
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
+  // `JSON.isRawJSON(x)`: whether x is a RawJSON, tested as `Error.isError` tests for an error.
+  /** @throws {CompileError} */
+  isRawJson(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0 || e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.jsonIsRawArgs", [], e.start, e.end);
+    const v: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(v);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "dyn" || this.typing().holdsPlainJs(held)) throw catalogued("E0109", "expr.jsonIsRawUnknown", [this.typing().show(held)], v.start, v.end);
+    if (held !== t && r?.kind === "union") throw unsupported("unsupported.isRawJsonThroughReferences", v);
+    this.ctx.tables().kindTests.setId(e.id, "RawJSON");
+    return { type: "boolean", what: "'JSON.isRawJSON'" };
   }
 
   // `JSON.stringify(x, keys?, indent?)`: x written as JSON text, which its type decides, keeping
@@ -1230,6 +1256,10 @@ export class Library<C extends Context> {
     if (this.typing().holdsPart(t, (u) => this.typing().isTuple(u) && this.typing().tailOf(u as ObjectType).length > 0)) throw unsupported("unsupported.tuplesWithElementsAfterRestInJsonParse", written);
     // Reading builds an instance without its constructor, so nothing would say it is one to dispose.
     if (this.typing().holdsPart(t, (u) => this.typing().disposable(u))) throw catalogued("E0509", "expr.jsonParseDisposable", [], written.start, written.end);
+    if (this.typing().holdsPart(t, (u) => {
+      const r = recOf(this.typing(), u);
+      return r !== undefined && r.kind === "class" && r.raw === true;
+    })) throw catalogued("E0509", "expr.jsonParseRaw", [], written.start, written.end);
     const hidden = this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "class" && this.typing().rec(u).fields.some((f) => f.name.startsWith("#")));
     if (hidden) throw catalogued("E0509", "expr.jsonParsePrivate", [], written.start, written.end);
     const s = this.ctx.read(e.args[0]!);

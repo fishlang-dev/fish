@@ -576,6 +576,12 @@ export class Glue<H extends CodegenHost> {
       this.jsonRaw(w, r.fields.length > 1 ? "]}" : "}");
       return;
     }
+    if (r.kind === "class" && r.raw === true) {
+      const text = this.host.temp();
+      this.host.emit(`${text} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(`call void @fsh_rt_json_text(ptr ${w}, ptr ${text})`);
+      return;
+    }
     if (r.kind === "class") {
       this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false));
       return;
