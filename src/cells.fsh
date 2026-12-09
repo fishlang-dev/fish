@@ -100,7 +100,11 @@ export class Cells<H extends CodegenHost> {
   atomicCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
     const t = this.host.referent(this.host.valueType(callee.object)) as InteriorType;
     const at = this.host.receiver(callee.object, false);
-    if (this.host.tables.typing.rec(t).which === "Cell") return this.dynamic().cellCall(e, callee, t, at);
+    if (this.host.tables.typing.rec(t).which === "Cell") {
+      const v = this.dynamic().cellCall(e, callee, t, at);
+      const held = this.host.tables.typing.lowerKeepingBrands(this.host.tables.typing.rec(t).of);
+      return this.transfers().chained(e, v, held);
+    }
     if (isLock(this.host.tables.typing.rec(t))) return this.dynamic().lockUpdate(e, t, at);
     const ty = this.host.llvm(t);
     const align = `align ${ty === "i8" ? 1 : ty === "i16" ? 2 : ty === "i32" ? 4 : 8}`;
@@ -134,10 +138,13 @@ export class Cells<H extends CodegenHost> {
         this.host.emit(`${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} seq_cst`);
       }
     }
-    if (!byte) return result;
+    if (!byte) {
+      const held = this.host.tables.typing.lowerKeepingBrands(this.host.tables.typing.rec(t).of);
+      return this.transfers().chained(e, result, held);
+    }
     const narrow = this.host.temp();
     this.host.emit(`${narrow} = trunc i8 ${result} to i1`);
-    return narrow;
+    return this.transfers().chained(e, narrow, "boolean");
   }
 
   // Gives up a shared value's count; the last drops the value and frees the block. An Rc's last

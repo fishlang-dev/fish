@@ -1014,11 +1014,13 @@ export class Expressions<C extends Context> implements Union<C> {
           if (now !== undefined) return this.typeOf(now);
           return this.typeOf(e);
         }
-        const through = this.value(e.object);
+        // A link of an optional chain indexes what the Option holds, and gives an Option.
+        const linked = this.receivers().linkedIndex(e);
+        const through = linked ? this.receivers().unwrapped(e.object, e.optional) : this.value(e.object);
         const object = isRefType(this.typing(), through) ? this.typing().rec(through).to : through;
         // A fixed array's element, checked against its known length when the program runs.
         if (isFixed(this.typing(), object)) {
-          if (e.optional) throw unsupported("optional index expressions", e);
+          if (linked) throw unsupported("optional index expressions on fixed arrays", e);
           const index = this.value(e.index);
           const arg7775_1 = `a fixed array's index is a 'usize', not '${this.typing().show(index)}'`;
           this.coerce(e.index, index, "usize", arg7775_1);
@@ -1028,13 +1030,14 @@ export class Expressions<C extends Context> implements Union<C> {
         const array = isArray(this.typing(), object);
         if (this.typing().isPlainJs(object)) throw new CompileError("E1005", `a 'JsValue' could be anything, as an 'unknown' could, so its elements are read with 'at': '${this.receivers().placeText(e.object)}.at(i)'`, e.start, e.end);
         if (!stringLike(this.ctx.tables().typing, object) && !array) throw unsupported(EXPRESSION_FORMS.index, e);
-        if (e.optional) throw unsupported("optional index expressions", e);
+        if (linked && object !== through) throw unsupported("optional chains indexing through a reference", e);
         if (array && object !== through) this.ctx.coercions().set(e.object, object);
-        if (!array) this.receivers().text(e.object, object, false);
+        if (!array) this.receivers().text(e.object, object, linked);
         const index = this.value(e.index);
         const arg7826_1 = `${array ? "an array" : "a string"}'s index is a 'usize', not '${this.typing().show(index)}'`;
         this.coerce(e.index, index, "usize", arg7826_1);
-        return array ? this.ctx.tables().typing.unfolded(this.typing().rec(object as ArrayType).element) : "string";
+        const read = array ? this.ctx.tables().typing.unfolded(this.typing().rec(object as ArrayType).element) : "string";
+        return linked ? this.receivers().optional(read, { start: e.start, end: e.end }) : read;
       }
       // Text alone is a literal; with substitutions, a new string.
       case "template":

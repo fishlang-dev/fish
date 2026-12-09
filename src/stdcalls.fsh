@@ -832,7 +832,7 @@ export class StdCalls<H extends CodegenHost> {
           : this.statements().resume(resumed, receiver2, e, sent);
         const type = this.host.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
-        return result;
+        return this.transfers().chained(e, result, type);
       }
       // The compiler's `clone()`: a copy holding another reference to what the value owns.
       const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;

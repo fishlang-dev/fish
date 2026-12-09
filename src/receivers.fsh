@@ -319,6 +319,21 @@ export class Receivers<C extends Context> {
     return e.optional || this.chained(e.object);
   }
 
+  // Whether an index is a link of an optional chain, as `linked` says of a member.
+  linkedIndex(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): boolean {
+    return e.optional || this.chained(e.object);
+  }
+
+  // Whether a member call's link reads through an Option of a reference, which a link of a
+  // builtin's call can't yet: it reads its receiver where the Option holds it.
+  linkedRef(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): boolean {
+    if (!this.linked(callee)) return false;
+    const option = this.ctx.held().types.get(callee.object);
+    if (option === undefined || !this.typing().isOption(option)) return false;
+    const held = this.held(option as UnionType);
+    return isRefType(this.typing(), held);
+  }
+
   private chained(this: Mut<this>, given: Ref<Expr>): boolean {
     const now = this.ctx.tables().rewrites.rewritten(given);
     return now !== undefined ? chainedNow(now) : chainedNow(given);

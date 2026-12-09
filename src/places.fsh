@@ -324,10 +324,12 @@ export class Places<I extends Instance> {
       const given2 = this.typeOf(e);
       if (this.typing.kindOf(given2) === "ref") return true;
     }
-    // An array's element lives in its buffer, wherever the array itself is.
-    if (e.kind === "index") {
-      const indexed = this.valueType(partOf(e));
-      return this.indexes(indexed);
+    // An array's element lives in its buffer, wherever the array itself is; one read through
+    // `?.` may be no element at all.
+    const last = e;
+    if (last.kind === "index") {
+      const indexed = this.valueType(partOf(last));
+      return !last.optional && this.indexes(indexed);
     }
     // A JsValue read out of JS lives nowhere until the read makes it.
     if (this.instance.copiesOut.has(e)) return false;

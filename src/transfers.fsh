@@ -1272,6 +1272,18 @@ export class Transfers<H extends CodegenHost> {
     return (type !== undefined ? "undef" : undefined);
   }
 
+  // Whether a method call is a link of an optional chain, reading its receiver through an Option.
+  linkedCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): boolean {
+    return e.callee.kind === "member" && this.host.unwraps(e.callee.object);
+  }
+
+  // What a builtin's call made, `v` of `type`, as the call's own type: in an optional chain, the
+  // chain's Option of it, which `link` gives when the receiver is there.
+  chained(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, v: string | undefined, type: Type): string | undefined {
+    if (v === undefined || v === "" || !this.linkedCall(e) || !this.host.cur().types.has(e)) return v;
+    return this.host.convert(v, type, this.host.cur().types.get(e)!);
+  }
+
   // A link of an optional chain: empty when the Option it reads through is, and otherwise
   // `compute`, which reads what the Option holds. Its result is already the link's Option.
   link(this: Mut<this>, e: Ref<Expr>, object: Ref<Expr>, compute: (cg: Mut<H>) => string | undefined): string | undefined {

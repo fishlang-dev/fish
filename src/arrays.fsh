@@ -194,7 +194,7 @@ export class Arrays<H extends CodegenHost> {
     const takesAcc = this.host.tables.typing.rec(closure).params.length > 0;
     const initType = init !== undefined ? this.host.cur().types.get(init) : undefined;
     const accumulator = takesAcc ? this.host.tables.typing.rec(closure).params[0]! : initType !== undefined ? this.host.tables.typing.widenLet(initType) : element;
-    const result = method === "forEach" ? "void" : this.host.cur().types.get(e) ?? (method === "map" ? this.host.tables.typing.arrayType(this.host.tables.typing.rec(closure).returns) : method === "flatMap" ? this.host.tables.typing.lower(this.host.tables.typing.rec(closure).returns)
+    const result = method === "forEach" ? "void" : (this.transfers().linkedCall(e) ? undefined : this.host.cur().types.get(e)) ?? (method === "map" ? this.host.tables.typing.arrayType(this.host.tables.typing.rec(closure).returns) : method === "flatMap" ? this.host.tables.typing.lower(this.host.tables.typing.rec(closure).returns)
       : method === "filter" ? array : method === "find" ? this.host.tables.typing.unionType([element, "null"]) : method === "findIndex" ? "i64" : method === "reduce" ? accumulator : "boolean");
     const building = method === "map" || method === "filter" || method === "flatMap";
     const out = result === "void" ? "" : this.host.alloca(this.host.llvm(result));
@@ -353,7 +353,7 @@ export class Arrays<H extends CodegenHost> {
     const v = this.futures().unstash(out, result);
     this.host.scopes.pop();
     if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v, type: result });
-    return v;
+    return this.transfers().chained(e, v, result);
   }
 
   // `at(i)`: a clone of the element `i` names, counting back from the end when it is negative,
@@ -924,7 +924,7 @@ export class Arrays<H extends CodegenHost> {
   // `concat` and `flat`: a new array of clones, of this array's elements then each argument's,
   // or of the elements of each array this one holds.
   gathered(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, method: string, array: ArrayType, at: string): string {
-    const result = this.host.cur().types.get(e) ?? (method === "concat" ? array : this.host.tables.typing.lower(this.host.tables.typing.rec(array).element));
+    const result = (this.transfers().linkedCall(e) ? undefined : this.host.cur().types.get(e)) ?? (method === "concat" ? array : this.host.tables.typing.lower(this.host.tables.typing.rec(array).element));
     const out = this.host.alloca(ARRAY);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
     // Each element of the array at `from`, cloned onto the end of the result.
@@ -968,7 +968,7 @@ export class Arrays<H extends CodegenHost> {
     const v = this.host.temp();
     this.host.emit(`${v} = load ${ARRAY}, ptr ${out}`);
     if (!this.host.cur().types.has(e)) this.host.pending.push({ v, type: result });
-    return v;
+    return this.transfers().chained(e, v, result)!;
   }
 
   // A position as JavaScript reads one against a length: a negative one counts from the end,
@@ -1132,10 +1132,10 @@ export class Arrays<H extends CodegenHost> {
       const joined = this.host.temp();
       this.host.emit(`${joined} = call ptr @fsh_rt_join_end(ptr ${r})`);
       if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v: joined, type: result });
-      return joined;
+      return this.transfers().chained(e, joined, result);
     }
     if (!this.host.cur().types.has(e) && this.host.needsDrop(result)) this.host.pending.push({ v: r, type: result });
-    return r;
+    return this.transfers().chained(e, r, result);
   }
 
   // The text `join` writes for one element, as `String(x)` gives it: a number's, a boolean's, a
@@ -1238,7 +1238,10 @@ export class Arrays<H extends CodegenHost> {
       return undefined;
     }
     if (callee.name === "sort") return this.sorted(e, type, at);
-    if (["toReversed", "toSorted", "toSpliced", "with"].includes(callee.name)) return this.copying(e, callee.name, type, at);
+    if (["toReversed", "toSorted", "toSpliced", "with"].includes(callee.name)) {
+      const copy = this.copying(e, callee.name, type, at);
+      return this.transfers().chained(e, copy, type);
+    }
     if (callee.name === "at") return this.elementAt(e, type, at);
     if (callee.name === "reserve") {
       // A count below zero panics, which drops what is live here.
@@ -1252,7 +1255,12 @@ export class Arrays<H extends CodegenHost> {
       return undefined;
     }
     if (callee.name === "concat" || callee.name === "flat") return this.gathered(e, callee.name, type, at);
-    if (["shift", "unshift", "splice", "reverse", "fill", "copyWithin"].includes(callee.name)) return this.changed(e, callee.name, type, at);
+    // `splice` gives what it took out; `shift` already gives the call's Option.
+    if (callee.name === "splice") {
+      const removed = this.changed(e, callee.name, type, at);
+      return this.transfers().chained(e, removed, type);
+    }
+    if (["shift", "unshift", "reverse", "fill", "copyWithin"].includes(callee.name)) return this.changed(e, callee.name, type, at);
     if (["includes", "indexOf", "lastIndexOf", "join", "slice"].includes(callee.name)) return this.readingLoop(e, callee.name, type, at);
     if (callee.name !== "pop") return this.callbackLoop(e, callee.name, type, at);
     const option = this.host.tables.typing.unionType([this.host.tables.typing.rec(type).element, "null"]);

@@ -279,7 +279,11 @@ export class Library<C extends Context> {
     if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported(`calls to '${callee.name}' on arrays of references`, callee);
     // Any other method would hand out a second copy of a mutable reference the array keeps.
     if (!MUT_ARRAY_ALLOWED.has(callee.name) && this.typing().holdsMut(this.typing().rec(array).element)) throw unsupported(`calls to '${callee.name}' on arrays of mutable references`, callee);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling array methods", callee);
+    // A method written as a call of the prelude's helpers takes the array as an argument, which
+    // a link can't hand it.
+    const helped = typed !== undefined || ITERATORS[callee.name] !== undefined || BYTE_METHODS[callee.name] !== undefined || SEARCHES[callee.name] !== undefined;
+    if (this.receivers().linked(callee) && helped) throw unsupported(`optional chains calling '${callee.name}' on ${typed !== undefined ? "typed arrays" : "arrays"}`, callee);
+    if (this.receivers().linkedRef(callee)) throw unsupported("optional chains calling array methods through a reference", callee);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${callee.name}' takes no type arguments`, e.start, e.end);
     // Methods giving clones of the elements refuse elements that can't be cloned.
     if (["at", "find", "findLast", "filter", "slice", "concat", "fill", "entries", "values", "copyWithin", ...COPYING_METHODS].includes(callee.name) || ((callee.name === "reduce" || callee.name === "reduceRight") && e.args.length === 1)) this.receivers().clonable(this.typing().rec(array).element, callee, callee.name);
