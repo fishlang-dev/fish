@@ -171,8 +171,8 @@ function targetList(keys: Ref<Entries>): string[] | undefined {
     const triple: Ref<TomlValue> = t.value;
     if (typeof triple !== "string") throw catalogued("E0905", "manifest.distForm", [], t.start, t.end);
     if (triple.endsWith("-unknown-linux-gnu")) throw catalogued("E0905", "manifest.distGlibc", [triple, triple.replace(/-gnu$/, "-musl")], t.start, t.end);
-    if (!DIST_TARGETS.includes(triple)) throw catalogued("E0905", "manifest.distTarget", [triple, DIST_TARGETS.join(", ")], t.start, t.end);
-    if (out.includes(triple)) throw catalogued("E0905", "manifest.distTwice", [triple], t.start, t.end);
+    if (!DIST_TARGETS.some((d) => d === triple)) throw catalogued("E0905", "manifest.distTarget", [triple, DIST_TARGETS.join(", ")], t.start, t.end);
+    if (out.some((d) => d === triple)) throw catalogued("E0905", "manifest.distTwice", [triple], t.start, t.end);
     out.push(triple);
   }
   return out;
