@@ -6,7 +6,7 @@ import { comptimeBody, comptimeFold, comptimeValue, toFloat } from "./comptime.f
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, isNumeric, type Type } from "./typing.fsh";
+import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type RefType, type UnionType, isNumeric, type Type } from "./typing.fsh";
 import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
 import { isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
 import { COMPARISON, type CodegenHost, Hooks, PAIR, consumeChild, declared, exprKey, floatConstant } from "./emit.fsh";
@@ -1128,7 +1128,10 @@ export class Evaluation<H extends CodegenHost> {
       kept = this.host.convert(v, option, type);
     } else {
       const inner = this.host.convert(v, option, nonNullType);
-      kept = this.transfers().copyInto(inner, nonNullType, type);
+      // A reference beside a fallback of another type gives the value it points to.
+      const pointee = !lent && this.host.kindOf(nonNullType) === "ref" ? this.host.tables.typing.rec(nonNullType as RefType).to : undefined;
+      const read = pointee !== undefined ? this.host.convert(inner, nonNullType, pointee) : inner;
+      kept = this.transfers().copyInto(read, pointee ?? nonNullType, type);
     }
     const someEnd = this.host.block;
     this.host.emit(`br label %${end}`);
