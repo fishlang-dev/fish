@@ -889,6 +889,10 @@ export class Builtins<C extends Context> {
         }
         this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
         return { type: this.ctx.tables().typing.refType(t, true), what: `'${name}'` };
+      case "getOrInsert":
+        this.interop().argumentTo(e.args[1]!, this.typing().rec(t).value);
+        this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+        return { type: this.ctx.tables().typing.refType(this.typing().rec(t).value, true), what: "'getOrInsert'" };
       case "get":
         const arg4710_1 = this.typing().rec(t).value;
         this.receivers().clonable(arg4710_1, callee, undefined, true);
@@ -911,9 +915,11 @@ export class Builtins<C extends Context> {
         const pair = this.ctx.tables().typing.tupleType(this.typing().rec(t).set ? [key, key] : [key, value]);
         return { type: this.ctx.tables().typing.arrayType(pair), what: "'entries'" };
     }
-    // `update(k, f)` and `forEach(f)` call an arrow written in place: `update`'s gets the value
-    // to change, once, and `forEach`'s each value and its key in turn, borrowed or copied.
-    const callback: Ref<Expr> = e.args[name === "update" ? 1 : 0]!;
+    // `update(k, f)`, `getOrInsertComputed(k, f)` and `forEach(f)` call an arrow written in place:
+    // `update`'s gets the value to change, once, `getOrInsertComputed`'s the missing key, borrowed
+    // or copied, and gives the value to insert, and `forEach`'s each value and its key in turn.
+    const computed = name === "getOrInsertComputed";
+    const callback: Ref<Expr> = e.args[name === "forEach" ? 0 : 1]!;
     this.interop().namedFunction(callback);
     if (callback.kind !== "arrow") throw new CompileError("E0506", `'${name}' takes an arrow function written in place, or a function by name`, callback.start, callback.end);
     // A Set's forEach passes each member twice, as JavaScript's does.
@@ -922,14 +928,15 @@ export class Builtins<C extends Context> {
     const set = this.typing().rec(t).set;
     let params: Type[] = [];
     if (name === "update") params.push(this.ctx.tables().typing.refType(entry, true));
+    else if (computed) params.push(lentType(this.ctx.tables().typing, key));
     else {
       params.push(lentType(this.ctx.tables().typing, set ? key : entry));
       params.push(lentType(this.ctx.tables().typing, key));
     }
-    const passes = name === "update" ? "the value to change" : set ? "each member" : "each value and its key";
+    const passes = name === "update" ? "the value to change" : computed ? "the missing key" : set ? "each member" : "each value and its key";
     let names: string[] = [];
-    for (let i: usize = 0; i < params.length; i++) names.push(i === 0 ? "value" : "key");
-    const signature = this.ctx.tables().typing.functionType(names, [...params], "void");
+    for (let i: usize = 0; i < params.length; i++) names.push(i === 0 && !computed ? "value" : "key");
+    const signature = this.ctx.tables().typing.functionType(names, [...params], computed ? entry : "void");
     this.ctx.tables().typing.openThrows.add(signature);
     this.ctx.expect(callback, signature);
     const called = this.ctx.value(callback);
@@ -943,7 +950,12 @@ export class Builtins<C extends Context> {
       else this.interop().passedExactly(name, params[i]!, c.params[i]!, undefined, { start: callback.start, end: callback.end });
     }
     if (this.expecting().holdsFuture(c.returns)) throw new CompileError("E0801", `'${name}' with a callback giving a Promise isn't supported yet`, callback.start, callback.end);
+    if (computed && !this.ctx.tables().typing.fits(c.returns, entry)) throw new CompileError("E0506", `'getOrInsertComputed''s callback gives the value to insert, a '${this.typing().show(entry)}', not '${this.typing().show(c.returns)}'`, callback.start, callback.end);
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
+    if (computed) {
+      this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+      return { type: this.ctx.tables().typing.refType(entry, true), what: "'getOrInsertComputed'" };
+    }
     const type: Type = name === "update" ? "boolean" : "void";
     return { type, what: `'${name}'` };
   }
