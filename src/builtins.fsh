@@ -569,21 +569,44 @@ export class Builtins<C extends Context> {
     this.expecting().refuseSpread(list);
   }
 
+  /** @throws {CompileError} */
+  private concatPart(this: Mut<this>, a: Ref<Expr>, t: Type, array: ArrayType) {
+    const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    // A literal, `[]` and `[2]` among them, takes the element type as an annotated one does.
+    if (!(a.kind === "array" && this.literalArray(a, t, array)) && !this.ctx.tables().typing.fits(given, array)) throw new CompileError("E0504", `'concat' takes arrays and single values of the element type, '${this.typing().show(this.typing().rec(array).element)}', not '${this.typing().show(t)}'`, a.start, a.end);
+    const lent = this.ctx.tables().typing.refType(array, false);
+    this.ctx.coercions().set(a, lent);
+  }
+
+  // A single value `concat` adds, fresh: a variable or a field is cloned, as JavaScript leaves it
+  // where it was.
+  private single(this: Mut<this>, a: Ref<Expr>, array: ArrayType): Expr {
+    const value = renumbered(cloneExpr(a), this.ctx.tables().ids);
+    if (this.typing().isCopy(this.typing().rec(array).element) || (a.kind !== "ident" && a.kind !== "member" && a.kind !== "index")) return value;
+    const at = { start: a.start, end: a.end };
+    return { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: value, name: "clone", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+  }
+
   // `includes` and `indexOf` compare elements by value, as `===` does; `join` writes each as
   // `String(x)` would; `slice` gives clones of a range, its positions as JavaScript reads them.
   /** @throws {CompileError} */
   readingCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
     const name = callee.name;
     if (name === "concat") {
-      // Each array given is read, as this one is, and its elements cloned.
+      // Each array given is read, as this one is, and its elements cloned; a single value is
+      // added as JavaScript adds it, written as an array of one.
       for (const a of e.args) {
         this.ctx.expect(a, array);
         const t = this.ctx.value(a);
-        const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
-        // A literal, `[]` and `[2]` among them, takes the element type as an annotated one does.
-        if (!(a.kind === "array" && this.literalArray(a, t, array)) && !this.ctx.tables().typing.fits(given, array)) throw new CompileError("E0504", `'concat' joins arrays of the same element type, '${this.typing().show(array)}', not '${this.typing().show(t)}'; to add single values, push them`, a.start, a.end);
-        const lent = this.ctx.tables().typing.refType(array, false);
-        this.ctx.coercions().set(a, lent);
+        const given = this.ctx.tables().typing.lower(isRefType(this.typing(), t) ? this.typing().rec(t).to : t);
+        if (a.kind === "spread" || a.kind === "array" || isArray(this.typing(), given) || this.typing().isTuple(given)) this.concatPart(a, t, array);
+        else {
+          const value = this.single(a, array);
+          const one = this.ctx.tables().rewrites.replaceAt(idOfExpr(a), { id: 0, kind: "array", elements: [value], start: a.start, end: a.end });
+          this.ctx.expect(one, array);
+          const made = this.ctx.value(one);
+          this.concatPart(one, made, array);
+        }
       }
       return { type: array, what: "'concat'" };
     }

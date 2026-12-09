@@ -277,8 +277,23 @@ function main() {
 // concat takes literals of the element type, sized numbers and literal unions too.
 type L = "a" | "b"; function main() { const xs: L[] = ["a"]; const ns: i32[] = [1]; console.log(xs.concat(["b", "a"]).join(), ns.concat([2, 3]).join(), ns.lastIndexOf(1)); }
 // case: array_concat_value
-// error: 'concat' joins arrays of the same element type, 'i64[]', not 'i64'; to add single values, push them
-function main() { const xs = [1]; console.log(xs.concat(2).length); }
+// concat adds single values among arrays, in order, and a variable it adds stays usable.
+function main() {
+  const xs = [1];
+  console.log(xs.concat(2).join(), xs.concat(2, [3, 4], 5).join(), xs.length);
+  const ss = ["a"];
+  const s = "b" + "c";
+  const t = ss.concat(s, ["d"], "e");
+  console.log(t.join(), s);
+  const bs: u8[] = [1];
+  console.log(bs.concat(2, 3).join());
+}
+// expect: 1,2 1,2,3,4,5 1
+// expect: a,bc,d,e bc
+// expect: 1,2,3
+// case: array_concat_wrong_value
+// error: 'concat' takes arrays and single values of the element type, 'i64'
+function main() { const xs = [1]; console.log(xs.concat("a").length); }
 // case: array_const
 function main() {
   const xs = [{ n: 1 }];
@@ -677,11 +692,53 @@ function main() {
 class P { n: i64; constructor(n: i64) { this.n = n; } }
 function main() { const ps = [new P(1)]; console.log(ps.join()); }
 // case: array_length_write
+// Setting 'length' drops the elements past it, through a field and a borrow too.
+type Box = { items: string[] };
+function cut(xs: Mut<string[]>) { xs.length = 1; }
+function main() {
+  let a = [1, 2, 3, 4];
+  a.length = 2;
+  console.log(a.join(), a.length);
+  a.length = 2;
+  console.log(a.join());
+  a.length = 0;
+  console.log(a.length);
+  let b: Box = { items: ["x", "y", "z"] };
+  b.items.length = 2;
+  console.log(b.items.join());
+  cut(b.items);
+  console.log(b.items.join());
+}
+// expect: 1,2 2
+// expect: 1,2
+// expect: 0
+// expect: x,y
+// expect: x
+// case: array_length_grow
+// panic: RangeError: an array's length can only shrink, and 3 is not between 0 and its length 2
 function main() {
   let a = [1, 2];
-  a.length = 0;
+  a.length = 3;
 }
-// error: an array's 'length' can't be set; use 'pop()' to remove elements, or 'push' to add them
+// case: array_length_compound
+// error: an array's 'length' is only set with '=', as in 'xs.length = n', which drops the elements past n
+function main() {
+  let a = [1, 2];
+  a.length -= 1;
+}
+// case: array_length_value
+// error: setting an array's 'length' gives no value to use, so write it as a statement of its own
+function main() {
+  let a = [1, 2];
+  const n = (a.length = 1);
+  console.log(n);
+}
+// case: array_length_const
+// error: cannot mutably borrow 'a' because it is a constant
+function main() {
+  const a = [1, 2];
+  a.length = 1;
+}
 // case: array_lent_twice
 type Q = { n: i64 };
 function take(q: Q) {}

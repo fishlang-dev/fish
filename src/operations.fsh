@@ -583,6 +583,16 @@ export class Operations<C extends Context> {
     return widened;
   }
 
+  // Whether `e` sets a plain array's `length`, which drops the elements past it.
+  private shrinking(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
+    const place = this.expecting().bare(e.target);
+    if (place.kind !== "member" || place.name !== "length" || place.optional) return false;
+    const holder = this.ctx.held().types.get(place.object);
+    if (holder === undefined) return false;
+    const array = isRefType(this.typing(), holder) ? this.typing().rec(holder).to : holder;
+    return isArray(this.typing(), array) && this.ctx.tables().typing.typedName(array) === undefined;
+  }
+
   /** @throws {CompileError} */
   assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.expecting().staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
@@ -596,6 +606,13 @@ export class Operations<C extends Context> {
       if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "writing a dictionary's entry gives no value to use, so write it as a statement of its own", e.start, e.end);
       const made = this.receivers().dictCall(e, entry.object, "set", [entry.key, cloneExpr(e.value)]);
       return this.ctx.typeOf(made);
+    }
+    if (op === "=" && this.shrinking(e)) {
+      if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "setting an array's 'length' gives no value to use, so write it as a statement of its own", e.start, e.end);
+      const place = this.expecting().bare(e.target) as Extract<Expr, { kind: "member" }>;
+      const call = this.builtins().typedCall("array truncate", [cloneExpr(place.object), cloneExpr(e.value)], { start: e.start, end: e.end });
+      const made = this.expecting().become(e, call);
+      return this.receivers().callMade(made).type;
     }
     const target = this.coercion().assignable(e.target, op !== "=");
     const place = this.expecting().bare(e.target);
