@@ -1150,7 +1150,7 @@ function main() {
   console.log([...xs].sort().join(), xs.slice().sort((a, b) => b - a).join(), xs.join());
   const ws = ["c" + 3, "a" + 1, "b" + 2];
   console.log([...ws].sort().reverse().join(), ws.slice().sort().join(), ws.join());
-  const m = new Map<string, i64>();
+  let m = new Map<string, i64>();
   m.set("b", 2);
   m.set("c", 3);
   m.set("a", 1);

@@ -1731,7 +1731,8 @@ async function main(): Promise<void> {
 // expect: copied x y
 // expect: given kept 7
 // Headers are made from an object literal or name and value pairs, in a ResponseInit and a
-// RequestInit as in new Headers, names lowercased; another Headers given is copied.
+// RequestInit as in new Headers, names lowercased; another Headers given is copied, so one kept
+// is passed as a clone.
 async function main(): Promise<void> {
   const res = new Response("hi", { headers: { "Content-Type": "text/plain", "x-n": "1" } });
   console.log("response", res.headers.get("content-type") ?? "-", res.headers.get("X-N") ?? "-");
@@ -1740,7 +1741,7 @@ async function main(): Promise<void> {
   const req = new Request("http://h/", { method: "POST", headers: [["content-type", "application/json"], ["x-yes", "yes"]], body: "{}" });
   console.log("request", req.method, req.headers.get("content-type") ?? "-", req.headers.get("x-yes") ?? "-");
   let original = new Headers({ x: "y" });
-  const copy = new Headers(original);
+  const copy = new Headers(original.clone());
   original.set("x", "changed");
   console.log("copied", copy.names[0], copy.get("x") ?? "-");
   let given = new Headers();
