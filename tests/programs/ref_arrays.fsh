@@ -1077,7 +1077,7 @@ function main() {
   let rs: Ref<string>[] = [a];
   rs.sort();
 }
-// error: without a comparator orders numbers and strings, not 'Ref<string>'
+// error: without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)', not 'Ref<string>'
 // case: ref_arrays_element_methods
 class B { s: string; constructor(s: string) { this.s = s; } }
 function eat(_b: B) {}

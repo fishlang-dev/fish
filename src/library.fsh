@@ -415,9 +415,9 @@ export class Library<C extends Context> {
     return { type, what: `'${name}'` };
   }
 
-  // `sort()` orders numbers numerically and strings by UTF-16 code units; `sort(compare)` by
-  // the sign of what the comparator gives for two elements. Stable, and in place, so it gives
-  // nothing.
+  // `sort()` orders numbers numerically, strings by UTF-16 code units, and tuples and instances as `<`
+  // does; `sort(compare)` by the sign of what the comparator gives for two elements. Stable, and in
+  // place, so it gives nothing.
   // `toSorted` checks as `sort` does, and gives the sorted copy.
   /** @throws {CompileError} */
   private sortCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
@@ -430,8 +430,14 @@ export class Library<C extends Context> {
     if (e.args.length === 0) {
       const arg3152_1 = this.typing().rec(array).element;
       const element = this.ctx.tables().typing.lower(arg3152_1);
+      // Instances ordered by their `compare`, and tuples, sort as `<` orders them.
+      if (this.expecting().orders(element) || (this.typing().isTuple(element) && this.typing().tailOf(element as ObjectType).length === 0)) {
+        const compare = respanExpr(parseExpression("(a, b) => a < b ? -1 : b < a ? 1 : 0", this.ctx.tables().ids), e);
+        const inner = this.ctx.tables().rewrites.replace(e, { ...e, callee: cloneExpr(callee), args: [compare] });
+        if (inner.kind === "call") return this.sortWith(name, array, inner.args[0]!, gives);
+      }
       if (!isNumeric(element) && element !== "string") {
-        throw new CompileError("E0506", `'${name}()' without a comparator orders numbers and strings, not '${this.typing().show(this.typing().rec(array).element)}'; give a comparator like '(a, b) => a.n - b.n'`, callee.start, callee.end);
+        throw new CompileError("E0506", `'${name}()' without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)', not '${this.typing().show(this.typing().rec(array).element)}'; give a comparator like '(a, b) => a.n - b.n'`, callee.start, callee.end);
       }
       return gives;
     }

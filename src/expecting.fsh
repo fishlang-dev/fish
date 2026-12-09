@@ -137,6 +137,12 @@ export class Expecting<C extends Context> {
     return this.inheritedIn(id, table, name);
   }
 
+  // Whether a class's values order through a `compare` method, as '@derive(Ord)' writes.
+  /** @throws {CompileError} */
+  orders(this: Mut<this>, t: Type): boolean {
+    return isClassType(this.typing(), t) && this.inheritedOf(t as ClassType, "methods", "compare") !== undefined;
+  }
+
   // Which of a call's arguments each lends to it.
   lent(this: Mut<this>, args: Ref<Expr[]>): boolean[] {
     let out: boolean[] = [];

@@ -1006,7 +1006,7 @@ function main() { let xs = [2, 1]; xs.sort((a, b) => a > b); }
 // error: cannot change 'xs' while 'xs' is lent to 'sort' for this call
 function main() { let xs = [2, 1]; xs.sort((a, b) => a - b + (xs.length as i64)); console.log(xs[0]); }
 // case: array_sort_objects
-// error: 'sort()' without a comparator orders numbers and strings, not 'P'
+// error: 'sort()' without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)', not 'P'
 class P { n: i64; constructor(n: i64) { this.n = n; } } function main() { let ps = [new P(1)]; ps.sort(); }
 // case: array_sort_panic
 // panic: attempt to divide by zero
@@ -1312,7 +1312,7 @@ async function main() {
   const gs = hs.with(0, spawn(async () => 2));
 }
 // case: array_to_sorted_objects
-// error: 'toSorted()' without a comparator orders numbers and strings
+// error: 'toSorted()' without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)'
 class P { n: i64; constructor(n: i64) { this.n = n; } }
 function main() { const ps = [new P(1)]; ps.toSorted(); }
 // case: array_with_arguments

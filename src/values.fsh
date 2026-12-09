@@ -4,7 +4,7 @@ import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
 import { CompileError, withFixes } from "./diag.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
-import type { Expr, ObjectProp, Span } from "./parser.fsh";
+import type { BinaryOp, Expr, ObjectProp, Span } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
 import { EMBEDDED, ITERATOR, type ParamType, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, type DynType, type HandleType, type BlockType, type SharedType, type InteriorType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -20,7 +20,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId, renumberExpr } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, renumbered, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -1378,6 +1378,10 @@ export class Expressions<C extends Context> implements Union<C> {
       return keyCheck<C, Expressions<C>>(e, this);
     }
     if (!SUPPORTED_OPERATORS.has(e.op)) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
+    if (e.op === "<" || e.op === "<=" || e.op === ">" || e.op === ">=") {
+      const ordered = this.ordering(e);
+      if (ordered !== undefined) return ordered;
+    }
     const left = this.operand(e.left);
     const right = this.operand(e.right);
     if (e.op === "+" && (this.operations().displays(left) || this.operations().displays(right)) && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right))) {
@@ -1388,6 +1392,71 @@ export class Expressions<C extends Context> implements Union<C> {
     if (e.op === "+" && (stringLike(this.ctx.tables().typing, left) || stringLike(this.ctx.tables().typing, right) || enumText(this.ctx.tables().typing, left) || enumText(this.ctx.tables().typing, right))) return this.operations().join(e.left, left, e.right, right);
     const [a, b] = this.operations().sameNumbers(e.left, left, e.right, right, false);
     return binaryType(this.ctx.tables().typing, e.op, a, b, { start: e.start, end: e.end });
+  }
+
+  // `<`, `<=`, `>` and `>=` between instances of a class with `compare`, as `@derive(Ord)` writes,
+  // compare what it gives with 0; between tuples, element by element in order. Nothing for other
+  // operands, whose check is kept for the next read of them.
+  /** @throws {CompileError} */
+  ordering(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): Type | undefined {
+    const left = this.value(e.left);
+    const right = this.value(e.right);
+    const l = this.operations().unfoldedThrough(left);
+    const r = this.operations().unfoldedThrough(right);
+    this.ctx.exprsState.once.add(e.left.id);
+    this.ctx.exprsState.once.add(e.right.id);
+    const same = this.ctx.tables().typing.fits(l, r) || this.ctx.tables().typing.fits(r, l);
+    const classes = isClassType(this.typing(), l) && isClassType(this.typing(), r);
+    const tuples = this.typing().isTuple(l) && this.typing().isTuple(r) && this.ctx.tables().typing.lower(l) === this.ctx.tables().typing.lower(r);
+    if (!classes && !tuples) return undefined;
+    if (classes && (!same || !this.expecting().orders(l))) {
+      throw new CompileError("E0103", `operator '${e.op}' orders instances through 'compare(other: Ref<this>): i64', which '${this.typing().show(l)}' doesn't have; add one, or '@derive(Ord)'`, e.start, e.end);
+    }
+    if (tuples && this.typing().tailOf(l as ObjectType).length > 0) return undefined;
+    this.ctx.exprsState.once.delete(e.left.id);
+    this.ctx.exprsState.once.delete(e.right.id);
+    const at = { start: e.start, end: e.end };
+    // `a > b` is `b < a`, so only `<` and `<=` are built.
+    const swap = e.op === ">" || e.op === ">=";
+    const strict = e.op === "<" || e.op === ">";
+    const a: Ref<Expr> = swap ? e.right : e.left;
+    const b: Ref<Expr> = swap ? e.left : e.right;
+    let made: Expr;
+    if (classes) {
+      const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: renumbered(cloneExpr(a), this.ctx.tables().ids), name: "compare", optional: false, ...at };
+      const call: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee, typeArgs: [], args: [renumbered(cloneExpr(b), this.ctx.tables().ids)], optional: false, ...at };
+      const zero: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: 0n, ...at };
+      const op: BinaryOp = strict ? "<" : "<=";
+      made = { id: e.id, kind: "binary", op, left: call, right: zero, ...at };
+    } else {
+      // Each side is read once per element, so it has to be a place, whose reads repeat nothing.
+      if (!this.place(a) || !this.place(b)) throw new CompileError("E0103", `operator '${e.op}' compares tuples element by element, reading each side more than once, so each has to be a variable or a field; declare a 'const' for the other`, e.start, e.end);
+      made = this.tupleOrder(a, b, this.typing().elementsOf(l as ObjectType).length, strict, e.start, e.end);
+    }
+    const replaced = this.ctx.tables().rewrites.replace(e, made);
+    return this.value(replaced);
+  }
+
+  // Whether tuple `a` comes before `b`: by their first element, or, when neither comes first, by
+  // the rest in turn. The last element decides with `<=` unless `strict`.
+  private tupleOrder(this: Mut<this>, a: Ref<Expr>, b: Ref<Expr>, count: usize, strict: boolean, start: usize, end: usize): Expr {
+    if (count === 0) return { id: nextId(this.ctx.tables().ids), kind: "bool", value: !strict, start, end };
+    const lastOp: BinaryOp = strict ? "<" : "<=";
+    let out: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: lastOp, left: this.tupleElement(a, count - 1, start, end), right: this.tupleElement(b, count - 1, start, end), start, end };
+    for (let i = count - 1; i > 0; i--) {
+      const before: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "<", left: this.tupleElement(a, i - 1, start, end), right: this.tupleElement(b, i - 1, start, end), start, end };
+      const after: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "<", left: this.tupleElement(b, i - 1, start, end), right: this.tupleElement(a, i - 1, start, end), start, end };
+      const notAfter: Expr = { id: nextId(this.ctx.tables().ids), kind: "unary", op: "!", operand: after, start, end };
+      const tie: Expr = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "&&", left: notAfter, right: out, start, end };
+      out = { id: nextId(this.ctx.tables().ids), kind: "binary", op: "||", left: before, right: tie, start, end };
+    }
+    return out;
+  }
+
+  // Element `i` of tuple `x`, read from a fresh copy of it.
+  private tupleElement(this: Mut<this>, x: Ref<Expr>, i: usize, start: usize, end: usize): Expr {
+    const index: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: BigInt(i), start, end };
+    return { id: nextId(this.ctx.tables().ids), kind: "index", object: renumbered(cloneExpr(x), this.ctx.tables().ids), index, optional: false, start, end };
   }
 
   // `===` between values holding objects, arrays or instances compares them by value, as Fish's
