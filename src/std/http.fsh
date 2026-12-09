@@ -1940,10 +1940,28 @@ class Router {
   // 1000 unless it was closed already. The route runs inside middleware as any route does, so
   // middleware can refuse a request with an ordinary response before anything is upgraded.
   ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
-    const limits = __wsLimitsOf(options);
-    const route: ServeHandler = async (req: Request) => {
+    this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), ""));
+  }
+
+  // A WebSocket route speaking a typed protocol: the client's messages are JSON of In and the
+  // server's of Out, under the subprotocol `fish.v<version>`, so a client written for another
+  // version is refused at the handshake with a 400 naming the one spoken here. `fishc client`
+  // writes the TypeScript side from the same types.
+  channel<In, Out>(this: Mut<this>, path: string, version: i64, handler: (socket: ChannelSocket<In, Out>, req: Request) => Promise<void>, options?: WebSocketOptions) {
+    const typed: __wsHandler = async (ws: ServerWebSocket, req: Request) => {
+      await handler(new ChannelSocket<In, Out>(ws), req);
+    };
+    this.add("GET", path, Router.upgrading(typed, __wsLimitsOf(options), "fish.v" + String(version)));
+  }
+
+  // The route answering a WebSocket upgrade, with `protocol` the subprotocol the client must offer
+  // when it isn't empty.
+  private static upgrading(handler: __wsHandler, limits: __wsLimits, protocol: string): ServeHandler {
+    return async (req: Request) => {
+      if (protocol !== "" && !__wsOffered(req, protocol)) return new Response("this channel speaks the WebSocket subprotocol '" + protocol + "', which the client didn't offer\n", { status: 400 });
       let res = __wsHandshake(req);
       if (res.status !== 101) return res;
+      if (protocol !== "") res.headers.set("sec-websocket-protocol", protocol.clone());
       const run = handler.clone();
       const kept = limits.clone();
       const session: __wsUpgrade = async (conn: TcpStream, start: u8[], stop: AbortSignal) => {
@@ -1952,7 +1970,6 @@ class Router {
       res.__upgradeWith(session);
       return res;
     };
-    this.add("GET", path, route);
   }
 
   // The response the middleware give around the routes. Each next is built from the one inside
@@ -2629,6 +2646,49 @@ class ServerWebSocket {
 }
 
 // Sends on a WebSocket from any task. A message sent after the connection closed is dropped.
+// Whether a WebSocket upgrade offers `protocol` among its Sec-WebSocket-Protocol values.
+function __wsOffered(req: Ref<Request>, protocol: string): boolean {
+  const offered = req.headers.get("sec-websocket-protocol");
+  if (offered === null) return false;
+  for (const p of offered.split(",")) if (p.trim() === protocol) return true;
+  return false;
+}
+
+// A Router channel's connection: the client's messages read as In, the server's written from Out,
+// each one JSON text.
+class ChannelSocket<In, Out> {
+  #ws: ServerWebSocket;
+  #incoming: Channel<string | u8[]>;
+
+  constructor(ws: ServerWebSocket) {
+    this.#incoming = ws.__wsMessages();
+    this.#ws = ws;
+  }
+
+  // The client's next message, or null once the connection has closed; a message that isn't
+  // JSON of In throws, and the handler decides whether to close.
+  async receive(): Promise<In | null> throws JsonError {
+    const m = await this.#incoming.receive();
+    if (m === null) return null;
+    const text = typeof m === "string" ? m : new TextDecoder().decode(m);
+    return JSON.parse<In>(text);
+  }
+
+  send(message: Ref<Out>) {
+    this.#ws.send(JSON.stringify(message));
+  }
+
+  close(code?: i64, reason?: string) {
+    this.#ws.close(code, reason);
+  }
+
+  get closed(): boolean { return this.#ws.closed; }
+
+  sender(): WebSocketSender {
+    return this.#ws.sender();
+  }
+}
+
 class WebSocketSender {
   #state: shared<__wsState>;
 
