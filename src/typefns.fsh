@@ -705,10 +705,10 @@ export function collection(typing: Mut<Typing>, key: Type, value: Type, set: boo
     const which = set ? (compound ? "typefns.setKeyCompound" : "typefns.setKey") : compound ? "typefns.mapKeyCompound" : "typefns.mapKey";
     throw catalogued("E0116", which, [typing.show(key)], at.start, at.end);
   }
-  if (typing.holdsRef(value)) throw unsupported("maps of references", at);
+  if (typing.holdsRef(value)) throw unsupported("unsupported.mapsReferences", at);
   const lowered = typing.lower(value);
   const v = typeof lowered === "string" ? undefined : typing.rec(lowered);
-  if ((v?.kind === "closure" || v?.kind === "function") && v.generic !== undefined) throw unsupported("maps of generic functions", at);
+  if ((v?.kind === "closure" || v?.kind === "function") && v.generic !== undefined) throw unsupported("unsupported.mapsGenericFunctions", at);
   if (v?.kind === "interface") throw catalogued("E0115", "typefns.mapInterface", [v.name], at.start, at.end);
   unboxedClosure(typing, value, at);
   const held = typing.heldArgument(value);

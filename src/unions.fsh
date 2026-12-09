@@ -387,7 +387,7 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(host: Mut<
   const kinds = [then, otherwise].map((t) => (typeof t === "string" ? t : host.ctx.tables().typing.kindOf(t)));
   // `c ? undefined : () => ...` holds the function as a stored callable of its own signature, or nothing.
   if (kinds.includes("closure") && kinds.includes("null")) return optionalClosure<B, H>(host, e, then, otherwise);
-  if (kinds.includes("closure")) throw unsupported("unions holding functions", { start: e.start, end: e.end });
+  if (kinds.includes("closure")) throw unsupported("unsupported.unionsHoldingFunctions", { start: e.start, end: e.end });
   if (kinds.includes("void") || kinds.includes("interface") || kinds.includes("param")) {
     throw catalogued("E0101", "unions.conditionalSides", [host.ctx.tables().typing.show(then), host.ctx.tables().typing.show(otherwise)], e.start, e.end);
   }
@@ -402,7 +402,7 @@ function optionalClosure<B extends UnionContext, H extends Union<B>>(host: Mut<H
   const typing = host.ctx.tables().typing;
   const closure = then === "null" ? otherwise : then;
   const fn = typing.rec(closure as ClosureType);
-  if (fn.generic !== undefined || typing.promiseElement(fn.returns) !== undefined) throw unsupported("unions holding functions", { start: e.start, end: e.end });
+  if (fn.generic !== undefined || typing.promiseElement(fn.returns) !== undefined) throw unsupported("unsupported.unionsHoldingFunctions", { start: e.start, end: e.end });
   const names = fn.params.map((_, i) => `p${i}`);
   const signature: FunctionRecord = fn.throws !== undefined ? { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, throws: fn.throws, fields: [] } : { kind: "function", name: fn.name, names, params: fn.params.slice(), returns: fn.returns, fields: [] };
   const own = host.ctx.tables().typing.callableFrom(signature);
@@ -423,8 +423,8 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(e: Ref<Exp
   // In an instance, a type parameter no member takes goes in as the members its type argument has.
   let sources: Type[] = [];
   for (const m of unionMembers(host.ctx.tables().typing, type)) for (const s of sourceParts(host.ctx.tables().typing, m, to)) sources.push(s);
-  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "generator")) throw unsupported("unions holding generators", { start: e.start, end: e.end });
-  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "future")) throw unsupported("unions holding promises", { start: e.start, end: e.end });
+  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "generator")) throw unsupported("unsupported.unionsHoldingGenerators", { start: e.start, end: e.end });
+  if (sources.some((s) => kindOf(host.ctx.tables().typing, s) === "future")) throw unsupported("unsupported.unionsHoldingPromises", { start: e.start, end: e.end });
   const targets = host.ctx.tables().typing.rec(to).members;
   for (const source of sources) {
     // A throw expression never gives a value, so it goes nowhere in particular.
@@ -538,7 +538,7 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(e: R
     if (isNumeric(left)) host.adapt(e.right, left);
     if (isNumeric(right)) host.adapt(e.left, right);
   }
-  if (objectsMeet(host.ctx.tables().typing, left, right)) throw unsupported("comparisons of objects", { start: e.start, end: e.end });
+  if (objectsMeet(host.ctx.tables().typing, left, right)) throw unsupported("unsupported.comparisonsObjects", { start: e.start, end: e.end });
   // A type parameter's argument may miss a value its bound has, which the definition compared.
   if (!comparable(host.ctx.tables().typing, left, right) && !paramRead<B, H>(host, e.left) && !paramRead<B, H>(host, e.right)) {
     throw catalogued("E0112", "expr.noOverlap", [host.ctx.tables().typing.show(left), host.ctx.tables().typing.show(right)], e.start, e.end);

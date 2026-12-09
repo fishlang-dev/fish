@@ -148,7 +148,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const optional = this.coercion().optionalCallable(read);
       if (optional !== undefined) return this.coercion().optionalCallableCall(e, callee, read as UnionType, optional);
     }
-    if (e.optional && callee.kind !== "member") throw unsupported("optional calls", e);
+    if (e.optional && callee.kind !== "member") throw unsupported("unsupported.optionalCalls", e);
     if (callee.kind === "super") {
       if (this.ctx.st.superCall === undefined || idOfExpr(this.ctx.st.superCall!) !== e.id) throw catalogued("E0703", "expr.superCallFirst", [], e.start, e.end);
       const base = this.expecting().cls(this.typing().rec(this.ctx.st.self!.type).base!);
@@ -202,7 +202,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const k = found.length > 1 ? this.interop().jsSignature(e, signatures, generic, "expr.jsNoSignature", [`${jsClass.name}.${callee.name}`]) : 0;
       const m = cloneTypeMember(found[k]!);
       if (m.kind !== "method") throw catalogued("E0503", "expr.propertyNotMethod", [callee.name, jsClass.name], callee.start, callee.end);
-      if (m.typeParams.length > 0) throw unsupported("generic methods of a package's types", callee);
+      if (m.typeParams.length > 0) throw unsupported("unsupported.genericMethodsPackageTypes", callee);
       const params = this.interop().jsParams(m.params);
       params.forEach((p) => this.interop().crossing(p, "expr.jsStaticTakes", [`${jsClass.name}.${callee.name}`], e));
       this.interop().jsArgs(e, params, m.params.map((p) => p.optional));
@@ -328,7 +328,7 @@ export class Expressions<C extends Context> implements Union<C> {
         this.ctx.tables().filling.delete(e);
       }
       // Every slot would hold a clone, and a clone of a reference is another reference.
-      if (result !== undefined && holdsRefArray(this.typing(), result.type)) throw unsupported("arrays filled with references", x);
+      if (result !== undefined && holdsRefArray(this.typing(), result.type)) throw unsupported("unsupported.arraysFilledWithReferences", x);
       const given = this.ctx.held().types.get(x)!;
       const t = this.ctx.tables().typing.lower(given);
       if (typeof t !== "string" && this.typing().kindOf(t) === "generator") throw catalogued("E0213", "expr.fillGenerator", [], x.start, x.end);
@@ -499,7 +499,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const t = this.value(a);
       // A type parameter may stand for a reference in one instance and a value in another, and
       // the two point at different things.
-      if (typeof t !== "string" && this.typing().kindOf(t) === "param") throw unsupported(`'${callee.name}' calls on values whose type is a type parameter`, { start: a.start, end: a.end });
+      if (typeof t !== "string" && this.typing().kindOf(t) === "param") throw unsupported("unsupported.callsOnTypeParameterValues", { start: a.start, end: a.end }, [callee.name]);
       if (isRefType(this.typing(), t)) {
         if (mutable && !this.typing().rec(t).mutable) throw catalogued("E1006", "expr.mutPtrOfMut", [], a.start, a.end);
         const pointee = this.typing().rec(t).to;
@@ -658,8 +658,8 @@ export class Expressions<C extends Context> implements Union<C> {
     // owns and frees when it ends.
     if (callee.kind === "ident" && callee.name === "cString" && !this.ctx.byName().has("cString")) {
       if (e.args.length !== 1) throw catalogued("E1006", "expr.cStringArgs", [], e.start, e.end);
-      if (this.ctx.st.generator) throw unsupported("'cString' inside generators", { start: callee.start, end: callee.end });
-      if (this.ctx.st.async) throw unsupported("'cString' inside async functions", { start: callee.start, end: callee.end });
+      if (this.ctx.st.generator) throw unsupported("unsupported.cStringInsideGenerators", { start: callee.start, end: callee.end });
+      if (this.ctx.st.async) throw unsupported("unsupported.cStringInsideAsyncFunctions", { start: callee.start, end: callee.end });
       const t = this.value(e.args[0]!);
       this.coerceAs(e.args[0]!, t, "string", "expr.cStringArg", []);
       return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'cString'" };
@@ -1027,7 +1027,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const object = isRefType(this.typing(), through) ? this.typing().rec(through).to : through;
         // A fixed array's element, checked against its known length when the program runs.
         if (isFixed(this.typing(), object)) {
-          if (e.optional) throw unsupported("optional index expressions", e);
+          if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
           const index = this.value(e.index);
           this.coerceAs(e.index, index, "usize", "expr.fixedIndexUsize", []);
           const arg7803_1 = this.typing().rec(object).element;
@@ -1036,7 +1036,7 @@ export class Expressions<C extends Context> implements Union<C> {
         const array = isArray(this.typing(), object);
         if (this.typing().isPlainJs(object)) throw catalogued("E1005", "expr.jsValueIndex", [this.receivers().placeText(e.object)], e.start, e.end);
         if (!stringLike(this.ctx.tables().typing, object) && !array) throw unsupported(EXPRESSION_FORMS.index, e);
-        if (e.optional) throw unsupported("optional index expressions", e);
+        if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
         if (array && object !== through) this.ctx.coercions().set(e.object, object);
         if (!array) this.receivers().text(e.object, object, false);
         const index = this.value(e.index);
@@ -1146,7 +1146,7 @@ export class Expressions<C extends Context> implements Union<C> {
         }
       case "yield":
         if (this.ctx.st.generator && this.ctx.st.yieldable.has(e)) return this.ctx.yielding(e);
-        if (this.ctx.st.generator) throw unsupported("'yield' inside expressions", e);
+        if (this.ctx.st.generator) throw unsupported("unsupported.yieldInsideExpressions", e);
         throw catalogued("E0606", "expr.yieldOutsideGenerator", [], e.start, e.end);
       case "unary": {
         if (e.op === "await") {
@@ -1400,7 +1400,7 @@ export class Expressions<C extends Context> implements Union<C> {
     // which an async function loses each time it stops.
     if (this.ctx.st.async && isRefType(this.typing(), to) && !isRefType(this.typing(), type)) {
       const target = this.typing().rec(to).to;
-      if (this.ctx.tables().typing.lower(type) !== this.ctx.tables().typing.lower(target) && this.ctx.tables().typing.fits(type, target)) throw unsupported("references that convert their value inside async functions", e);
+      if (this.ctx.tables().typing.lower(type) !== this.ctx.tables().typing.lower(target) && this.ctx.tables().typing.fits(type, target)) throw unsupported("unsupported.referencesConvertValueInsideAsyncFunctions", e);
     }
     // `unsafe { expr }` is `expr`, which meets the type itself.
     if (e.kind === "unsafe") {

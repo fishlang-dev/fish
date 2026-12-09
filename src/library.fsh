@@ -276,10 +276,10 @@ export class Library<C extends Context> {
       return this.receivers().callMade(made);
     }
     if (!ARRAY_METHODS.has(callee.name)) throw catalogued("E0502", "expr.arrayNoMethod", [callee.name, didYouMean(callee.name, [...ARRAY_METHODS])], callee.start, callee.end);
-    if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported(`calls to '${callee.name}' on arrays of references`, callee);
+    if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfReferences", callee, [callee.name]);
     // Any other method would hand out a second copy of a mutable reference the array keeps.
-    if (!MUT_ARRAY_ALLOWED.has(callee.name) && this.typing().holdsMut(this.typing().rec(array).element)) throw unsupported(`calls to '${callee.name}' on arrays of mutable references`, callee);
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling array methods", callee);
+    if (!MUT_ARRAY_ALLOWED.has(callee.name) && this.typing().holdsMut(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfMutableReferences", callee, [callee.name]);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingArrayMethods", callee);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end);
     // Methods giving clones of the elements refuse elements that can't be cloned.
     if (["at", "find", "findLast", "filter", "slice", "concat", "fill", "entries", "values", "copyWithin", ...COPYING_METHODS].includes(callee.name) || ((callee.name === "reduce" || callee.name === "reduceRight") && e.args.length === 1)) this.receivers().clonable(this.typing().rec(array).element, callee, callee.name);
@@ -687,7 +687,7 @@ export class Library<C extends Context> {
       else beyond.push(x);
     }
     const least = this.typing().rec(tuple).required ?? elements.length;
-    for (const x of fixed) if (x.kind === "spread") throw unsupported("spread elements in tuple literals", x);
+    for (const x of fixed) if (x.kind === "spread") throw unsupported("unsupported.spreadElementsInTupleLiterals", x);
     if (count < least || (count > elements.length && this.typing().rec(tuple).rest === undefined)) {
       const one = elements.length === 1;
       const key = this.typing().rec(tuple).rest !== undefined ? (one ? "expr.tupleAtLeastElement" : "expr.tupleAtLeastElements") : least === elements.length ? (one ? "expr.tupleElement" : "expr.tupleElements") : one ? "expr.tupleRangeElement" : "expr.tupleRangeElements";
@@ -1118,7 +1118,7 @@ export class Library<C extends Context> {
   /** @throws {CompileError} */
   stringify(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.jsonStringifyTypeArgs", [], e.start, e.end);
-    if (e.args.length > 1) throw unsupported("'JSON.stringify' replacer and indent arguments", e.args[1]!);
+    if (e.args.length > 1) throw unsupported("unsupported.jsonStringifyReplacerAndIndentArguments", e.args[1]!);
     if (e.args.length === 0) throw catalogued("E0509", "expr.jsonStringifyArgs", [], e.start, e.end);
     const read = this.ctx.read(e.args[0]!);
     this.interop().jsonable(read, { start: e.args[0]!.start, end: e.args[0]!.end }, "written as");
@@ -1131,14 +1131,14 @@ export class Library<C extends Context> {
   jsonParse(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     // Without a type it reads the dynamic `Json` value, as TypeScript's gives `any`.
     if (e.typeArgs.length > 1) throw catalogued("E0106", "expr.jsonParseTypeArgs", [], e.start, e.end);
-    if (e.args.length > 1) throw unsupported("'JSON.parse' revivers", e.args[1]!);
+    if (e.args.length > 1) throw unsupported("unsupported.jsonParseRevivers", e.args[1]!);
     if (e.args.length === 0) throw catalogued("E0509", "expr.jsonParseArgs", [], e.start, e.end);
     const written: TypeNode = e.typeArgs.length > 0 ? cloneTypeNode(e.typeArgs[0]!) : { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: e.start, end: e.end };
     const t = this.ctx.resolveType(written);
     this.interop().jsonable(t, { start: written.start, end: written.end }, "read from");
     if (this.typing().holdsRef(t)) throw catalogued("E0509", "expr.jsonParseRefs", [this.typing().show(t)], written.start, written.end);
-    if (this.ctx.tables().typing.holdsPattern(t)) throw unsupported("template literal pattern types in 'JSON.parse'", written);
-    if (this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "fixed")) throw unsupported("fixed-size arrays in 'JSON.parse'", written);
+    if (this.ctx.tables().typing.holdsPattern(t)) throw unsupported("unsupported.templateLiteralPatternTypesInJson", written);
+    if (this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "fixed")) throw unsupported("unsupported.fixedSizeArraysInJsonParse", written);
     // Reading builds an instance without its constructor, so nothing would say it is one to dispose.
     if (this.typing().holdsPart(t, (u) => this.typing().disposable(u))) throw catalogued("E0509", "expr.jsonParseDisposable", [], written.start, written.end);
     const hidden = this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "class" && this.typing().rec(u).fields.some((f) => f.name.startsWith("#")));
@@ -1236,7 +1236,7 @@ export class Library<C extends Context> {
   typedMember(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, name: TypedName): Type {
     const at = { start: e.start, end: e.end };
     const size = typedSize(name);
-    if (this.receivers().linked(e)) throw unsupported("optional chains reading a typed array's properties", e);
+    if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsReadingTypedArrayProperties", e);
     this.ctx.exprsState.once.add(e.object.id);
     let to: Expr;
     if (e.name === "BYTES_PER_ELEMENT") to = this.coercion().intAt(BigInt(size), at);
@@ -1359,7 +1359,7 @@ export class Library<C extends Context> {
   private bufferCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const at = { start: e.start, end: e.end };
     const args: Ref<Expr[]> = e.args;
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling Buffer methods", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingBufferMethods", callee);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end);
     this.builtins().refuseSpread(args);
     const object = cloneExpr(callee.object);

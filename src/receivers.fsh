@@ -327,7 +327,7 @@ export class Receivers<C extends Context> {
   // What a link of an optional chain gives: an Option of what it reads.
   /** @throws {CompileError} */
   optional(this: Mut<this>, t: Type, at: Ref<Span>): Type {
-    if (this.typing().holdsRef(t) && !isRefType(this.typing(), t)) throw unsupported("Options holding references", at);
+    if (this.typing().holdsRef(t) && !isRefType(this.typing(), t)) throw unsupported("unsupported.optionsHoldingReferences", at);
     return this.ctx.tables().typing.unionType([t, "null"]);
   }
 
@@ -476,9 +476,9 @@ export class Receivers<C extends Context> {
       return;
     }
     if ((m.omittable === undefined)) throw catalogued("E0505", "expr.alwaysThereIn", [m.name, shown], e.start, e.end);
-    if (this.linked(callee)) throw unsupported("optional calls in an optional chain", e);
-    if ((m.owned === true)) throw unsupported("optional calls of methods taking their object over", e);
-    if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("optional calls of methods giving a Promise", e);
+    if (this.linked(callee)) throw unsupported("unsupported.optionalCallsInOptionalChain", e);
+    if ((m.owned === true)) throw unsupported("unsupported.optionalCallsMethodsTakingObjectOver", e);
+    if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("unsupported.optionalCallsMethodsGivingPromise", e);
     this.ctx.tables().optionalCalls.addId(e.id);
   }
 
@@ -719,7 +719,7 @@ export class Receivers<C extends Context> {
   // members have no reverse mapping. It is checked as a `match` on n, so n is read once.
   /** @throws {CompileError} */
   enumReverse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, name: string): Type {
-    if (e.optional) throw unsupported("optional index expressions", e);
+    if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
     if (this.ctx.enums().get(name)!.data !== undefined) throw catalogued("E0502", "expr.enumReverseData", [name], e.start, e.end);
     this.ctx.enumMemberNames(name);
     const members = new Map<string, LiteralType>([...this.ctx.enums().get(name)!.members]);
@@ -761,7 +761,7 @@ export class Receivers<C extends Context> {
     const through = this.ctx.value(e.object);
     this.ctx.exprsState.once.add(e.object.id);
     if ((this.expecting().dictOf(through) === undefined)) return false;
-    if (e.optional) throw unsupported("optional index expressions", e);
+    if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
     if (this.ctx.exprsState.writing === e.id) throw this.dictWrite(e);
     const key = this.expecting().dictKey(e.index);
     this.dictCall(e, e.object, "get", [key]);

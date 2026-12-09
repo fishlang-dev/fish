@@ -662,7 +662,7 @@ export class Expecting<C extends Context> {
     const type = same ? types[0]! : this.ctx.tables().typing.unionType([...types]);
     let closures = false;
     for (const t of types) if (typeof t !== "string" && this.typing().kindOf(t) === "closure") closures = true;
-    if (type !== types[0] && closures) throw unsupported("unions holding functions", e);
+    if (type !== types[0] && closures) throw unsupported("unsupported.unionsHoldingFunctions", e);
     if (this.typing().holdsRef(type)) throw catalogued("E0801", this.typing().holdsHandle(type, true) ? "expr.matchReferenceHandle" : "expr.matchReference", [], e.start, e.subject.end + 1);
     for (const [v, t] of given) if (t !== type) this.ctx.coerceAs(v, t, type, "expr.armMismatch", []);
     return type;
@@ -1011,8 +1011,8 @@ export class Expecting<C extends Context> {
         { this.recordPattern(p, type, test); return; }
       }
       case "array": {
-        if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
-        for (const x of p.elements) if (x === undefined) throw unsupported("holes in array patterns", p);
+        if (p.rest !== undefined) throw unsupported("unsupported.restPatterns", p.rest);
+        for (const x of p.elements) if (x === undefined) throw unsupported("unsupported.holesInArrayPatterns", p);
         let array: ArrayType | undefined = undefined;
         for (const m of members) if (array === undefined && isArray(this.typing(), m)) array = m as ArrayType;
         for (const t of members) if (this.typing().isTuple(t)) throw catalogued("E0801", "expr.matchTuplePattern", [], p.start, p.end);
@@ -1028,13 +1028,13 @@ export class Expecting<C extends Context> {
       }
       case "or": {
         for (const alt of p.patterns) this.pattern(alt, type, borrowing, noMove);
-        for (const alt of p.patterns) for (const b of bindings(alt)) if (this.ctx.held().locals.getById(b.id) !== undefined) throw unsupported("alternatives binding names", p);
+        for (const alt of p.patterns) for (const b of bindings(alt)) if (this.ctx.held().locals.getById(b.id) !== undefined) throw unsupported("unsupported.alternativesBindingNames", p);
         let alternatives: Pattern[] = [];
         for (const alt of p.patterns) alternatives.push(clonePattern(alt));
         { this.recordPattern(p, type, { kind: "or", alternatives }); return; }
       }
       default:
-        throw unsupported(`${p.kind} patterns`, p);
+        throw unsupported("unsupported.patternsOfKind", p, [p.kind]);
     }
   }
 
@@ -1051,10 +1051,10 @@ export class Expecting<C extends Context> {
   // names, each field's pattern meeting that field's type across them.
   /** @throws {CompileError} */
   private objectTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "object" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
-    if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
+    if (p.rest !== undefined) throw unsupported("unsupported.restPatterns", p.rest);
     let keys: string[] = [];
     for (const prop of p.props) {
-      if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
+      if (typeof prop.key !== "string") throw unsupported("unsupported.computedKeysInPatterns", prop);
       keys.push(prop.key);
     }
     // A member is ruled out by a field it lacks, or by a literal field the pattern's literal
@@ -1209,7 +1209,7 @@ export class Expecting<C extends Context> {
     for (let k: usize = 0; k < f.params.length; k++) if (oddAt < 0 && (this.ctx.view().defaulted.has(f.params[k]!) || f.params[k]!.comptime || f.params[k]!.rest)) oddAt = k as i64;
     if (oddAt >= 0) {
       const odd: Ref<Param> = f.params[oddAt as usize]!;
-      throw unsupported(odd.comptime ? "generic functions with comptime parameters used as values" : odd.rest ? "generic functions with rest parameters used as values" : "generic functions with defaulted parameters used as values", e);
+      throw unsupported(odd.comptime ? "unsupported.genericFunctionsWithComptimeParametersAsValues" : odd.rest ? "unsupported.genericFunctionsWithRestParametersAsValues" : "unsupported.genericFunctionsWithDefaultsAsValues", e);
     }
   }
 
@@ -1246,7 +1246,7 @@ export class Expecting<C extends Context> {
         entries.push({ id: nextId(this.ctx.tables().ids), kind: "spread", value: this.dictSpread(p.value), start: p.start, end: p.end });
         continue;
       }
-      if (p.kind !== "property" && p.kind !== "shorthand") throw unsupported("methods and accessors in a dictionary", p);
+      if (p.kind !== "property" && p.kind !== "shorthand") throw unsupported("unsupported.methodsAndAccessorsInDictionary", p);
       const key: Expr = p.kind === "property" ? this.dictPropKey(p.key, { start: p.start, end: p.end }) : { id: nextId(this.ctx.tables().ids), kind: "string", value: propName(p), start: p.start, end: p.end };
       const value: Expr = p.kind === "property" ? cloneExpr(p.value) : { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end };
       entries.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: [key, value], start: p.start, end: p.end });
@@ -1311,7 +1311,7 @@ export class Expecting<C extends Context> {
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
     if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) return described;
-    if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("awaits of 'Promise<T>' parameters", e.operand);
+    if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("unsupported.awaitsPromiseTParameters", e.operand);
     if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) return this.typing().promiseElement(r.of)!;
     if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw catalogued("E0305", "expr.awaitPromise", [this.typing().show(t)], e.operand.start, e.operand.end);
     const gives = r.gives;

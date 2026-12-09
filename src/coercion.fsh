@@ -569,7 +569,7 @@ export class Coercion<C extends Context> {
       if (held === undefined || (held.kind !== "object" && held.kind !== "class") || this.typing().isTuple(heldType)) {
         throw catalogued("E0119", "expr.spreadNotObject", [this.typing().show(t)], p.start, p.end);
       }
-      if (this.typing().holdsRef(heldType)) throw unsupported("spreads of values holding references", p);
+      if (this.typing().holdsRef(heldType)) throw unsupported("unsupported.spreadsValuesHoldingReferences", p);
       if ((rustClassOf(this.ctx.tables().typing, heldType) !== undefined)) throw catalogued("E1004", "expr.spreadRust", [rustClassOf(this.ctx.tables().typing, heldType)!.name], p.start, p.end);
       const place = this.copiesPlace(p.value);
       // A value made for the spread is taken apart field by field, which would skip its disposer,
@@ -643,7 +643,7 @@ export class Coercion<C extends Context> {
       this.ctx.coerceAs(p.value, field.type, own, "expr.typeNotAssignable", []);
       return { ...field, type: own };
     }
-    if (typeof field.type !== "string" && this.typing().kindOf(field.type) === "closure") throw unsupported("functions stored in objects", p);
+    if (typeof field.type !== "string" && this.typing().kindOf(field.type) === "closure") throw unsupported("unsupported.functionsStoredInObjects", p);
     return field;
   }
 
@@ -660,7 +660,7 @@ export class Coercion<C extends Context> {
       return { name: nameText(p.key)!, type: widened };
     }
     if (p.kind !== "shorthand") {
-      throw unsupported(p.kind === "spread" ? "spread elements" : p.kind === "method" ? "methods in object literals beside a spread or a computed key" : "accessors in object literals beside a spread or a computed key", p);
+      throw unsupported(p.kind === "spread" ? "unsupported.spreadElements" : p.kind === "method" ? "unsupported.methodsBesideSpreadOrComputedKey" : "unsupported.accessorsBesideSpreadOrComputedKey", p);
     }
     if ((p.default !== undefined)) throw catalogued("E0004", "expr.defaultOutsidePattern", [], p.start, p.end);
     // A shorthand reads its variable like a name does: within its switch case, narrowed, and
@@ -735,7 +735,7 @@ export class Coercion<C extends Context> {
         return kept;
       }
       this.ctx.instance().narrowedFields?.delete(place);
-      if (reads && this.ctx.view().jsMembers.has(target)) throw unsupported("compound assignments to a package's properties", target);
+      if (reads && this.ctx.view().jsMembers.has(target)) throw unsupported("unsupported.compoundAssignmentsToPackageProperties", target);
       return type;
     } finally {
       this.ctx.exprsState.writing = outer;
@@ -1071,7 +1071,7 @@ export class Coercion<C extends Context> {
     if (typeof held !== "string" && this.typing().kindOf(held) === "dyn") throw catalogued("E0801", "expr.dynFromDyn", [this.typing().show(held), this.typing().show(to)], e.start, e.end);
     // A Dyn's copy is the compiler's, which an instance with a disposer never gets.
     if (this.typing().holdsPart(held, (u) => this.typing().disposable(u))) {
-      throw unsupported(this.typing().callableOf.has(this.typing().rec(to).of) ? "closures holding a value with a '[Symbol.dispose]' method, when stored or passed on as function values," : "values with a '[Symbol.dispose]' method held in a Dyn", e);
+      throw unsupported(this.typing().callableOf.has(this.typing().rec(to).of) ? "unsupported.closuresHoldingDisposableAsValues" : "unsupported.disposablesInDyn", e);
     }
     const reason = this.typing().callableOf.has(this.typing().rec(to).of) ? undefined : unsatisfied(type, this.typing().rec(to).of, this.ctx.members(), { start: e.start, end: e.end });
     if (reason !== undefined) throw catalogued("E0101", "expr.because", [message, reason], e.start, e.end);
@@ -1404,7 +1404,7 @@ export class Coercion<C extends Context> {
     const given = future !== undefined ? future : this.ctx.returnOf(target, at);
     const made = this.ctx.tables().typing.lower(given);
     const fr = recOf(this.typing(), made);
-    if (fr?.kind !== "future") throw unsupported("Dyn methods giving a Promise that isn't an async function's future", at);
+    if (fr?.kind !== "future") throw unsupported("unsupported.dynMethodsGivingPromiseIsntAsync", at);
     if (fr.throws !== undefined) {
       const targetBody = this.ctx.view().arenas.instanceOf(target).body;
       const named = this.ctx.view().arenas.bodyOf(targetBody).name;
@@ -1426,11 +1426,11 @@ export class Coercion<C extends Context> {
       throw catalogued("E0502", "expr.noProperty", [shownName(callee.name), this.typing().show(t), didYouMean(callee.name, this.receivers().memberNames(t))], callee.start, callee.end);
     }
     const m: Method = { ...this.typing().rec(this.typing().rec(t).of).methods[index as usize]! };
-    if (this.receivers().linked(callee)) throw unsupported("optional chains calling methods through a Dyn", callee);
+    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingMethodsThroughDyn", callee);
     this.receivers().omittableCall(e, callee, m, this.typing().rec(this.typing().rec(t).of).name);
     if (m.generic !== undefined) throw catalogued("E0211", "expr.dynCallGeneric", [m.name, this.typing().rec(this.typing().rec(t).of).name], callee.start, callee.end);
     const async = this.typing().promiseElement(m.returns);
-    if (async !== undefined && m.owned === true) throw unsupported("async methods taking their object over through a Dyn", callee);
+    if (async !== undefined && m.owned === true) throw unsupported("unsupported.asyncMethodsTakingObjectOverThrough", callee);
     const mr = recOf(this.typing(), m.returns);
     if (mr?.kind === "interface" && async === undefined) {
       throw catalogued("E0115", "expr.dynCallInterface", [m.name, mr.name, this.typing().rec(this.typing().rec(t).of).name], callee.start, callee.end);
@@ -1489,9 +1489,9 @@ export class Coercion<C extends Context> {
   // `f?.(x)`: the call when the Option holds a callable, nothing when it is empty.
   /** @throws {CompileError} */
   optionalCallableCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Expr>, read: UnionType, held: DynType): { type: Type; what: string } {
-    if (e.callee.kind === "member" && this.receivers().linked(e.callee)) throw unsupported("optional calls in an optional chain", e);
+    if (e.callee.kind === "member" && this.receivers().linked(e.callee)) throw unsupported("unsupported.optionalCallsInOptionalChain", e);
     const fn = this.typing().callableOf.get(this.typing().rec(held).of)!;
-    if (this.typing().promiseElement(this.typing().rec(fn).returns) !== undefined) throw unsupported("optional calls of functions giving a Promise", e);
+    if (this.typing().promiseElement(this.typing().rec(fn).returns) !== undefined) throw unsupported("unsupported.optionalCallsFunctionsGivingPromise", e);
     this.ctx.tables().optionalCallables.setId(e.id, read);
     return this.interop().callableCall(e, callee, held);
   }
@@ -1499,7 +1499,7 @@ export class Coercion<C extends Context> {
   // A field read through a Dyn, through its slot: a copy of the value.
   /** @throws {CompileError} */
   dynField(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: DynType): Type {
-    if (this.receivers().linked(e)) throw unsupported("optional chains through a Dyn", e);
+    if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsThroughDyn", e);
     const f = this.typing().rec(this.typing().rec(t).of).fields.find((x) => x.name === e.name);
     if ((f === undefined)) {
       if (this.typing().rec(this.typing().rec(t).of).methods.some((m) => m.name === e.name)) throw catalogued("E0502", "expr.dynFieldMethod", [shownName(e.name), this.typing().show(t)], e.start, e.end);

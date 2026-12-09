@@ -326,7 +326,7 @@ export class Operations<C extends Context> {
     if (orKind === "block") return this.interop().blockProperty(e, object as BlockType);
     if (orKind === "dyn") return this.coercion().dynField(e, object as DynType);
     if (orKind === "handle" && e.name === "isFinished" && this.typing().rec(object as HandleType).joined === undefined) {
-      if (this.receivers().linked(e)) throw unsupported("optional chains reading 'isFinished'", e);
+      if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsReadingIsFinished", e);
       this.loadThrough(e, object, through);
       this.ctx.tables().finishedReads.addId(e.id);
       return "boolean";
@@ -345,7 +345,7 @@ export class Operations<C extends Context> {
     if (orKind === "class") this.expecting().cls(object as ClassType);
     // A dictionary's property is the entry under that key, as `o[k]` reads it.
     if (dict) {
-      if (this.receivers().linked(e)) throw unsupported("optional chains reading a dictionary", e);
+      if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsReadingDictionary", e);
       if (this.ctx.exprsState.writing === e.id) throw this.receivers().dictWrite(e);
       this.ctx.exprsState.once.add(e.object.id);
       const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: e.name, start: e.start, end: e.end };
@@ -456,7 +456,7 @@ export class Operations<C extends Context> {
 
   /** @throws {CompileError} */
   arrayValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "array" }>>): Type {
-    if (e.elements.some((x) => x === undefined)) throw unsupported("holes in array literals", e);
+    if (e.elements.some((x) => x === undefined)) throw unsupported("unsupported.holesInArrayLiterals", e);
     const fromObject = this.ctx.view().objectReads.get(e);
     if (fromObject !== undefined && !this.ctx.exprsState.wanted.has(e)) {
       const read = this.builtins().objectRead(fromObject.name, fromObject.object).type;
@@ -496,7 +496,7 @@ export class Operations<C extends Context> {
     if (inline !== undefined) {
       const count = e.elements.length;
       if (count !== this.typing().rec(inline).size) throw catalogued("E0117", this.typing().rec(inline).size === 1 ? "expr.fixedHoldsOne" : "expr.fixedHolds", [this.typing().show(inline), `${this.typing().rec(inline).size}`, `${count}`], e.start, e.end);
-      for (const x of e.elements) if (x !== undefined && x.kind === "spread") throw unsupported("spread elements in fixed array literals", x);
+      for (const x of e.elements) if (x !== undefined && x.kind === "spread") throw unsupported("unsupported.spreadElementsInFixedArrayLiterals", x);
       for (const x of e.elements) {
         if (x === undefined) continue;
         const t = this.ctx.value(x);
@@ -517,10 +517,10 @@ export class Operations<C extends Context> {
     for (const x of e.elements) {
       if (x === undefined || x.kind !== "spread") continue;
       const t = this.builtins().spreadElements(x);
-      if (t !== "never" && this.typing().holdsMut(t)) throw unsupported("spreads of arrays of mutable references", x.value);
+      if (t !== "never" && this.typing().holdsMut(t)) throw unsupported("unsupported.spreadsArraysMutableReferences", x.value);
       // Owned elements spread where references are wanted would each need borrowing in place.
       const wanted = this.ctx.exprsState.wanted.get(e);
-      if (wanted !== undefined && t !== "never" && this.typing().holdsRef(wanted) && !this.typing().holdsRef(t)) throw unsupported("spreads of owned values into arrays of references", x.value);
+      if (wanted !== undefined && t !== "never" && this.typing().holdsRef(wanted) && !this.typing().holdsRef(t)) throw unsupported("unsupported.spreadsOwnedValuesIntoArraysReferences", x.value);
       spreads.setId(x.id, t);
       spreadTypes.push(t);
     }
@@ -564,7 +564,7 @@ export class Operations<C extends Context> {
       this.ctx.coerceAs(x, t, into, "expr.typeNotAssignable", []);
       return into;
     }
-    if (typeof t !== "string" && this.typing().kindOf(t) === "closure") throw unsupported("arrays of functions", x);
+    if (typeof t !== "string" && this.typing().kindOf(t) === "closure") throw unsupported("unsupported.arraysFunctions", x);
     // A borrow where an owned element is wanted is read through, as one assigned to a variable is.
     if (want !== undefined && isRefType(this.typing(), t) && !this.typing().holdsRef(want)) {
       this.ctx.coerceAs(x, t, want, "expr.typeNotAssignable", []);

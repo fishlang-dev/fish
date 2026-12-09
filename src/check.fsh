@@ -599,7 +599,7 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
       const made = { kind: "function" as const, async: false, generator: false, macro: false, typeParams: none, params: noParams, start: s.start, end: s.end };
       if (s.kind === "let" && s.keyword === "const") {
         for (const d of s.declarations) {
-          if (d.target.kind !== "ident") throw unsupported("destructuring top-level consts", d.target);
+          if (d.target.kind !== "ident") throw unsupported("unsupported.destructuringTopLevelConsts", d.target);
           if (["undefined", "console", "print"].includes(d.target.name)) throw catalogued("E0407", "check.constNameTaken", [d.target.name], d.target.start, d.target.end);
           if (d.init === undefined) throw catalogued("E0404", "check.topConstValue", [], d.start, d.end);
           // `const x = lazy(() => ...)`: the arrow is a function `lazy x`, which the first read of
@@ -2691,7 +2691,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       if (e.kind !== "member" || !instance.types.has(e)) continue;
       const held = this.recOf(instance.types.get(e.object));
       const objectType = held?.kind === "ref" ? held.to : instance.types.get(e.object);
-      if (this.kindOf(objectType) === "class" && this.tables.typing.field(objectType as ClassType, e.name) === undefined) throw unsupported("pipes over a field a getter provides", e);
+      if (this.kindOf(objectType) === "class" && this.tables.typing.field(objectType as ClassType, e.name) === undefined) throw unsupported("unsupported.pipesOverFieldGetterProvides", e);
     }
     {
       let instance = this.tables.arenas.instanceMut(id);
@@ -2871,7 +2871,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       this.rustSignature(id);
       return;
     }
-    if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("generic C functions", { start: f.start, end: f.end });
+    if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("unsupported.genericCFunctions", { start: f.start, end: f.end });
     if (f.generator === true) throw catalogued("E1002", "check.cGenerator", [], f.start, f.end);
     if (f.async === true) throw catalogued("E1002", "check.cAsync", [], f.start, f.end);
     if (f.name === "main") throw catalogued("E1002", "check.cMain", [], f.start, f.end);
@@ -2882,7 +2882,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
-      if (p.rest || p.optional || p.default !== undefined) throw unsupported("rest, optional and default parameters on C functions", p);
+      if (p.rest || p.optional || p.default !== undefined) throw unsupported("unsupported.restOptionalAndDefaultParametersOn", p);
       if (this.kindOf(params[i]!) === "function") {
         this.cCallbackType(params[i] as FunctionType, p);
         continue;
@@ -2938,7 +2938,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   rustSignature(this: Mut<this>, id: InstanceId): void {
     const f = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
     const constructor = f.self?.constructor === true;
-    if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("generic Rust functions", { start: f.start, end: f.end });
+    if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("unsupported.genericRustFunctions", { start: f.start, end: f.end });
     if (f.generator === true || f.async === true) throw catalogued("E1004", f.async === true ? "check.rustAsync" : "check.rustGenerator", [f.name], f.start, f.end);
     // A Rust `Result`'s `Err` is thrown: as Fish's `Error`, made from its Display text, or as the
     // Rust type it is, declared as a class.
@@ -2958,7 +2958,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
-      if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("rest, optional, default and comptime parameters on Rust functions", p);
+      if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("unsupported.restOptionalDefaultAndComptimeParameters", p);
       this.crossesToRust(params[i]!, false, f.name, p);
     }
     {
@@ -3040,7 +3040,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     for (const t of declared) params.push(this.tables.typing.jsTakes(t));
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
-      if (p.rest) throw unsupported(`rest parameters on a package's functions, as ${named} takes,`, p);
+      if (p.rest) throw unsupported("unsupported.restParametersOnPackageFunctions", p, [named]);
       // An object type taken as a JS object's shape is still checked for what it holds.
       const given = params[i]!;
       const written = declared[i]!;
@@ -3649,7 +3649,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       this.jsSignature(id);
       return;
     }
-    if (fixedAt !== undefined && pausable) throw unsupported("comptime parameters on async functions and generators", fixedAt);
+    if (fixedAt !== undefined && pausable) throw unsupported("unsupported.comptimeParametersOnAsyncFunctionsAnd", fixedAt);
     if (fixedAt !== undefined && exported) throw catalogued("E1003", "check.exportComptimeParam", [], fixedAt.start, fixedAt.end);
     this.inProgress.add(id);
     let state = new BodyState(id, outer, outerSt, outerExprs);
@@ -3903,7 +3903,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (generatorType !== undefined && this.state.declared !== undefined && this.state.yielded === undefined) throw catalogued("E0606", this.f().async === true ? "check.asyncGeneratorReturnType" : "check.generatorReturnType", [this.state.generatorName], this.f().returnType!.start, this.f().returnType!.end);
     if (this.state.generatorType !== undefined) this.state.declared = undefined;
     const yielded = this.state.yielded;
-    if (yielded !== undefined && this.cx.tables.typing.holdsRef(yielded)) throw unsupported("generators yielding references", this.f().returnType!);
+    if (yielded !== undefined && this.cx.tables.typing.holdsRef(yielded)) throw unsupported("unsupported.generatorsYieldingReferences", this.f().returnType!);
     const futureMade = this.f().async === true && this.f().generator !== true;
     if (futureMade && this.instance().future === undefined) {
       const symbol = this.instance().symbol;
@@ -4003,7 +4003,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const throwsNode = this.f().throws === undefined ? undefined : cloneTypeNode(this.f().throws!);
     this.state.errorType = throwsNode !== undefined ? this.cx.resolver().resolveType(throwsNode) : this.state.contextual !== undefined ? this.cx.tables.typing.rec(this.state.contextual).throws : undefined;
     if (this.state.errorType === "void") throw catalogued("E0118", "check.throwsVoid", [], this.f().throws!.start, this.f().throws!.end);
-    if (this.state.errorType !== undefined && this.cx.tables.typing.holdsRef(this.state.errorType)) throw unsupported("errors holding references", this.f().throws!);
+    if (this.state.errorType !== undefined && this.cx.tables.typing.holdsRef(this.state.errorType)) throw unsupported("unsupported.errorsHoldingReferences", this.f().throws!);
     this.instance().throws = this.state.errorType;
     // Advancing a generator runs its body, so that is what throws, not calling it.
     const errorType = this.state.errorType;
@@ -4515,13 +4515,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const gives = this.state.declared ?? this.state.inferred ?? "void";
     // A closure's signature and an async result are kept as written, so a pattern in one would
     // reach the binary.
-    if (this.cx.tables.typing.holdsPattern(gives) && (this.state.future !== undefined || this.f().closure !== undefined)) throw unsupported(`template literal pattern types in ${this.state.future !== undefined ? "async results" : "closure results"}`, this.returnSpan());
+    if (this.cx.tables.typing.holdsPattern(gives) && (this.state.future !== undefined || this.f().closure !== undefined)) throw unsupported(this.state.future !== undefined ? "unsupported.templateLiteralPatternTypesInAsyncResults" : "unsupported.templateLiteralPatternTypesInClosureResults", this.returnSpan());
     let patterned = false;
     for (const t of this.state.params) if (this.cx.tables.typing.holdsPattern(t)) patterned = true;
-    if (this.f().closure !== undefined && patterned) throw unsupported("template literal pattern types in closure parameters", this.f());
+    if (this.f().closure !== undefined && patterned) throw unsupported("unsupported.templateLiteralPatternTypesInClosure", this.f());
     const future = this.state.future;
     if (future !== undefined) {
-      if (this.cx.tables.typing.holdsRef(gives)) throw unsupported("async functions giving references", this.returnSpan());
+      if (this.cx.tables.typing.holdsRef(gives)) throw unsupported("unsupported.asyncFunctionsGivingReferences", this.returnSpan());
       const layConcrete = this.instance().concrete;
       // An inferred result widens as a `let` does: an async `return "x"` gives a string.
       const given = this.f().returnType !== undefined ? gives : this.cx.tables.typing.widenLet(gives);
@@ -4544,7 +4544,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const at = this.returnSpan(true);
       throw catalogued("E0304", this.st.counting ? "check.updatePromiseCounted" : "check.updatePromiseLocked", [locked], at.start, at.end);
     }
-    if (this.f().closure !== undefined && this.f().closure!.givesRefs !== true && this.cx.tables.typing.holdsRef(type)) throw unsupported("closures returning references", this.returnSpan(true));
+    if (this.f().closure !== undefined && this.f().closure!.givesRefs !== true && this.cx.tables.typing.holdsRef(type)) throw unsupported("unsupported.closuresReturningReferences", this.returnSpan(true));
     if (this.f().closure === undefined) this.cx.lifetimes(this.f());
     // A returned value holding references may point into any parameter, or `this`.
     let everything: Origin[] = [];
@@ -4933,7 +4933,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // A name the body declares itself is that, not the function.
     if (this.f().closure?.self !== name || this.scopeList().some((scope) => scope.has(name))) return undefined;
     if ((this.f().returnType === undefined)) throw catalogued("E0104", "check.selfCallReturnType", [name], e.start, e.end);
-    if (this.f().async === true) throw unsupported("async nested functions that call themselves", e);
+    if (this.f().async === true) throw unsupported("unsupported.asyncNestedFunctionsCallThemselves", e);
     const required = this.f().params.filter((p) => !p.optional && !p.rest).length;
     if (e.args.length < required || e.args.length > this.f().params.length) throw catalogued("E0501", "expr.expectedArgs", [required === this.f().params.length ? `${required}` : `${required}-${this.f().params.length}`, `${e.args.length}`], e.start, e.end);
     e.args.forEach((a, i) => {
@@ -5091,7 +5091,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.resolverState.sight = outerSight;
     }
     const sup = [...this.cx.tables.arenas.instanceOf(innerId).types.keys()].find((u) => u.kind === "super");
-    if (sup !== undefined) throw unsupported("'super' in closures", sup);
+    if (sup !== undefined) throw unsupported("unsupported.superInClosures", sup);
     // Copies of the locals, which are only read here.
     const captured = [...this.cx.tables.arenas.instanceOf(innerId).captures!].map(([alias, from]): [Local, Local | "this"] => [{ ...this.cx.localOf(alias) }, from === "this" ? from : { ...this.cx.localOf(from) }]);
     const moved = [...this.cx.tables.arenas.instanceOf(innerId).moved!].map((id): Local => ({ ...this.cx.localOf(id) }));
@@ -5134,8 +5134,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // that only moves has no copy to give it.
     const copiedIn = e.async ? captured.find(([alias, from]) => from !== "this" && this.cx.tables.typing.holdsMoveOnly(alias.type)) : undefined;
     if (copiedIn !== undefined) {
-      const what = this.cx.tables.typing.holdsPart(copiedIn[0].type, (u) => this.cx.tables.typing.disposable(u)) ? "a value with a '[Symbol.dispose]' method" : "a Rust value";
-      throw unsupported(`async closures holding ${what}, as this one holds '${copiedIn[0].name}',`, this.captureSpan(innerId, copiedIn[0].localId, e));
+      const key = this.cx.tables.typing.holdsPart(copiedIn[0].type, (u) => this.cx.tables.typing.disposable(u)) ? "unsupported.asyncClosuresHoldingDisposable" : "unsupported.asyncClosuresHoldingRustValue";
+      throw unsupported(key, this.captureSpan(innerId, copiedIn[0].localId, e), [copiedIn[0].name]);
     }
     if (nested !== undefined) {
       const self = captured.find(([, from]) => from === "this");
@@ -5250,8 +5250,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const n = takes.length;
       throw catalogued("E0506", n === 1 ? "check.closureExtraParamOne" : "check.closureExtraParam", [this.cx.tables.typing.show(expected), `${n}`, paramName(p)], p.start, p.end);
     }
-    if (p.comptime) throw unsupported("comptime parameters on closures", p);
-    if (p.rest) throw unsupported("rest parameters on arrow functions", p);
+    if (p.comptime) throw unsupported("unsupported.comptimeParametersOnClosures", p);
+    if (p.rest) throw unsupported("unsupported.restParametersOnArrowFunctions", p);
     const plain = !p.rest && !p.optional && p.default === undefined && p.modifiers.length === 0 && p.decorators.length === 0 && paramName(p) !== "this";
     // A declared function's parameter, named as a value, is typed where the function is declared.
     // A closure is one compiled function, so a function it takes is a stored callable.
@@ -5259,7 +5259,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const w = this.cx.recOf(written);
     const type = w?.kind === "function" && w.generic === undefined ? this.cx.tables.typing.stored(written) : written;
     const to = this.cx.isRef(type) ? this.cx.tables.typing.rec(type).to : type;
-    if (this.cx.kindOf(to) === "interface") throw unsupported("closure parameters of interface types", p);
+    if (this.cx.kindOf(to) === "interface") throw unsupported("unsupported.closureParametersInterfaceTypes", p);
     return type;
   }
 
@@ -5523,7 +5523,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       }
       return;
     }
-    if (path === "" && action === "assign to" && this.cx.isRef(type) && !this.cx.tables.typing.rec(type).mutable) throw unsupported("closures that point captured references elsewhere", target);
+    if (path === "" && action === "assign to" && this.cx.isRef(type) && !this.cx.tables.typing.rec(type).mutable) throw unsupported("unsupported.closuresPointCapturedReferencesElsewhere", target);
     this.outerChecker().changesLocal(held, path, action, target, throughMut);
   }
 
@@ -5572,7 +5572,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // error goes to what the group's closure throws whatever `try` the spawn is in.
   /** @throws {CompileError} */
   raisePast(this: Mut<this>, at: Ref<Expr>, type: Type): void {
-    if (this.cx.tables.typing.holdsRef(type)) throw unsupported("errors holding references", at);
+    if (this.cx.tables.typing.holdsRef(type)) throw unsupported("unsupported.errorsHoldingReferences", at);
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([cloneExpr(at), type]);
       return;
@@ -5588,7 +5588,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // `site` raises the error, written at `span`; `throwing` when it is a `throw`.
   /** @throws {CompileError} */
   raiseAt(this: Mut<this>, at: Expr | Stmt, span: { start: usize; end: usize }, type: Type, what: string, throwing: boolean): void {
-    if (this.cx.tables.typing.holdsRef(type)) throw unsupported("errors holding references", span);
+    if (this.cx.tables.typing.holdsRef(type)) throw unsupported("unsupported.errorsHoldingReferences", span);
     if (this.state.handlers.length > 0) {
       this.state.handlers[this.state.handlers.length - 1]!.push([at, type]);
       return;

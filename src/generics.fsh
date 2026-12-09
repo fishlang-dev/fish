@@ -659,7 +659,7 @@ export class Instancing<H extends InstancingHost> {
       const r = given === undefined || typeof given === "string" ? undefined : this.host.tables.typing.rec(given);
       if (r?.kind === "dyn") return this.host.tables.typing.callableOf.get(r.of);
       if (r?.kind !== "function") return undefined;
-      if (r.generic !== undefined) throw unsupported("generic function types as type arguments", at);
+      if (r.generic !== undefined) throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
       return given as FunctionType;
     }
     if (written?.kind !== "function" || !this.generic(f.bodyId)) return undefined;
@@ -724,8 +724,8 @@ export class Instancing<H extends InstancingHost> {
     if (f.returnType.kind === "predicate") {
       const p = cloneTypeNode(f.returnType);
       if (p.kind !== "predicate") return undefined;
-      if (p.asserts) throw unsupported("assertion signatures", p);
-      if (p.name === "this") throw unsupported("'this' type predicates", p);
+      if (p.asserts) throw unsupported("unsupported.assertionSignatures", p);
+      if (p.name === "this") throw unsupported("unsupported.thisTypePredicates", p);
       const param = f.params.find((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
       if (param === undefined) throw catalogued("E0114", "generics.predicateParam", [p.name], p.start, p.end);
       const narrowed = p.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, p.type) : undefined;
@@ -936,7 +936,7 @@ export class Instancing<H extends InstancingHost> {
       if (r?.kind === "interface") {
         throw catalogued("E0115", "generics.interfaceArgument", [], at.start, at.end);
       }
-      if (r !== undefined && r.kind === "function" && r.generic !== undefined) throw unsupported("generic function types as type arguments", at);
+      if (r !== undefined && r.kind === "function" && r.generic !== undefined) throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
       // A closure inferred for T is the closure's own type, compiled for it, unless the body holds
       // T in a type argument, which holds the boxed callable, as a written function type is.
       if ((r?.kind === "closure" || r?.kind === "function") && heldInArgument(this.host.tables.arenas.bodyOf(f.bodyId), p.name)) bindings.set(p.name, this.host.tables.typing.heldArgument(type));
@@ -1553,7 +1553,7 @@ export class GenericClasses<H extends GenericClassesHost> {
     for (const a of given) {
       if (typeof a === "string") continue;
       const r = this.host.tables.typing.rec(a);
-      if ((r.kind === "function" || r.kind === "closure") && r.generic !== undefined) throw unsupported("generic function types as type arguments", at);
+      if ((r.kind === "function" || r.kind === "closure") && r.generic !== undefined) throw unsupported("unsupported.genericFunctionTypesTypeArguments", at);
     }
     for (const a of given) unboxedClosure(this.host.tables.typing, a, at);
     let held: Type[] = [];

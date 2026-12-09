@@ -330,7 +330,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (d.target.kind === "array" || d.target.kind === "object") return this.host.destructured(s, d, d.target);
         if (this.host.cx.tables.loopParts.has(d)) return this.host.loopPart(s, d);
-        if (d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
+        if (d.target.kind !== "ident") throw unsupported("unsupported.destructuringPatterns", d.target);
         if ((d.init === undefined) && s.keyword === "const") throw catalogued("E0406", "control.constNeedsValue", [], d.start, d.end);
         if ((d.init === undefined)) return this.host.unassigned(s, d, d.target.name);
         if (d.init.kind === "unary" && d.init.op === "await") this.awaiting(d.init);
@@ -382,15 +382,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         return undefined;
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
-        if (s.body === undefined) throw unsupported("nested functions without a body", s);
+        if (s.body === undefined) throw unsupported("unsupported.nestedFunctionsWithoutBody", s);
         // An overloaded nested function is made apart from the body around it, as a generic one
         // is, so its calls choose among its signatures' functions as a top-level one's do.
         if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
         if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
         if (s.typeParams.some((p) => !isLifetime(p)) && !s.generator && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
-        if (s.typeParams.length > 0) throw unsupported("generic nested functions", s);
-        if (s.generator) throw unsupported("nested generator functions", s);
-        if (s.macro) throw unsupported("nested macros", s);
+        if (s.typeParams.length > 0) throw unsupported("unsupported.genericNestedFunctions", s);
+        if (s.generator) throw unsupported("unsupported.nestedGeneratorFunctions", s);
+        if (s.macro) throw unsupported("unsupported.nestedMacros", s);
         const at = { start: s.start, end: s.end };
         // The arrow takes copies of the function's parts, as the statement is replaced.
         let params: Param[] = [];
@@ -430,7 +430,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         return undefined;
       case "debugger":
-        throw unsupported("'debugger' statements", s);
+        throw unsupported("unsupported.debuggerStatements", s);
       case "empty": {
         // A generic function lifted from here in an earlier check of this body.
         const lifted = this.host.cx.tables.liftedFunctions.get(s);
@@ -458,7 +458,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       case "forIn": {
         if (s.await) throw catalogued("E0004", "control.forAwaitIn", [], s.start, s.end);
         const left: Ref<Stmt | Pattern> = s.left;
-        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...in' loops over a variable declared outside them", left);
+        if (left.kind !== "let" || left.keyword === "var") throw unsupported("unsupported.forInLoopsOverVariableDeclared", left);
         const d: Ref<Declarator> = left.declarations[0]!;
         if (left.declarations.length > 1 || d.target.kind !== "ident") throw catalogued("E0004", "control.forInPattern", [], d.target.start, d.target.end);
         if (d.type !== undefined) throw catalogued("E0004", "control.forInAnnotation", [], d.type.start, d.type.end);
@@ -473,18 +473,18 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (s.await) {
           const fId = this.host.f().id;
           if (this.host.f().async !== true || this.host.cx.tables.timerMains.hasId(fId)) throw catalogued("E0301", "control.forAwaitOutsideAsync", [], s.start, s.end);
-          if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'for await' loops inside match arms", s);
-          if (this.host.state.finalizing > 0) throw unsupported("'for await' loops in a 'try' with a 'finally'", s);
+          if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("unsupported.forAwaitLoopsInsideMatchArms", s);
+          if (this.host.state.finalizing > 0) throw unsupported("unsupported.forAwaitLoopsInTryWith", s);
         }
         const left: Ref<Stmt | Pattern> = s.left;
         if (left.kind === "let" && isUsing(left.keyword)) throw usingInHead(left);
-        if (left.kind !== "let" || left.keyword === "var") throw unsupported("'for...of' loops over a variable declared outside them", left);
+        if (left.kind !== "let" || left.keyword === "var") throw unsupported("unsupported.forLoopsOverVariableDeclaredOutside", left);
         const d: Ref<Declarator> = left.declarations[0]!;
         if (left.declarations.length === 1 && (d.target.kind === "array" || d.target.kind === "object")) {
           const lowered = this.host.loopPattern(s, d, d.target);
           return this.host.statement(lowered);
         }
-        if (left.declarations.length > 1 || d.target.kind !== "ident") throw unsupported("destructuring patterns", d.target);
+        if (left.declarations.length > 1 || d.target.kind !== "ident") throw unsupported("unsupported.destructuringPatterns", d.target);
         if (d.type !== undefined) throw catalogued("E0004", "control.forOfAnnotation", [], d.type.start, d.type.end);
         const through = this.exprs().value(s.right);
         const referred = isRefType(this.host.cx.tables.typing, through) ? this.host.cx.tables.typing.rec(through).to : through;
@@ -492,7 +492,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // definition, it gives its `T`s.
         // Each pass would hold a second copy of a mutable reference the array keeps.
         const looped = typeof referred === "string" ? undefined : this.host.cx.tables.typing.rec(referred);
-        if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.host.cx.tables.typing.holdsMut(looped.element)) throw unsupported("'for...of' loops over arrays of mutable references", s.right);
+        if (looped !== undefined && (looped.kind === "array" || looped.kind === "fixed") && this.host.cx.tables.typing.holdsMut(looped.element)) throw unsupported("unsupported.forLoopsOverArraysMutableReferences", s.right);
         if (s.mutable === true) {
           if (looped?.kind !== "array" || s.await) throw catalogued("E0119", "control.forOfMutArray", [this.host.cx.tables.typing.show(referred)], s.right.start, s.right.end);
           this.exprs().lendsElements(s.right);
@@ -637,7 +637,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const type = this.exprs().read(s.discriminant);
         const r = recOf(this.host.cx.tables.typing, type);
         const union = r?.kind === "union" ? (type as UnionType) : undefined;
-        if (r !== undefined && union === undefined && r.kind !== "literal" && r.kind !== "brand") throw unsupported("comparisons of objects", s.discriminant);
+        if (r !== undefined && union === undefined && r.kind !== "literal" && r.kind !== "brand") throw unsupported("unsupported.comparisonsObjects", s.discriminant);
         const defaults = s.cases.filter((c) => c.test === undefined);
         if (defaults.length > 1) throw catalogued("E0608", "control.switchDefaults", [], defaults[1]!.start, defaults[1]!.end);
         // The case bodies share one scope, as in JavaScript, but any case may be entered
@@ -668,7 +668,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           if (test !== undefined && test !== type && numbers.length === 1 && this.exprs().adapt(c.test!, numbers[0]!)) test = numbers[0]!;
           // A discriminant whose type is still open takes an integer case's.
           if (test !== undefined && test !== type && isInteger(test) && !this.exprs().literalOnly(s.discriminant, false) && this.exprs().adapt(s.discriminant, test)) test = type;
-          if (test !== undefined && objectsMeet(this.host.cx.tables.typing, type, test)) throw unsupported("comparisons of objects", c.test!);
+          if (test !== undefined && objectsMeet(this.host.cx.tables.typing, type, test)) throw unsupported("unsupported.comparisonsObjects", c.test!);
           if (test !== undefined && test !== type) {
             const loweredType = this.host.cx.tables.typing.lower(type);
             if (!comparable(this.host.cx.tables.typing, loweredType, test)) throw catalogued("E0112", "control.caseNotComparable", [this.host.cx.tables.typing.show(test), this.host.cx.tables.typing.show(type)], c.test!.start, c.test!.end);
@@ -792,7 +792,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         else this.host.instance().caught.set(cloneStmt(s), caught);
         this.host.pushScope(new Map<string, LocalId>());
         if (s.param !== undefined) {
-          if (s.param.kind !== "ident") throw unsupported("destructuring patterns", s.param);
+          if (s.param.kind !== "ident") throw unsupported("unsupported.destructuringPatterns", s.param);
           this.host.declare(s.param.name, caught, true, false, { ...s }, undefined);
         }
         this.host.statements(s.id, "handler", s.handler!, false);
@@ -858,11 +858,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
         if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn" && !fieldArrow) {
           if (this.host.f().comptime === "const") throw catalogued("E0801", "control.constFunctionArrow", [], s.value!.start, s.value!.end);
-          throw unsupported("functions returned without a function return type", s.value!);
+          throw unsupported("unsupported.functionsReturnedWithoutFunctionReturnType", s.value!);
         }
         // A top-level const lives for the whole program, with no holder for the borrow checker
         // to follow what it borrows through.
-        if (this.host.f().comptime === "const" && s.value !== undefined && r?.kind !== "ref" && this.host.cx.tables.typing.holdsRef(type)) throw unsupported("top-level consts holding references", s.value);
+        if (this.host.f().comptime === "const" && s.value !== undefined && r?.kind !== "ref" && this.host.cx.tables.typing.holdsRef(type)) throw unsupported("unsupported.topLevelConstsHoldingReferences", s.value);
         // Returns of different regexes give any regex, as TypeScript infers 'RegExp'.
         if (this.host.state.declared === undefined && kindOf(this.host.cx.tables.typing, this.host.state.inferred) === "regex" && r?.kind === "regex" && this.host.state.inferred !== type) this.host.state.inferred = ANY_REGEX;
         const expected = this.host.state.declared ?? this.host.state.inferred;
@@ -917,14 +917,14 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
     if ((this.host.state.generatorType === undefined)) throw catalogued("E0606", "expr.yieldOutsideGenerator", [], e.start, e.end);
-    if (this.host.st.yieldable.has(e) && this.host.f().async === true) throw unsupported("values sent into an async generator's 'next'", e);
+    if (this.host.st.yieldable.has(e) && this.host.f().async === true) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e);
     if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
       const sofar = this.host.state.yielded;
       throw catalogued("E0606", "control.yieldSentType", [(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"], e.start, e.end);
     }
-    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'yield' inside match arms", e);
-    if (this.host.state.finalizers > 0) throw unsupported("'yield' statements in a 'finally'", e);
-    if (e.delegate) throw unsupported("'yield*'", e);
+    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("unsupported.yieldInsideMatchArms", e);
+    if (this.host.state.finalizers > 0) throw unsupported("unsupported.yieldStatementsInFinally", e);
+    if (e.delegate) throw unsupported("unsupported.yieldStar", e);
     if ((e.value === undefined)) throw catalogued("E0606", "control.yieldNeedsValue", [], e.start, e.end);
     const yielded = this.host.state.yielded;
     if (yielded !== undefined) this.exprs().expect(e.value, yielded);
@@ -932,7 +932,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const now = this.host.state.yielded;
     const gives = now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
     this.host.state.yielded = gives;
-    if (this.host.cx.tables.typing.holdsRef(gives)) throw unsupported("generators yielding references", e.value);
+    if (this.host.cx.tables.typing.holdsRef(gives)) throw unsupported("unsupported.generatorsYieldingReferences", e.value);
     this.exprs().coerceAs(e.value, t, gives, "expr.generatorYields", [this.host.state.generatorName]);
     // `throw(e)` raises its error here, where the generator stopped.
     const error = this.host.state.errorType;
@@ -946,8 +946,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   awaiting(this: Mut<this>, e: Ref<Expr>) {
     if ((this.host.f().async !== true)) return;
-    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("'await' inside match arms", e);
-    if (this.host.state.finalizing > 0) throw unsupported("'await' statements in a 'try' with a 'finally'", e);
+    if (this.host.state.targets.some((t) => t.kind === "arm")) throw unsupported("unsupported.awaitInsideMatchArms", e);
+    if (this.host.state.finalizing > 0) throw unsupported("unsupported.awaitStatementsInTryWithFinally", e);
     this.host.st.awaitable.add(cloneExpr(e));
   }
 
