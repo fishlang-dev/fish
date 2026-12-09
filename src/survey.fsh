@@ -709,7 +709,7 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
       const first: Ref<Expr> = e.args[0]!;
       if (first.kind === "string") specifier = first.value;
     }
-    moduleRule(s, e.start, { specifier, form: true, namespaced: false, exportAll: false, std: true, names: [] });
+    moduleRule(s, e.start, { specifier, form: true, namespaced: false, std: true, names: [] });
   } else if (e.kind === "class") decorators(s, e.decorators);
 }
 
@@ -724,7 +724,7 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   if ((named(callee, "setTimeout") || named(callee, "setInterval")) && e.args.length > 4) note(s, "timerForms", at);
   const required = requireOf(e);
   if (required !== undefined) {
-    moduleRule(s, e.start, { specifier: required, form: true, namespaced: false, exportAll: false, std: false, names: [] });
+    moduleRule(s, e.start, { specifier: required, form: true, namespaced: false, std: false, names: [] });
     if (isBuiltin(required)) use(s, builtinModule(required), undefined);
   }
   if (callee.kind !== "member") return;
@@ -804,20 +804,20 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>) {
       decorators(s, st.decorators);
       break;
     case "import":
-      moduleRule(s, st.start, { specifier: st.module, form: st.namespace !== undefined, namespaced: st.namespace !== undefined, exportAll: false, std: true, names: specifierNames(st.named) });
+      moduleRule(s, st.start, { specifier: st.module, form: st.namespace !== undefined, namespaced: st.namespace !== undefined, std: true, names: specifierNames(st.named) });
       break;
     case "importEquals":
-      moduleRule(s, st.start, { specifier: st.require, form: true, namespaced: false, exportAll: false, std: false, names: [] });
+      moduleRule(s, st.start, { specifier: st.require, form: true, namespaced: false, std: false, names: [] });
       break;
     case "exportAll":
-      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined, namespaced: false, exportAll: true, std: st.alias === undefined, names: [] });
+      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined, namespaced: false, std: st.alias === undefined, names: [] });
       break;
     case "exportAsNamespace":
     case "exportAssign":
-      moduleRule(s, st.start, { specifier: undefined, form: true, namespaced: false, exportAll: false, std: false, names: [] });
+      moduleRule(s, st.start, { specifier: undefined, form: true, namespaced: false, std: false, names: [] });
       break;
     case "exportNamed":
-      moduleRule(s, st.start, { specifier: st.module, form: false, namespaced: false, exportAll: false, std: true, names: specifierNames(st.specifiers) });
+      moduleRule(s, st.start, { specifier: st.module, form: false, namespaced: false, std: true, names: specifierNames(st.specifiers) });
       break;
     default:
       break;
@@ -849,7 +849,7 @@ function typeRules(t: Ref<TypeNode>, s: Mut<Scan>) {
       params(s, t.params, false);
       break;
     case "import":
-      moduleRule(s, t.start, { specifier: t.module, form: false, namespaced: false, exportAll: false, std: true, names: [] });
+      moduleRule(s, t.start, { specifier: t.module, form: false, namespaced: false, std: true, names: [] });
       break;
     default:
       break;
@@ -1000,16 +1000,16 @@ function namesBun(top: Ref<Stmt>): boolean {
 }
 
 // An import, export or re-export as the module rules read it: its specifier, whether it is in a
-// form Fish refuses, whether it is a namespace import or `export *`, whether Fish's std may answer
+// form Fish refuses, whether it is a namespace import, whether Fish's std may answer
 // it, and the names it imports or re-exports.
-type Use = { specifier: string | undefined; form: boolean; namespaced: boolean; exportAll: boolean; std: boolean; names: string[] };
+type Use = { specifier: string | undefined; form: boolean; namespaced: boolean; std: boolean; names: string[] };
 
 // What an import, export or re-export still needs, if anything: imports and exports between the
 // program's files work, except in the forms Fish refuses; a path alias (`~/`, `@/` or `#`), a
 // Node built-in, one of Bun's modules or an npm package is told apart by how its specifier is
 // written. An npm package imported by name runs in the embedded JS engine, bundled while
-// compiling, whole or by name; one imported dynamically, through 'import x = require()' or
-// re-exported whole isn't.
+// compiling, whole, by name or re-exported with `export *`; one imported dynamically or through
+// 'import x = require()' isn't.
 function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   const specifier = u.specifier;
   if (specifier === undefined) {
@@ -1032,7 +1032,7 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   }
   let rule: string | undefined = undefined;
   if (specifier === "bun" || specifier.startsWith("bun:")) rule = "bunModules";
-  else if ((u.form && !u.namespaced) || u.exportAll) rule = "moduleForms";
+  else if (u.form && !u.namespaced) rule = "moduleForms";
   if (rule !== undefined) note(s, rule, at);
 }
 

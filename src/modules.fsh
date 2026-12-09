@@ -377,7 +377,6 @@ class Loader {
       index = this.packages.length;
       this.packages.push({ specifier, dir, at: { start: s.start, end: s.end } });
     }
-    if (s.kind === "exportAll") throw new CompileError("E0801", "re-exporting all of a package isn't supported yet; re-export the names it has by name", s.start, s.end);
     // A package imported whole, or a default export that is a namespace, is reached through its
     // name: the members the file uses, as `ns.f`, are what it imports.
     const defaulted = s.kind === "import" && s.default !== undefined ? exports.names.get("default") : undefined;
@@ -396,6 +395,20 @@ class Loader {
       for (const sp of s.specifiers) {
         const declared = exports.names.get(sp.name);
         if (declared !== undefined) this.add(cx, g, declared, sp.name, true, sp, sp.name);
+      }
+    } else if (s.kind === "exportAll" && s.alias === undefined) {
+      // Every name but the default, as TypeScript's `export *` gives. One Fish can't take is left
+      // out, so a file importing it through the re-export is told the name isn't exported.
+      let names: string[] = [];
+      for (const name of exports.names.keys()) if (name !== "default") names.push(name);
+      for (const name of names) {
+        const declared = exports.names.get(name);
+        if (declared === undefined) continue;
+        try {
+          this.add(cx, g, declared, name, true, { start: s.start, end: s.end }, name);
+        } catch (e) {
+          if (!(e instanceof CompileError)) throw e;
+        }
       }
     }
     // A member it lacks may be another name's, under a binding of its own; one reached through
@@ -440,6 +453,7 @@ class Loader {
     if (specifier.startsWith("node:") || specifier.startsWith("std:") || NODE_MODULES.has(specifier.split("/")[0]!)) return undefined;
     const found = findTypings(from, specifier);
     if (!("missing" in found) || found.untyped === undefined) return undefined;
+    if (s.kind === "exportAll") throw new CompileError("E0902", `'${specifier}' has no declarations, so the names it has are known only once its JS runs; re-export the ones you use by name, as in 'export { a, b } from "${specifier}"'`, s.start, s.end);
     let names: string[] = [];
     if (s.kind === "import") {
       if (s.default !== undefined) names.push("default");

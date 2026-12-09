@@ -476,7 +476,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   assert(rules.includes("bunModules"), rules.join(", "));
   done(second);
   const third = project([["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'], ["b.ts", 'import q = require("ws");\n'], ["c.ts", 'export * from "ws";\n']]);
-  same(features(third), '[[],["Namespace imports"],["Namespace imports"]]', "namespace forms");
+  same(features(third), '[[],["Namespace imports"],[]]', "namespace forms, and a package re-exported whole");
   done(third);
 });
 

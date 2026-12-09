@@ -528,6 +528,31 @@ function main() {
   removed(root);
 }, { timeout: 90_000 });
 
+test("export * from a package re-exports every name it declares, its types and classes included", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { shout, add, Box, COUNT, type Result, make } from "./lib.fsh";
+function main() {
+  const r: Result = make(2);
+  const b = new Box(3);
+  console.log(shout("hi"), add(1, 2), b.grow(1), COUNT, r.label);
+}
+`;
+  const dir = project(root, "p", main, [["lib.fsh", `export * from "esm";\n`]]);
+  sameOut(sanitized(dir, main), ok("HI! 3 4 2.5 made\n"), "the program");
+  removed(root);
+}, { timeout: 90_000 });
+
+test("export * from a package with no declarations, or of a name it lacks, is refused", () => {
+  const root = scratch("fish-packages-");
+  const untyped = project(root, "p0", `import { greet } from "./lib.fsh";\nfunction main() {}\n`, [["lib.fsh", `export * from "plain";\n`]]);
+  const b = fishc(untyped, ["build", "main.fsh", "-o", "main"]);
+  same(b.err.split("\n")[0].replaceAll(`${untyped}/`, ""), `lib.fsh:1:1: error[E0902]: 'plain' has no declarations, so the names it has are known only once its JS runs; re-export the ones you use by name, as in 'export { a, b } from "plain"'`, "an untyped package");
+  const lacking = project(root, "p1", `import { absent } from "./lib.fsh";\nfunction main() {}\n`, [["lib.fsh", `export * from "cjs";\n`]]);
+  const c = fishc(lacking, ["build", "main.fsh", "-o", "main"]);
+  assert(c.code !== 0 && c.err.includes("has no export named 'absent'"), `a name the package lacks:\n${c.err}`);
+  removed(root);
+}, { timeout: 30_000 });
+
 test("a Fish type holding itself has no JS form yet", () => {
   const root = scratch("fish-packages-");
   same(refusal(root, "p", `import { id } from "esm";\ntype Tree = { v: f64; kids: Tree[] };\nfunction main() {\n  const t: Tree = { v: 1, kids: [] };\n  const u = id(t);\n}\n`), "node_modules/esm/index.d.ts:26:34: error[E1005]: 'id' from 'esm' takes a 'Tree', which can't cross between Fish and JS yet: a type holding itself has no JS form yet", "the refusal");
