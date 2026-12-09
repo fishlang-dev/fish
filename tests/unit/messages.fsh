@@ -138,6 +138,20 @@ test("type annotation messages choose between whole messages", () => {
   same(message("typefns.mapKey", ["f64"]), "a 'Map' is keyed by strings or numbers, or unions of their literals, not 'f64'", "a float key");
 });
 
+test("statement, destructuring and class messages choose between whole messages", () => {
+  same(message("control.lazyPromiseSpawn", []), "this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await', or wrap the call in 'spawn(...)' for fire-and-forget", "a promise that can be spawned");
+  same(message("control.awaitUsingLeavesHidden", ["break", "r"]), "this 'break' leaves the scope of 'await using r' where another 'r' hides it, so its disposer can't be awaited here; give the inner 'r' another name", "a hidden 'await using'");
+  same(message("control.awaitUsingAfterLabel", ["for", "r", "outer"]), "this 'for' is written straight after a label, where the disposer of 'await using r' can't be awaited before it; put it in a block, as in 'outer: { ... }'", "a labeled loop");
+  same(message("classes.duplicateGetter", ["x"]), "duplicate getter 'x'", "a getter twice");
+  same(message("classes.overrideNoStaticMember", ["make", "Base"]), "'make' can't be marked 'override': 'Base' has no static member 'make' for it to replace", "a static override");
+  same(message("classes.implementsProtected", ["area", "Shape"]), "'area' implements a protected abstract member of 'Shape', so it must be public or protected", "a protected abstract member");
+  same(message("classes.disposerReturnsPromise", ["[Symbol.asyncDispose]", "'async [Symbol.asyncDispose](this: Mut<this>): Promise<void> { ... }'"]), "a '[Symbol.asyncDispose]' method returns 'Promise<void>'; write it as 'async [Symbol.asyncDispose](this: Mut<this>): Promise<void> { ... }'", "an async disposer's shape");
+  same(message("locals.enumOuterName", ["E", "n"]), "the local enum 'E' can't use 'n' from the function around it, which it may outlive; use a constant from the top level", "a local enum");
+  same(message("locals.classBeforeDeclaration", ["C"]), "class 'C' is used before its declaration", "a local class used early");
+  same(message("bodies.macroMemberTopLevel", []), "a macro on a member applies in a top-level class", "a macro on a nested member");
+  same(message("destructuring.objectPattern", ["i64"]), "'{ ... }' destructures an object or an instance, not 'i64'", "braces that aren't arguments stay");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {

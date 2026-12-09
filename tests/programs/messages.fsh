@@ -228,3 +228,32 @@ function main() {
   let q: Pick<P, "z"> = {};
   console.log(q);
 }
+// case: messages_control_var
+// error: error[E0802]: 'var' is not supported; use 'let' or 'const'
+function main() {
+  var x = 1;
+  console.log(x);
+}
+// case: messages_destructuring_no_property
+// error: error[E0003]: the object on the right has no property 'z' for this target
+function main() {
+  let x = 0;
+  let z = 0;
+  ({ x, z } = { x: 1, y: 2 });
+  console.log(x + z);
+}
+// case: messages_classes_one_constructor
+// error: error[E0703]: a class can have only one constructor
+class A {
+  constructor() {}
+  constructor() {}
+}
+function main() {
+  new A();
+}
+// case: messages_enums_duplicate_member
+// error: error[E0707]: duplicate enum member 'A'
+enum E { A, A }
+function main() {
+  console.log(E.A);
+}
