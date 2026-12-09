@@ -171,7 +171,9 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
 // locals holding the routers; `body` and `response` are what a handler that says its types reads
 // the request's body as and answers with. What a call doesn't write as a string, or holds in
 // something other than a local, is left out.
-export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type };
+// A `channel` route is a typed WebSocket protocol: `body` is what the client sends, `response` what
+// the server does, and `version` its version as written.
+export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; channel?: boolean; version?: string };
 
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every

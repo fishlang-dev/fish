@@ -710,6 +710,23 @@ export class Interop<C extends Context> {
     return call;
   }
 
+  // Records a std Router's `channel<In, Out>(path, version, handler)`, for `fishc client`; one
+  // whose types are inferred, or whose version isn't a number as written, isn't recorded.
+  /** @throws {CompileError} */
+  private channelRoute(this: Mut<this>, e: Ref<Call>, found: BodyId): void {
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member" || e.typeArgs.length !== 2 || e.args.length < 3 || this.ctx.view().routes.has(e)) return;
+    const method = this.ctx.view().arenas.bodyOf(found);
+    if (method.start < STD_BASE || method.owner === undefined || this.typing().rec(method.owner!).name !== "Router") return;
+    const router = callee.object.kind === "ident" ? this.ctx.lookup(callee.object.name, undefined) : undefined;
+    const first: Ref<Expr> = e.args[0]!;
+    const version: Ref<Expr> = e.args[1]!;
+    if (version.kind !== "int") return;
+    const sent = this.ctx.resolveType(e.typeArgs[0]!);
+    const answered = this.ctx.resolveType(e.typeArgs[1]!);
+    this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: "GET", path: first.kind === "string" ? first.value : undefined, router, body: sent, response: answered, channel: true, version: `${version.value}` });
+  }
+
   // The arguments of a route added to std's Router or StateRouter whose handler says its body's
   // type or what it answers with, can throw, or is async: the handler becomes a plain one,
   // `handler |> (async (req) => ...)`, whose arrow reads the body as JSON, answers 400 with why
@@ -723,6 +740,10 @@ export class Interop<C extends Context> {
     if (callee.kind !== "member" || e.start >= STD_BASE) return undefined;
     const added = ROUTE_METHODS.includes(callee.name) && e.args.length === 2;
     const mounted = callee.name === "route" && e.args.length === 2;
+    if (callee.name === "channel") {
+      this.channelRoute(e, found);
+      return undefined;
+    }
     if (!added && !mounted && (callee.name !== "route" || e.args.length !== 3)) return undefined;
     const method = this.ctx.view().arenas.bodyOf(found);
     const owner = method.start >= STD_BASE ? method.owner : undefined;
