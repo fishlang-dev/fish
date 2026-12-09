@@ -224,6 +224,22 @@ test("fishc check checks a file or package without building, exiting 1 on an err
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc run <name> runs the script fish.toml names, in the package's directory, unless <name>.fsh is there", () => {
+  const root = scratch("fish-cli-");
+  const program = `import { argv } from "node:process";\nfunction main() {\n  console.log(argv().slice(2).join(","));\n}\n`;
+  const manifest = `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = "basename \\"$PWD\\"; echo"\nfails = "exit 7"\nhello = "echo from the script"\n`;
+  const p = dir(root, "scripted", [["fish.toml", manifest], ["src/main.fsh", program], ["hello.fsh", `function main() { console.log("from hello.fsh"); }\n`], ["sub/keep", ""]]);
+  ran(fishcIn(join(p, "sub"), ["run", "where", "a b", "c"]), 0, "scripted\na b c\n", "$ basename \"$PWD\"; echo\n", "a script, from below the package, with arguments");
+  ran(fishcIn(p, ["run", "fails"]), 7, "", "$ exit 7\n", "a script's exit code");
+  ran(fishcIn(p, ["run", "hello"]), 0, "from hello.fsh\n", "", "a file of the script's name");
+  ran(fishcIn(p, ["run", "--", "where"]), 0, "where\n", "", "a name after --, passed to the program");
+  ran(fishcIn(p, ["run", "other", "x"]), 0, "other,x\n", "", "a name no script has, passed to the program");
+  writeFileSync(join(p, "fish.toml"), `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = 3\n`);
+  const bad = fishcIn(p, ["run", "where"]);
+  assert(bad.code === 1 && bad.err.includes("fish.toml:5:9: error[E0905]: a script is the shell command"), `stderr: ${bad.err}`);
+  removed(root);
+}, { timeout: 30_000 });
+
 test("fishc run builds and runs a program with its arguments and exit code", () => {
   const root = scratch("fish-cli-");
   const program = `import { argv, exit } from "node:process";\nfunction main() {\n  const args = argv();\n  console.log(args.slice(2).join(","));\n  if (args.length > 3) exit(3);\n}\n`;

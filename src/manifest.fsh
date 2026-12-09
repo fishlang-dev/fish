@@ -26,7 +26,10 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // classes are checked against and `Html.stylesheet()` shakes. `i18nSource`: the source locale's
 // messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtSortImports?: boolean; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; distTargets?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtSortImports?: boolean; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; distTargets?: string[]; scripts?: Script[]; dir: string };
+
+// A `[scripts]` entry: a name `fishc run <name>` runs, and the shell command it stands for.
+export type Script = { name: string; command: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -67,7 +70,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "sortImports"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]], ["dist", ["targets"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "sortImports"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]], ["dist", ["targets"]], ["scripts", []]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -79,7 +82,7 @@ export function readManifest(src: string, dir: string): Manifest {
     if (Array.isArray(found)) throw catalogued("E0905", "manifest.noTable", [name], found[0]!.start, found[0]!.end);
     if (keys === undefined) throw catalogued("E0905", "manifest.noTable", [name], found.start, found.end);
     for (const { key } of found.keys.values()) {
-      if (name !== "dependencies" && name !== "rust-dependencies" && name !== "paths" && !keys.includes(key.value)) {
+      if (name !== "dependencies" && name !== "rust-dependencies" && name !== "paths" && name !== "scripts" && !keys.includes(key.value)) {
         if (name === "") throw catalogued("E0905", "manifest.keyOutsideTable", [key.value], key.start, key.end);
         throw catalogued("E0905", "manifest.noKey", [name, key.value, keys.join(", ")], key.start, key.end);
       }
@@ -152,7 +155,23 @@ export function readManifest(src: string, dir: string): Manifest {
   const dist = tables.get("dist");
   const distTargets = dist === undefined || Array.isArray(dist) ? undefined : targetList(dist.keys);
   if (distTargets !== undefined) made.distTargets = distTargets;
+  const scripts = scriptsIn(tables);
+  if (scripts.length > 0) made.scripts = scripts;
   return made;
+}
+
+// `[scripts]`, as in `test = "fishc test"`: each a shell command, as package.json's scripts are.
+/** @throws {CompileError} */
+export function scriptsIn(tables: Ref<Map<string, Table | Table[]>>): Script[] {
+  const table = tables.get("scripts");
+  if (table === undefined || Array.isArray(table)) return [];
+  let out: Script[] = [];
+  for (const e of table.keys.values()) {
+    const command: Ref<TomlValue> = e.value.value;
+    if (typeof command !== "string" || command.trim() === "") throw catalogued("E0905", "manifest.scriptForm", [], e.value.start, e.value.end);
+    out.push({ name: e.key.value, command: `${command}` });
+  }
+  return out;
 }
 
 // The targets `fishc dist` builds a self-contained binary for: macOS links only the system's own
