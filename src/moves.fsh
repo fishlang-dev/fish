@@ -156,12 +156,12 @@ function sharedParam(p: Ref<Param>): boolean {
 }
 
 /** @throws {CompileError} */
-export function checkMoves<T extends Tables, B extends Body, I extends Instance>(tables: Mut<T>, f: Ref<B>, instance: Ref<I>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean; preempts: Set<usize> } {
+export function checkMoves<T extends Tables, B extends Body, I extends Instance>(tables: Mut<T>, f: Ref<B>, instance: Ref<I>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean; preempts: Set<usize>; moves: Set<usize> } {
   let cx = new MoveCx<T, B, I>(tables, f, instance);
   let checker = new MoveChecker<T, B, I>(cx, origins);
   checker.run(cx);
   if (checker.placeFaults.first !== undefined) throw checker.placeFaults.first;
-  return { captures: checker.movedOut, consumes: checker.consumed, keeps: checker.keepsInThis, preempts: checker.preempts };
+  return { captures: checker.movedOut, consumes: checker.consumed, keeps: checker.keepsInThis, preempts: checker.preempts, moves: checker.moveStarts };
 }
 
 // Generic over its tables, body and instance, since a parameter of an object type stands for
@@ -217,6 +217,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // whose values are moved out, by node id.
   movedOut = new Set<LocalId>();
   consumed = new Set<usize>();
+  // Where each use that moves a value out of its place starts, copied or not.
+  moveStarts = new Set<usize>();
   // What handing a value over does to each expression it is read through, by node id: the place
   // it leaves empty, and those it copies out of, which stay whole.
   emptying = new Set<usize>();
@@ -1980,6 +1982,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const parts = consume!.replaceAll(PLACE, this.text(cx, e)).split(ARG);
     const note = consumer(this.hinted(cx, type, parts[0]!), parts.slice(1));
     if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: e.start, end: e.end, text: note === "" ? "" : moveNote(note, e.start, e.end).message });
+    this.moveStarts.add(e.start);
     if (this.state !== null) this.state.moves.set(place, { start: e.start, end: e.end, note, passes: copyPasses(this.passes), fix: moveInfo });
   }
 
@@ -3602,6 +3605,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         const name = cx.tables.arenas.localOf(c.from!).name;
         const note = consumer("moves.movedIntoClosure", [name]);
         if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: c.at.start, end: c.at.end, text: message("moves.movedIntoClosure", [name]) });
+        this.moveStarts.add(c.at.start);
         if (this.state !== null) this.state.moves.set(c.place, { start: c.at.start, end: c.at.end, note, passes: copyPasses(this.passes) });
         // A closure moving one of this closure's captures into itself moves it out of this one.
         if ((cx.instance.captures !== undefined && cx.instance.captures.has(c.from!))) this.movedOut.add(c.from!);
