@@ -542,3 +542,20 @@ function main() {
   console.log(xs.length, rolesOf(null), rolesOf(["a" + "b"]))
 }
 // expect: 0 [] [ 'ab' ]
+// case: option_ref_fallback_nullable_place
+// An Option of a reference given a nullable place as its fallback lends it, as the Option itself.
+type Inner = { kind: string; n: i64 }
+type Outer = { kind: string; callee: Inner }
+function keeper(e: Ref<Outer>, object: Ref<Inner> | undefined): i64 {
+  const k = object ?? (e.callee.kind === "super" ? e.callee : undefined)
+  if (k === undefined) return 0
+  return k.n
+}
+function main() {
+  const o: Outer = { kind: "call", callee: { kind: "super", n: 3 } }
+  const p: Outer = { kind: "call", callee: { kind: "name", n: 4 } }
+  console.log(keeper(o, undefined), keeper(p, undefined), keeper(p, o.callee))
+  console.log(o.callee.n)
+}
+// expect: 3 0 3
+// expect: 3

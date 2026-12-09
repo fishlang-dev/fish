@@ -812,12 +812,20 @@ export class Operations<C extends Context> {
     const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || this.shapeable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
     // A fallback of another type makes the union of the two, as TypeScript types it. A default
     // a destructuring assignment adds meets its target's type, so it must fit what the Option holds.
-    if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option)) {
+    if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option) && !this.lendsOption(inner, fallback)) {
       const widened = this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }
     this.ctx.coerce(e.right, fallback, to, `type '${this.typing().show(fallback)}' is not assignable to type '${this.typing().show(to)}', what '${this.typing().show(option)}' holds`);
     return to;
+  }
+
+  // Whether an Option of a reference takes a nullable place as its fallback, lending it as the
+  // Option itself rather than widening to an owned union.
+  private lendsOption(this: Mut<this>, inner: Type, fallback: Type): boolean {
+    if (!isRefType(this.typing(), inner)) return false;
+    const place = this.ctx.tables().typing.unionType([this.typing().rec(inner).to, "null"]);
+    return this.ctx.tables().typing.fits(fallback, place);
   }
 
   // The union of what an Option holds, read through a reference, and a fallback of another type;
