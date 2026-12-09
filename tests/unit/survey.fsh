@@ -926,14 +926,14 @@ function builtinsOf(r: Ref<Report>): string[] {
 
 test("each process member Fish lacks waits on the plan item that provides it, or on itself", () => {
   const dir = project([
-    ["a.ts", "export function f() {\n  process.exitCode = 1;\n}\n"],
-    ["b.ts", 'export function g() {\n  process.on("exit", () => {});\n  process.once("SIGINT", () => {});\n  return process.hrtime();\n}\n'],
+    ["a.ts", "export function f() {\n  process.exitCode = 1;\n  process.on(\"exit\", () => {});\n  process.once(\"beforeExit\", () => {});\n}\n"],
+    ["b.ts", 'export function g() {\n  process.once("SIGINT", () => {});\n  return process.hrtime();\n}\n'],
     ["c.ts", "export const t = process.title;\n"],
-    ["plan.md", "- [ ] 1. **process.exitCode**\n- [x] 2. **process.hrtime**\n- [ ] 3. **Exit hooks**\n"],
+    ["plan.md", "- [x] 1. **process.exitCode**\n- [ ] 2. **process.hrtime**\n"],
   ]);
-  same(features(dir), '[["process.exitCode"],["Exit hooks","process.hrtime"],["process.title"]]', "the features");
+  same(features(dir), '[[],["process.hrtime"],["process.title"]]', "the features");
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  list(sorted(r.curve.steps.map((s) => planShown(s))), ["Exit hooks: 3 false", "process.exitCode: 1 false", "process.hrtime: 2 true", "process.title: null"], "the steps");
+  list(sorted(r.curve.steps.map((s) => planShown(s))), ["process.hrtime: 2 false", "process.title: null"], "the steps");
   const text = formatReadiness(readiness(dir));
   assert(text.includes("c.ts") && text.includes(": process.title (1)"), text);
   done(dir);

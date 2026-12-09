@@ -156,28 +156,38 @@ export function nextTick(callback: () => void): void {
 }
 
 // Node's process.on: listener runs on every delivery of the signal from now on, which no longer
-// ends the program. It doesn't keep the program running. The listener is optional only so that
-// an arrow written for it is stored, owning what it captures; none listens for nothing.
+// ends the program, given the signal's number. It doesn't keep the program running. For "exit"
+// and "beforeExit" it runs once at a normal end of main, beforeExit's first, given the exit code;
+// exit's also at process.exit(). The listener is optional only so that an arrow written for it is
+// stored, owning what it captures; none listens for nothing.
 // ponytail: deliveries are seen by a 10 ms interval; wake it from the signal's thread if latency matters
-export function on(signal: string | i64, listener?: () => void): void {
+export function on(signal: string | i64, listener?: (code: i64) => void): void {
   if (listener === undefined) return;
-  const run: () => void = listener;
+  const run: (code: i64) => void = listener;
+  if (signal === "exit" || signal === "beforeExit") {
+    exitHookSet(run, signal === "beforeExit");
+    return;
+  }
   const n = signalNumberOf(signal);
   const state = shared({ seen: new Atomic(listened(n)) });
   const id = setInterval(() => {
     const now = unsafe { fsh_rt_signal_count(n) };
     while (state.seen.load() < now) {
       state.seen.add(1);
-      run();
+      run(n);
     }
   }, 10);
   unsafe { fsh_rt_timeout_unref(id) };
 }
 
-// Node's process.once: listener runs on the next delivery only.
-export function once(signal: string | i64, listener?: () => void): void {
+// Node's process.once: listener runs on the next delivery only; an exit listener runs once anyway.
+export function once(signal: string | i64, listener?: (code: i64) => void): void {
   if (listener === undefined) return;
-  const run: () => void = listener;
+  const run: (code: i64) => void = listener;
+  if (signal === "exit" || signal === "beforeExit") {
+    exitHookSet(run, signal === "beforeExit");
+    return;
+  }
   const n = signalNumberOf(signal);
   const seen = listened(n);
   const state = shared({ id: new Atomic(-1), done: new Atomic(false) });
@@ -186,7 +196,7 @@ export function once(signal: string | i64, listener?: () => void): void {
     if (held.done.load() || unsafe { fsh_rt_signal_count(n) } <= seen) return;
     held.done.store(true);
     clearInterval(held.id.load());
-    run();
+    run(n);
   }, 10);
   state.id.store(id);
   unsafe { fsh_rt_timeout_unref(id) };

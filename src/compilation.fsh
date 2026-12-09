@@ -449,6 +449,8 @@ export type Tables = {
   timerCalls: NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">;
   // The test hook's `jsEvaluate(source)` calls, each running a JS module.
   jsEvaluations: NodeSet<Expr>;
+  // std's `exitHookSet` calls, which hand a listener to the runtime.
+  exitHooks: NodeSet<Expr>;
   // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
   jsEmptyTests: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // The reads of a package's consts, by the export each reads.
@@ -671,6 +673,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     jsCalledAt: new Map<BodyId, Expr>(),
     timerCalls: new NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">(),
     jsEvaluations: new NodeSet<Expr>(),
+    exitHooks: new NodeSet<Expr>(),
     jsEmptyTests: new NodeMap<Expr, [Expr, "null" | "undefined"]>(),
     jsExports: new NodeMap<Expr, JsName>(),
     jsCalls: new NodeMap<Expr, JsName>(),

@@ -1965,9 +1965,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     // The runtime keeps the program's arguments for `process.argv`.
     // A `main` giving an i32 gives the process's exit code; otherwise it is `process.exitCode`'s.
+    // Either way the exit listeners run first and may change it.
     const coded = this.inst(this.main).returns === "i32";
     if (this.inst(this.main).throws === undefined) {
-      const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  %code = call i32 @fsh_rt_exit_code()", "  ret i32 %code"];
+      const call = coded ? ['  %given = call i32 @"fsh.main"()', "  %code = call i32 @fsh_rt_exiting(i32 1, i32 %given)", "  ret i32 %code"] : ['  call void @"fsh.main"()', "  %code = call i32 @fsh_rt_exiting(i32 0, i32 0)", "  ret i32 %code"];
       return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", ...call, "}"];
     }
     this.current = this.main;
@@ -1983,7 +1984,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (coded) {
       const code = this.temp();
       this.emit(`${code} = extractvalue ${type} ${result}, 1`);
-      this.emit(`ret i32 ${code}`);
+      this.exitWithCode(code);
     } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${error} = extractvalue ${type} ${result}, 2`);
@@ -1998,10 +1999,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return [this.mainHead(), "entry:", ...this.allocas, ...this.body, "}"];
   }
 
-  // A `main` giving nothing ends with the code `process.exitCode` set, 0 when unset.
-  exitWithCode(this: Mut<this>): void {
+  // A normal end of `main`: the exit listeners run, then the process ends with the code `main`
+  // gave, or else `process.exitCode`'s, 0 when unset, either as a listener left it.
+  exitWithCode(this: Mut<this>, given?: string): void {
     const code = this.temp();
-    this.emit(`${code} = call i32 @fsh_rt_exit_code()`);
+    this.emit(`${code} = call i32 @fsh_rt_exiting(i32 ${given !== undefined ? 1 : 0}, i32 ${given ?? "0"})`);
     this.emit(`ret i32 ${code}`);
   }
 
@@ -2026,7 +2028,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const [given, code] = [this.temp(), this.temp()];
       this.emit(`${given} = load ${type}, ptr ${out}`);
       this.emit(`${code} = extractvalue ${type} ${given}, 1`);
-      this.emit(`ret i32 ${code}`);
+      this.exitWithCode(code);
     } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${result} = load ${type}, ptr ${out}`);

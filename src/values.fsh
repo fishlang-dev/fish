@@ -661,6 +661,18 @@ export class Expressions<C extends Context> implements Union<C> {
       this.value(e.args[3]!);
       return { type: "i64", what: "'timerSet'" };
     }
+    // std's `exitHookSet(listener, before)`: the runtime keeps a `process.on("exit")` or
+    // "beforeExit" listener, owning what it captures, until it runs at a normal exit.
+    if (callee.kind === "ident" && inStd && callee.name === "exitHookSet") {
+      if (e.args.length !== 2) throw new CompileError("E0504", "'exitHookSet' takes the listener and whether it runs before exit", e.start, e.end);
+      const fn = this.ctx.tables().typing.functionType(["code"], ["i64"], "void");
+      const listener = this.ctx.tables().typing.callableType(fn);
+      this.expect(e.args[0]!, listener);
+      this.builtins().coerceValue(e.args[0]!, listener, "an exit listener takes the exit code");
+      this.builtins().coerceValue(e.args[1]!, "boolean", "whether the listener runs before exit is a 'boolean'");
+      this.ctx.tables().exitHooks.addId(e.id);
+      return { type: "void", what: "'exitHookSet'" };
+    }
     if (callee.kind === "ident" && callee.name === "jsEvaluate" && stdModuleAt(this.ctx.tables().files, e.start) === "std:engine") {
       this.builtins().coerceValue(e.args[0]!, "string", "a module's source is a 'string'");
       this.ctx.tables().jsEvaluations.addId(e.id);

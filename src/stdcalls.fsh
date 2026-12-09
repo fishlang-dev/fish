@@ -450,6 +450,16 @@ export class StdCalls<H extends CodegenHost> {
         this.transfers().unwinding(line3, made);
         return made;
       }
+      if (this.host.tables.exitHooks.has(e)) {
+        const callable = this.transfers().owned(e.args[0]!);
+        const before = this.host.value(e.args[1]!, false);
+        const [block, table, kind] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
+        this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
+        this.host.emit(`${kind} = zext i1 ${before} to i32`);
+        this.host.emit(`call void @fsh_rt_exit_hook(ptr ${block}, ptr ${table}, i32 ${kind})`);
+        return undefined;
+      }
       // The std's timers. A timer's callable goes to the runtime, the timer task started with
       // the first; the next one due is waited for as a leaf future holding only its state.
       const timer = this.host.tables.timerCalls.get(e);
