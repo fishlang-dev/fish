@@ -272,6 +272,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const type: Type = clock === "Date.now" ? "i64" : "f64";
       return { type, what: `'${clock}'` };
     }
+    if (callee.kind === "ident" && callee.name === "structuredClone" && this.library().unhidden("structuredClone")) return this.library().structuredClone(e);
     const json = this.library().jsonOf(callee);
     if (json !== undefined && (e.optional || (callee.kind === "member" && callee.optional))) throw new CompileError("E0505", "'JSON' is always there, so its functions are called without '?.'", e.start, e.end);
     if (json === "stringify") return this.library().stringify(e);
