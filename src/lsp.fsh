@@ -259,16 +259,22 @@ export function typeAt(session: Session, path: string, text: string, line: usize
   const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
   const offset = offsetOf(text, { line: line - 1, character: col - 1 });
   let out = "";
-  const typed = index.typedAt(offset);
-  if (typed !== undefined) {
-    const t = named(made.checked, typed!.type);
-    out += `${typed!.name === undefined ? t : `${typed!.name!}: ${t}`}\n`;
-  }
+  const typed = typedText(made.checked, index, offset);
+  if (typed !== undefined) out += `${typed!}\n`;
   const decl = index.declAt(offset);
   let lines = new Lines();
   const at = decl === undefined ? undefined : located(lines, path, text, index.files, decl!.start, decl!.end);
   if (at !== undefined) out += `defined at ${relative(cwd, fileURLToPath(at!.uri))}:${at!.range.start.line + 1}:${at!.range.start.character + 1}\n`;
   return out;
+}
+
+// The type of the expression at `offset`, as hover names it: `name: type` for a name; undefined
+// when nothing there has a type.
+export function typedText(checked: Ref<Checked>, index: Ref<Index>, offset: usize): string | undefined {
+  const typed = index.typedAt(offset);
+  if (typed === undefined) return undefined;
+  const t = named(checked, typed!.type);
+  return typed!.name === undefined ? t : `${typed!.name!}: ${t}`;
 }
 
 // The start of the expression a `.` at `end` follows: names, `.`, `?.` and bracketed calls and
@@ -379,7 +385,7 @@ function typeEnding(index: Ref<Index>, from: usize, end: usize): Type | undefine
 
 // The last completion's check: the document it was for, every open file's text it was checked
 // with, the stripped document's included, and what it found.
-type Completed = { path: string; files: Map<string, string>; kept: Kept; index: Index };
+export type Completed = { path: string; files: Map<string, string>; kept: Kept; index: Index };
 
 function sameFiles(a: Ref<Map<string, string>>, b: Ref<Map<string, string>>): boolean {
   if (a.size !== b.size) return false;
@@ -550,7 +556,7 @@ type Settled = { text: string; contents: Map<string, string | undefined> };
 // A document checked cleanly: which one, the text it was checked with, the check itself, which the
 // next check of the same document starts from, and the index hover, definition and references read
 // from it, made when one first asks, in an array since it is made after the check is held.
-type Held = { uri: string; text: string; kept: Kept; index: Index[] };
+export type Held = { uri: string; text: string; kept: Kept; index: Index[] };
 
 // How many documents' checks are held, the least recently checked dropped first, so editing across
 // a few open files keeps each one's check incremental while memory stays bounded.

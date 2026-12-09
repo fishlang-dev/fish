@@ -361,7 +361,7 @@ export function kernelInfo(version: string): string {
 }
 
 // The reply to a request that needs nothing of the session, or nothing for a type the kernel
-// doesn't answer, which the protocol lets it leave unanswered. `complete` is the repl's test for
+// doesn't answer here, which the protocol lets it leave unanswered. `complete` is the repl's test for
 // whether a cell's brackets, strings and comments are all closed.
 /** @throws {JsonError} */
 export function answered(type: string, content: string, version: string, complete: boolean): { type: string; content: string } | undefined {
@@ -373,12 +373,105 @@ export function answered(type: string, content: string, version: string, complet
     const restart = JSON.parse<{ restart?: boolean }>(content).restart ?? false;
     return { type: "shutdown_reply", content: `{"status":"ok","restart":${restart}}` };
   }
-  if (type === "complete_request") {
-    const at = JSON.parse<{ cursor_pos: i64 }>(content).cursor_pos;
-    return { type: "complete_reply", content: `{"status":"ok","matches":[],"cursor_start":${at},"cursor_end":${at},"metadata":{}}` };
-  }
-  if (type === "inspect_request") return { type: "inspect_reply", content: `{"status":"ok","found":false,"data":{},"metadata":{}}` };
   return undefined;
+}
+
+// What `complete_request` and `inspect_request` ask about: a cell's code and the cursor in it, as
+// UTF-16 offsets the compiler's are, from the code points Jupyter counts.
+export type Cursor = { code: string; at: usize };
+
+/** @throws {JsonError} */
+export function cursorOf(content: string): Cursor {
+  const c = JSON.parse<{ code: string; cursor_pos: i64 }>(content);
+  return { code: c.code, at: unitsAt(c.code, c.cursor_pos < 0 ? 0 : c.cursor_pos as usize) };
+}
+
+// The UTF-16 offset of the code point `points` into `text`, clamped to its end.
+export function unitsAt(text: string, points: usize): usize {
+  let units: usize = 0;
+  let n: usize = 0;
+  for (const c of text) {
+    if (n === points) break;
+    units += c.length;
+    n++;
+  }
+  return units;
+}
+
+// The code points in `text` before the UTF-16 offset `units`.
+export function pointsAt(text: string, units: usize): usize {
+  let at: usize = 0;
+  let n: usize = 0;
+  for (const c of text) {
+    if (at >= units) break;
+    at += c.length;
+    n++;
+  }
+  return n;
+}
+
+// `complete_reply`'s content: `matches` replace the code from `start` to the cursor, both UTF-16
+// offsets into `code`.
+export function completion(code: string, matches: Ref<string[]>, start: usize, end: usize): string {
+  return `{"status":"ok","matches":${JSON.stringify(matches)},"cursor_start":${pointsAt(code, start)},"cursor_end":${pointsAt(code, end)},"metadata":{}}`;
+}
+
+// `inspect_reply`'s content: what is at the cursor, as hovering names it, or nothing found.
+export function inspection(shown: string | undefined): string {
+  if (shown === undefined) return `{"status":"ok","found":false,"data":{},"metadata":{}}`;
+  return `{"status":"ok","found":true,"data":{"text/plain":${JSON.stringify(shown)},"text/markdown":${JSON.stringify("```typescript\n" + shown + "\n```")}},"metadata":{}}`;
+}
+
+// A cell's value as Jupyter's display data: the text `console.log` prints it as, and the richer
+// form its program printed, `rich`, when its type has one: its form's name on a line, then markup
+// for `html`, base64 for `image`, shown only when the bytes are a PNG, JPEG or GIF, or for `table`
+// a JSON array of the columns' names and one per row.
+export function displayed(plain: string, rich: string): string {
+  let data = `{"text/plain":${JSON.stringify(plain)}`;
+  const nl = rich.indexOf("\n");
+  const kind = nl < 0 ? rich : rich.slice(0, nl);
+  const body = nl < 0 ? "" : rich.slice(nl + 1);
+  if (kind === "html") data += `,"text/html":${JSON.stringify(body)}`;
+  else if (kind === "image") {
+    const mime = imageType(body.trim());
+    if (mime !== undefined) data += `,${JSON.stringify(mime)}:${JSON.stringify(body.trim())}`;
+  } else if (kind === "table") {
+    const html = tableOf(body);
+    if (html !== undefined) data += `,"text/html":${JSON.stringify(html)}`;
+  }
+  return data + "}";
+}
+
+// The image type base64 text holds, by the signature its first bytes encode.
+export function imageType(base64: string): string | undefined {
+  if (base64.startsWith("iVBORw0KGgo")) return "image/png";
+  if (base64.startsWith("/9j/")) return "image/jpeg";
+  if (base64.startsWith("R0lGODdh") || base64.startsWith("R0lGODlh")) return "image/gif";
+  return undefined;
+}
+
+// A table's lines, each a JSON array of strings, the first the columns' names, as an HTML table.
+export function tableOf(lines: string): string | undefined {
+  let rows: string[][] = [];
+  try {
+    for (const line of lines.split("\n")) if (line !== "") rows.push(JSON.parse<string[]>(line));
+  } catch (_e) {
+    return undefined;
+  }
+  if (rows.length === 0) return undefined;
+  let html = "<table>\n<thead><tr>";
+  for (const name of rows[0]) html += `<th>${escaped(name)}</th>`;
+  html += "</tr></thead>\n<tbody>\n";
+  for (let i: usize = 1; i < rows.length; i++) {
+    html += "<tr>";
+    for (const cell of rows[i]) html += `<td>${escaped(cell)}</td>`;
+    html += "</tr>\n";
+  }
+  return html + "</tbody>\n</table>";
+}
+
+function escaped(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
 }
 
 // What `execute_reply` says, and what `error` publishes, for a cell that failed: the error's first

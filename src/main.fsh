@@ -44,7 +44,8 @@ import { documented, indexPage, modulePage, pageName, type Documented } from "./
 import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
-import { explainChecked, serveLsp, typeAt } from "./lsp.fsh";
+import { Index } from "./navigate.fsh";
+import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
 import { directive, fix, migrations, REJECTS, RULES, type Hit, type Imported } from "./migrate.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
@@ -64,8 +65,8 @@ import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { upgrade } from "./upgrade.fsh";
-import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
-import { answered, executeOf, failure, install, Kernel, readConnection, type Message } from "./jupyter.fsh";
+import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, richCode, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
+import { answered, completion, cursorOf, displayed, executeOf, failure, inspection, install, Kernel, readConnection, type Message } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
 import type { InstanceId } from "./arenas.fsh";
@@ -2715,31 +2716,38 @@ class ReplHost {
 
 // The repl's file checked, and each top-level const in `names` computed as a build computes it,
 // so one that can't be computed while compiling fails here; gives the last as `console.log`
-// prints it, when that is certain. With `typeOf`, gives instead the type of the binding named
-// REPL_VALUE, as a diagnostic shows it.
+// prints it, when that is certain, and for a notebook's `cell` only when its type has no richer
+// form. With `type`, gives instead the type of the binding named REPL_VALUE, as a diagnostic
+// shows it, and with `rich` the statements printing its richer form.
 /** @throws {CompileError | Error | IoError} */
-function replComputed(session: Session, file: string, names: Ref<string[]>, typeOf = false): string | undefined {
+function replComputed(session: Session, file: string, names: Ref<string[]>, want: "value" | "cell" | "type" | "rich" = "value"): string | undefined {
   let looked: string[] = [];
   let queries = new Queries(file, undefined, new Map<string, string>());
   const kept = queries.checked(session, looked, undefined);
   let { checked } = kept;
-  let host = new ReplHost(checked.tables);
-  if (typeOf) {
-    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
-      for (const [_node, local] of host.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
-        const l = host.tables.arenas.localOf(local);
-        if (l.name === REPL_VALUE) return host.tables.typing.show(l.type);
+  if (want === "type" || want === "rich") {
+    let typed: Type | undefined = undefined;
+    for (let i: usize = 1; i <= checked.tables.arenas.instanceCount(); i++) {
+      for (const [_node, local] of checked.tables.arenas.instanceOf(i as InstanceId).locals.entries()) {
+        const l = checked.tables.arenas.localOf(local);
+        if (l.name === REPL_VALUE) typed = l.type;
       }
     }
-    return undefined;
+    if (typed === undefined) return undefined;
+    return want === "type" ? checked.tables.typing.show(typed!) : richCode(checked, typed!, RICH_MARK);
   }
   let found: InstanceId[] = [];
   for (const name of names) {
-    for (let i: usize = 1; i <= host.tables.arenas.instanceCount(); i++) {
-      const body = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(i as InstanceId));
+    for (let i: usize = 1; i <= checked.tables.arenas.instanceCount(); i++) {
+      const body = bodyOf(checked.tables.arenas, checked.tables.arenas.instanceOf(i as InstanceId));
       if (body.comptime === "const" && body.name === `const ${name}`) found.push(i as InstanceId);
     }
   }
+  if (want === "cell" && found.length > 0) {
+    const last: Type = checked.tables.arenas.instanceOf(found[found.length - 1]!).returns;
+    if (richCode(checked, last, RICH_MARK) !== "") return undefined;
+  }
+  let host = new ReplHost(checked.tables);
   let text: string | undefined = undefined;
   for (const id of found) {
     const value = comptimeBody(host, id);
@@ -2762,11 +2770,14 @@ function replError(e: Ref<CompileError>, source: string, at: usize, line: string
 // written to, beside the working directory's own so its imports resolve, and the binary a line
 // that has to run is built as. With `capture`, as a notebook cell runs, what a line prints is kept
 // in `out` and `err` rather than written, and the value of the line's last expression in `result`.
-type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; binary: string; capture: boolean; out: string; err: string; result: string | undefined };
+// `rich` is the richer form the program printed after the value, and `shows` the statements a
+// check of the value's type gave for printing it.
+type Repl = { locked: boolean; timed: boolean; checking: boolean; file: string; binary: string; capture: boolean; out: string; err: string; result: string | undefined; rich: string; shows: string };
 
 // Printed between what a captured expression's program printed while computing its value and the
-// value itself.
+// value itself, and between the value and its richer form.
 const VALUE_MARK = "\u001dfishc-value\u001d";
+const RICH_MARK = "\u001dfishc-rich\u001d";
 
 function replSay(repl: Mut<Repl>, text: string): void {
   if (repl.capture) repl.out += text + "\n";
@@ -2786,14 +2797,18 @@ function replPrinted(repl: Mut<Repl>, stdout: string): void {
     return;
   }
   repl.out += stdout.slice(0, at);
-  repl.result = stdout.slice(at + (VALUE_MARK.length as i64) + 1).replace(/\n$/, "");
+  const value = stdout.slice(at + (VALUE_MARK.length as i64) + 1);
+  const rich = value.indexOf(RICH_MARK);
+  repl.result = (rich < 0 ? value : value.slice(0, rich)).replace(/\n$/, "");
+  repl.rich = rich < 0 ? "" : value.slice(rich + (RICH_MARK.length as i64)).replace(/\n$/, "");
 }
 
 // Checks `above` at the top level, or checks or runs `before`, the line and `after` in `main`
 // after the kept bindings, adding to what `main` declares each error the check says it throws.
-// Gives "void" for a line that was to be printed and has no value. With `typeOf`, a check prints
-// the type of the binding named REPL_VALUE.
-function replTried(repl: Mut<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, typeOf = false): "done" | "void" | "failed" {
+// Gives "void" for a line that was to be printed and has no value. With `type`, a check prints
+// the type of the binding named REPL_VALUE, and with `rich` keeps in `shows` the statements
+// printing its richer form.
+function replTried(repl: Mut<Repl>, state: Mut<ReplState>, above: string, before: string, line: string, after: string, awaits: boolean, run: boolean, want: "value" | "type" | "rich" = "value"): "done" | "void" | "failed" {
   for (let attempt = 0; attempt < 8; attempt++) {
     const made = program(state, above, before + line + after, true, awaits);
     try {
@@ -2813,8 +2828,9 @@ function replTried(repl: Mut<Repl>, state: Mut<ReplState>, above: string, before
           }
         }
       } else {
-        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], typeOf);
-        if (typed !== undefined) replSay(repl, typed);
+        const typed = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [], want);
+        if (want === "rich") repl.shows = typed ?? "";
+        else if (typed !== undefined) replSay(repl, typed);
       }
       return "done";
     } catch (e) {
@@ -2845,6 +2861,7 @@ function replEntry(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   if (earlier !== undefined) {
     repl.out += earlier + "\n";
     repl.result = undefined;
+    repl.rich = "";
   }
   if (entry.kind === "declaration" || entry.kind === "binding") {
     let trial = without(state, entry.names);
@@ -2861,7 +2878,7 @@ function replEntry(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   if (!entry.awaits) {
     try {
       writeFileSync(repl.file, program(state, `const ${REPL_VALUE} = ${entry.text};`, "", false, false).source);
-      const text = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [REPL_VALUE]);
+      const text = replComputed(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, [REPL_VALUE], repl.capture ? "cell" : "value");
       if (text !== undefined) {
         if (repl.capture) repl.result = text;
         else console.log(text);
@@ -2874,10 +2891,22 @@ function replEntry(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): b
   const named = entry.awaits || repl.capture;
   const before = named ? `const ${REPL_VALUE} = ` : "console.log(";
   const mark = repl.capture ? `console.log(${JSON.stringify(VALUE_MARK)});\n` : "";
-  const after = named ? `;\n${mark}console.log(${REPL_VALUE});` : ");";
+  const after = named ? `;\n${mark}console.log(${REPL_VALUE});${replShows(repl, state, entry)}` : ");";
   const printed = replTried(repl, state, "", before, entry.text, after, entry.awaits, true);
   if (printed !== "void") return printed === "done";
   return replTried(repl, state, "", "", entry.text, ";", entry.awaits, true) === "done";
+}
+
+// The statements printing a captured expression's richer form, by its type, from a check of the
+// line with its value bound; empty when its type has none or the check fails, which the build
+// then reports.
+function replShows(repl: Mut<Repl>, state: Mut<ReplState>, entry: Ref<Entry>): string {
+  if (!repl.capture) return "";
+  const err = repl.err;
+  repl.shows = "";
+  const checked = replTried(repl, state, "", `const ${REPL_VALUE} = `, entry.text, ";", entry.awaits, false, "rich");
+  repl.err = err;
+  return checked === "done" && repl.shows !== "" ? "\n" + repl.shows : "";
 }
 
 // Keeps a declaration or binding in `state` once it checks there.
@@ -2946,7 +2975,7 @@ function replCommand(repl: Mut<Repl>, state: Mut<ReplState>, name: string, argum
     } else if (list.length !== 1 || list[0]!.kind !== "expression") replWarn(repl, ".type takes one expression");
     else {
       // A `let`, so the type widens as a binding's would.
-      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, true);
+      const shownType = replTried(repl, state, "", `let ${REPL_VALUE} = `, list[0]!.text, ";", list[0]!.awaits, false, "type");
       if (shownType === "void") replSay(repl, "void");
     }
   } catch (e) {
@@ -2977,7 +3006,7 @@ function replAnswer(repl: Mut<Repl>, state: Mut<ReplState>, text: string): boole
 /** @throws {IoError} */
 function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
   const scratch = mkdtempSync(join(tmpdir(), "fishc-repl-"));
-  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-repl-${Date.now()}.fsh`), binary: join(scratch, "line"), capture: false, out: "", err: "", result: undefined };
+  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-repl-${Date.now()}.fsh`), binary: join(scratch, "line"), capture: false, out: "", err: "", result: undefined, rich: "", shows: "" };
   let state: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
   // An interrupt is how a repl is usually left, and it would leave the line's file behind.
   const file = repl.file;
@@ -3009,6 +3038,61 @@ function runRepl(locked: boolean, timed: boolean, checking: boolean): never {
   return process.exit(0);
 }
 
+// A cell's code as `main`'s body after the session's bindings, which completion and inspection
+// check, and where the code starts in it.
+function replCell(state: Ref<ReplState>, code: string): { source: string; at: usize } {
+  return program(state, "", code, true, true);
+}
+
+// What completes the word before a cell's cursor: after a `.`, the members the language server
+// offers there; otherwise the names the session keeps that start with it.
+/** @throws {JsonError} */
+function replCompletion(repl: Mut<Repl>, state: Ref<ReplState>, content: string): string {
+  const asked = cursorOf(content);
+  const code = asked.code;
+  let start = asked.at;
+  while (start > 0 && /[\w$#]/.test(code.charAt((start - 1) as i64))) start--;
+  const typed = code.slice(start as i64, asked.at as i64);
+  let found: string[] = [];
+  if (start > 0 && code.charAt((start - 1) as i64) === ".") {
+    const cell = replCell(state, code);
+    let last: Completed[] = [];
+    const held: Held[] = [];
+    try {
+      const offered = members(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, cell.source, cell.at + asked.at, new Map<string, string>(), last, held);
+      const items = JSON.parse<{ items: { label: string }[] }>(offered).items;
+      for (const item of items) found.push(item.label);
+    } catch (_e) {}
+  } else if (typed !== "") {
+    for (const kept of [...state.top, ...state.bindings]) {
+      try {
+        for (const e of entries(kept)) for (const n of e.names) found.push(n);
+      } catch (_e) {}
+    }
+  }
+  let matches: string[] = [];
+  for (const name of found) if (name.startsWith(typed) && !matches.includes(name)) matches.push(name);
+  matches.sort();
+  return completion(code, matches, start, asked.at);
+}
+
+// The type of what is at a cell's cursor, as hovering names it, when the cell checks.
+/** @throws {JsonError} */
+function replInspected(repl: Mut<Repl>, state: Ref<ReplState>, content: string): string | undefined {
+  const asked = cursorOf(content);
+  const cell = replCell(state, asked.code);
+  let open = new Map<string, string>();
+  open.set(repl.file, cell.source);
+  try {
+    let looked: string[] = [];
+    const made = new Queries(repl.file, undefined, open, true).checked(sessionWith(repl.locked, repl.timed, repl.checking), looked, undefined);
+    const index = new Index(made.checked, made.loaded.modules, made.loaded.sources);
+    return typedText(made.checked, index, cell.at + asked.at);
+  } catch (_e) {
+    return undefined;
+  }
+}
+
 // `fishc jupyter <connection-file>`: a Jupyter kernel whose cells are answered as the repl answers
 // lines, keeping declarations and bindings from one cell to the next.
 /** @throws {Error | IoError | JsonError} */
@@ -3016,7 +3100,7 @@ async function runJupyter(path: string, locked: boolean, timed: boolean, checkin
   const connection = readConnection(path);
   let kernel = await Kernel.open(connection);
   const scratch = mkdtempSync(join(tmpdir(), "fishc-jupyter-"));
-  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-jupyter-${Date.now()}.fsh`), binary: join(scratch, "cell"), capture: true, out: "", err: "", result: undefined };
+  let repl: Repl = { locked, timed, checking, file: join(process.cwd(), `.fishc-jupyter-${Date.now()}.fsh`), binary: join(scratch, "cell"), capture: true, out: "", err: "", result: undefined, rich: "", shows: "" };
   let state: ReplState = { top: [], bindings: [], awaits: false, throws: [] };
   // Jupyter interrupts by signalling the kernel's process group: the program a cell runs stops,
   // and the kernel keeps its session.
@@ -3034,6 +3118,7 @@ async function runJupyter(path: string, locked: boolean, timed: boolean, checkin
       repl.out = "";
       repl.err = "";
       repl.result = undefined;
+      repl.rich = "";
       const ok = replAnswer(repl, state, asked.code);
       const said: [string, string][] = [["stdout", repl.out], ["stderr", ok ? repl.err : ""]];
       for (const [name, text] of said) if (text !== "" && !asked.silent) await kernel.publish(message, "stream", `{"name":"${name}","text":${JSON.stringify(text)}}`);
@@ -3042,10 +3127,12 @@ async function runJupyter(path: string, locked: boolean, timed: boolean, checkin
         if (!asked.silent) await kernel.publish(message, "error", `{${failure(repl.err)}}`);
         await kernel.reply(request, "execute_reply", `{"status":"error","execution_count":${count},${failure(repl.err)}}`);
       } else {
-        if (result !== undefined && !asked.silent) await kernel.publish(message, "execute_result", `{"execution_count":${count},"data":{"text/plain":${JSON.stringify(result)}},"metadata":{}}`);
+        if (result !== undefined && !asked.silent) await kernel.publish(message, "execute_result", `{"execution_count":${count},"data":${displayed(result, repl.rich)},"metadata":{}}`);
         await kernel.reply(request, "execute_reply", `{"status":"ok","execution_count":${count},"user_expressions":{},"payload":[]}`);
       }
-    } else {
+    } else if (message.type === "complete_request") await kernel.reply(request, "complete_reply", replCompletion(repl, state, message.content));
+    else if (message.type === "inspect_request") await kernel.reply(request, "inspect_reply", inspection(replInspected(repl, state, message.content)));
+    else {
       const code = message.type === "is_complete_request" ? JSON.parse<{ code: string }>(message.content).code : "";
       const answer = answered(message.type, message.content, VERSION, complete(code));
       if (answer !== undefined) await kernel.reply(request, answer.type, answer.content);

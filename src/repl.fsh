@@ -1,5 +1,7 @@
+import type { Checked } from "./check.fsh";
 import { isItems, isRecord } from "./comptime.fsh";
 import type { CompileError } from "./diag.fsh";
+import { membersOf } from "./navigate.fsh";
 import { someNode } from "./nodes.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import type { Type, Typing } from "./typing.fsh";
@@ -209,4 +211,42 @@ export function shown(typing: Ref<Typing>, v: Ref<Value>, t: Type, nested: boole
     return line.length > 72 ? undefined : line;
   }
   return undefined;
+}
+
+// The statements that print the value bound to REPL_VALUE, of type `t`, in a richer form than
+// `console.log`'s, for a notebook: `mark` and the form's name on a line, then an `Html`'s markup, an
+// array of bytes in base64 for the kernel to show when it holds an image, or an array of objects or
+// class instances as a table, its columns' names then a line per row, each a JSON array of the
+// fields whose values print as text. Empty when the type has no richer form.
+export function richCode(checked: Mut<Checked>, t: Type, mark: string): string {
+  const head = (kind: string): string => `console.log(${JSON.stringify(mark + kind)});\n`;
+  if (typeof t === "string") return "";
+  const kind = checked.tables.typing.kindOf(t);
+  if (kind === "class") {
+    if (checked.tables.typing.show(t) !== "Html" || !membersOf(checked, t, 0).some((m) => m.kind === "method" && m.name === "toString")) return "";
+    return head("html") + `console.log(${REPL_VALUE}.toString());`;
+  }
+  const r = checked.tables.typing.rec(t);
+  if (r.kind !== "array") return "";
+  const element: Type = r.element;
+  if (element === "u8") return head("image") + `console.log(${REPL_VALUE}.toBase64());`;
+  if (typeof element === "string") return "";
+  const of = checked.tables.typing.rec(element);
+  if (of.kind !== "class" && (of.kind !== "object" || of.tuple === true)) return "";
+  let columns: string[] = [];
+  let cells: string[] = [];
+  for (const m of membersOf(checked, element, 0)) {
+    if (m.kind !== "field" || m.type === undefined || !/^[A-Za-z_$][\w$]*$/.test(m.name) || !printable(checked.tables.typing, m.type!)) continue;
+    columns.push(m.name);
+    cells.push("`${__replRow." + m.name + "}`");
+  }
+  if (columns.length === 0) return "";
+  return head("table") + `console.log(${JSON.stringify(JSON.stringify(columns))});\nfor (const __replRow of ${REPL_VALUE}) console.log(JSON.stringify([${cells.join(", ")}]));`;
+}
+
+// Whether a template literal prints a value of type `t` as text: a number, string, boolean or
+// bigint, or a literal of one.
+function printable(typing: Ref<Typing>, t: Type): boolean {
+  if (typeof t === "string") return t !== "void" && t !== "null" && t !== "never";
+  return typing.kindOf(t) === "literal";
 }
