@@ -807,6 +807,14 @@ test("lmdb and level are replaced by std:kv", () => {
   done(dir);
 });
 
+test("minisearch and lunr are replaced by std:search", () => {
+  const dir = project([["package.json", '{"dependencies":{"minisearch":"7","lunr":"2"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:search's SearchIndex false", "std:search's SearchIndex false"], "the equivalents");
+  done(dir);
+});
+
 test("the AWS SDK's S3 packages are replaced by std:s3", () => {
   const dir = project([["package.json", '{"dependencies":{"@aws-sdk/client-s3":"3","@aws-sdk/s3-request-presigner":"3"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);

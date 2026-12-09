@@ -350,6 +350,9 @@ export const STD_MODULES: Record<string, string> = {
   // A durable key-value store in one file, imported as std:kv: a B-tree of pages, changed in
   // transactions a write-ahead log keeps whole across a crash.
   kv: readText("src/std/modules/kv.fsh"),
+  // Full-text search in memory, imported as std:search: an inverted index ranked by BM25, changed a
+  // document at a time.
+  search: readText("src/std/modules/search.fsh"),
   // expect(value).toMatchSnapshot(), comparing with the snapshots fishc test keeps, imported as
   // std:test.
   test: readText("src/std/modules/test.fsh"),
@@ -394,7 +397,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "kv", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load", "image"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "kv", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load", "image", "search"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
