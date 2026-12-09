@@ -18,7 +18,7 @@ import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 export type Action = "reject" | "unsupported" | "guided" | "auto";
 // `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet.
 type Rule = { id: string; action: Action; title: string; feature?: string };
-// `module` names the Node built-in an import of one brings in.
+// `module` names the Node built-in an import of one brings in, or the member a `process` finding reads.
 type Example = { file: string; line: usize; col: usize; note?: string; module?: string };
 export type RuleCount = { id: string; action: Action; title: string; feature?: string; count: usize; examples: Example[] };
 export type Report = {
@@ -241,11 +241,24 @@ export function featuresOf(f: Ref<FileScan>): string[] {
 // replaces that module, none when std already does, and "Node built-ins" when nothing will. An
 // import of a Fish std module is found only for a member std lacks, which nothing plans.
 export function featureOf(id: string, module?: string): string | undefined {
+  if (id === "process" && module !== undefined) return processFeature(module);
   if (id !== "nodeBuiltins" || module === undefined) return FEATURES.get(id);
   const equivalent = BUILTINS.get(module);
   if (equivalent === undefined) return FEATURES.get(id);
   if (!equivalent.planned && stdModule(module) !== undefined) return FEATURES.get(id);
   return equivalent.planned ? equivalent.name : undefined;
+}
+
+// The plan titles that provide process members Fish lacks; `exit` and `beforeExit` are the events
+// `process.on` and `once` listen for, as `process.exit` itself is Fish's. Any other member waits on
+// itself, which no plan item names.
+const PROCESS_PLANNED = new Map<string, string>([
+  ["exitCode", "process.exitCode"], ["hrtime", "process.hrtime"], ["exit", "Exit hooks"], ["beforeExit", "Exit hooks"],
+]);
+
+function processFeature(member: string): string {
+  const planned = PROCESS_PLANNED.get(member);
+  return planned !== undefined ? planned : `process.${member}`;
 }
 
 // What replaces each Node built-in in Fish: std, only where std covers what the module is used
@@ -430,7 +443,7 @@ function blockerOf(id: string, module: string | undefined): string | undefined {
     if (feature === undefined) return undefined;
     return feature === FEATURES.get(id) && module !== undefined ? `node:${module}` : feature;
   }
-  const feature = FEATURES.get(id);
+  const feature = featureOf(id, module);
   return feature !== undefined ? feature : TITLES.get(id);
 }
 
@@ -520,7 +533,8 @@ function captures(program: Mut<Stmt[]>, last: usize): usize[] {
   }
 }
 
-// A rule a file shows, at an offset, with the Node built-in a `nodeBuiltins` finding brings in.
+// A rule a file shows, at an offset, with the Node built-in a `nodeBuiltins` finding brings in or
+// the member a `process` finding reads.
 type Hit = { id: string; at: usize; module: string | undefined };
 
 // A std module imported whole, by its local name, with what it exports: a member it doesn't
@@ -551,6 +565,10 @@ type Scan = {
 
 function note(s: Mut<Scan>, id: string, at: usize) {
   s.hits.push({ id, at, module: undefined });
+}
+
+function noteProcess(s: Mut<Scan>, member: string, at: usize) {
+  s.hits.push({ id: "process", at, module: member });
 }
 
 // The rules a file's tree shows, each at its offset, in the order the walk meets them.
@@ -685,10 +703,10 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     // `{ ...process.env, NAME: value }` copies the environment.
     for (const p of e.props) if (p.kind === "spread" && processEnv(p.value)) s.envKeys.add(p.value.id);
   } else if (e.kind === "assign") {
-    if (envEntry(e.target) && e.op !== "=") note(s, "process", e.start);
+    if (envEntry(e.target) && e.op !== "=") noteProcess(s, "env", e.start);
     if (e.op === "??=" && !s.statements.has(e.id)) note(s, "nullishAssignment", e.start);
   } else if (e.kind === "update") {
-    if (envEntry(e.operand)) note(s, "process", e.start);
+    if (envEntry(e.operand)) noteProcess(s, "env", e.start);
   } else if (e.kind === "index") {
     const object: Ref<Expr> = e.object;
     if (envEntry(e) && !e.optional) s.envKeys.add(object.id);
@@ -735,6 +753,9 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   const name = callee.name;
   if (name === "unref") note(s, "timerForms", at);
   if (named(callee.object, "console") && !CONSOLE_METHODS.has(name)) note(s, "console", at);
+  // Fish's process.on and once listen for signals, not the exit events.
+  const event = e.args.length > 0 ? knownText(e.args[0]!) : undefined;
+  if (named(callee.object, "process") && (name === "on" || name === "once") && event !== undefined && (event === "exit" || event === "beforeExit")) noteProcess(s, event, at);
   // Fish's stringify takes a list of keys but no replacer function.
   const replacer = e.args.length > 1 && (e.args[1]!.kind === "arrow" || e.args[1]!.kind === "function");
   if (named(callee.object, "JSON") && name === "stringify" && replacer) note(s, "json", at);
@@ -751,8 +772,8 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
 function memberRules(e: Ref<Extract<Expr, { kind: "member" }>>, s: Mut<Scan>) {
   const object: Ref<Expr> = e.object;
   if ((e.name === "write" || e.name === "isTTY") && object.kind === "member" && named(object.object, "process") && STREAMS.includes(object.name)) s.writes.add(object.id);
-  if (named(object, "process") && !PROCESS_MEMBERS.includes(e.name) && !(STREAMS.includes(e.name) && s.writes.has(e.id))) note(s, "process", e.start);
-  if (named(object, "process") && e.name === "env" && !s.envKeys.has(e.id)) note(s, "process", e.start);
+  if (named(object, "process") && !PROCESS_MEMBERS.includes(e.name) && !(STREAMS.includes(e.name) && s.writes.has(e.id))) noteProcess(s, e.name, e.start);
+  if (named(object, "process") && e.name === "env" && !s.envKeys.has(e.id)) noteProcess(s, "env", e.start);
   if (!s.ownBun && named(object, "Bun") && !BUN_MEMBERS.includes(e.name)) note(s, "bunGlobals", e.start);
   if (envEntry(e) && !e.optional) s.envKeys.add(object.id);
   if (object.kind === "meta" && IMPORT_META_MEMBERS.includes(e.name)) s.metaRead.add(object.id);
