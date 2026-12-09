@@ -481,6 +481,35 @@ test("fishc search finds packages by name and description, exact names first, pa
   removed(root);
 }, { timeout: 30_000 });
 
+// An index line for `name` at `version` publish marked as using unsafe.
+function unsafeLine(name: string, version: string, deps: [string, string][] = []): string {
+  return `{"name":${JSON.stringify(name)},"version":${JSON.stringify(version)},"dependencies":${depsJson(deps)},"sha256":${JSON.stringify(SHA)},"yanked":false,"unsafe":true}`;
+}
+
+test("fishc info shows a package's versions and dependencies, marking yanked versions and unsafe", () => {
+  const root = scratch("fish-registry-");
+  const url = index(root, "reg-i", [
+    ["json", [described("json", "1.0.0", "Parse and print JSON"), line("json", "1.2.0", [["fast", "^1.0.0"], ["text", "^2.0.0"]]), described("json", "1.3.0", "Broken", true)]],
+    ["fast", [line("fast", "1.0.0"), unsafeLine("fast", "1.1.0", [["cbits", "^0.1.0"]])]],
+    ["cbits", [unsafeLine("cbits", "0.1.0")]],
+    ["text", [line("text", "2.0.0")]],
+    ["gone", [line("gone", "1.0.0", [], true)]],
+    ["lost", [line("lost", "1.0.0", [["nowhere", "^1.0.0"]])]],
+  ]);
+  const cache = join(root, "cache-i");
+  const json = fishc(root, url, cache, ["info", "json"]);
+  assert(json.code === 0 && json.err === "", `fishc info: ${json.code} ${json.err}`);
+  same(json.out, `json 1.2.0\nversions:\n  1.3.0 (yanked)\n  1.2.0\n  1.0.0\ndependencies of 1.2.0:\n  fast = "^1.0.0" -> 1.1.0, uses unsafe\n  text = "^2.0.0" -> 2.0.0\n  cbits 0.1.0 (indirect), uses unsafe\n`, "a package with dependencies");
+  same(fishc(root, url, cache, ["info", "cbits"]).out, `cbits 0.1.0\nversions:\n  0.1.0 (uses unsafe)\ndependencies: none\n`, "no dependencies");
+  same(fishc(root, url, cache, ["info", "gone"]).out, `gone 1.0.0\nversions:\n  1.0.0 (yanked)\ndependencies: none\n`, "every version yanked");
+  const lost = fishc(root, url, cache, ["info", "lost"]).out;
+  assert(lost.startsWith(`lost 1.0.0\nversions:\n  1.0.0\ndependencies of 1.0.0:\n  nowhere = "^1.0.0"\n  they don't resolve: `), `a graph that doesn't resolve: ${lost}`);
+  same(fishc(root, url, cache, ["info", "nope"]).err, `fishc info: the registry '${url}' has no package 'nope'`, "a package the registry lacks");
+  same(fishc(root, url, cache, ["info"]).err, "usage: fishc info <name>", "no name");
+  assert(fishc(root, url, cache, ["info", "Bad!"]).err.startsWith("fishc info: 'Bad!' isn't a package name: "), "a bad name");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("fishc outdated lists dependencies with newer versions, within their range and beyond it", () => {
   const root = scratch("fish-registry-");
   publish(root, "reg-o", "aa", "1.0.0", `export function a(): i64 { return 1; }\n`);

@@ -29,6 +29,7 @@ export const COMMANDS: Command[] = [
   { name: "remove", summary: "remove a dependency from the manifest and the lockfile", usage: ["fishc remove <name> [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
   { name: "search", summary: "find registry packages by name and description", usage: ["fishc search <query>... [--limit <n>]"] },
+  { name: "info", summary: "show a package's versions, its dependencies and which use unsafe", usage: ["fishc info <name>"] },
   { name: "outdated", summary: "list dependencies with newer versions, within their range and beyond it", usage: ["fishc outdated"] },
   { name: "tree", summary: "print the resolved dependency graph", usage: ["fishc tree"] },
   { name: "why", summary: "show which packages bring a dependency into the graph", usage: ["fishc why <name>"] },
