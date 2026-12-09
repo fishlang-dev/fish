@@ -22,7 +22,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { ARGUMENT_MISMATCH, type Call, type Context, arity, makesPromise, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -803,8 +803,12 @@ export class Calls<C extends Context> {
       const want = js ? this.ctx.tables().typing.jsTakes(t as FunctionType) : t!;
       this.ctx.expect(a, want);
     }
-    // A `new Promise` given for a `Promise<T>` parameter takes its T from there.
-    if (r?.kind === "interface" && this.typing().promiseElement(t as InterfaceType) !== undefined) this.ctx.expect(a, t as InterfaceType);
+    // A `new Promise` given for a `Promise<T>` parameter takes its T from there, unless T is still
+    // a type parameter: then it is typed from its own arguments, and the call infers T from it.
+    const promised = r?.kind === "interface" ? this.typing().promiseElement(t as InterfaceType) : undefined;
+    const typing = this.typing();
+    const open = promised !== undefined && makesPromise(a) && typing.holdsPart(promised, (u) => typing.kindOf(u) === "param");
+    if (promised !== undefined && !open) this.ctx.expect(a, t as InterfaceType);
     // An arrow in an object literal given for an object-typed parameter takes its field's type,
     // and a value for a Dyn field is boxed into it.
     if (t !== undefined && r?.kind === "object" && a.kind === "object") {

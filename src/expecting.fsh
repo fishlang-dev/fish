@@ -1418,7 +1418,12 @@ export class Expecting<C extends Context> {
     // Through a bound: in an instance, the concrete method's own future; in the definition, what
     // the bound's `Promise<T>` gives.
     const p = recOf(this.typing(), t);
-    if (p !== undefined && p.kind === "param" && p.concrete !== undefined) t = p.concrete;
+    // In an instance, what the bound's `Promise<T>` gives, as the definition saw it.
+    let element: Type | undefined = undefined;
+    if (p !== undefined && p.kind === "param" && p.concrete !== undefined) {
+      if (p.bound !== undefined && kindOf(this.typing(), p.bound) === "interface") element = this.typing().promiseElement(p.bound);
+      t = p.concrete;
+    }
     const r = recOf(this.typing(), t);
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
@@ -1429,6 +1434,9 @@ export class Expecting<C extends Context> {
     const gives = r.gives;
     const throws = r.throws;
     if (throws !== undefined) this.ctx.raise(e, throws, "this Promise");
+    // It is that T when T stands for exactly what the future gives, so a type written over T, as
+    // `T | null`, takes it as it takes T.
+    if (element !== undefined && this.ctx.tables().typing.lower(element) === gives) return element;
     return gives;
   }
 
