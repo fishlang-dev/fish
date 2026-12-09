@@ -56,6 +56,7 @@ import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
 import { infoOf, jsonSchemaOf, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
+import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader } from "./bindc.fsh";
 import { doctor } from "./doctor.fsh";
@@ -3181,6 +3182,26 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
   return process.exit(0);
 }
 
+// `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed.
+function loadFile(file: string): never {
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc load: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  try {
+    const scenario = scenarioOf(src);
+    const problem = unrunnable(scenario);
+    if (problem !== undefined) fail(`fishc load: '${file}' isn't a scenario: ${problem!}`);
+    return process.exit(runScript(writeLoadProgram(file, scenario), []));
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc load: ${(e as { message: string }).message}`);
+    return process.exit(1);
+  }
+}
+
 // `fishc routes`: prints the routes `file`'s program adds to std's routers, of each router mounted
 // in no other, in the order it tries them: the method, the path and where the route is added, with
 // the router's name when there are several. A route that never runs, or one meeting another with
@@ -4230,6 +4251,10 @@ async function main(): Promise<void> {
     if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535) fail(`fishc mock: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`);
     if (!/^\d{1,9}$/.test(seed)) fail(`fishc mock: '--seed ${seed}' isn't a seed; give a whole number below 1000000000`);
     mockFile(named!, port, seed);
+  }
+  if (command === "load") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("load"));
+    loadFile(named!);
   }
   if (command === "learn") {
     const sub = positionals.length > 1 ? positionals[1] : undefined;
