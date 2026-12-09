@@ -931,6 +931,8 @@ class Node {
 }`,
     },
   },
+  // Raised by 'fishc db check' from a plan, never while compiling, so it has no example to build.
+  W0019: { title: "a query that reads a whole table: a filter no index serves, or no filter" },
   W0011: {
     title: "a parameter typed like Rust's '&T'",
     long: {

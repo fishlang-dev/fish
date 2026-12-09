@@ -36,7 +36,7 @@ export class RowError extends Error {
 
 // What a URL asks for; ca is PEM certificates to trust in place of the system's, from sslrootcert.
 // connectTimeout and idleTimeout are seconds, 0 for none; applicationName is "" when not given.
-type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64; connectTimeout: i64; applicationName: string; idleTimeout: i64 };
+type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64; connectTimeout: i64; applicationName: string; idleTimeout: i64; replication: boolean };
 
 // One message from the server: its type byte and its body.
 type Message = { kind: u8; body: u8[] };
@@ -224,6 +224,11 @@ class Conn {
     if (config.applicationName.length > 0) {
       putCString(start, "application_name");
       putCString(start, config.applicationName);
+    }
+    // A walsender for logical replication that also runs SQL, as Replication uses.
+    if (config.replication) {
+      putCString(start, "replication");
+      putCString(start, "database");
     }
     start.push(0);
     await conn.send(framed(0, start));
@@ -598,7 +603,7 @@ function config(url: string): Config throws TypeError | IoError {
   const idleTimeout = seconds(u.searchParams.get("idle_timeout"), "idle_timeout, how long an unused connection is kept");
   const applicationName = u.searchParams.get("application_name") ?? "";
   const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max, connectTimeout: connectTimeout, applicationName: applicationName, idleTimeout: idleTimeout };
+  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database.length === 0 ? user : database, tls: sslmode !== "disable", ca: ca, max: max, connectTimeout: connectTimeout, applicationName: applicationName, idleTimeout: idleTimeout, replication: false };
 }
 
 // A URL option's whole number of seconds, 0 when it isn't given; 0 means no limit, as libpq reads it.
@@ -1010,5 +1015,285 @@ export class PostgresQueue {
   async retry(this: Ref<this>, id: i64): Promise<boolean> throws PostgresError | IoError | AbortError {
     const revived = await this.pool.execute("UPDATE fish_jobs SET state = 'ready', attempts = 0, run_at = now(), last_error = NULL WHERE id = $1 AND state = 'dead'", [id]);
     return revived > 0;
+  }
+}
+
+// What a committed change did to a row.
+export type ChangeKind = "insert" | "update" | "delete" | "truncate";
+
+// One row's change from logical replication. row<T>() reads the row as it is after an insert or
+// update, or the key, or whole row with REPLICA IDENTITY FULL, a delete removed; old<T>() the row
+// before an update, when the table's replica identity sends it. A truncate has no row.
+// Columns are read by name as query<T> reads them; a TOASTed value an update left unchanged isn't
+// sent, so it is missing from the row.
+export class RowChange {
+  readonly kind: ChangeKind;
+  readonly schema: string;
+  readonly table: string;
+  private after: string;
+  private before: string;
+
+  constructor(kind: ChangeKind, schema: string, table: string, after: string, before: string) {
+    this.kind = kind;
+    this.schema = schema;
+    this.table = table;
+    this.after = after;
+    this.before = before;
+  }
+
+  row<T>(this: Ref<this>): T throws RowError {
+    const json = this.after !== "" ? this.after : this.before;
+    if (json === "") throw new RowError(`a ${this.kind} of ${this.schema}.${this.table} carries no row`);
+    try {
+      return JSON.parse<T>(json);
+    } catch (e) {
+      throw new RowError(`the ${this.kind} of ${this.schema}.${this.table} can't be read as the row type: ${e.message}`);
+    }
+  }
+
+  old<T>(this: Ref<this>): T | null throws RowError {
+    if (this.before === "" || this.after === "") return null;
+    try {
+      return JSON.parse<T>(this.before);
+    } catch (e) {
+      throw new RowError(`the old row of ${this.schema}.${this.table} can't be read as the row type: ${e.message}`);
+    }
+  }
+}
+
+// One committed transaction's changes, in commit order. lsn is where it ended, as Postgres writes
+// one (`0/16B3748`); ack(lsn) tells the slot it's handled.
+export type CommittedChanges = { lsn: string; xid: i64; committedAt: Date; changes: RowChange[] };
+
+// A replication slot's settings: the publication it reads, made FOR ALL TABLES or for tables when
+// missing (named after the slot when not given).
+export type ReplicationOptions = { publication?: string; tables?: string[] };
+
+type Relation = { schema: string; table: string; names: string[]; types: i64[] };
+
+function get64(bytes: Ref<u8[]>, at: i64): i64 {
+  return (get32(bytes, at) << 32) | (get32(bytes, at + 4) & 4294967295);
+}
+
+function put64(out: Mut<u8[]>, n: i64) {
+  put32(out, n >> 32);
+  put32(out, n & 4294967295);
+}
+
+function lsnText(lsn: i64): string {
+  return `${((lsn >> 32) & 4294967295).toString(16).toUpperCase()}/${(lsn & 4294967295).toString(16).toUpperCase()}`;
+}
+
+function lsnOf(text: string): i64 throws TypeError {
+  const m = /^([0-9A-Fa-f]{1,8})\/([0-9A-Fa-f]{1,8})$/.exec(text);
+  if (m === null) throw new TypeError(`'${text}' isn't an LSN, which reads like 0/16B3748`);
+  return ((parseInt(m[1]!, 16) ?? 0) << 32) | (parseInt(m[2]!, 16) ?? 0);
+}
+
+// A name as an SQL identifier, each dot-separated part quoted.
+function ident(name: string): string {
+  return name.split(".").map((part) => '"' + part.replaceAll('"', '""') + '"').join(".");
+}
+
+// Microseconds since 2000-01-01, Postgres's epoch, for a standby status update.
+function pgNow(): i64 {
+  return (Date.now() - 946684800000) * 1000;
+}
+
+// pgoutput's TupleData from at, as a row's JSON by the relation's column names and types, and where
+// it ends.
+function tupleJson(body: Ref<u8[]>, at: i64, rel: Ref<Relation>): [string, i64] throws IoError {
+  const size = body.length as i64;
+  wellFormed(at + 2 <= size);
+  const count = get16(body, at);
+  let p = at + 2;
+  let json = "{";
+  let first = true;
+  for (let i: i64 = 0; i < count; i++) {
+    wellFormed(p < size && i < (rel.names.length as i64));
+    const kind = body[p as usize];
+    p += 1;
+    let value: u8[] | null = null;
+    if (kind === 117) continue;
+    if (kind === 116) {
+      wellFormed(p + 4 <= size);
+      const length = get32(body, p);
+      wellFormed(length >= 0 && p + 4 + length <= size);
+      value = body.slice(p + 4, p + 4 + length);
+      p += 4 + length;
+    } else wellFormed(kind === 110);
+    if (!first) json += ",";
+    first = false;
+    json += JSON.stringify(rel.names[i as usize]) + ":" + columnJson(rel.types[i as usize], value);
+  }
+  return [json + "}", p];
+}
+
+// Committed row changes from a logical replication slot, decoded from pgoutput. connect makes the
+// publication and the slot when they're missing, and streams from where the slot was last acked,
+// so a restart resends what wasn't. The server needs wal_level = logical, and the user the
+// REPLICATION attribute.
+export class Replication {
+  private conn: Conn;
+  private relations: Map<i64, Relation> = new Map();
+  private acked: i64 = 0;
+  readonly slot: string;
+  readonly publication: string;
+
+  private constructor(conn: Conn, slot: string, publication: string) {
+    this.conn = conn;
+    this.slot = slot;
+    this.publication = publication;
+  }
+
+  static async connect(url: string, slot: string, options: ReplicationOptions = {}): Promise<Replication> throws PostgresError | IoError | AbortError | TypeError {
+    if (!/^[a-z0-9_]{1,63}$/.test(slot)) throw new TypeError(`a replication slot's name is 1 to 63 lowercase letters, digits and underscores, not '${slot}'`);
+    let c = config(url);
+    c.replication = true;
+    let conn = await Conn.open(c);
+    const publication = options.publication ?? slot;
+    const tables: string[] = options.tables !== undefined ? options.tables.clone() : [];
+    const target = tables.length === 0 ? "ALL TABLES" : "TABLE " + tables.map((t) => ident(t)).join(", ");
+    const literal = "'" + publication.replaceAll("'", "''") + "'";
+    const made = await conn.simple(`DO $fish$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication WHERE pubname = ${literal}) THEN CREATE PUBLICATION ${ident(publication)} FOR ${target}; END IF; END $fish$`);
+    if (made instanceof PostgresError) throw made;
+    const created = await conn.simple(`CREATE_REPLICATION_SLOT ${slot} LOGICAL pgoutput`);
+    if (created instanceof PostgresError && created.code !== "42710") throw created;
+    const started = await Replication.start(conn, slot, publication);
+    if (started !== null) throw started;
+    return new Replication(conn, slot, publication);
+  }
+
+  // Starts streaming: the server answers with CopyBothResponse, or an error and ReadyForQuery.
+  private static async start(conn: Mut<Conn>, slot: string, publication: string): Promise<PostgresError | null> throws IoError | AbortError {
+    let body: u8[] = [];
+    putCString(body, `START_REPLICATION SLOT ${slot} LOGICAL 0/0 (proto_version '1', publication_names '${ident(publication).replaceAll("'", "''")}')`);
+    await conn.send(framed(81, body));
+    let failed: PostgresError | null = null;
+    while (true) {
+      const m = await conn.next();
+      if (m.kind === 87) return null;
+      if (m.kind === 69) failed = serverError(m.body);
+      else if (m.kind === 90) return failed ?? new PostgresError("the server ended START_REPLICATION without streaming", "", null, "ERROR");
+    }
+  }
+
+  // The next committed transaction, waiting for one. Keepalives asking for a reply are answered with
+  // the last acked position.
+  async next(this: Mut<this>): Promise<CommittedChanges> throws PostgresError | IoError | AbortError {
+    let changes: RowChange[] = [];
+    let xid: i64 = 0;
+    while (true) {
+      const m = await this.conn.next();
+      if (m.kind === 69) throw serverError(m.body);
+      if (m.kind === 99 || m.kind === 67) throw new IoError("the Postgres server ended the replication stream");
+      if (m.kind !== 100 || m.body.length === 0) continue;
+      const tag = m.body[0];
+      if (tag === 107) {
+        wellFormed(m.body.length >= 18);
+        if (m.body[17] === 1) await this.status();
+        continue;
+      }
+      if (tag !== 119) continue;
+      wellFormed(m.body.length >= 26);
+      const data = m.body.slice(25, m.body.length as i64);
+      const kind = data[0];
+      if (kind === 66) {
+        wellFormed(data.length >= 21);
+        xid = get32(data, 17);
+        changes = [];
+      } else if (kind === 67) {
+        wellFormed(data.length >= 26);
+        const end = get64(data, 10);
+        const at = new Date(get64(data, 18) / 1000 + 946684800000);
+        return { lsn: lsnText(end), xid: xid, committedAt: at, changes: changes };
+      } else if (kind === 82) this.relation(data);
+      else if (kind === 73 || kind === 85 || kind === 68) changes.push(this.change(data));
+      else if (kind === 84) {
+        wellFormed(data.length >= 6);
+        const count = get32(data, 1);
+        wellFormed((data.length as i64) >= 6 + count * 4);
+        for (let i: i64 = 0; i < count; i++) {
+          const rel = this.relations.get(get32(data, 6 + i * 4));
+          if (rel !== undefined) changes.push(new RowChange("truncate", rel.schema.clone(), rel.table.clone(), "", ""));
+        }
+      }
+    }
+  }
+
+  private relation(this: Mut<this>, data: Ref<u8[]>): void throws IoError {
+    wellFormed(data.length >= 5);
+    const id = get32(data, 1);
+    const [schema, afterSchema] = getCString(data, 5);
+    const [table, afterTable] = getCString(data, afterSchema);
+    wellFormed(afterTable + 3 <= (data.length as i64));
+    const count = get16(data, afterTable + 1);
+    let at = afterTable + 3;
+    let rel: Relation = { schema: schema, table: table, names: [], types: [] };
+    for (let i: i64 = 0; i < count; i++) {
+      const [name, next] = getCString(data, at + 1);
+      wellFormed(next + 8 <= (data.length as i64));
+      rel.names.push(name);
+      rel.types.push(get32(data, next));
+      at = next + 8;
+    }
+    this.relations.set(id, rel);
+  }
+
+  // An Insert, Update or Delete message as the change it describes.
+  private change(this: Ref<this>, data: Ref<u8[]>): RowChange throws IoError {
+    wellFormed(data.length >= 6);
+    const kind = data[0];
+    const rel = this.relations.get(get32(data, 1));
+    if (rel === undefined) throw new IoError("the Postgres server sent a change for a relation it hadn't described");
+    let at: i64 = 5;
+    let before = "";
+    let after = "";
+    if (data[at as usize] === 75 || data[at as usize] === 79) {
+      const [json, next] = tupleJson(data, at + 1, rel);
+      before = json;
+      at = next;
+    }
+    if (kind !== 68) {
+      wellFormed(at < (data.length as i64) && data[at as usize] === 78);
+      const [json, _] = tupleJson(data, at + 1, rel);
+      after = json;
+    }
+    const what: ChangeKind = kind === 73 ? "insert" : kind === 85 ? "update" : "delete";
+    return new RowChange(what, rel.schema.clone(), rel.table.clone(), after, before);
+  }
+
+  // Tells the server everything up to lsn, a CommittedChanges' own, is handled, so the slot moves
+  // past it and Postgres may recycle that WAL. What isn't acked is sent again after a reconnect.
+  async ack(this: Mut<this>, lsn: string): Promise<void> throws IoError | AbortError | TypeError {
+    const at = lsnOf(lsn);
+    if (at > this.acked) this.acked = at;
+    await this.status();
+  }
+
+  private async status(this: Ref<this>): Promise<void> throws IoError | AbortError {
+    let update: u8[] = [114];
+    put64(update, this.acked);
+    put64(update, this.acked);
+    put64(update, this.acked);
+    put64(update, pgNow());
+    update.push(0);
+    await this.conn.send(framed(100, update));
+  }
+
+  // Ends the stream; the slot stays, and keeps WAL from its acked position until it's dropped.
+  async close(this: Ref<this>): Promise<void> {
+    await this.conn.terminate();
+  }
+
+  // Drops a slot, which stops it holding WAL back; a slot that doesn't exist is no failure.
+  static async dropSlot(url: string, slot: string): Promise<void> throws PostgresError | IoError | AbortError | TypeError {
+    if (!/^[a-z0-9_]{1,63}$/.test(slot)) throw new TypeError(`a replication slot's name is 1 to 63 lowercase letters, digits and underscores, not '${slot}'`);
+    let c = config(url);
+    c.replication = true;
+    let conn = await Conn.open(c);
+    const dropped = await conn.simple(`DROP_REPLICATION_SLOT ${slot} WAIT`);
+    await conn.terminate();
+    if (dropped instanceof PostgresError && dropped.code !== "42704") throw dropped;
   }
 }

@@ -22,10 +22,11 @@ const BY_MODULE = new Map<string, Capability>([
   ["kafka", "net"], ["nats", "net"],
   ["kafka", "net"],
   ["tls", "net"], ["postgres", "net"], ["redis", "net"], ["mongodb", "net"], ["amqp", "net"], ["grpc", "net"], ["s3", "net"], ["mysql", "net"],
+  ["smtp", "net"], ["sentry", "net"], ["services", "spawn"],
 ]);
 
 // Std's prelude names that open connections or listen, reached without an import.
-const NET_NAMES = new Set<string>(["fetch", "serve", "Router"]);
+const NET_NAMES = new Set<string>(["fetch", "serve", "Router", "TcpStream", "TcpListener", "UdpSocket"]);
 
 // What Bun's module needs when a file takes it whole.
 const BUN_ALL: Capability[] = ["fs", "spawn", "net"];
@@ -119,6 +120,21 @@ function quoted(cs: Ref<Capability[]>): string {
 
 function where(u: Ref<Use>): string {
   return u.through !== undefined ? `through its dependency '${u.through}', by ${u.what}` : `by ${u.what}`;
+}
+
+// What the whole program uses, its own files and every dependency's, with the first place of each
+// described, for a sandbox drawn from them.
+export function programUses(loaded: Ref<Loaded>): Map<Capability, string> {
+  let out = new Map<Capability, string>();
+  for (const m of loaded.modules) {
+    if (m.path.startsWith("std:")) continue;
+    for (const [c, u] of usesOf(m)) {
+      if (out.has(c)) continue;
+      const line = m.src.slice(0, (u.start - m.base) as i64).split("\n").length;
+      out.set(c, `${m.file}:${line}, by ${u.what}`);
+    }
+  }
+  return out;
 }
 
 // Refuses a dependency using a capability that its own fish.toml doesn't state, or that the
