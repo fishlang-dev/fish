@@ -28,7 +28,7 @@ import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
 import { lowerDefaults, writtenName } from "./defaults.fsh";
 import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
-import { hoistLocals, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
+import { hoistLocals, holdsClassFactory, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
@@ -562,12 +562,14 @@ function privateMember(m: Ref<ClassMember>): boolean {
 
 // One file's linked statements lowered as `lowered` lowers the whole program's, for a file read
 // again into a kept check, or why a pass that reads the whole program means it can't be: a local
-// type the file's bodies hoist, a private name, whose separation reads every class, or a timer,
+// type the file's bodies hoist, a private name, whose separation reads every class, a class
+// factory, whose classes depend on the file declaring it, or a timer,
 // which can make `main` async.
 /** @throws {CompileError} */
 export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean): { statements: Stmt[]; fallback: string | undefined } {
   let written = given;
   lowerClassExpressions(written);
+  if (holdsClassFactory(written)) return { statements: [], fallback: "the file declares or applies a class factory" };
   written = lowerOverloads(tables.ids, written);
   if (holdsNode({ of: "stmts", node: written }, (n) => (n.of === "expr" && n.node.kind === "ident" && TIMER_GLOBALS.has(n.node.name)) || (n.of === "classMember" && privateMember(n.node)) || (n.of === "expr" && n.node.kind === "member" && typeof n.node.name === "string" && n.node.name.startsWith("#")))) return { statements: [], fallback: "the file uses a timer or a private name" };
   if (tables.timerMains.size > 0 && !library) return { statements: [], fallback: "the program's main runs timers" };
