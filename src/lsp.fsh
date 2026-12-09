@@ -8,7 +8,7 @@ import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain
 import { unchanged, type Kept } from "./incremental.fsh";
 import { declaredFor, here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
-import { isReserved, parse, type ClassMember, type Param, type Span, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
+import { isReserved, parse, type ClassMember, type Declarator, type Expr, type Param, type Span, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
 import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -18,7 +18,8 @@ import { STD_BASE } from "./std.fsh";
 import { suggestion } from "./suggest.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type, Typing } from "./typing.fsh";
-import type { Arenas, ClassId, ClassInfo } from "./arenas.fsh";
+import { bodyOf, type Arenas, type ClassId, type ClassInfo, type InstanceId } from "./arenas.fsh";
+import { walk } from "./nodes.fsh";
 import { load, type Loaded, type Module } from "./modules.fsh";
 import { compiledOf } from "./emit.fsh";
 
@@ -193,12 +194,43 @@ function named(checked: Ref<Checked>, t: Type): string {
   return shown(written(checked.tables.typing.show(t), checked.tables.names), checked.tables.names);
 }
 
-// A hint after each fallible call and `await` in `text` within `range`, naming what it can throw.
-// A generic body's definition and its instances share nodes, so a place is hinted once. Places are
-// mapped through `sources`, so a body a kept check read again is hinted where it is written now.
-export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: string, range: Ref<Range>): Hint[] {
+// A hint after each fallible call and `await` in `text` within `range`, naming what it can throw,
+// and after the name of each unannotated `let` and `const` in the document, `m`, naming its type.
+// A generic body's definition and its instances share nodes, so a place is hinted once, with the
+// definition's types. Places are mapped through `sources`, so a body a kept check read again is
+// hinted where it is written now.
+export function hints(checked: Ref<Checked>, loaded: Ref<Loaded>, text: string, range: Ref<Range>): Hint[] {
+  const sources: Ref<Source[]> = loaded.sources;
   let found = new Map<usize, Hint>();
   let lines = new Lines();
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  const names = loaded.modules.length === 0 ? new Map<string, Span>() : unannotated(loaded.modules[0]!);
+  let typed = new Map<string, [Type, boolean]>();
+  for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+    const instance = arenas.instanceOf(i as InstanceId);
+    const definition = !instance.concrete;
+    const body = bodyOf(arenas, instance);
+    if (body.comptime === "const" && body.name.startsWith("const ")) settle(typed, `${body.start}:${body.name.slice(6)}`, instance.returns, definition);
+    for (const [node, local] of instance.locals.entries()) {
+      if (!checked.tables.declarations.has(node.id)) continue;
+      const l = arenas.localOf(local);
+      settle(typed, `${node.start}:${l.name}`, l.type, definition);
+    }
+  }
+  for (const [key, at] of names.entries()) {
+    const t = typed.get(key);
+    if (t === undefined) continue;
+    const end = here(sources, at.end);
+    if (end > text.length || found.has(end)) continue;
+    const place = position(lines, "", text, end);
+    if (!before(range.start, place) || !before(place, range.end)) continue;
+    const shown = named(checked, t![0]);
+    if (shown.toLowerCase() === text.slice(here(sources, at.start) as i64, end as i64).toLowerCase()) continue;
+    // TypeScript's length, past which its hints are cut short.
+    let hint: Hint = { position: place, label: ": " + (shown.length > 30 ? shown.slice(0, 27) + "..." : shown), paddingLeft: false };
+    if (shown.length > 30) hint.tooltip = shown;
+    found.set(end, hint);
+  }
   for (const instance of compiledOf(checked)) {
     for (const [at, raised] of instance.raises.entries()) {
       const end = here(sources, at.end);
@@ -216,6 +248,41 @@ export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: strin
   let out: Hint[] = [];
   for (const end of ends) out.push(found.get(end)!);
   return out;
+}
+
+// Records a binding's type under `key`, a generic definition's over its instances'.
+function settle(typed: Mut<Map<string, [Type, boolean]>>, key: string, type: Type, definition: boolean) {
+  const was = typed.get(key);
+  if (was !== undefined && (was![1] || !definition)) return;
+  typed.set(key, [type, definition]);
+}
+
+// Where the name of each declarator in `m` worth a type hint is written, keyed as the checker keys
+// the binding: by the start of the statement it was split into, the declarator's own for all but
+// the first, or the declarator's for a top-level const, and the name. As TypeScript does, a
+// `const` whose value says its type, a literal, `new`, an object or an assertion, isn't hinted.
+function unannotated(m: Ref<Module>): Map<string, Span> {
+  let out = new Map<string, Span>();
+  for (const s of m.statements) {
+    walk({ of: "stmt", node: s }, (n) => {
+      if (n.of !== "stmt" || n.node.kind !== "let") return;
+      const st = n.node;
+      for (let i: usize = 0; i < st.declarations.length; i++) {
+        const d: Ref<Declarator> = st.declarations[i]!;
+        if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined) continue;
+        if (st.keyword === "const" && plain(d.init!)) continue;
+        out.set(`${d.start}:${d.target.name}`, { start: d.target.start, end: d.target.end });
+        if (i === 0) out.set(`${st.start}:${d.target.name}`, { start: d.target.start, end: d.target.end });
+      }
+    });
+  }
+  return out;
+}
+
+function plain(e: Ref<Expr>): boolean {
+  if (e.kind === "unary") return (e.op === "-" || e.op === "+") && (e.operand.kind === "int" || e.operand.kind === "float" || e.operand.kind === "bigint");
+  if (e.kind === "template") return e.exprs.length === 0;
+  return ["int", "float", "bigint", "string", "bool", "null", "new", "object", "as", "satisfies"].includes(e.kind);
 }
 
 // The layout of the type `shown` names in the document, as `fishc layout` prints it, in a block
@@ -1342,7 +1409,7 @@ class Server {
       const range: Ref<Range | undefined> = params.range;
       if (!this.inlayHints || !this.current(uri) || range === undefined) return { result: "[]" };
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
-      return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
+      return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded, h.text, range)) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/signatureHelp" || method === "textDocument/formatting" || method === "textDocument/codeLens" || method === "textDocument/documentSymbol") return { result: this.edited(method, params) };
