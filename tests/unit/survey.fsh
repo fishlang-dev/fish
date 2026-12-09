@@ -174,6 +174,7 @@ test("forms that look alike are told apart", () => {
   countsAre('import os from "node:os";\nimport { hostname } from "os";\nimport { networkInterfaces } from "os";\n', ["nodeBuiltins: 1"]);
   countsAre('export { hostname } from "node:os";\nexport * from "os";\n', []);
   countsAre('export * as system from "os";\n', ["nodeBuiltins: 1"]);
+  countsAre('export * as shapes from "./shapes";\nexport * as pkg from "left-pad";\n', ["moduleForms: 1"]);
   countsAre('import { connect } from "node:tls";\nimport * as tls from "tls";\nexport const s = tls.connect(443, "x");\nimport https from "node:https";\n', ["nodeBuiltins: 3"]);
   same(`${featureOf("nodeBuiltins", "tls") ?? "undefined"}, ${featureOf("nodeBuiltins", "https") ?? "undefined"}`, "node:tls, node:http server shim", "featureOf");
   countsAre('import path from "path";\nimport { sep } from "path";\nexport function f(x: string) {\n  return path.join(x, sep) + path.toNamespacedPath(x);\n}\n', ["nodeBuiltins: 1"]);
