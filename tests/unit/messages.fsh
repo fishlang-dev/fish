@@ -6,6 +6,7 @@ import { componentOf } from "../../src/component.fsh";
 import { checkQuery, parseSchema } from "../../src/sql.fsh";
 import { testOf } from "../../src/tests.fsh";
 import { editionOf } from "../../src/migrate.fsh";
+import { unsupported } from "../../src/unsupported.fsh";
 import { same } from "./support.fsh";
 
 test("a message's arguments fill its numbered places, and other braces stay", () => {
@@ -312,6 +313,25 @@ test("an edition directive's error is raised by key", () => {
     raised = `${e.key} | ${e.message}`;
   }
   same(raised, `migrate.directive | ${message("migrate.directive", [])}`, "an unknown edition");
+});
+
+test("each form not supported yet is a whole message of its own", () => {
+  for (const [key, text] of Object.entries(ENGLISH)) {
+    if (key.startsWith("unsupported.")) same(text.endsWith(" are not supported yet") ? "ends" : text, "ends", `'${key}'`);
+    if (key.startsWith("comptime.unsupported")) same(text.endsWith(" isn't supported in comptime code yet") ? "ends" : text, "ends", `'${key}'`);
+  }
+  same(message("unsupported.localEnums", []), "local enums are not supported yet", "a form without arguments");
+  same(message("unsupported.optionalChainsCallingNamedMethods", ["Map"]), "optional chains calling 'Map' methods are not supported yet", "a form naming a type");
+  same(message("unsupported.intersectionsWithInteriors", []), "intersections with atomics, locks and cells are not supported yet", "an intersection's side");
+  same(message("unsupported.tupleTypesHoldingInfer", []), "tuple types holding 'infer' are not supported yet", "a type form holding 'infer'");
+  same(message("unsupported.asyncClosuresHoldingRustValue", ["v"]), "async closures holding a Rust value, as this one holds 'v', are not supported yet", "a capture an async closure can't copy");
+  same(message("comptime.unsupportedOperatorOn", ["**", "i8"]), "'**' on 'i8' isn't supported in comptime code yet", "an operator comptime can't run");
+  same(message("comptime.unsupportedSetMethod", ["union"]), "calling 'union' on a Set isn't supported in comptime code yet", "a Set method comptime can't run");
+});
+
+test("a form not supported yet is refused by key", () => {
+  const e = unsupported("unsupported.modifiers", { start: 3, end: 11 }, ["abstract"]);
+  same(`${e.code} ${e.key} ${e.args.join(",")} ${e.start}-${e.end} | ${e.message}`, "E0801 unsupported.modifiers abstract 3-11 | 'abstract' modifiers are not supported yet", "a modifier");
 });
 
 test("every catalog's messages are English's, with the same arguments", () => {
