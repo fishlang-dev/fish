@@ -5,6 +5,7 @@ import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
 import { componentOf } from "../../src/component.fsh";
 import { checkQuery, parseSchema } from "../../src/sql.fsh";
 import { testOf } from "../../src/tests.fsh";
+import { editionOf } from "../../src/migrate.fsh";
 import { same } from "./support.fsh";
 
 test("a message's arguments fill its numbered places, and other braces stay", () => {
@@ -288,6 +289,29 @@ test("a test's errors are raised by key", () => {
     raised = `${e.key} | ${e.message}`;
   }
   same(raised, `tests.shape | ${message("tests.shape", [])}`, "a test whose name isn't a string literal");
+test("warning, route and analysis messages choose between whole messages", () => {
+  same(message("warnings.unusedParameter", ["x"]), "unused parameter 'x'; if it's intentional, name it '_x'", "an unused parameter");
+  same(message("warnings.unreachableAfterJump", ["return"]), "unreachable code after 'return'", "code after a jump");
+  same(message("warnings.unreachableAfterLoop", []), "unreachable code after a loop nothing breaks out of", "code after an endless loop");
+  same(message("warnings.blockingThrough", ["load", "readFileSync", "load -> readFileSync"]), "'load' blocks the thread this async function runs on, by calling 'readFileSync' (load -> readFileSync); call it inside 'spawnBlocking(() => ...)' to run it on the blocking pool", "a call blocking through another");
+  same(message("warnings.deprecatedNote", ["old", "use new"]), "'old' is deprecated: use new", "a deprecation with its note");
+  same(message("routeclient.neverRuns", ["GET /users/:id"]), "this route never runs: the route for 'GET /users/:id' is tried first and takes every request it would; add the more specific route first", "a route that never runs");
+  same(message("openapi.leftOutClientOperation", ["PURGE"]), "this route is left out of the client: OpenAPI has no operation for the method 'PURGE'", "a route left out of a client");
+  same(message("nopanic.overflowIncrement", ["f", "u8", "256"]), "'@noPanic' function 'f' may panic here: adding 1 may overflow u8: its result may be 256", "an increment of one value");
+  same(message("nopanic.overflowIncrementRange", ["f", "u8", "1", "256"]), "'@noPanic' function 'f' may panic here: adding 1 may overflow u8: its result may be from 1 to 256", "an increment of a range");
+  same(message("nopanic.indexAtLeast", ["f", "0", "-1"]), "'@noPanic' function 'f' may panic here: the index may be -1, outside a length of at least 0; check it against '.length' first", "an index into an array");
+  same(message("nopanic.shiftRange", ["f", "i64", "63", "0", "64"]), "'@noPanic' function 'f' may panic here: shifting i64 by from 0 to 64 may overflow: the amount must be from 0 to 63", "a shift by a range");
+  same(message("codegen.notComputableIn", ["Lock<i64>", "{ l: Lock<i64> }"]), "'Lock<i64>' (in '{ l: Lock<i64> }') can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them", "a part comptime can't make");
+});
+
+test("an edition directive's error is raised by key", () => {
+  let raised = "";
+  try {
+    editionOf("// @fish-edition loose\n", undefined);
+  } catch (e) {
+    raised = `${e.key} | ${e.message}`;
+  }
+  same(raised, `migrate.directive | ${message("migrate.directive", [])}`, "an unknown edition");
 });
 
 test("every catalog's messages are English's, with the same arguments", () => {

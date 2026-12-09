@@ -1,6 +1,6 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, noted, type CompileError } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
 import { forEachChild, nodeIdOf } from "./walk.fsh";
@@ -42,7 +42,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   }
   // By where the name is written, since a generic body's instances, and a body checked again,
   // each declare it anew: it is unused only when no declaration of it is used.
-  let found = new Map<usize, { name: string; what: string; used: boolean }>();
+  let found = new Map<usize, { name: string; param: boolean; used: boolean }>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
@@ -57,9 +57,8 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
       if (param && required(b)) continue;
       const at = l.param ? paramPattern(node) : variable(node);
       if (at === undefined || at.kind !== "ident" || tables.generated.has(at) || tables.generated.hasId(node.id) || !warnable(at.name)) continue;
-      const what = param ? "parameter" : "variable";
       const seen = found.get(at.start);
-      let entry = seen !== undefined ? seen : { name: at.name, what, used: false };
+      let entry = seen !== undefined ? seen : { name: at.name, param, used: false };
       entry.used = entry.used || used.has(lid);
       found.set(at.start, entry);
     }
@@ -71,7 +70,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
     if (!inStd(tables, b.start) && !tables.generated.has(b)) unreachableIn(tables, b.body, i, broken, continued, exhaustive, unreachable);
   }
   let all: CompileError[] = [];
-  for (const [start, e] of found) if (!e.used) all.push(new CompileError("W0001", `unused ${e.what} '${e.name}'; if it's intentional, name it '_${e.name}'`, start, start + e.name.length));
+  for (const [start, e] of found) if (!e.used) all.push(catalogued("W0001", e.param ? "warnings.unusedParameter" : "warnings.unusedVariable", [e.name], start, start + e.name.length));
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
@@ -111,19 +110,22 @@ function unreachableIn(tables: Ref<Tables>, stmts: Ref<Stmt[]>, i: Ref<Instance>
     for (let j = k + 1; j < stmts.length; j++) {
       const x: Ref<Stmt> = stmts[j]!;
       if (HOISTED.has(x.kind) || (x.kind === "let" && variable(x) === undefined) || tables.generated.has(x)) continue;
-      if (x.start < STD_BASE) out.set(x.start, new CompileError("W0002", `unreachable code after ${why}`, x.start, x.end));
+      if (x.start < STD_BASE) out.set(x.start, JUMPS.has(why) ? catalogued("W0002", "warnings.unreachableAfterJump", [why], x.start, x.end) : catalogued("W0002", `warnings.unreachableAfter${why}`, [], x.start, x.end));
       break;
     }
     return;
   }
 }
 
+const JUMPS = new Set(["return", "throw", "break", "continue"]);
+
 // Declarations that stand anywhere in their block, as TypeScript's hoisting allows.
 const HOISTED = new Set(["empty", "function", "typeAlias", "interface", "class", "enum", "declare"]);
 
-// What leaves a statement for good: a jump, a call typed `never`, or a compound statement every
-// path of which leaves, as `alwaysReturns` in flow.fsh decides but with `break` and `continue`
-// leaving too, since neither falls through to the next statement. A `break` of the statement
+// What leaves a statement for good: a jump, by its keyword, or else, by the end of the key of the
+// message saying so, a call typed `never` or a compound statement every path of which leaves, as
+// `alwaysReturns` in flow.fsh decides but with `break` and `continue` leaving too, since neither
+// falls through to the next statement. A `break` of the statement
 // itself, as of a loop or a labeled block, lets control reach what follows.
 function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): string | undefined {
   switch (s.kind) {
@@ -131,17 +133,17 @@ function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref
     case "throw":
     case "break":
     case "continue":
-      return `'${s.kind}'`;
+      return s.kind;
     case "expr": {
       if (s.expr.kind !== "call") return undefined;
       const t = i.types.get(s.expr);
       const callee = arenas.instanceOf(i.calls.get(s.expr));
       const returns = t !== undefined ? t : callee !== undefined ? callee.returns : undefined;
-      return returns === "never" ? "a call that never returns" : undefined;
+      return returns === "never" ? "Call" : undefined;
     }
     case "if":
       if (s.else === undefined) return undefined;
-      return listLeaves(arenas, s.then, i, broken, continued, exhaustive) !== undefined && listLeaves(arenas, s.else, i, broken, continued, exhaustive) !== undefined ? "an 'if' whose branches all leave" : undefined;
+      return listLeaves(arenas, s.then, i, broken, continued, exhaustive) !== undefined && listLeaves(arenas, s.else, i, broken, continued, exhaustive) !== undefined ? "If" : undefined;
     case "block":
     case "unsafe":
       return listLeaves(arenas, s.body, i, broken, continued, exhaustive);
@@ -149,7 +151,7 @@ function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref
       return broken.has(s) ? undefined : leaves(arenas, s.body, i, broken, continued, exhaustive);
     case "try": {
       const block = listLeaves(arenas, s.block, i, broken, continued, exhaustive) !== undefined && (s.handler === undefined || listLeaves(arenas, s.handler, i, broken, continued, exhaustive) !== undefined);
-      return block || (s.finalizer !== undefined && listLeaves(arenas, s.finalizer, i, broken, continued, exhaustive) !== undefined) ? "a 'try' every path of which leaves" : undefined;
+      return block || (s.finalizer !== undefined && listLeaves(arenas, s.finalizer, i, broken, continued, exhaustive) !== undefined) ? "Try" : undefined;
     }
     case "while":
       return isTrue(s.cond) && !broken.has(s) ? LOOP : undefined;
@@ -161,13 +163,13 @@ function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref
     case "switch":
       // Every case falls through to the last body, so it decides, provided some case runs.
       if (s.cases.length === 0 || broken.has(s) || !(s.cases.some((c) => c.test === undefined) || exhaustive.has(s))) return undefined;
-      return listLeaves(arenas, s.cases[s.cases.length - 1]!.body, i, broken, continued, exhaustive) !== undefined ? "a 'switch' whose cases all leave" : undefined;
+      return listLeaves(arenas, s.cases[s.cases.length - 1]!.body, i, broken, continued, exhaustive) !== undefined ? "Switch" : undefined;
     default:
       return undefined;
   }
 }
 
-const LOOP = "a loop nothing breaks out of";
+const LOOP = "Loop";
 
 // What leaves the first statement of these that leaves, after which the rest can't run.
 function listLeaves(arenas: Ref<Arenas>, stmts: Ref<Stmt[]>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): string | undefined {
@@ -244,7 +246,7 @@ function blockingIn(tables: Ref<Tables>, id: InstanceId, entry: boolean, chains:
     // `readFileSyncText`.
     const written = /^[\w$.]+(?=\s*(<.*>)?\s*\()/.exec(textAt(tables.files, span));
     if (written !== null) chain[0] = written[0];
-    out.set(span.start, new CompileError("W0004", blockingMessage(chain), span.start, span.end));
+    out.set(span.start, chain.length === 1 ? catalogued("W0004", "warnings.blocking", [chain[0]!], span.start, span.end) : catalogued("W0004", "warnings.blockingThrough", [chain[0]!, chain[chain.length - 1]!, chain.join(" -> ")], span.start, span.end));
   }
   for (const c of inlineClosures(tables, id)) blockingIn(tables, c, entry, chains, out);
 }
@@ -319,20 +321,14 @@ function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: M
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   if (b.deprecated === undefined || inStd(tables, at.start)) return;
   const { name, note } = b.deprecated;
-  const message = `'${name}' is deprecated${note !== "" ? `: ${note}` : ""}`;
-  out.set(at.start, new CompileError("W0006", message, at.start, at.end, { message: `'${name}' is marked deprecated here`, start: b.start, end: b.end }));
+  let w = note !== "" ? catalogued("W0006", "warnings.deprecatedNote", [name, note], at.start, at.end) : catalogued("W0006", "warnings.deprecated", [name], at.start, at.end);
+  w.note = noted("warnings.deprecatedHere", [name], b.start, b.end);
+  out.set(at.start, w);
 }
 
 // Whether an offset is in std: its prelude, or one of its modules.
 function inStd(tables: Ref<Tables>, offset: usize): boolean {
   return offset >= STD_BASE || stdModuleAt(tables.files, offset) !== undefined;
-}
-
-function blockingMessage(chain: Ref<string[]>): string {
-  const called = chain[0]!;
-  const fix = "call it inside 'spawnBlocking(() => ...)' to run it on the blocking pool";
-  if (chain.length === 1) return `'${called}' blocks the thread this async function runs on; ${fix}`;
-  return `'${called}' blocks the thread this async function runs on, by calling '${chain[chain.length - 1]!}' (${chain.join(" -> ")}); ${fix}`;
 }
 
 // Each database query a function makes inside a loop over the rows of another query, by where it
@@ -380,8 +376,9 @@ function loopsIn(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: R
 function perRow(made: Ref<Span[]>, over: Ref<Expr>, start: usize, end: usize, out: Mut<Map<usize, CompileError>>): void {
   for (const at of made) {
     if (at.start < start || at.end > end || out.has(at.start)) continue;
-    const message = "a database query inside a loop over query results runs once per row, an N+1 query; fetch the rows together with a join or one query with 'IN (...)', or batch the lookups with a DataLoader";
-    out.set(at.start, new CompileError("W0020", message, at.start, at.end, { message: "the loop goes over the results of this query", start: over.start, end: over.end }));
+    let w = catalogued("W0020", "warnings.queryInLoop", [], at.start, at.end);
+    w.note = noted("warnings.loopOverQuery", [], over.start, over.end);
+    out.set(at.start, w);
   }
 }
 

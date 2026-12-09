@@ -1,7 +1,7 @@
 import { bodyOf, type Instance, type InstanceId, type LocalId } from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import { integerMethod } from "./context.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { walk } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
 import type { Expr, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
@@ -51,9 +51,17 @@ export function checkNoPanic(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): 
   if (first !== undefined) throw first!;
 }
 
-function refuse(p: Mut<Prover>, at: Ref<Span>, why: string): void {
+// Refuses with the message `key`, which names the function first and then `args`.
+function refuse(p: Mut<Prover>, at: Ref<Span>, key: string, args: string[] = []): void {
   if (p.quiet || p.refusal !== undefined) return;
-  p.refusal = new CompileError("E0609", `'@noPanic' function '${p.name}' may panic here: ${why}`, at.start, at.end);
+  p.refusal = catalogued("E0609", key, [p.name, ...args], at.start, at.end);
+}
+
+// Refuses with the message `key` saying `k`'s one value after `args`, or `key` with `Range` saying
+// its least and greatest.
+function refuseRanged(p: Mut<Prover>, at: Ref<Span>, key: string, args: string[], k: Ref<Known>): void {
+  if (k.lo === k.hi) refuse(p, at, key, [...args, shown(k.lo)]);
+  else refuse(p, at, `${key}Range`, [...args, shown(k.lo), shown(k.hi)]);
 }
 
 const plain = (lo: bigint, hi: bigint): Known => ({ lo, hi, not: [], below: [] });
@@ -247,16 +255,16 @@ function typeOf(i: Ref<Instance>, e: Ref<Expr>): Type | undefined {
   return i.types.get(e);
 }
 
-function shown(k: Ref<Known>): string {
-  const end = (v: bigint) => (v >= HUGE ? "unbounded" : v <= -HUGE ? "unbounded" : String(v));
-  return k.lo === k.hi ? `${end(k.lo)}` : `from ${end(k.lo)} to ${end(k.hi)}`;
+function shown(v: bigint): string {
+  return v >= HUGE ? "unbounded" : v <= -HUGE ? "unbounded" : String(v);
 }
 
 // The result of an operation in `name`'s type, refused when it may fall outside that type.
+// `what` names the operation, as the end of its message's key.
 function fits(p: Mut<Prover>, at: Ref<Span>, name: Num, k: Known, what: string): Known {
   if (name === "bigint") return { lo: most(k.lo, -HUGE), hi: least(k.hi, HUGE), not: [], below: k.below };
   const limits = limitsOf(name);
-  if (k.lo < limits.lo || k.hi > limits.hi) refuse(p, at, `${what} may overflow ${name}: its result may be ${shown(k)}`);
+  if (k.lo < limits.lo || k.hi > limits.hi) refuseRanged(p, at, `nopanic.overflow${what}`, [name], k);
   return { lo: most(k.lo, limits.lo), hi: least(k.hi, limits.hi), not: [], below: k.below };
 }
 
@@ -340,7 +348,7 @@ function value(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
     case "new": {
       if (e.args !== undefined) for (const a of e.args!) value(p, tables, i, s, a);
       const target = i.calls.get(e);
-      if (target === undefined) refuse(p, e, "only '@noPanic' functions and std operations that can't panic may be called in a '@noPanic' function");
+      if (target === undefined) refuse(p, e, "nopanic.callUnknown");
       else callee(p, tables, target!, e);
       return undefined;
     }
@@ -350,7 +358,7 @@ function value(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
     case "nonNull": {
       value(p, tables, i, s, e.expr);
       const t = typeOf(i, e.expr);
-      if (e.redundant !== true && (t === undefined || mayBeEmpty(tables, t!))) refuse(p, e, "'!' panics when the value is undefined; check it with 'if (x !== undefined)' instead");
+      if (e.redundant !== true && (t === undefined || mayBeEmpty(tables, t!))) refuse(p, e, "nopanic.nonNull");
       const out = typeOf(i, e);
       return out === undefined ? undefined : typeRange(tables, out!);
     }
@@ -371,7 +379,7 @@ function value(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
       for (const x of e.exprs) value(p, tables, i, s, x);
       return undefined;
     case "tagged":
-      refuse(p, e, "a tagged template calls its tag, which a '@noPanic' function can't");
+      refuse(p, e, "nopanic.tagged");
       return undefined;
     case "sequence": {
       let last: Known | undefined = undefined;
@@ -452,7 +460,7 @@ function inBounds(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<
   const at = value(p, tables, i, s, e.index);
   if (held.kind === "static") return;
   if (held.kind === "other" || at === undefined) {
-    refuse(p, e, "this index can't be proven inside what it reads");
+    refuse(p, e, "nopanic.indexUnknown");
     return;
   }
   const key = keyOf(i, e.object);
@@ -460,8 +468,8 @@ function inBounds(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<
   const length = held.kind === "fixed" ? held.size : key === undefined ? 0n : leastLength(s, name);
   const under = at!.hi < length || (key !== undefined && at!.below.some((b) => b.key === name && b.by <= -1n));
   if (at!.lo < 0n || !under) {
-    const told = held.kind === "fixed" ? `${held.size}` : `at least ${length}`;
-    refuse(p, e, `the index may be ${shown(at!)}, outside a length of ${told}; check it against '.length' first`);
+    if (held.kind === "fixed") refuseRanged(p, e, "nopanic.indexFixed", [`${held.size}`], at!);
+    else refuseRanged(p, e, "nopanic.indexAtLeast", [`${length}`], at!);
   }
 }
 
@@ -477,7 +485,7 @@ function unary(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
   const t = typeOf(i, e);
   const name = t === undefined ? undefined : integerOf(tables, t!);
   if (a === undefined || name === undefined) return undefined;
-  if (e.op === "-") return fits(p, e, name!, plain(-a!.hi, -a!.lo), "negating");
+  if (e.op === "-") return fits(p, e, name!, plain(-a!.hi, -a!.lo), "Negating");
   if (e.op === "+") return a;
   if (e.op === "~") {
     const n = name!;
@@ -496,7 +504,7 @@ function update(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
   const name = t === undefined ? undefined : integerOf(tables, t!);
   if (before === undefined || name === undefined) return undefined;
   const step = e.op === "++" ? 1n : -1n;
-  let after = fits(p, e, name!, { lo: before!.lo + step, hi: before!.hi + step, not: [], below: shifted(before!, step) }, e.op === "++" ? "adding 1" : "subtracting 1");
+  let after = fits(p, e, name!, { lo: before!.lo + step, hi: before!.hi + step, not: [], below: shifted(before!, step) }, e.op === "++" ? "Increment" : "Decrement");
   store(tables, i, s, e.operand, copyKnown(after));
   return e.prefix ? after : before;
 }
@@ -504,7 +512,7 @@ function update(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
 // What an assignment's target holds before it is written, its index proven in bounds.
 function target(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Expr>): Known | undefined {
   if (e.kind === "index") return index(p, tables, i, s, e);
-  if (e.kind === "member" && i.setters.has(e)) refuse(p, e, "assigning to an accessor calls its setter, which a '@noPanic' function can't");
+  if (e.kind === "member" && i.setters.has(e)) refuse(p, e, "nopanic.setter");
   return value(p, tables, i, s, e);
 }
 
@@ -532,7 +540,7 @@ function assign(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
     if (e.target.kind === "index") inBounds(p, tables, i, s, e.target);
     else if (e.target.kind === "member") {
       value(p, tables, i, s, e.target.object);
-      if (i.setters.has(e.target)) refuse(p, e.target, "assigning to an accessor calls its setter, which a '@noPanic' function can't");
+      if (i.setters.has(e.target)) refuse(p, e.target, "nopanic.setter");
     }
     const v = value(p, tables, i, s, e.value);
     store(tables, i, s, e.target, v === undefined ? undefined : copyKnown(v!));
@@ -578,12 +586,12 @@ function binary(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
 function operate(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Known>, b: Ref<Known>): Known | undefined {
   switch (op) {
     case "+":
-      return fits(p, at, name, { lo: a.lo + b.lo, hi: a.hi + b.hi, not: [], below: b.lo === b.hi ? shifted(a, b.lo) : a.lo === a.hi ? shifted(b, a.lo) : noBelow() }, "adding");
+      return fits(p, at, name, { lo: a.lo + b.lo, hi: a.hi + b.hi, not: [], below: b.lo === b.hi ? shifted(a, b.lo) : a.lo === a.hi ? shifted(b, a.lo) : noBelow() }, "Adding");
     case "-":
-      return fits(p, at, name, { lo: a.lo - b.hi, hi: a.hi - b.lo, not: [], below: b.lo === b.hi ? shifted(a, -b.lo) : noBelow() }, "subtracting");
+      return fits(p, at, name, { lo: a.lo - b.hi, hi: a.hi - b.lo, not: [], below: b.lo === b.hi ? shifted(a, -b.lo) : noBelow() }, "Subtracting");
     case "*": {
       const corners = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi];
-      return fits(p, at, name, plain(lowest(corners), highest(corners)), "multiplying");
+      return fits(p, at, name, plain(lowest(corners), highest(corners)), "Multiplying");
     }
     case "/":
     case "%":
@@ -613,10 +621,10 @@ function mayBe(k: Ref<Known>, v: bigint): boolean {
 }
 
 function divide(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Known>, b: Ref<Known>): Known {
-  const verb = op === "/" ? "dividing" : "the remainder";
-  if (mayBe(b, 0n)) refuse(p, at, `${verb} may be by zero: the divisor may be ${shown(b)}; check that it isn't 0 first`);
+  const verb = op === "/" ? "Dividing" : "Remainder";
+  if (mayBe(b, 0n)) refuseRanged(p, at, `nopanic.byZero${verb}`, [], b);
   const signed = name === "bigint" ? true : integerInfo(name).signed;
-  if (signed && name !== "bigint" && a.lo <= limitsOf(name).lo && mayBe(b, -1n)) refuse(p, at, `${verb} may overflow ${name}: its least value by -1; check that the divisor isn't -1 first`);
+  if (signed && name !== "bigint" && a.lo <= limitsOf(name).lo && mayBe(b, -1n)) refuse(p, at, `nopanic.byMinusOne${verb}`, [name]);
   if (op === "%") {
     const m = most(abs(b.lo), abs(b.hi)) - 1n;
     return plain(a.lo >= 0n ? 0n : most(a.lo, -m), a.hi <= 0n ? 0n : least(a.hi, m));
@@ -646,24 +654,24 @@ function raised(base: bigint, exponent: bigint): bigint {
 
 function power(p: Mut<Prover>, at: Ref<Span>, name: Num, a: Ref<Known>, b: Ref<Known>): Known {
   if (name === "bigint" || b.lo < 0n || b.hi > 256n) {
-    refuse(p, at, `this power can't be proven in range: its exponent may be ${shown(b)}`);
+    refuseRanged(p, at, "nopanic.exponent", [], b);
     return limitsOf(name);
   }
   if (a.lo >= 0n) {
     const corners = [raised(a.lo, b.lo), raised(a.lo, b.hi), raised(a.hi, b.lo), raised(a.hi, b.hi)];
-    return fits(p, at, name, plain(lowest(corners), highest(corners)), "this power");
+    return fits(p, at, name, plain(lowest(corners), highest(corners)), "Power");
   }
   const m = raised(most(abs(a.lo), abs(a.hi)), b.hi);
-  return fits(p, at, name, plain(-m, m), "this power");
+  return fits(p, at, name, plain(-m, m), "Power");
 }
 
 function shift(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Known>, b: Ref<Known>): Known {
   if (name === "bigint") {
-    refuse(p, at, "a bigint shift can't be proven in range");
+    refuse(p, at, "nopanic.bigintShift");
     return limitsOf(name);
   }
   const bits = BigInt(integerInfo(name).bits);
-  if (b.lo < 0n || b.hi > bits - 1n) refuse(p, at, `shifting ${name} by ${shown(b)} may overflow: the amount must be from 0 to ${bits - 1n}`);
+  if (b.lo < 0n || b.hi > bits - 1n) refuseRanged(p, at, "nopanic.shift", [name, `${bits - 1n}`], b);
   const lo = most(b.lo, 0n);
   const hi = least(most(b.hi, 0n), bits - 1n);
   if (op === "<<") {
@@ -699,7 +707,7 @@ function call(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Stat
   }
   if (tables.asserts.has(e) && e.args.length > 0) {
     const failing = assume(p, tables, i, copyState(s), e.args[0]!, false);
-    if (failing !== undefined) refuse(p, e, "this assertion can't be proven to hold");
+    if (failing !== undefined) refuse(p, e, "nopanic.assertion");
     const held = assume(p, tables, i, copyState(s), e.args[0]!, true);
     replace(s, held);
     return undefined;
@@ -716,10 +724,10 @@ function call(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Stat
   const method = c.kind === "member" && receiver !== undefined && integerOf(tables, receiver!) !== undefined ? integerMethod(c.name) : undefined;
   if (method !== undefined) {
     const [family, operation] = method!;
-    if (family !== "checked" && (operation === "Div" || operation === "Rem") && args.length > 0 && (args[0] === undefined || mayBe(args[0]!, 0n))) refuse(p, e, `'${c.kind === "member" ? c.name : ""}' panics on a divisor of zero, which the divisor may be; use 'checked${operation}' or check it first`);
+    if (family !== "checked" && (operation === "Div" || operation === "Rem") && args.length > 0 && (args[0] === undefined || mayBe(args[0]!, 0n))) refuse(p, e, "nopanic.methodByZero", [c.kind === "member" ? c.name : "", operation]);
     return typed;
   }
-  refuse(p, e, "only '@noPanic' functions and std's integer 'wrapping', 'checked' and 'saturating' methods, 'Math.min' and 'Math.max' may be called in a '@noPanic' function");
+  refuse(p, e, "nopanic.callStd");
   return typed;
 }
 
@@ -730,7 +738,7 @@ function lentMutably(t: Ref<TypeNode | undefined>): boolean {
 // A user function called, read through or written through: it must be proven too.
 function callee(p: Mut<Prover>, tables: Ref<Tables>, target: InstanceId, at: Ref<Span>): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(target));
-  if (b.noPanic !== true) refuse(p, at, `'${b.name}' isn't '@noPanic', so it may panic; mark it '@noPanic' to have it proven too`);
+  if (b.noPanic !== true) refuse(p, at, "nopanic.callee", [b.name]);
 }
 
 function cast(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): Known | undefined {
@@ -741,13 +749,14 @@ function cast(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Stat
     const refined = i.spelled?.get(e);
     const wants = refined === undefined ? undefined : typeRange(tables, refined!);
     if (wants === undefined || v === undefined || v!.lo < wants!.lo || v!.hi > wants!.hi) {
-      refuse(p, e, `this 'as' panics when the value is outside its refinement, and it may be ${v === undefined ? "any value" : shown(v!)}`);
+      if (v === undefined) refuse(p, e, "nopanic.refinementAny");
+      else refuseRanged(p, e, "nopanic.refinement", [], v!);
       return wants;
     }
     return meet(wants!, v!);
   }
   const from = typeOf(i, e.expr);
-  if (from !== undefined && !tables.numericAs.has(e) && narrowsUnion(tables, from!, to!)) refuse(p, e, "this 'as' panics when the union holds another member; narrow it with a check instead");
+  if (from !== undefined && !tables.numericAs.has(e) && narrowsUnion(tables, from!, to!)) refuse(p, e, "nopanic.unionAs");
   const typed = typeRange(tables, to!);
   if (typed === undefined) return undefined;
   // An integer 'as' truncates, keeping the value when it fits.
@@ -980,7 +989,7 @@ function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Sta
       return st;
     case "let": {
       if (stmt.keyword === "using" || stmt.keyword === "await using") {
-        refuse(p, stmt, "'using' disposes of its value by calling a method, which a '@noPanic' function can't");
+        refuse(p, stmt, "nopanic.using");
         return st;
       }
       for (const d of stmt.declarations) {
@@ -1030,7 +1039,7 @@ function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Sta
       value(p, tables, i, st, stmt.right);
       const held = heldBy(tables, typeOf(i, stmt.right));
       if (stmt.kind === "forOf" && held.kind !== "array" && held.kind !== "fixed" && held.kind !== "string" && !isCollection(tables, typeOf(i, stmt.right))) {
-        refuse(p, { start: stmt.right.start, end: stmt.right.end }, "a 'for...of' over this runs its iterator's code, which a '@noPanic' function can't prove");
+        refuse(p, { start: stmt.right.start, end: stmt.right.end }, "nopanic.forOf");
         return st;
       }
       return loop(p, tables, i, st, stmt, undefined, true, stmt.body, undefined, MAX_LENGTH, stmt.left.id);
@@ -1174,7 +1183,7 @@ function loop(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State, a
     if (within(next, head)) return exit;
     head = capped(tables, widen(head, next), caps);
   }
-  refuse(p, at, "this loop's ranges didn't settle, so it can't be proven");
+  refuse(p, at, "nopanic.loop");
   return undefined;
 }
 

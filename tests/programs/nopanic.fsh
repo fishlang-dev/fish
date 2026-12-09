@@ -289,3 +289,25 @@ function main() {
   const c: Count = 1;
   console.log(c);
 }
+// case: nopanic_remainder_zero
+// error: '@noPanic' function 'rem' may panic here: the remainder may be by zero: the divisor may be from 0 to 255; check that it isn't 0 first
+@noPanic
+function rem(a: u8, b: u8): u8 {
+  return a % b;
+}
+
+function main() {
+  console.log(rem(5, 2));
+}
+// case: nopanic_increment
+// error: '@noPanic' function 'bump' may panic here: adding 1 may overflow u8: its result may be from 1 to 256
+@noPanic
+function bump(x: u8): u8 {
+  let y = x;
+  y++;
+  return y;
+}
+
+function main() {
+  console.log(bump(5));
+}

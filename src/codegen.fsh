@@ -4,7 +4,7 @@ import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
+import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
 import { comptimeBlock, comptimeBody, comptimeParameter, type ComptimeHost } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
@@ -1546,9 +1546,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const part = fault(this, type);
     if (part === undefined) return;
-    const inside = part === type ? "" : ` (in '${this.tables.typing.show(type)}')`;
-    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them`;
-    this.deferred(new CompileError("E1102", what, at.start, at.end));
+    const named = this.tables.typing.show(part);
+    const e = this.isRef(type) ? catalogued("E1102", "codegen.comptimeConst", [], at.start, at.end) : part === type ? catalogued("E1102", "codegen.notComputable", [named], at.start, at.end) : catalogued("E1102", "codegen.notComputableIn", [named, this.tables.typing.show(type)], at.start, at.end);
+    this.deferred(e);
   }
 
   deferred(this: Mut<this>, e: CompileError): void {
