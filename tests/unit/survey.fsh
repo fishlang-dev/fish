@@ -1108,3 +1108,9 @@ test("a spread argument is a guided rewrite unless it spreads a name the file ty
     "",
   ].join("\n"), ["spread: 1"]);
 });
+
+test("the app-directory packages port to std:cli's appDirs", () => {
+  const dir = project([["package.json", '{"dependencies":{"env-paths":"3","xdg-basedir":"5"}}']]);
+  list(described(depsOf(dir)), sorted(["env-paths: std std:cli's appDirs false", "xdg-basedir: std std:cli's appDirs false"]), "the dependencies");
+  done(dir);
+});
