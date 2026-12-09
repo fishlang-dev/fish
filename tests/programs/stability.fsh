@@ -1,5 +1,5 @@
 // Stability: `@stable` and `@unstable <feature>` JSDoc tags. A package uses its own unstable
-// declarations freely; another package's are refused (E0911) until its fish.toml enables the
+// declarations freely; another package's are refused (E0912) until its fish.toml enables the
 // feature, which tests/unit/stability.fsh checks with packages of their own.
 // case: unstable_own_package
 // expect: 3 2
