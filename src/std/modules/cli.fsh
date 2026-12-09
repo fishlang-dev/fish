@@ -1,7 +1,9 @@
 // Building blocks for command-line programs, imported as std:cli: prompts, raw mode with key events,
-// progress bars and spinners, aligned tables, and opening URLs and files.
+// progress bars and spinners, aligned tables, where a program keeps its files, and opening URLs
+// and files.
 
 import { spawnSync } from "std:child_process";
+import { homedir } from "std:os";
 import { stripVTControlCharacters } from "std:util";
 
 declare function isatty(fd: i32): i32;
@@ -382,6 +384,46 @@ export function formatTable(rows: Ref<string[][]>): string {
 // Prints `rows` aligned, as formatTable lays them out.
 export function printTable(rows: Ref<string[][]>): void {
   if (rows.length > 0) console.log(formatTable(rows));
+}
+
+// Where a program keeps its files, per platform, as Rust's directories crate lays them out.
+export type AppDirs = { config: string; data: string; cache: string; state: string };
+
+// The directories for the program `name`: XDG's on Linux and the other Unixes, its variables
+// honoured when they hold absolute paths; Library's on macOS; AppData's on Windows. They aren't
+// created.
+export function appDirs(name: string): AppDirs {
+  return appDirsFor(name, process.platform, homedir());
+}
+
+function given(variable: string, fallback: string): string {
+  const v = process.env[variable] ?? "";
+  return v === "" ? fallback : v;
+}
+
+// XDG's variables count only when they hold absolute paths, as the spec says.
+function under(variable: string, fallback: string): string {
+  const v = process.env[variable] ?? "";
+  return v.startsWith("/") ? v : fallback;
+}
+
+// appDirs for a platform and home directory, read from the environment, as a test can call it.
+export function appDirsFor(name: string, platform: string, home: string): AppDirs {
+  if (platform === "darwin") {
+    const support = `${home}/Library/Application Support/${name}`;
+    return { config: support, data: support, cache: `${home}/Library/Caches/${name}`, state: support };
+  }
+  if (platform === "win32") {
+    const roaming = given("APPDATA", `${home}\\AppData\\Roaming`);
+    const local = given("LOCALAPPDATA", `${home}\\AppData\\Local`);
+    return { config: `${roaming}\\${name}\\config`, data: `${roaming}\\${name}\\data`, cache: `${local}\\${name}\\cache`, state: `${local}\\${name}\\state` };
+  }
+  return {
+    config: `${under("XDG_CONFIG_HOME", `${home}/.config`)}/${name}`,
+    data: `${under("XDG_DATA_HOME", `${home}/.local/share`)}/${name}`,
+    cache: `${under("XDG_CACHE_HOME", `${home}/.cache`)}/${name}`,
+    state: `${under("XDG_STATE_HOME", `${home}/.local/state`)}/${name}`,
+  };
 }
 
 // Why openExternal didn't open what it was given.
