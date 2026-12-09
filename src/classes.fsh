@@ -8,7 +8,7 @@ import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Arenas, BodyId, ClassId, Body, ClassInfo, FieldDecl, Overridden, AbstractMember } from "./arenas.fsh";
-import { deprecation } from "./docs.fsh";
+import { deprecation, unstability } from "./docs.fsh";
 import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStmts, renumberTypeNode, Rewrites, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 
 // A type parameter bounded by `Lifetime` names a lifetime, which is checked and erased rather
@@ -179,6 +179,8 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   // As in TypeScript, `new C()` is a use of a deprecated class as much as of its constructor.
   const deprecated = deprecation(node.name, ctor !== undefined && ctor.doc !== undefined ? ctor.doc : node.doc);
   if (deprecated !== undefined) ctorBody.deprecated = deprecated;
+  const unstable = unstability(node.name, ctor !== undefined && ctor.doc !== undefined ? ctor.doc : node.doc);
+  if (unstable !== undefined) ctorBody.unstable = unstable;
   const constructor = ctorBody.bodyId;
   const required = new Set(d.fields.map((f) => f.name));
   let overrides: Overridden[] = [];
@@ -324,6 +326,8 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   if (!isStatic) added.self = { type: d.type, constructor: false, mutable: m.kind === "set" };
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) added.deprecated = deprecated;
+  const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
+  if (unstable !== undefined) added.unstable = unstable;
   if (isStatic) d.statics.set(key, made);
   else if (m.kind === "get") d.getters.set(key, made);
   else d.setters.set(key, made);
@@ -383,6 +387,8 @@ function method(tables: Mut<Tables>, node: Ref<ClassNode & { name?: string }>, d
   if (m.throws !== undefined) body.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) body.deprecated = deprecated;
+  const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
+  if (unstable !== undefined) body.unstable = unstable;
   if (m.modifiers.includes("async")) body.async = true;
   if (m.generator) body.generator = true;
   if (rustName !== undefined) {
@@ -1194,6 +1200,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
   if (f.overloadNames !== undefined) out.overloadNames = [...f.overloadNames];
   if (f.signature !== undefined) out.signature = true;
   if (f.deprecated !== undefined) out.deprecated = { name: f.deprecated.name, note: f.deprecated.note };
+  if (f.unstable !== undefined) out.unstable = { name: f.unstable.name, feature: f.unstable.feature, note: f.unstable.note };
   if (f.owner !== undefined) out.owner = f.owner;
   if (f.access !== undefined) out.access = f.access;
   if (f.abstract !== undefined) out.abstract = true;

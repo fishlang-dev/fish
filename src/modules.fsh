@@ -81,7 +81,10 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
     throw e;
   }
   withoutUnusedOpenSsl(loader.modules);
-  for (const m of loader.modules) compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:") });
+  for (const m of loader.modules) {
+    const enabled = m.pkg === undefined || loader.fish === undefined ? undefined : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
+    compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:"), pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!] });
+  }
   const reads = readsFor(loader.modules.map((m) => m.path));
   let at: ReadsAt = [];
   for (let i: usize = 0; i < loader.modules.length; i++) {
