@@ -431,6 +431,28 @@ test("fishc update moves locked versions to the newest that fit, all of them or 
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc remove drops a dependency from fish.toml and fish.lock, inline or as a table of its own", () => {
+  const root = scratch("fish-registry-");
+  publish(root, "reg-r", "aa", "1.0.0", `export function a(): i64 { return 1; }\n`);
+  const url = publish(root, "reg-r", "bb", "1.0.0", `export function b(): i64 { return 2; }\n`);
+  const cache = join(root, "cache-r");
+  const dir = app(root, "r", [["aa", "^1.0.0"], ["bb", "^1.0.0"]], `import { b } from "bb";`, "b()");
+  built(build(dir, url, cache), "the first build");
+  const gone = fishc(dir, url, cache, ["remove", "aa"]);
+  assert(gone.code === 0 && gone.out === "removed aa from fish.toml\nremoved aa 1.0.0\n" && gone.err === "", `fishc remove aa: ${gone.code} ${gone.out} ${gone.err}`);
+  same(read(join(dir, "fish.toml")), `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nbb = { version = "^1.0.0" }\n`, "the manifest");
+  const lock = read(join(dir, "fish.lock"));
+  assert(!lock.includes(`name = "aa"`) && lock.includes(`name = "bb"\nversion = "1.0.0"`), `the lock:\n${lock}`);
+  same(fishc(dir, url, cache, ["remove", "aa"]).err, "fishc remove: 'aa' isn't a dependency in fish.toml", "removing it again");
+  built(build(dir, url, cache), "the build after removing");
+  const table = join(root, "apps", "t");
+  write(join(root, "apps", "util", "fish.toml"), `[package]\nname = "util"\nversion = "0.1.0"\n`);
+  write(join(table, "fish.toml"), `[package]\nname = "t"\nversion = "0.1.0"\n\n[dependencies.util]\n# kept local\npath = "../util"\n\n[registry]\nurl = "${url}"\n`);
+  same(fishc(table, url, cache, ["remove", "util"]).out, "removed util from fish.toml\n", "fishc remove util");
+  same(read(join(table, "fish.toml")), `[package]\nname = "t"\nversion = "0.1.0"\n\n\n[registry]\nurl = "${url}"\n`, "the manifest without its table");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("lock changes are listed by name: updated, added and removed, a path package by its source", () => {
   const head = "version = 1\n";
   const entry = (name: string, rest: string): string => `\n[[package]]\nname = "${name}"\n${rest}\n`;
