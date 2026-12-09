@@ -305,6 +305,65 @@ function main() {
   print(new Unit().value(), Unit.value())
 }
 // expect: 1 2
+// case: class_super_closure
+// expect: 12 22 32
+// expect: 11
+// expect: 2 3
+// expect: 4
+// 'super' inside an arrow function in a method reaches the base's members, borrowing 'this'.
+class Base {
+  n: i64
+  constructor(n: i64) { this.n = n }
+  scale(k: i64): i64 { return k * 10 + this.n }
+  bump(this: Mut<this>): void { this.n += 1 }
+}
+
+class Sub extends Base {
+  constructor() { super(2) }
+  override scale(k: i64): i64 { return 0 }
+  all(xs: i64[]): i64[] { return xs.map((x) => super.scale(x)) }
+  nested(): i64 {
+    const outer = () => {
+      const inner = () => super.scale(1) - 1
+      return inner()
+    }
+    return outer()
+  }
+  field(): i64 {
+    const g = () => super.n
+    return g()
+  }
+  twice(this: Mut<this>): void {
+    const f = () => super.bump()
+    f()
+    f()
+  }
+}
+
+function main() {
+  let s = new Sub()
+  const r = s.all([1, 2, 3])
+  console.log(r[0], r[1], r[2])
+  console.log(s.nested())
+  console.log(s.field(), s.scale(1) + 3)
+  s.twice()
+  console.log(s.n)
+}
+// case: class_super_closure_readonly
+class Base {
+  n: i64 = 0
+  bump(this: Mut<this>): void { this.n += 1 }
+}
+
+class Sub extends Base {
+  run(): void {
+    const f = () => super.bump()
+    f()
+  }
+}
+
+function main() {}
+// error: because 'this' is read-only here; declare 'this: Mut<this>'
 // case: class_this_early
 class Point {
   x: i64

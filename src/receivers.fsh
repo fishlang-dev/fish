@@ -875,7 +875,9 @@ export class Receivers<C extends Context> {
     const flags = this.ctx.view().arenas.bodyOf(found).self!;
     const mutable = flags.mutable;
     const owned = flags.owned === true;
-    if (mutable && !this.ctx.st.self!.mutable) {
+    // Inside a closure, `super` borrows the `this` the closure captures.
+    this.ctx.noteThis(callee.object);
+    if (mutable && !this.ctx.st.closing && !this.ctx.st.self!.mutable) {
       throw withFixes(new CompileError("E0206", `cannot call '${callee.name}' on 'super' because 'this' is read-only here; declare 'this: Mut<this>'`, callee.start, callee.end), this.thisMutFix());
     }
     // It may change any of this object's fields, as a method called on `this` may.
