@@ -1011,6 +1011,37 @@ function main() {
   removed(root);
 }, { timeout: 120_000 });
 
+test("a Rust function's defaults and optional parameters are filled in where a call leaves them out", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, [
+    ["src/rust.fsh", `declare module "rust:demo" {
+  @rust("add") export function addTo(a: i64, b: i64 = 10): i64;
+  @rust("text::halve") export function halveOr(n?: i64): i64 | null;
+  @rust("text::greet") export function greet(name: string = "world"): string;
+}
+`],
+    ["src/main.fsh", `import { addTo, halveOr, greet } from "rust:demo";
+
+function main() {
+  console.log(addTo(1), addTo(1, 2), halveOr(), halveOr(8), greet(), greet("fish"));
+}
+`],
+  ]);
+  clean(fishc(dir, ["build"]), "the build");
+  sameOut(checked(dir), 0, "11 3 null 4 hello, world hello, fish\n", "", "the program");
+  const method = pkg(root, [
+    ["src/rust.fsh", `declare module "rust:demo" {\n  export class Counter {\n    constructor(start: i64);\n    get(by: i64 = 1): i64;\n  }\n}\n`],
+    ["src/main.fsh", `import { Counter } from "rust:demo";\nfunction main() {\n  const c = new Counter(1);\n  console.log(c.get(2));\n}\n`],
+  ]);
+  has(refused(method), "optional and default parameters on Rust methods are not supported yet", "a default on a method");
+  const named = pkg(root, [
+    ["src/rust.fsh", `const TEN: i64 = 10;\ndeclare module "rust:demo" {\n  @rust("add") export function addTo(a: i64, b: i64 = TEN): i64;\n}\n`],
+    ["src/main.fsh", `import { addTo } from "rust:demo";\nfunction main() {\n  addTo(1);\n}\n`],
+  ]);
+  has(refused(named), "a Rust function's default is given in place of the argument at each call leaving it out, so it is a literal", "a default naming a constant");
+  removed(root);
+}, { timeout: 120_000 });
+
 // The first line of the error declaring `body` in the demo crate's module gives.
 function declaredF(root: string, body: string, counter: boolean = false): string {
   const head = counter ? `  export class Counter {\n    constructor(start: i64);\n  }\n` : "";
