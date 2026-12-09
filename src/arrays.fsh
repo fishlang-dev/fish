@@ -699,7 +699,10 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`${whole} = load ${ARRAY}, ptr ${at}`);
     const copy = this.host.alloca(ARRAY);
     if (given !== undefined) this.host.pending.push({ v: given, type: element });
-    const held: { v: string; type: Type } = { v: this.host.copied(whole, array), type: array };
+    // A temporary spilled for the call is taken over rather than copied: its slot no longer drops it.
+    const made = this.host.pending.findIndex((p) => p.slot === at && p.home === true);
+    if (made >= 0) this.host.pending.splice(made, 1);
+    const held: { v: string; type: Type } = { v: made >= 0 ? whole : this.host.copied(whole, array), type: array };
     this.host.emit(`store ${ARRAY} ${held.v}, ptr ${copy}`);
     this.host.pending.push({ v: held.v, type: held.type });
     if (method === "toReversed") this.changed(e, "reverse", array, copy);

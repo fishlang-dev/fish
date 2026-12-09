@@ -1079,6 +1079,43 @@ function main() {
 // case: array_sort_result
 // error: 'sort', which sorts its array in place, does not return a value
 function main() { let xs = [2, 1]; const r = xs.sort(); }
+// case: array_sort_temporary
+// expect: 1,2,3 3,2,1 3,1,2
+// expect: c3,b2,a1 a1,b2,c3 c3,a1,b2
+// expect: a=1 b=2 c=3
+// expect: 1 2 3
+// expect: 2 3
+// `sort` and `reverse` on a value made for the call change that value and give it back, leaving
+// the array it was made from as it was.
+class P { n: i64; constructor(n: i64) { this.n = n; } }
+function main() {
+  const xs = [3, 1, 2];
+  console.log([...xs].sort().join(), xs.slice().sort((a, b) => b - a).join(), xs.join());
+  const ws = ["c" + 3, "a" + 1, "b" + 2];
+  console.log([...ws].sort().reverse().join(), ws.slice().sort().join(), ws.join());
+  const m = new Map<string, i64>();
+  m.set("b", 2);
+  m.set("c", 3);
+  m.set("a", 1);
+  const es = [...m.entries()].sort();
+  console.log(`${es[0][0]}=${es[0][1]} ${es[1][0]}=${es[1][1]} ${es[2][0]}=${es[2][1]}`);
+  const ps = [new P(2), new P(3), new P(1)];
+  const qs = ps.slice().sort((a, b) => a.n - b.n);
+  console.log(qs[0].n, qs[1].n, qs[2].n);
+  console.log([1, 2, 3].reverse()[1], [...xs].reverse().length);
+}
+// case: array_sort_temporary_panic
+// panic: attempt to divide by zero
+// A comparator panicking drops the temporary being sorted.
+class P { n: i64; name: string; constructor(n: i64, name: string) { this.n = n; this.name = name; } }
+function main() {
+  const qs = [new P(3, "c" + 3), new P(1, "a" + 1), new P(4, "d" + 4)];
+  const rs = qs.slice().sort((a, b) => {
+    const z = 10 / (a.n === 4 || b.n === 4 ? 0 : 1);
+    return a.n - b.n;
+  });
+  console.log(rs.length);
+}
 // case: array_sort_unsigned
 // error: a comparator's number has to be able to be negative, and 'u8' can't
 // An unsigned comparator can never be negative, so 'a' never comes first.

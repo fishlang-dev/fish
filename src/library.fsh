@@ -331,6 +331,15 @@ export class Library<C extends Context> {
     }
     const held = this.ctx.held().types.get(callee.object)!;
     if (isRefType(this.typing(), held)) this.ctx.coercions().set(callee.object, array);
+    // `sort` and `reverse` on a value made for the call, as in `[...xs].sort()`, change that
+    // value and give it back: the copying form, whose codegen takes a temporary over uncopied.
+    const copyOf = callee.name === "sort" ? "toSorted" : callee.name === "reverse" ? "toReversed" : undefined;
+    if (copyOf !== undefined && !isRefType(this.typing(), held) && !this.ctx.place(callee.object)) {
+      const inner = this.ctx.tables().rewrites.replace(e, { ...e, callee: { ...callee, name: copyOf } });
+      if (inner.kind === "call" && inner.callee.kind === "member") {
+        return copyOf === "toSorted" ? this.sortCall(inner, inner.callee, array) : this.copyingCall(inner, inner.callee, array);
+      }
+    }
     if (CALLBACK_METHODS.has(callee.name)) return this.callbackCall(e, callee, array);
     if (READING_METHODS.has(callee.name)) return this.builtins().readingCall(e, callee, array);
     if (callee.name === "sort" || callee.name === "toSorted") return this.sortCall(e, callee, array);
