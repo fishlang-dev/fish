@@ -225,10 +225,11 @@ class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c`, `@durable` or `@binary`, which the compiler gives
-// unless the program has its own.
+// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary` or one of `@json.rename`,
+// `@json.skip` and `@json.default`, which the compiler gives unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
+  if (jsonAttribute(callee) !== undefined) return true;
   return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
 }
 
@@ -241,6 +242,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
   if (callee.kind === "ident" && callee.name === "binary") return binaryField(compilation, d, exported, pending);
+  if (jsonAttribute(callee) !== undefined) return jsonField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
   if (pending.where !== "own" || !derivable) throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
   if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
@@ -347,6 +349,76 @@ function binaryField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: bool
   const start = decl.start;
   const end = decl.end;
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// Which of `json.rename`, `json.skip` and `json.default` a decorator's callee is, if any.
+function jsonAttribute(callee: Ref<Expr>): string | undefined {
+  if (callee.kind !== "member" || callee.object.kind !== "ident" || callee.object.name !== "json") return undefined;
+  return ["rename", "skip", "default"].includes(callee.name) ? callee.name : undefined;
+}
+
+// `@json.rename("key")`, `@json.skip` and `@json.default(value)` on a field of a class deriving
+// Json, kept among what the class derives as `json <attribute> <field> <argument>`, the key or the
+// default as JSON text, for the class's record to hold.
+/** @throws {CompileError} */
+function jsonField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  const attribute = jsonAttribute(callee)!;
+  if (pending.where !== "member" || d.kind !== "class") throw new CompileError("E1104", `'@json.${attribute}' applies to a field of a class with '@derive(Json)'`, at.start, at.end);
+  const m: Ref<ClassMember> = d.members[pending.index]!;
+  const field = m.kind === "field" && typeof m.name === "string" && !m.modifiers.includes("static") && !m.name.startsWith("#") ? m.name : undefined;
+  if (field === undefined || !d.decorators.some((x) => derivesJson(x))) throw new CompileError("E1104", `'@json.${attribute}' applies to a field of a class with '@derive(Json)'`, at.start, at.end);
+  const count = at.kind === "call" ? at.args.length : 0;
+  let argument = "";
+  if (attribute === "skip") {
+    if (at.kind === "call") throw new CompileError("E1104", "'@json.skip' takes no arguments", at.start, at.end);
+  } else if (at.kind !== "call" || count !== 1) {
+    throw new CompileError("E1104", attribute === "rename" ? `'@json.rename' takes the field's JSON key as a string, as in '@json.rename("user_id")'` : "'@json.default' takes the value a missing field reads as, as in '@json.default(0)'", at.start, at.end);
+  } else if (attribute === "rename") {
+    const key: Ref<Expr> = at.args[0]!;
+    if (key.kind !== "string") throw new CompileError("E1104", `'@json.rename' takes the field's JSON key as a string, as in '@json.rename("user_id")'`, at.start, at.end);
+    argument = key.value;
+  } else {
+    argument = constantJson(at.args[0]!);
+  }
+  const taken = `json ${attribute} ${field} `;
+  if (d.derives !== undefined && d.derives.some((x) => x.startsWith(taken))) throw new CompileError("E1104", `'${field}' already has '@json.${attribute}'`, at.start, at.end);
+  let members: ClassMember[] = [];
+  for (let i: usize = 0; i < d.members.length; i++) members.push(i === pending.index ? withDecorators(d.members[i]!, withoutLast(d.members[i]!.decorators)) : cloneClassMember(d.members[i]!));
+  const decl: Stmt = { ...d, id: nextId(compilation.ids), members, derives: derivesWith(d.derives, [taken + argument]) };
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// A constant `@json.default` value as JSON text: a number, string, boolean or null, or an array
+// of them.
+// ponytail: constants only, so the reader can read the default as it reads JSON; take any
+// expression when a missing field needs a computed value.
+/** @throws {CompileError} */
+function constantJson(e: Ref<Expr>): string {
+  if (e.kind === "int") return `${e.value}`;
+  if (e.kind === "float") return JSON.stringify(e.value);
+  if (e.kind === "string") return JSON.stringify(e.value);
+  if (e.kind === "bool") return e.value ? "true" : "false";
+  if (e.kind === "null") return "null";
+  if (e.kind === "unary" && e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float")) return `-${constantJson(e.operand)}`;
+  if (e.kind === "array") {
+    let parts: string[] = [];
+    for (const x of e.elements) {
+      if (x === undefined || x.kind === "spread") throw new CompileError("E1104", "'@json.default' takes a constant: a number, string, boolean or null, or an array of them", e.start, e.end);
+      parts.push(constantJson(x));
+    }
+    return `[${parts.join(",")}]`;
+  }
+  throw new CompileError("E1104", "'@json.default' takes a constant: a number, string, boolean or null, or an array of them", e.start, e.end);
+}
+
+// Whether a decorator is `@derive(...)` naming Json.
+function derivesJson(x: Ref<Expr>): boolean {
+  return x.kind === "call" && x.callee.kind === "ident" && x.callee.name === "derive" && x.args.some((a) => a.kind === "ident" && a.name === "Json");
 }
 
 // Whether a decorator is `@derive(...)` naming Binary.

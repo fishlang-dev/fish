@@ -580,7 +580,7 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "class") {
-      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false));
+      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false, true));
       return;
     }
     const object = t as ObjectType;

@@ -12,7 +12,7 @@ import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions, llvmOf, structNames, typeDefinitions, type Leaf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, jsonAttributes, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -1825,22 +1825,33 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return out;
   }
 
-  // Read, a field keeps the refinements it was written with, so each is checked.
-  jsonFields(c: ClassType, read: boolean): JsonField[] {
+  // Read, a field keeps the refinements it was written with, so each is checked. `codec` applies
+  // the class's `@json` attributes, as JSON writes and reads it but printing doesn't: a renamed
+  // field under its key, a skipped one left out of what is written and only defaulted when read.
+  jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[] {
     const base = this.tables.typing.rec(c).base;
     let out: JsonField[] = [];
-    if (base !== undefined) for (const f of this.jsonFields(base, read)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
-    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read);
-    for (const f of own) out.push({ name: f.name, type: f.type, path: [...f.path], omit: f.omit });
+    if (base !== undefined) for (const f of this.jsonFields(base, read, codec)) out.push({ ...f, path: [0, ...f.path] });
+    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read, codec);
+    for (const f of own) out.push({ ...f, path: [...f.path] });
     return out;
   }
 
-  ownJsonFields(c: ClassType, offset: usize, read: boolean): JsonField[] {
+  ownJsonFields(c: ClassType, offset: usize, read: boolean, codec: boolean): JsonField[] {
     let out: JsonField[] = [];
     const fields = read ? this.tables.typing.fieldsAsWritten(c) : this.tables.typing.rec(c).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f: Ref<Field> = fields[i]!;
-      if (!f.name.startsWith("#")) out.push({ name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined });
+      if (f.name.startsWith("#")) continue;
+      let field: JsonField = { name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined };
+      const a = codec ? jsonAttributes(this.tables.typing.rec(c), f.name) : undefined;
+      if (a !== undefined) {
+        if (a.skip === true && !read) continue;
+        if (a.key !== undefined) field.name = a.key;
+        if (a.skip === true) field.skip = true;
+        if (a.fallback !== undefined) field.fallback = a.fallback;
+      }
+      out.push(field);
     }
     return out;
   }

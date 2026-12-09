@@ -7,7 +7,7 @@ import { rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { unsatisfied, type Members } from "./interfaces.fsh";
-import type { ClassNode, Param, Span, TypeNode } from "./parser.fsh";
+import { parseExpression, type ClassNode, type Expr, type Param, type Span, type TypeNode } from "./parser.fsh";
 import { CLASS_ASKER, type InstancingState } from "./generics.fsh";
 import { cloneTypeNode } from "./rebuild.fsh";
 import { storable } from "./resolve.fsh";
@@ -365,10 +365,57 @@ export class Registry<H extends RegistryHost> {
         if (!this.inC(t)) throw new CompileError("E1007", `a '@c' struct's field can't be a '${this.host.tables.typing.show(t)}'; C structs hold numbers, booleans, raw pointers, fixed-size arrays of those and other '@c' structs`, spans[i]!.start, spans[i]!.end);
       }
     }
+    this.jsonFields(type, spans);
     this.host.registryState.laying.delete(type);
     // Before any body reads its fields, a class that contains itself holds itself in a block.
     let seen = new TypeSet<Type>();
     if (this.contains(type, type, seen)) this.holdItself(type);
+    return true;
+  }
+
+  // A `@json.default` value fits its field's type, and a field `@json.skip` leaves out of the JSON
+  // has a value to read as: its default, or empty when it is optional.
+  /** @throws {CompileError} */
+  private jsonFields(this: Mut<this>, type: ClassType, spans: Ref<Span[]>) {
+    const json = this.host.tables.typing.rec(type).json;
+    if (json === undefined) return;
+    const fields = this.host.tables.typing.rec(type).fields;
+    for (const a of json) {
+      let i: usize = 0;
+      while (i < fields.length && fields[i]!.name !== a.field) i++;
+      if (i === fields.length) continue;
+      const t = fields[i]!.type;
+      const [start, end] = [spans[i]!.start, spans[i]!.end];
+      const low = this.host.tables.typing.lower(t);
+      if (a.fallback !== undefined) {
+        const value = parseExpression(a.fallback!, this.host.tables.ids);
+        if (!this.constantFits(value, t)) throw new CompileError("E0101", `'@json.default(${a.fallback!})' doesn't fit the field '${a.field}: ${this.host.tables.typing.show(t)}'`, start, end);
+      } else if (a.skip === true && !this.host.tables.typing.isOption(low)) {
+        throw new CompileError("E1104", `'${a.field}' is left out of JSON by '@json.skip', so reading one needs a value for it: give it '@json.default(...)', or make it optional`, start, end);
+      }
+    }
+  }
+
+  // Whether a constant `@json.default` value can be read as a `t`.
+  /** @throws {CompileError} */
+  private constantFits(this: Mut<this>, e: Ref<Expr>, t: Type): boolean {
+    const low = this.host.tables.typing.lower(t);
+    const r = this.host.tables.typing.recOf(low);
+    if (r?.kind === "union") for (const m of r.members.slice()) if (this.constantFits(e, m)) return true;
+    if (e.kind === "null") return this.host.tables.typing.fits("null", low);
+    if (e.kind === "string" || e.kind === "bool") {
+      const literal = this.host.tables.typing.literalType(e.value);
+      return this.host.tables.typing.fits(literal, low);
+    }
+    if (e.kind === "unary") return isNumeric(low) && !low.startsWith("u") && this.constantFits(e.operand, low);
+    if (e.kind === "int") {
+      const literal = this.host.tables.typing.literalType(e.value);
+      return isNumeric(low) || this.host.tables.typing.fits(literal, low);
+    }
+    if (e.kind === "float") return low === "f64" || low === "f32";
+    if (e.kind !== "array" || r?.kind !== "array") return false;
+    const element = r.element;
+    for (const x of e.elements) if (x === undefined || !this.constantFits(x, element)) return false;
     return true;
   }
 
