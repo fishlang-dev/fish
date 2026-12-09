@@ -200,6 +200,7 @@ class Loader {
     }
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
+    if (!std) lowerCommonJs(parsed);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
     // Only a file whose text holds `import(` can hold a dynamic import or an import type, so no
     // other file is walked for them.
@@ -1173,6 +1174,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
   let parsed = parse(text, ids);
   if (m.base > 0) shiftSpansStmts(parsed, m.base);
   lowerImportMeta(ids, parsed, m.path, index === 0);
+  lowerCommonJs(parsed);
   if (parsed.some((s) => isRustBlock(s))) return { statements: [], fallback: "the file declares Rust" };
   if (m.rc === true) return { statements: [], fallback: "the file is in the reference-counted edition" };
   if (m.spaced === true || parsed.some((s) => s.kind === "namespace" || (s.kind === "export" && s.body.kind === "namespace"))) return { statements: [], fallback: "the file declares or imports namespaces" };
@@ -2117,6 +2119,34 @@ function decide(e: Ref<Expr>, names: Ref<Map<string, string>>, info: Ref<BuildIn
     default:
       return undefined;
   }
+}
+
+// TypeScript's CommonJS forms read as ES ones, keeping their ids: `import x = require("m")` as
+// `import x from "m"`, and `export = value` as `export default value`. A namespace isn't a value,
+// so `export = N` of one is refused, as a namespace merged with a function already is.
+/** @throws {CompileError} */
+function lowerCommonJs(statements: Mut<Stmt[]>): void {
+  for (let i: usize = 0; i < statements.length; i++) {
+    const lowered = commonJsOf(statements, statements[i]!);
+    if (lowered !== undefined) statements[i] = lowered;
+  }
+}
+
+/** @throws {CompileError} */
+function commonJsOf(statements: Ref<Stmt[]>, s: Ref<Stmt>): Stmt | undefined {
+  if (s.kind === "importEquals" && s.require !== undefined) {
+    return { id: s.id, kind: "import", typeOnly: s.typeOnly, defer: false, default: s.name, namespace: undefined, named: undefined, module: s.require!, attributes: undefined, start: s.start, end: s.end };
+  }
+  if (s.kind !== "exportAssign") return undefined;
+  const v: Ref<Expr> = s.value;
+  // A namespace sharing its name with a function is refused where namespaces are lowered.
+  if (v.kind === "ident" && statements.some((d) => namespaceNamed(d, v.name)) && !statements.some((d) => namesOf(d.kind === "export" ? d.body : d).includes(v.name))) throw catalogued("E0801", "namespaces.notValue", [v.name], v.start, v.end);
+  return { id: s.id, kind: "exportDefault", declaration: undefined, value: cloneExpr(s.value), start: s.start, end: s.end };
+}
+
+function namespaceNamed(s: Ref<Stmt>, name: string): boolean {
+  const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  return inner.kind === "namespace" && (inner.name === name || inner.name.startsWith(`${name}.`));
 }
 
 function lowerImportMeta(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: string, entry: boolean): void {
