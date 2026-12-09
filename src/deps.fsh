@@ -27,6 +27,7 @@ function equivalents(): Map<string, Equivalent> {
   // p-all runs a list of tasks and rejects with the first to fail.
   m.set("p-all", IN_STD("taskGroup, with { maxConcurrent: n } for a concurrency limit"));
   m.set("p-map", IN_STD("std:async's mapConcurrent"));
+  add(m, ["streaming-iterables", "it-batch", "it-parallel-batch"], IN_STD("std:async's buffered, mapStream and batched"));
   add(m, ["lodash.debounce", "debounce", "just-debounce-it"], IN_STD("std:async's debounce"));
   add(m, ["lodash.throttle", "throttle-debounce"], IN_STD("std:async's throttle and debounce"));
   m.set("dataloader", IN_STD("std:async's DataLoader"));
