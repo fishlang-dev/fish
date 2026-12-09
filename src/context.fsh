@@ -489,8 +489,10 @@ export interface Context {
 // The ways several Promises are awaited at once.
 export type Combiner = "all" | "race" | "allSettled" | "any";
 export const COMBINERS: string[] = ["all", "race", "allSettled", "any"];
-// The timer globals, Node's and the browser's.
-export const TIMER_CALLS = new Set(["setTimeout", "setInterval", "clearTimeout", "clearInterval"]);
+// The timer globals, Node's and the browser's, and std's behind `process.nextTick`.
+export const TIMER_CALLS = new Set(["setTimeout", "setInterval", "clearTimeout", "clearInterval", "setImmediate", "clearImmediate", "queueMicrotask", "__nextTick"]);
+// The timers that schedule a callback, by the runtime's number for their kind.
+export const TIMER_KINDS: string[] = ["setTimeout", "setInterval", "__nextTick", "queueMicrotask", "setImmediate"];
 
 // What a literal format does with the arguments after it, as the runtime's routine reads it:
 // the specifier each one it takes is given to, and where those left, appended, start.

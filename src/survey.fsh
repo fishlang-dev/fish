@@ -88,10 +88,10 @@ const RULES: Rule[] = [
   { id: "genericFunctionsHeld", action: "unsupported", title: "generic function types held in class fields, arrays or unions, which would box a family of functions" },
   { id: "classForms", action: "unsupported", title: "abstract fields, and '#x in obj' checks" },
   { id: "tagged", action: "guided", title: "tagged templates whose tag is a method or another value: a Fish tag is the name of a top-level function, so tag with one that does what the method does" },
-  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
+  { id: "process", action: "unsupported", title: "process members besides argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, on, once, kill, pid, stdout.write, stderr.write and their isTTY, and process.env changed other than by = or delete" },
   { id: "bunGlobals", action: "unsupported", title: "Bun members besides file, stdin, write, env, argv, sleep, sleepSync, which, spawn, spawnSync, serve and version" },
   { id: "importMeta", action: "unsupported", title: "import.meta besides its path, file, dir, url, main, dirname and filename members" },
-  { id: "timerForms", action: "unsupported", title: "setImmediate, unref on a timer, and more than two arguments passed on to a timer's function" },
+  { id: "timerForms", action: "unsupported", title: "unref on a timer, and more than two arguments passed on to a timer's function" },
   { id: "console", action: "unsupported", title: "console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace" },
   { id: "json", action: "unsupported", title: "JSON.parse revivers and JSON.stringify replacer functions" },
   { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
@@ -265,7 +265,7 @@ const BUILTINS = new Map<string, Equivalent>([
   // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
-  ["process", STD("std:process, for argv, env, exit, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write, stderr.write and their isTTY")], ["perf_hooks", STD("the global performance, for now()")],
+  ["process", STD("std:process, for argv, env, exit, nextTick, platform, arch, execPath, cwd, chdir, pid, on, once, kill, signals, stdout.write, stderr.write and their isTTY")], ["perf_hooks", STD("the global performance, for now()")],
   ["async_hooks", STD("std:async_hooks, for AsyncLocalStorage's run and getStore")], ["tty", PLANNED("Terminal detection and styled text")],
 ]);
 const FEATURES = features();
@@ -648,7 +648,7 @@ function processEnv(e: Ref<Expr>): boolean {
 const literalString = (e: Ref<Expr>): boolean => e.kind === "string" || (e.kind === "template" && e.exprs.length === 0);
 // The members of Bun's global that std's Bun module has.
 const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSync", "which", "spawn", "spawnSync", "serve", "version", "hash", "randomUUIDv7"];
-const PROCESS_MEMBERS = ["argv", "env", "exit", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
+const PROCESS_MEMBERS = ["argv", "env", "exit", "nextTick", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
 // The process members Fish takes only for their write and isTTY, as in `process.stdout.write(text)`.
 const STREAMS = ["stdout", "stderr"];
 // The array methods that give a new array, as in `for await (const r of urls.map(fetch))`.
@@ -720,8 +720,8 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   for (const a of e.args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
   const at = callee.kind === "member" ? callee.end - (callee.name.length as usize) : e.start;
   if (named(callee, "structuredClone")) note(s, "structuredClone", at);
-  if (named(callee, "setImmediate") || named(callee, "clearImmediate")) note(s, "timerForms", at);
   if ((named(callee, "setTimeout") || named(callee, "setInterval")) && e.args.length > 4) note(s, "timerForms", at);
+  if (named(callee, "setImmediate") && e.args.length > 3) note(s, "timerForms", at);
   const required = requireOf(e);
   if (required !== undefined) {
     moduleRule(s, e.start, { specifier: required, form: true, namespaced: false, std: false, names: [] });

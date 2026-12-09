@@ -16,7 +16,7 @@ import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body } from "./arenas.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
-import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
+import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, TIMER_KINDS, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
@@ -574,26 +574,34 @@ export class Interop<C extends Context> {
     return made;
   }
 
-  // `setTimeout(callback, ms)`, `setInterval` and their clears, rewritten as the std's timers.
+  // `setTimeout(callback, ms)`, `setInterval`, `setImmediate(callback)`, `queueMicrotask` and
+  // std's `__nextTick` behind `process.nextTick`, and the clears, rewritten as the std's timers.
   /** @throws {CompileError} */
-  timerCall(this: Mut<this>, e: Ref<Call>, name: string): Call {
+  timerCall(this: Mut<this>, e: Ref<Call>, called: string): Call {
+    const name = called === "__nextTick" ? "process.nextTick" : called;
     const at = { start: e.start, end: e.end };
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${name}' takes no type arguments`, e.start, e.end);
     if (e.args.some((a) => a.kind === "spread")) throw new CompileError("E0504", `'${name}' takes its arguments written out, not spread`, e.start, e.end);
-    if (name === "clearTimeout" || name === "clearInterval") {
+    if (name === "clearTimeout" || name === "clearInterval" || name === "clearImmediate") {
       if (e.args.length > 1) throw new CompileError("E0504", `'${name}' takes the timer to clear`, e.start, e.end);
       const cleared: Expr = e.args.length > 0 ? cloneExpr(e.args[0]!) : { id: nextId(this.ctx.tables().ids), kind: "null", start: at.start, end: at.end };
       return this.timerHelper(e, "timeout clear", [cleared]);
     }
-    if (e.args.length === 0) throw new CompileError("E0504", `'${name}' takes the function to run, then the milliseconds to wait`, e.start, e.end);
+    // The runtime's kind of timer: a timeout, an interval, a tick, a microtask or an immediate.
+    const kind = TIMER_KINDS.indexOf(called);
+    const due = kind < 2;
+    if (e.args.length === 0) throw new CompileError("E0504", due ? `'${name}' takes the function to run, then the milliseconds to wait` : `'${name}' takes the function to run`, e.start, e.end);
     if (!this.ctx.st.runtime && !this.ctx.st.async && e.start < STD_BASE && stdModuleAt(this.ctx.tables().files, e.start) === undefined) throw new CompileError("E0301", `'${name}' can only be used inside an 'async' function here, where the runtime is running`, e.callee.start, e.callee.end);
     this.ctx.tables().timerNames.setId(e.id, name);
-    if (e.args.length > 4) throw new CompileError("E0504", `'${name}' passes at most two arguments on to its function so far; pass the rest through an arrow, as in '${name}(() => f(a, b, c), ms)'`, e.args[4]!.start, e.args[e.args.length - 1]!.end);
+    const first: usize = due ? 2 : 1;
+    if (kind === 2 || kind === 3) {
+      if (e.args.length > 1) throw new CompileError("E0504", `'${name}' takes only the function to run; pass values through an arrow, as in '${name}(() => f(a))'`, e.args[1]!.start, e.args[e.args.length - 1]!.end);
+    } else if (e.args.length > first + 2) throw new CompileError("E0504", `'${name}' passes at most two arguments on to its function so far; pass the rest through an arrow, as in '${name}(() => f(a, b, c)${due ? ", ms" : ""})'`, e.args[first + 2]!.start, e.args[e.args.length - 1]!.end);
     // What it passes on is captured when the timer is set, so each is a name or a literal, which
     // capturing then and reading later can't tell apart.
     let passed: Expr[] = [];
-    for (let i: usize = 2; i < e.args.length; i++) passed.push(cloneExpr(e.args[i]!));
-    for (const x of passed) if (!plainArg(x)) throw new CompileError("E0504", `'${name}' passes on a name or a literal; give this value a name first, as in 'const v = ...; ${name}(f, ms, v)'`, x.start, x.end);
+    for (let i: usize = first; i < e.args.length; i++) passed.push(cloneExpr(e.args[i]!));
+    for (const x of passed) if (!plainArg(x)) throw new CompileError("E0504", `'${name}' passes on a name or a literal; give this value a name first, as in 'const v = ...; ${name}(f, ${due ? "ms, " : ""}v)'`, x.start, x.end);
     // The callback runs inside an async arrow the timer keeps, which owns what it captures. It is
     // named or written in place, so making that arrow evaluates nothing early or late.
     const callback = this.timerCallback(e.args[0]!, passed, name);
@@ -612,10 +620,10 @@ export class Interop<C extends Context> {
     if (!own) this.ctx.tables().madeArrows.addId(kept.id);
     const wrapper: Expr = promised ? { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: "timer detached", start: span.start, end: span.end }, args: [kept], typeArgs: [], optional: false, start: span.start, end: span.end } : kept;
     const loop: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name: "timer loop", start: at.start, end: at.end }, args: [], typeArgs: [], optional: false, start: at.start, end: at.end };
-    const ms: Expr = e.args.length > 1 ? cloneExpr(e.args[1]!) : { id: nextId(this.ctx.tables().ids), kind: "int", value: 0n, start: at.start, end: at.end };
+    const ms: Expr = due && e.args.length > 1 ? cloneExpr(e.args[1]!) : { id: nextId(this.ctx.tables().ids), kind: "int", value: 0n, start: at.start, end: at.end };
     this.ctx.tables().timerSets.addId(e.id);
-    const interval: Expr = { id: nextId(this.ctx.tables().ids), kind: "bool", value: name === "setInterval", start: at.start, end: at.end };
-    return this.timerHelper(e, "timerSet", [wrapper, ms, interval, loop]);
+    const kindArg: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: BigInt(kind), start: at.start, end: at.end };
+    return this.timerHelper(e, "timerSet", [wrapper, ms, kindArg, loop]);
   }
 
   // A call of the std's timer helper `named` in place of `e`.

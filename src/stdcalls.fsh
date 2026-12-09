@@ -475,10 +475,10 @@ export class StdCalls<H extends CodegenHost> {
       }
       if (timer === "timerSet") {
         const callable = this.transfers().owned(e.args[0]!);
-        const [ms, repeats] = [this.host.value(e.args[1]!, false), this.host.value(e.args[2]!, false)];
+        const [ms, kind] = [this.host.value(e.args[1]!, false), this.host.value(e.args[2]!, false)];
         const loop = this.host.valueType(e.args[3]!) as FutureType;
         const held = this.transfers().owned(e.args[3]!);
-        const [block, table, repeat, claimed, id, start, skip, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+        const [block, table, narrow, claimed, id, start, skip, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
         this.host.emit(`${claimed} = call i32 @fsh_rt_timeouts_claim()`);
         const first = this.host.temp();
         this.host.emit(`${first} = icmp ne i32 ${claimed}, 0`);
@@ -497,8 +497,8 @@ export class StdCalls<H extends CodegenHost> {
         this.host.startBlock(done);
         this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
         this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
-        this.host.emit(`${repeat} = zext i1 ${repeats} to i32`);
-        this.host.emit(`${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${repeat})`);
+        this.host.emit(`${narrow} = trunc i64 ${kind} to i32`);
+        this.host.emit(`${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${narrow})`);
         return id;
       }
       // A file's future: the path, and a write's bytes, in its frame for the pool to take.
