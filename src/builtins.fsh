@@ -145,15 +145,79 @@ export class Builtins<C extends Context> {
   objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     if (name === "groupBy") return this.groupBy(e, callee, "Object");
-    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries', 'is', 'hasOwn' and 'groupBy'`, callee.start, callee.end);
+    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "fromEntries" && name !== "is" && name !== "hasOwn") throw new CompileError("E0502", `'Object' has no '${name}' yet; it has 'keys', 'values', 'entries', 'fromEntries', 'is', 'hasOwn' and 'groupBy'`, callee.start, callee.end);
     if (callee.optional || e.optional) throw new CompileError("E0505", `'Object' is always there, so 'Object.${name}' is called without '?.'`, e.start, e.end);
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'Object.${name}' takes no type arguments`, e.start, e.end);
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
+    if (name === "fromEntries") return this.fromEntries(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", `'Object.${name}' takes the object to read`, e.start, e.end);
     const listed = this.enumListed(e, name, e.args[0]!);
     if (listed !== undefined) return listed;
     return this.objectStaticOf(e, name, e.args[0]!);
+  }
+
+  // `Object.fromEntries(pairs)`: an object literal when every key is a string written in place
+  // and none is written twice, otherwise, or where a dictionary is expected, the dictionary the
+  // pairs make, a repeated key keeping its first place and last value.
+  /** @throws {CompileError} */
+  private fromEntries(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const what = "'Object.fromEntries'";
+    const shape = `${what} takes an array of key and value pairs or a Map, as in 'Object.fromEntries([["a", 1]])'`;
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", shape, e.start, e.end);
+    const pairs: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    let wanted = this.expecting().dictOf(this.ctx.exprsState.wanted.get(e) ?? "null");
+    if (wanted === undefined) {
+      const props = this.knownEntries(pairs);
+      if (props !== undefined) {
+        const object = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "object", props, ...at });
+        return { type: this.ctx.value(object), what };
+      }
+    }
+    // The pairs are read once on their own to learn their types, as `new Map(pairs)` would.
+    const probe = this.spannedCopy(pairs);
+    if (probe.kind === "array") for (const x of probe.elements) if (x !== undefined && x.kind === "array" && x.elements.length === 2) this.ctx.tables().pairs.addId(x.id);
+    const t = this.ctx.value(probe);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const isMap = kindOf(this.typing(), held) === "map" && this.typing().rec(held as MapType).set !== true && this.typing().rec(held as MapType).dict === undefined;
+    let pair: Type[] | undefined = undefined;
+    if (isMap) pair = [this.typing().rec(held as MapType).key, this.typing().rec(held as MapType).value];
+    else if (isArray(this.typing(), held)) {
+      const element = this.ctx.tables().typing.lower(this.typing().rec(held as ArrayType).element);
+      if (this.typing().isTuple(element)) {
+        const r = this.typing().rec(element as ObjectType);
+        if (r.fields.length === 2 && r.rest === undefined && r.required === undefined) pair = this.typing().elementsOf(element as ObjectType);
+      }
+    }
+    if (pair === undefined) throw new CompileError("E0504", `${shape}, not '${this.typing().show(t)}'`, pairs.start, pairs.end);
+    if (this.typing().widenLet(pair[0]!) !== "string") throw new CompileError("E0504", `${what} makes an object, whose keys are strings, not '${this.typing().show(pair[0]!)}'; make each key one with 'String(k)'`, pairs.start, pairs.end);
+    if (wanted === undefined) wanted = this.ctx.tables().typing.mapType("string", this.typing().widenLet(pair[1]!), false, true);
+    let source: Expr = cloneExpr(pairs);
+    if (isMap) {
+      const entries: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: source, name: "entries", optional: false, ...at };
+      source = this.callOf(entries, [], at);
+    }
+    const mapName: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Map", ...at };
+    const map = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "new", callee: mapName, args: [source], typeArgs: [], ...at });
+    this.ctx.exprsState.wanted.setId(map.id, wanted);
+    return { type: this.ctx.value(map), what };
+  }
+
+  // An object literal's properties for pairs written in place with string keys, none twice.
+  private knownEntries(this: Mut<this>, pairs: Ref<Expr>): ObjectProp[] | undefined {
+    if (pairs.kind !== "array") return undefined;
+    let seen = new Set<string>();
+    let props: ObjectProp[] = [];
+    for (const x of pairs.elements) {
+      if (x === undefined || x.kind !== "array" || x.elements.length !== 2) return undefined;
+      const key: Ref<Expr | undefined> = x.elements[0];
+      const value: Ref<Expr | undefined> = x.elements[1];
+      if (key === undefined || value === undefined || key.kind !== "string" || value.kind === "spread" || seen.has(key.value)) return undefined;
+      seen.add(key.value);
+      props.push({ id: nextId(this.ctx.tables().ids), kind: "property", key: key.value, value: cloneExpr(value), start: x.start, end: x.end });
+    }
+    return props;
   }
 
   // `Object.keys(E)` and `Object.values(E)` over a C-like enum: its members' names, or its
