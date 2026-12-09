@@ -457,7 +457,7 @@ function grow(xs: Mut<i64[]>): void {
 function main() {
   let total = 1 + 2;
   let reassigned = 1;
-  reassigned = 4;
+  reassigned = reassigned + 3;
   let word = "hi";
   let xs = [1];
   grow(xs);
@@ -544,4 +544,44 @@ function kept(): void {}
 function loud(): void {}
 function main() {
   console.log(new Pair(1) === new Pair(1), 1);
+}
+
+// case: warn_dead_store
+// expect: 2
+// expect: 1
+// expect: 3 7 1 3 5 2
+// warning: warn_dead_store.fsh:14:7: warning[W0016]: the value assigned to 'a' here is overwritten before anything reads it
+// warning: warn_dead_store.fsh:18:3: warning[W0016]: the value assigned to 'b' here is overwritten before anything reads it
+// warning: warn_dead_store.fsh:29:9: warning[W0016]: the value assigned to 't' here is overwritten before anything reads it
+// A value every path assigns again before reading it warns; one some path reads, one still unread
+// at the end and a suppressed one don't.
+function pick(c: boolean): i64 {
+  return c ? 1 : 2;
+}
+function main() {
+  const flag = pick(true) === 1;
+  let a = 0;
+  a = 1 + 2;
+  let b = pick(false);
+  console.log(b);
+  b = 4;
+  if (flag) b = 7;
+  else b = 8;
+  let c = 1;
+  if (!flag) c = 2;
+  let d = 0;
+  for (let k = 0; k < 3; k++) d = d + k;
+  let e = 1;
+  console.log(e);
+  let m = 0;
+  while (m < 2) {
+    let t = 0;
+    t = m;
+    m = t + 1;
+  }
+  // fish-ignore-next-line dead-store
+  let h = 0;
+  h = 5;
+  console.log(a, b, c, d, h, m);
+  e = 9;
 }
