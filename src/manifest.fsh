@@ -17,6 +17,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `edition`: "ts-compat" marks TypeScript not yet migrated, which a build refuses and `fishc lint`
 // reads; "rc" holds objects reference-counted, as `src/refcounted.fsh` lowers them.
 // `rustDependencies` is the `[rust-dependencies]` table, when the manifest has one.
+// `devDependencies` is the `[dev-dependencies]` table, when it has one: packages only its tests import.
 // `capabilities` is what the package says it uses of what a dependency must be granted.
 // `reads`: the globs `[comptime] reads` lists, the package's files comptime may read.
 // `include` and `exclude`: globs choosing which of its tracked files `fishc publish` packs.
@@ -24,7 +25,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // which std:query's `sql` templates are checked against.
 // `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
 // classes are checked against and `Html.stylesheet()` shakes.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; unstable?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; unstable?: string[]; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -61,20 +62,20 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
-    if (name.startsWith("dependencies.")) {
+    if (name.startsWith("dependencies.") || name.startsWith("dev-dependencies.")) {
       if (Array.isArray(found)) throw new CompileError("E0905", `a dependency is one table; write [${name}] once`, found[0]!.start, found[0]!.end);
       continue;
     }
     const keys = known.get(name);
-    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]`;
+    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]`;
     if (Array.isArray(found)) throw new CompileError("E0905", missing, found[0]!.start, found[0]!.end);
     if (keys === undefined) throw new CompileError("E0905", missing, found.start, found.end);
     for (const { key } of found.keys.values()) {
-      if (name !== "dependencies" && name !== "rust-dependencies" && !keys.includes(key.value)) {
+      if (name !== "dependencies" && name !== "dev-dependencies" && name !== "rust-dependencies" && !keys.includes(key.value)) {
         throw new CompileError("E0905", name === "" ? `'${key.value}' belongs in a table, such as [package]` : `[${name}] has no key '${key.value}'; it has ${keys.join(", ")}`, key.start, key.end);
       }
     }
@@ -94,6 +95,10 @@ export function readManifest(src: string, dir: string): Manifest {
   if (edition !== undefined && edition.value !== "native" && edition.value !== "ts-compat" && edition.value !== "rc") throw new CompileError("E0905", `'${edition.value}' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, edition.start, edition.end);
   const chosen: Edition = edition !== undefined && edition.value === "ts-compat" ? "ts-compat" : edition !== undefined && edition.value === "rc" ? "rc" : "native";
   const dependencies = dependenciesIn(tables, "dependencies");
+  const dev = tables.has("dev-dependencies") || [...tables.keys()].some((t) => t.startsWith("dev-dependencies.")) ? dependenciesIn(tables, "dev-dependencies") : undefined;
+  if (dev !== undefined) {
+    for (const d of dev) if (dependencies.some((o) => o.name === d.name)) throw new CompileError("E0905", `'${d.name}' is under [dependencies] already, which tests can import too; list it once`, d.start, d.end);
+  }
   const capabilities = capabilityList(pkg.keys.get("capabilities"));
   let rustDependencies: RustDependency[] | undefined = undefined;
   const crates = tables.get("rust-dependencies");
@@ -127,6 +132,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const fmt = tables.get("fmt");
   const fmtExclude = fmt === undefined || Array.isArray(fmt) ? undefined : globList(fmt.keys, "exclude");
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
+  if (dev !== undefined) made.devDependencies = dev;
   if (reads !== undefined) made.reads = reads;
   const schema = packagePath(tables.get("sql"), "schema");
   if (schema !== undefined) made.sqlSchema = schema;

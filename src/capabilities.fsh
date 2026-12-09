@@ -2,7 +2,7 @@
 // each stays within what its own fish.toml states and what the program grants it.
 import { CompileError } from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
-import type { Capability } from "./manifest.fsh";
+import type { Capability, Dependency } from "./manifest.fsh";
 import type { Loaded, Module } from "./modules.fsh";
 import { specifierOf } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
@@ -160,15 +160,18 @@ export function checkCapabilities(loaded: Ref<Loaded>): void {
       throw new CompileError("E0910", `the package '${p.manifest.name}' uses ${c} here, ${where(u)}, which its fish.toml doesn't state; a package lists what it uses under [package], as in capabilities = [${quoted(wanted)}]`, u.start, u.end);
     }
   }
-  for (const dep of root.manifest.dependencies) {
-    const dir = root.deps.get(dep.name);
-    if (dir === undefined) continue;
+  let granting: [Dependency, string, string][] = [];
+  for (const dep of root.manifest.dependencies) granting.push([dep.clone(), root.deps.get(dep.name) ?? "", "dependencies"]);
+  const dev: Ref<Dependency[] | undefined> = root.manifest.devDependencies;
+  if (dev !== undefined) for (const dep of dev) granting.push([dep.clone(), root.devDeps.get(dep.name) ?? "", "dev-dependencies"]);
+  for (const [dep, dir, table] of granting) {
+    if (dir === "") continue;
     const given: Ref<Capability[] | undefined> = dep.capabilities;
     const granted: Capability[] = given !== undefined ? [...given] : [];
     for (const [c, u] of effective(dir, packages, own)) {
       if (granted.includes(c)) continue;
       const wanted: Capability[] = [...granted, c];
-      throw new CompileError("E0910", `this program doesn't grant the dependency '${dep.name}' ${c}, which it uses here, ${where(u)}; grant it in fish.toml with capabilities = [${quoted(wanted)}] under [dependencies.${dep.name}], or depend on something that doesn't need it`, u.start, u.end);
+      throw new CompileError("E0910", `this program doesn't grant the dependency '${dep.name}' ${c}, which it uses here, ${where(u)}; grant it in fish.toml with capabilities = [${quoted(wanted)}] under [${table}.${dep.name}], or depend on something that doesn't need it`, u.start, u.end);
     }
   }
 }

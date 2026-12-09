@@ -140,7 +140,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
 });
@@ -169,7 +169,7 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
   is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an array of packages");
+  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
@@ -243,6 +243,17 @@ test("a dependency is given by dotted keys or a [dependencies.x] header, in one 
   is(refused(pkg + `[dependencies]\nutil.path = "../u"\nutil = { path = "../u" }\n`), "fish.toml:6:1: error[E0904]: 'util' is a table already, [dependencies.util]; give it in one place", "dotted then inline");
   is(refused(pkg + `[dependencies.util]\npath = "../u"\n[dependencies]\nutil.git = "x"\n`), "fish.toml:7:1: error[E0904]: [dependencies.util] is a table of its own; give its keys under it", "a header then dotted keys");
   is(refused(pkg + `[dependencies]\nutil.pth = "../u"\n`), "fish.toml:5:6: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled dotted key");
+});
+
+test("[dev-dependencies] takes every form [dependencies] does, and a name in both is refused", () => {
+  const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n`;
+  const m = manifest(pkg + `[dependencies]\nutil = { path = "../util" }\n[dev-dependencies]\nmock = { path = "../mock" }\nassert-more = "^1.0.0"\n[dev-dependencies.fake]\ngit = "https://example.com/fake.git"\nrev = "3f2a9c1"\n`);
+  is(deps(m), `[{"name":"util","path":"../util"}]`, "the dependencies");
+  const dev: Ref<Dependency[] | undefined> = m.devDependencies;
+  is(dev === undefined ? "none" : `[${dev.map((d) => dep(d)).join(",")}]`, `[{"name":"mock","path":"../mock"},{"name":"assert-more","version":"^1.0.0"},{"git":"https://example.com/fake.git","name":"fake","rev":"3f2a9c1"}]`, "the dev-dependencies");
+  is(manifest(pkg).devDependencies === undefined ? "none" : "some", "none", "no table, no dev-dependencies");
+  is(refused(pkg + `[dependencies]\nutil = { path = "../util" }\n[dev-dependencies]\nutil = { path = "../util" }\n`), "fish.toml:7:1: error[E0905]: 'util' is under [dependencies] already, which tests can import too; list it once", "a name in both tables");
+  is(refused(pkg + `[dev-dependencies]\nmock = { pth = "x" }\n`), "fish.toml:5:10: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled key");
 });
 
 test("arrays are read over several lines, with comments and a trailing comma", () => {

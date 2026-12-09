@@ -83,6 +83,33 @@ test("a path dependency is imported by name, with its own dependencies, from fis
   removed(root);
 }, { timeout: 120_000 });
 
+test("a dev-dependency is imported by a test file under fishc test, and refused by a build and by a file that isn't a test", () => {
+  const root = scratch("fish-deps-");
+  files(root, "dev/mock", [["fish.toml", manifest("mock")], ["src/lib.fsh", `export function fake(): string { return "fake"; }\n`]]);
+  const devs = `[dev-dependencies]\nmock = { path = "../mock" }\n`;
+  const app = files(root, "dev/app", [
+    ["fish.toml", manifest("app") + devs],
+    ["src/main.fsh", `function main() { console.log("app"); }\n`],
+    ["tests/fake.fsh", `import { fake } from "mock";\ntest("the mock answers", () => { assert(fake() === "fake", "fake"); });\n`],
+  ]);
+  built(fishc(app, ["build"]), "fishc build, nothing outside the tests importing the mock");
+  const tested = fishc(app, ["test"]);
+  assert(tested.code === 0, `fishc test exited with ${tested.code}: ${tested.err}`);
+  write(join(app, "src/main.fsh"), `import { fake } from "mock";\nfunction main() { console.log(fake()); }\n`);
+  const refusal = "error[E0903]: 'mock' is a dev-dependency, which only tests import: a file under tests/ or one declaring tests, as fishc test builds it; to import it here, list it under [dependencies] in fish.toml";
+  const build = fishc(app, ["build"]);
+  assert(build.code !== 0 && build.err.includes(refusal), `fishc build importing it from main: ${build.err}`);
+  const test = fishc(app, ["test"]);
+  assert(test.code !== 0 && test.err.includes(refusal), `fishc test with main importing it: ${test.err}`);
+  write(join(app, "src/main.fsh"), `function main() { console.log("app"); }\n`);
+  write(join(app, "src/inline.fsh"), `import { fake } from "mock";\nexport function word(): string { return "word"; }\ntest("inline", () => { assert(fake() === "fake", "fake"); });\n`);
+  const inline = fishc(app, ["test"]);
+  assert(inline.code === 0, `fishc test of a file declaring a test: ${inline.code}: ${inline.err}`);
+  write(join(app, "fish.toml"), manifest("app", `mock = { path = "../mock" }\n`) + devs);
+  same(fishc(app, ["build"]).err, "fish.toml:7:1: error[E0905]: 'mock' is under [dependencies] already, which tests can import too; list it once", "a name in both tables");
+  removed(root);
+}, { timeout: 180_000 });
+
 test("two packages depending on a third from the same path share it, and one name can't come from two places", () => {
   const root = scratch("fish-deps-");
   files(root, "two/base", [["fish.toml", manifest("base")], ["src/lib.fsh", `export function n(): i64 { return 2; }\n`]]);
