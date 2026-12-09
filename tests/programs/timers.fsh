@@ -266,3 +266,42 @@ async function main(): Promise<void> {
   await sleep(11000);
   console.log("woke");
 }
+// case: interval_unref
+// expect: true
+// expect: true
+// expect: false
+// expect: main done
+// expect: last
+// An unref'd interval still pending doesn't keep the program running; unref() gives the timer back.
+async function main(): Promise<void> {
+  const t = setInterval(() => { console.log("tick"); }, 100000);
+  console.log(t.hasRef());
+  const same = t.unref();
+  console.log(same === t);
+  console.log(t.hasRef());
+  setTimeout(() => { console.log("last"); }, 5);
+  console.log("main done");
+}
+// case: timeout_unref_chained
+// expect: done
+async function main(): Promise<void> {
+  const t = setTimeout(() => { console.log("never"); }, 100000).unref();
+  console.log(t.hasRef() ? "held" : "done");
+}
+// case: timeout_ref_again
+// expect: true
+// expect: ran
+// expect: false
+async function main(): Promise<void> {
+  const t = setTimeout(() => { console.log("ran"); }, 5).unref();
+  t.ref();
+  console.log(t.hasRef());
+  setTimeout(() => { console.log(t.hasRef()); }, 20);
+}
+// case: timeout_has_ref_cleared
+// expect: false
+async function main(): Promise<void> {
+  const t = setTimeout(() => { console.log("never"); }, 5);
+  clearTimeout(t);
+  console.log(t.hasRef());
+}
