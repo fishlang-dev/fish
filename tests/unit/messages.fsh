@@ -2,6 +2,7 @@ import { catalogued, noted, noteSaid, said } from "../../src/diag.fsh";
 import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
 import { parse } from "../../src/parser.fsh";
 import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
+import { componentOf } from "../../src/component.fsh";
 import { same } from "./support.fsh";
 
 test("a message's arguments fill its numbered places, and other braces stay", () => {
@@ -208,6 +209,32 @@ test("a manifest's errors are raised by key", () => {
     raised = `${e.key} | ${e.message}`;
   }
   same(raised, `manifest.nameRule | ${NAME_RULE}`, "an invalid package name");
+});
+
+test("interop, target and package-tool messages choose between whole messages", () => {
+  same(message("component.cantPassType", []), "a component can't pass this type; its functions take and give sized numbers, boolean, string, arrays, options, and the records, enums and variants their file declares", "a component passing an unnamed type");
+  same(message("component.sameWitWorld", ["Calc", "calc", "calc"]), "the interface 'Calc' is 'calc' in WIT, as is the world, named after the file 'calc'; rename one", "an interface named as the world");
+  same(message("addon.wideIntegerJs", ["i128"]), "an addon can't pass an 'i128' to JavaScript; pass it as a bigint", "an addon's wide integer");
+  same(message("addon.holdsItselfPython", ["Node"]), "a Python module can't pass 'Node' to Python; it holds itself, which a Python value can't", "a Python module's type holding itself");
+  same(message("mobile.cantPass", ["Map"]), "a mobile module can't pass 'Map'; a mobile module passes integers, f32, f64, boolean and string", "a mobile module's type");
+  same(message("packing.readonlyField", ["Binary", "n"]), "'derive(Binary)' sets each field as it decodes, so 'n' can't be readonly", "a readonly field decoded");
+  same(message("js.namespaceImport", ["ns", "pkg"]), "'ns' from 'pkg' is a namespace, which can't be imported from a package yet", "a namespace from a package");
+  same(message("jsgen.statementKind", ["unsafe"]), "'unsafe' statements here are not supported on the js target yet", "a statement on the js target");
+  same(message("css.unclosedComment", ["app.css", "3"]), "the stylesheet 'app.css' that fish.toml names under [jsx] has a comment on line 3 that isn't closed", "an unclosed comment");
+  same(message("capabilities.ungrantedImportNpmThrough", ["a", "ffi", "left-pad", "\"ffi\"", "b"]), "this program doesn't grant the dependency 'a' ffi, which it uses here, through its dependency 'b', by importing 'left-pad', an npm package; grant it in fish.toml with capabilities = [\"ffi\"] under [dependencies.a], or depend on something that doesn't need it", "a capability a dependency's dependency uses");
+  same(message("parseargs.defaultType", ["v", "boolean"]), "the option 'v' gives a boolean, so its default is a boolean too", "an option's default");
+  same(message("parseargs.objectType", ["'parseToml<T>(text)'"]), "'parseToml<T>(text)' reads an object type, an alias of one or an interface, written as its type argument", "a typed reader's type argument");
+  same(message("durable.untyped", ["x"]), "write the type of 'x', as in 'const x: T = await ...': a @durable function records what an await gives as JSON, and reads it back as that type", "an untyped await in a durable function");
+});
+
+test("a component's errors are raised by key", () => {
+  let raised = "";
+  try {
+    componentOf("function main() {}\n", "./calc.fsh", "calc", "calc");
+  } catch (e) {
+    raised = `${e.key} | ${e.message}`;
+  }
+  same(raised, `component.noMain | ${message("component.noMain", [])}`, "main in a component");
 });
 
 test("every catalog's messages are English's, with the same arguments", () => {
