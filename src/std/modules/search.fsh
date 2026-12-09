@@ -1,5 +1,7 @@
-// Full-text search in memory, imported as std:search: an inverted index from each term to the
-// documents holding it, ranked by BM25 as Lucene scores it, and changed one document at a time.
+// Full-text search, imported as std:search: an inverted index from each term to the documents
+// holding it, ranked by BM25 as Lucene scores it, and changed one document at a time, in memory or
+// kept in a std:kv store.
+import { KvTx } from "std:kv";
 
 export type SearchOptions = {
   // "standard": runs of letters and digits, lowercased. "whitespace": runs of anything else but
@@ -59,6 +61,26 @@ function terms(text: string, kind: string, n: i64, stop: Ref<Set<string>>): stri
     }
     for (let i: i64 = 0; i + n <= (chars.length as i64); i++) out.push(chars.slice(i, i + n).join(""));
   }
+  return out;
+}
+
+// Each term of terms once, in the order first seen.
+function uniqueTerms(terms: string[]): string[] {
+  let out: string[] = [];
+  let seen = new Set<string>();
+  for (const t of terms) {
+    if (seen.has(t)) continue;
+    seen.add(t.clone());
+    out.push(t.clone());
+  }
+  return out;
+}
+
+// Best first, ties by id, at most limit of them unless limit is 0 or less.
+function ranked(hits: SearchHit[], limit: i64): SearchHit[] {
+  let out = hits;
+  out.sort((x, y) => x.score !== y.score ? (y.score > x.score ? 1 : -1) : (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
+  if (limit > 0) while ((out.length as i64) > limit) out.pop();
   return out;
 }
 
@@ -173,13 +195,7 @@ export class SearchIndex {
   // The documents matching query, best first by BM25, ties by id. Each distinct query term counts
   // once; a query with no terms left after tokenizing matches nothing.
   search(this: Ref<this>, query: string, options: QueryOptions = {}): SearchHit[] {
-    let wanted: string[] = [];
-    let seen = new Set<string>();
-    for (const t of this.tokenize(query)) {
-      if (seen.has(t)) continue;
-      seen.add(t.clone());
-      wanted.push(t.clone());
-    }
+    const wanted = uniqueTerms(this.tokenize(query));
     const all = options.all ?? false;
     const docs = this.#numbers.size as f64;
     const avg = docs > 0.0 ? (this.#total as f64) / docs : 0.0;
@@ -192,11 +208,9 @@ export class SearchIndex {
         if (all) return [];
         continue;
       }
-      const idf = Math.log(1.0 + (docs - (df as f64) + 0.5) / ((df as f64) + 0.5));
+      const idf = idfOf(docs, df as i64);
       for (const p of this.#lists[slot]) {
-        const tf = p.tf as f64;
-        const norm = avg > 0.0 ? 1.0 - this.#b + this.#b * (this.#lengths[p.doc] as f64) / avg : 1.0;
-        const s = idf * tf * (this.#k1 + 1.0) / (tf + this.#k1 * norm);
+        const s = this.__bm25(idf, p.tf, this.#lengths[p.doc], avg);
         scores.set(p.doc, (scores.get(p.doc) ?? 0.0) + s);
         matched.set(p.doc, (matched.get(p.doc) ?? 0) + 1);
       }
@@ -206,9 +220,179 @@ export class SearchIndex {
       if (all && (matched.get(doc) ?? 0) !== (wanted.length as i64)) continue;
       hits.push({ id: this.#ids[doc].clone(), score });
     }
-    hits.sort((x, y) => x.score !== y.score ? (y.score > x.score ? 1 : -1) : (x.id < y.id ? -1 : x.id > y.id ? 1 : 0));
-    const limit = options.limit ?? 10;
-    if (limit > 0) while ((hits.length as i64) > limit) hits.pop();
-    return hits;
+    return ranked(hits, options.limit ?? 10);
+  }
+
+  // One term's BM25 score in a document holding it tf times among length terms.
+  __bm25(this: Ref<this>, idf: f64, tf: i64, length: i64, avg: f64): f64 {
+    const f = tf as f64;
+    const norm = avg > 0.0 ? 1.0 - this.#b + this.#b * (length as f64) / avg : 1.0;
+    return idf * f * (this.#k1 + 1.0) / (f + this.#k1 * norm);
+  }
+}
+
+// Lucene's idf for a term in df of docs documents.
+function idfOf(docs: f64, df: i64): f64 {
+  return Math.log(1.0 + (docs - (df as f64) + 0.5) / ((df as f64) + 0.5));
+}
+
+// Separates the parts of a stored index's keys. Each variable part is written as its length, SEP,
+// itself and SEP, so no term, id or name can run into the next.
+const SEP = "\u001f";
+
+function part(s: string): string {
+  return `${s.length}${SEP}${s}${SEP}`;
+}
+
+// The parts packed one after another, taken apart again.
+function unpack(packed: string): string[] {
+  let out: string[] = [];
+  let i: i64 = 0;
+  while (i < (packed.length as i64)) {
+    const j = packed.indexOf(SEP, i);
+    const n = parseInt(packed.slice(i, j)) ?? 0;
+    out.push(packed.slice(j + 1, j + 1 + n));
+    i = j + 2 + n;
+  }
+  return out;
+}
+
+// The value at key as a string, or "" when there is none.
+function stored(tx: Ref<KvTx>, key: string): string throws IoError {
+  const v = tx.get(key);
+  if (v === null || typeof v !== "string") return "";
+  return v;
+}
+
+// A search index kept in a std:kv store under keys beginning with its name, read and changed in
+// the store's transactions, so documents commit or roll back with whatever else a transaction
+// writes, and are there when the store is opened again. Each term's postings are keys of their
+// own (the term, then the document id, holding its count and the document's length), beside a key
+// per document (its length and terms), the document count and total length, and the tokenizer
+// settings the index was built with.
+export class KvSearchIndex {
+  #prefix: string;
+  #settings: string;
+  // Holds no documents: its options, checked, tokenize and score for this index.
+  #shape: SearchIndex;
+
+  // Panics on options out of range, as SearchIndex does, and when the store's index of this name
+  // was built with another tokenizer, ngram or stop words.
+  constructor(name: string, options: SearchOptions = {}) {
+    this.#prefix = part(name);
+    let stop: string[] = [];
+    const given = options.stopWords.clone();
+    if (given !== null) for (const w of given) stop.push(w.clone());
+    stop.sort();
+    let settings = `${options.tokenizer ?? "standard"}${SEP}${options.ngram ?? 3}${SEP}`;
+    for (const w of stop) settings += part(w);
+    this.#settings = settings;
+    this.#shape = new SearchIndex(options);
+  }
+
+  tokenize(this: Ref<this>, text: string): string[] {
+    return this.#shape.tokenize(text);
+  }
+
+  // How many documents the index holds.
+  size(this: Ref<this>, tx: Ref<KvTx>): i64 throws IoError {
+    return this.#counts(tx)[0];
+  }
+
+  has(this: Ref<this>, tx: Ref<KvTx>, id: string): boolean throws IoError {
+    return tx.has(this.#doc(id));
+  }
+
+  // Indexes text as the document id, in place of what id held before.
+  add(this: Ref<this>, tx: Mut<KvTx>, id: string, text: string): void throws IoError {
+    if (!this.#built(tx)) tx.put(this.#prefix + "m", this.#settings);
+    this.remove(tx, id);
+    let counts = new Map<string, i64>();
+    let length: i64 = 0;
+    for (const t of this.tokenize(text)) {
+      counts.set(t.clone(), (counts.get(t) ?? 0) + 1);
+      length += 1;
+    }
+    let record = `${length}${SEP}`;
+    for (const [t, tf] of counts) {
+      tx.put(this.#term(t) + id, `${tf} ${length}`);
+      record += part(t);
+    }
+    tx.put(this.#doc(id), record);
+    const n = this.#counts(tx);
+    tx.put(this.#prefix + "n", `${n[0] + 1} ${n[1] + length}`);
+  }
+
+  // Takes the document id out of the index, saying whether it was there.
+  remove(this: Ref<this>, tx: Mut<KvTx>, id: string): boolean throws IoError {
+    const record = stored(tx, this.#doc(id));
+    if (record === "") return false;
+    const cut = record.indexOf(SEP);
+    const length = parseInt(record.slice(0, cut)) ?? 0;
+    for (const t of unpack(record.slice(cut + 1))) tx.delete(this.#term(t) + id);
+    tx.delete(this.#doc(id));
+    const n = this.#counts(tx);
+    tx.put(this.#prefix + "n", `${n[0] - 1} ${n[1] - length}`);
+    return true;
+  }
+
+  // The documents matching query, scored and ordered as SearchIndex's search does.
+  search(this: Ref<this>, tx: Ref<KvTx>, query: string, options: QueryOptions = {}): SearchHit[] throws IoError {
+    this.#built(tx);
+    const wanted = uniqueTerms(this.tokenize(query));
+    const all = options.all ?? false;
+    const n = this.#counts(tx);
+    const docs = n[0] as f64;
+    const avg = docs > 0.0 ? (n[1] as f64) / docs : 0.0;
+    let scores = new Map<string, f64>();
+    let matched = new Map<string, i64>();
+    for (const t of wanted) {
+      const prefix = this.#term(t);
+      const postings = tx.range({ prefix: prefix.clone() });
+      if (postings.length === 0) {
+        if (all) return [];
+        continue;
+      }
+      const idf = idfOf(docs, postings.length as i64);
+      for (const p of postings) {
+        const key = p.key.clone();
+        const value = p.value.clone();
+        if (typeof key !== "string" || typeof value !== "string") continue;
+        const id = key.slice(prefix.length as i64);
+        const fields = value.split(" ");
+        const s = this.#shape.__bm25(idf, parseInt(fields[0]) ?? 0, parseInt(fields[1]) ?? 0, avg);
+        scores.set(id.clone(), (scores.get(id) ?? 0.0) + s);
+        matched.set(id.clone(), (matched.get(id) ?? 0) + 1);
+      }
+    }
+    let hits: SearchHit[] = [];
+    for (const [id, score] of scores) {
+      if (all && (matched.get(id) ?? 0) !== (wanted.length as i64)) continue;
+      hits.push({ id: id.clone(), score });
+    }
+    return ranked(hits, options.limit ?? 10);
+  }
+
+  // Whether the store holds this index, panicking when it was built with other settings.
+  #built(this: Ref<this>, tx: Ref<KvTx>): boolean throws IoError {
+    const settings = stored(tx, this.#prefix + "m");
+    assert(settings === "" || settings === this.#settings, "this search index was built with another tokenizer, ngram or stop words; open it with the options it was built with");
+    return settings !== "";
+  }
+
+  // The document count and their total length.
+  #counts(this: Ref<this>, tx: Ref<KvTx>): i64[] throws IoError {
+    const fields = stored(tx, this.#prefix + "n").split(" ");
+    if (fields.length < 2) return [0, 0];
+    return [parseInt(fields[0]) ?? 0, parseInt(fields[1]) ?? 0];
+  }
+
+  #doc(this: Ref<this>, id: string): string {
+    return this.#prefix + "d" + SEP + id;
+  }
+
+  // The start of every key of a term's postings; the document id follows.
+  #term(this: Ref<this>, t: string): string {
+    return this.#prefix + "t" + SEP + part(t);
   }
 }

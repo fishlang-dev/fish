@@ -2,7 +2,7 @@ import { stdModuleAt } from "./program.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { cloneSignature, shownName, isLifetime } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, Interface, ObjectProp, Param, Pattern, Span, Stmt, TypeMember, TypeNode, TypeParam } from "./parser.fsh";
 import { made, missing } from "./match.fsh";
@@ -169,7 +169,7 @@ export class Interop<C extends Context> {
     // A package's function Fish couldn't type is refused where it is used as a value too.
     let refused = f.js !== undefined ? this.ctx.tables().typing.jsUncalled.get(f) : undefined;
     if (refused !== undefined) {
-      if (refused.note === undefined) refused.note = { message: `'${f.js!.name}' is used here`, start: e.start, end: e.end };
+      if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
       throw refused;
     }
     if (f.throws !== undefined) throw unsupported("functions that throw used as values", e);
@@ -855,7 +855,7 @@ export class Interop<C extends Context> {
     let converters: { name: string; from: Type; to: Type }[] = [];
     if (e.args.length === 3) converters = this.converters(e.args[2]!);
     if (api === undefined || child === undefined) {
-      if (e.args.length === 3) throw catalogued("E0514", "expr.versionUnchecked", [], e.start, e.end);
+      if (e.args.length === 3) throw catalogued("E0515", "expr.versionUnchecked", [], e.start, e.end);
       return undefined;
     }
     let converted: string[] = [];
@@ -875,7 +875,7 @@ export class Interop<C extends Context> {
         for (const x of converters) if (c === undefined && x.from === now && this.ctx.tables().typing.fits(x.to, was)) c = { name: x.name, from: x.from, to: x.to };
         if (c === undefined) {
           const prior = versions[versions.length - 1]!.path ?? "the older version";
-          throw catalogued("E0514", "expr.versionChanged", [`${r.route.method!} ${r.route.path!}`, prior, this.changed(now, was), this.typing().show(now), this.typing().show(was)], r.start, r.end);
+          throw catalogued("E0515", "expr.versionChanged", [`${r.route.method!} ${r.route.path!}`, prior, this.changed(now, was), this.typing().show(now), this.typing().show(was)], r.start, r.end);
         }
         const i = converted.length;
         slots.set(`fsh_from${i}`, now);
@@ -914,13 +914,13 @@ export class Interop<C extends Context> {
   // parameter, both types written.
   /** @throws {CompileError} */
   private converters(this: Mut<this>, given: Ref<Expr>): { name: string; from: Type; to: Type }[] {
-    if (given.kind !== "array") throw catalogued("E0514", "expr.versionConverters", [], given.start, given.end);
+    if (given.kind !== "array") throw catalogued("E0515", "expr.versionConverters", [], given.start, given.end);
     let out: { name: string; from: Type; to: Type }[] = [];
     for (const x of given.elements) {
-      if (x === null) throw catalogued("E0514", "expr.versionConverter", [], given.start, given.end);
+      if (x === null) throw catalogued("E0515", "expr.versionConverter", [], given.start, given.end);
       const id = x.kind === "ident" && this.ctx.lookup(x.name, undefined) === undefined ? this.ctx.byName().get(x.name) : undefined;
       const f = id === undefined ? undefined : this.ctx.view().arenas.bodyOf(id);
-      if (x.kind !== "ident" || f === undefined || genericIn(f!) || f!.params.length !== 1 || f!.params[0]!.type === undefined || f!.returnType === undefined) throw catalogued("E0514", "expr.versionConverter", [], x.start, x.end);
+      if (x.kind !== "ident" || f === undefined || genericIn(f!) || f!.params.length !== 1 || f!.params[0]!.type === undefined || f!.returnType === undefined) throw catalogued("E0515", "expr.versionConverter", [], x.start, x.end);
       const from = this.ctx.resolveType(cloneTypeNode(f!.params[0]!.type!));
       const to = this.ctx.resolveType(cloneTypeNode(f!.returnType!));
       out.push({ name: x.name, from, to });
@@ -1325,7 +1325,7 @@ export class Interop<C extends Context> {
     let out = why.clone();
     if (out.note !== undefined) return out;
     // The first use found is the one noted, each time the refusal is given.
-    out.note = { message: `'${name}' is used here`, start: at.start, end: at.end };
+    out.note = noted("expr.usedHere", [name], at.start, at.end);
     let noted = new Map<string, CompileError>();
     for (const [k, v] of errors!) noted.set(k, k === name ? out.clone() : v.clone());
     this.ctx.tables().typing.jsUntyped.set(shape, noted);

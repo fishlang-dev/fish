@@ -324,6 +324,8 @@ export type Func = Span & Id & {
   signature?: true;
   // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
   blocking?: true;
+  // `@noPanic`: the checker proves its body can't panic.
+  noPanic?: true;
   doc?: string;
 };
 
@@ -898,14 +900,19 @@ function isBlockingMark(d: Ref<Expr>): boolean {
   return d.kind === "ident" && d.name === "blocking";
 }
 
+function isNoPanicMark(d: Ref<Expr>): boolean {
+  return d.kind === "ident" && d.name === "noPanic";
+}
+
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
 // where TypeScript allows only classes.
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking` is no macro: the checker reads it, so it costs no macro round.
+  // `@blocking` and `@noPanic` are no macros: the checker reads them, so they cost no macro round.
   const blocking = given.some((d) => isBlockingMark(d));
-  const decorators = given.filter((d) => !isBlockingMark(d));
+  const noPanic = given.some((d) => isNoPanicMark(d));
+  const decorators = given.filter((d) => !isBlockingMark(d) && !isNoPanicMark(d));
   const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
   const ambient = c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
@@ -924,12 +931,14 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     return s;
   }
   if (blocking && s.kind !== "function") throw catalogued("E1104", "parser.blocking", [], start, s.end);
+  if (noPanic && s.kind !== "function") throw catalogued("E1104", "parser.noPanic", [], start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
   if (s.kind === "function") {
     s.id = id;
     s.start = start;
     if (blocking) s.blocking = true;
+    if (noPanic) s.noPanic = true;
     s.decorators = decorators.length > 0 ? decorators : undefined;
   } else if (s.kind === "typeAlias") {
     s.id = id;

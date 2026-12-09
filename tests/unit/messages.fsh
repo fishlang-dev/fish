@@ -1,4 +1,4 @@
-import { catalogued, said } from "../../src/diag.fsh";
+import { catalogued, noted, noteSaid, said } from "../../src/diag.fsh";
 import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
 import { parse } from "../../src/parser.fsh";
 import { same } from "./support.fsh";
@@ -167,6 +167,24 @@ test("generic, registry, operator, union and comptime messages choose between wh
   same(message("interfaces.missingStaticNotClass", ["parse", "{ x: i64 }", "Parse"]), "static method 'parse' is missing in type '{ x: i64 }' but required in type 'Parse'; only a class has static methods", "a static method an object lacks");
   same(message("comptime.needsItself", ["A", ""]), "'A' needs its own value to compute its value", "a const reading itself");
   same(message("expr.udpGroupAddress", ["i64", "string", "joinMulticast"]), "'joinMulticast' takes a multicast group's address and may take the interface to use, like 'joinMulticast(\"239.1.2.3\")', not 'i64'", "a UDP group's address");
+});
+
+test("ownership messages and notes choose between whole messages", () => {
+  same(message("moves.movedOwner", ["a", "b"]), "'a' moved here: 'b' owns it now; use 'a.clone()' to keep a copy", "a move with the advice to clone");
+  same(message("moves.movedOwnerBare", ["a", "b"]), "'a' moved here: 'b' owns it now", "a move a clone wouldn't copy");
+  same(message("moves.usedAfterMoveEarlier", ["xs"]), "'xs' was moved, so it can't be used here (in an earlier pass through this loop)", "a move on an earlier pass");
+  same(message("moves.conflictHoldersMutably", ["use", "x", "x", "'a' and 'b'"]), "cannot use 'x' while 'a' and 'b' borrow 'x' mutably and are used later", "two mutable holders");
+  same(message("moves.lentMutablyEarlierUntilCall", ["x"]), "'x' is lent mutably here on an earlier pass through this loop, so it can't be used until the call returns", "a mutable loan from an earlier pass");
+  same(message("moves.outOfArrayClone", ["xs[0]"]), "'xs[0]' can't be moved out of its array; use 'xs[0].clone()' to take a copy, or 'pop()' to take the last element out", "an element with the advice to clone");
+  same(message("moves.storedPointsIntoNothing", ["this.r"]), "the stored reference points into 'this.r', but it may only point into nothing it was given", "a stored reference with no parameters");
+  same(message("match.uncoveredType", ["i64"]), "this match doesn't cover every 'i64'; add 'case _ =>' for the rest", "a type no case names");
+});
+
+test("a note raised by key keeps its key and arguments, and is shown in English without FISH_LANG", () => {
+  const n = noted("expr.usedHere", ["f"], 3, 5);
+  same(n.message, "'f' is used here", "its message");
+  same(`${n.key!} ${n.args!.join(",")}`, "expr.usedHere f", "its key and arguments");
+  if ((process.env.FISH_LANG ?? "") === "") same(noteSaid(n, { local: new Set(), madeUp: new Map() }), n.message, "shown as raised");
 });
 
 test("every catalog's messages are English's, with the same arguments", () => {

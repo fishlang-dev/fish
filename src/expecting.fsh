@@ -639,7 +639,7 @@ export class Expecting<C extends Context> {
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     const example = uncovered(tb.typing, tb.ids, rows, [subject], tb.arenas.instanceOf(checking).patterns);
-    if (example !== undefined) throw new CompileError("E0607", missing(this.ctx.tables().typing, example[0]!, subject), e.start, e.subject.end + 1);
+    if (example !== undefined) throw missing(this.ctx.tables().typing, example[0]!, subject, e.start, e.subject.end + 1);
     if (!wanted) return "void";
     // Arms that only throw give nothing, so some other arm has to.
     if (given.length === 0) throw catalogued("E0601", "expr.matchNoValue", [], e.start, e.subject.end + 1);
