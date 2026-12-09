@@ -474,6 +474,26 @@ test("fishc outdated lists dependencies with newer versions, within their range 
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc tree prints the resolved graph and fishc why the packages bringing one in", () => {
+  const root = scratch("fish-registry-");
+  publish(root, "reg-t", "cc", "1.0.0", `export function c(): i64 { return 3; }\n`);
+  publish(root, "reg-t", "aa", "1.1.0", `import { c } from "cc";\nexport function a(): i64 { return c(); }\n`, [["cc", "^1.0.0"]]);
+  const url = publish(root, "reg-t", "bb", "1.0.0", `import { c } from "cc";\nexport function b(): i64 { return c(); }\n`, [["cc", "^1.0.0"]]);
+  const cache = join(root, "cache-t");
+  const dir = app(root, "t", [["aa", "^1.0.0"], ["bb", "^1.0.0"]], `import { a } from "aa";`, "a()");
+  built(build(dir, url, cache), "the first build");
+  const lock = read(join(dir, "fish.lock"));
+  const tree = fishc(dir, url, cache, ["tree"]);
+  assert(tree.code === 0 && tree.out === "app 0.1.0\n├── aa 1.1.0\n│   └── cc 1.0.0\n└── bb 1.0.0\n    └── cc 1.0.0\n" && tree.err === "", `fishc tree: ${tree.code} ${tree.out} ${tree.err}`);
+  const why = fishc(dir, url, cache, ["why", "cc"]);
+  assert(why.code === 0 && why.out === "cc 1.0.0\n├── aa 1.1.0\n│   └── app 0.1.0\n└── bb 1.0.0\n    └── app 0.1.0\n" && why.err === "", `fishc why: ${why.code} ${why.out} ${why.err}`);
+  same(read(join(dir, "fish.lock")), lock, "the lock after fishc tree and fishc why");
+  same(fishc(dir, url, cache, ["why", "zz"]).err, "fishc why: 'zz' isn't in the dependency graph", "a package not in the graph");
+  same(fishc(dir, url, cache, ["why"]).err, "usage: fishc why <name>", "no name");
+  same(fishc(dir, url, cache, ["tree", "aa"]).err, "usage: fishc tree", "an extra argument");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("lock changes are listed by name: updated, added and removed, a path package by its source", () => {
   const head = "version = 1\n";
   const entry = (name: string, rest: string): string => `\n[[package]]\nname = "${name}"\n${rest}\n`;

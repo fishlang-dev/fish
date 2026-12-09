@@ -13,7 +13,7 @@ import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
-import { localDependency, outdatedDependencies, updateLock } from "./dependencies.fsh";
+import { drawTree, graphOf, localDependency, outdatedDependencies, resolvePackages, updateLock, type Graph } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
@@ -4677,6 +4677,48 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc remove: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "tree" || command === "why") {
+    const why = command === "why";
+    if (positionals.length !== (why ? 2 : 1) || flags.some((k) => k !== "panic")) fail(usageOf(command!));
+    const found = findManifest(process.cwd()) ?? fail(`fishc ${command ?? ""}: no ${MANIFEST} here or in any directory above`);
+    try {
+      // A workspace's root with no package of its own draws every member's graph.
+      const around = workspaceAbove(dirname(found!));
+      const bare = around !== undefined && around!.file === realpathSync(found!) && !around!.members.some((m) => m.dir === around!.dir);
+      let manifests: Manifest[] = [];
+      if (bare) for (const m of around!.members) manifests.push(loadManifest(join(m.dir, MANIFEST)));
+      else manifests.push(loadManifest(found));
+      if (manifests.length === 0) fail(`fishc ${command ?? ""}: the workspace has no members`);
+      const here = realpathSync(dirname(found!));
+      let graph: Graph = { labels: new Map<string, string>(), dirs: new Map<string, string>(), edges: new Map<string, string[]>() };
+      let roots: string[] = [];
+      for (const m of manifests) {
+        // Resolved as a build would, from the lock and the cache, without writing the lock.
+        let session = cachedSession();
+        session.locking.dryRun = true;
+        const packages = resolvePackages(join(m.dir, m.entry), session.locking);
+        if (packages === undefined || packages!.length === 0) continue;
+        roots.push(packages![0]!.dir);
+        graphOf(graph, packages!, here, why);
+      }
+      if (why) {
+        const dir = graph.dirs.get(file!) ?? fail(`fishc why: '${file ?? ""}' isn't in the dependency graph`);
+        for (const line of drawTree(graph, dir!)) console.log(line);
+      } else {
+        for (let i: usize = 0; i < roots.length; i++) {
+          if (i > 0) console.log("");
+          for (const line of drawTree(graph, roots[i]!)) console.log(line);
+        }
+      }
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc ${command ?? ""}: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
