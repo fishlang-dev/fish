@@ -29,11 +29,11 @@ import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
-import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
+import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { ALLOCATORS, cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findAllocator, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { ALLOCATORS, cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findAllocator, findBrotli, findFuzzerClang, findImageCodecs, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -2594,6 +2594,9 @@ export const callsZlib = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_zlib_").so
 // Whether the IR calls into the brotli half of the runtime, as the compress and zlib modules do.
 export const callsBrotli = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_brotli_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_brotli_/.test(l));
 
+// Whether the IR calls into the image half of the runtime, as the image module does.
+export const callsImage = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_image_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_image_/.test(l));
+
 // Whether the IR calls into the SQLite half of the runtime, as the sqlite module does.
 export const callsUnicode = (ir: Ref<string[]>) => linesWith(ir, "fsh_uni_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_uni_/.test(l));
 export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_sqlite_/.test(l));
@@ -2611,6 +2614,8 @@ export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   const brotli = callsBrotli(ir) ? findBrotli(target) : undefined;
   if (brotli !== undefined && "link" in brotli) for (const flag of brotli.link) libraries.push(flag);
   if (callsSqlite(ir)) libraries.push("-lsqlite3");
+  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  if (codecs !== undefined && "link" in codecs) for (const flag of codecs.link) libraries.push(flag);
   // Where the allocator is missing, runtimeUnits refuses the build and says so.
   const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
   if (allocator !== undefined && "link" in allocator) for (const flag of allocator.link) libraries.push(flag);
@@ -2648,12 +2653,14 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   if (vendoredZlib) addZlibUnits(zlib, flags);
   const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
   const brotli: Unit[] = brotlienc === undefined ? [] : "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [{ name: "brotli-missing", args: ["-x", "c", "-", ...flags], stdin: brotliStub(brotlienc.missing), inputs: [] }];
+  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  const image: Unit[] = codecs === undefined ? [] : "compile" in codecs ? [{ name: "image", args: ["-x", "c", "-", ...flags, ...codecs.compile], stdin: PIXELS_NATIVE + IMAGE_NATIVE, inputs: [] }] : [{ name: "image-missing", args: ["-x", "c", "-", ...flags], stdin: PIXELS_NATIVE + imageStub(codecs.missing), inputs: [] }];
   const sqlite: Unit[] = callsSqlite(ir) ? [{ name: "sqlite", args: ["-x", "c", "-", ...flags], stdin: SQLITE_NATIVE, inputs: [] }] : [];
   const unicode: Unit[] = callsUnicode(ir) ? [{ name: "unicode", args: ["-x", "c", "-", ...flags], stdin: UNICODE_NATIVE, inputs: [] }] : [];
   const zones: Unit[] = callsZones(ir) ? [{ name: "zones", args: ["-x", "c", "-", ...flags], stdin: ZONES_NATIVE, inputs: [] }] : [];
   const shim = cShimLines(ir);
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];
-  return [runtime, ...engine, ...zlib, ...brotli, ...sqlite, ...unicode, ...zones, ...c];
+  return [runtime, ...engine, ...zlib, ...brotli, ...image, ...sqlite, ...unicode, ...zones, ...c];
 }
 
 // The C the module carries for its C functions taking or giving `@c` structs, which clang

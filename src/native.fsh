@@ -74,6 +74,17 @@ export function brotliStub(why: string): string {
 // zlib half's deflate streams are, and each chunk's output is copied out as a zlib run's is.
 export const BROTLI_NATIVE = readText("src/runtime/brotli.c");
 
+// The image half of the runtime, a unit of its own compiled into a program only when its IR calls
+// it: resizing and cropping in plain C, and decoding and encoding over the system's libjpeg-turbo,
+// libpng and libwebp, or, where one wasn't found, a stub whose calls say how to install them.
+export const PIXELS_NATIVE = readText("src/runtime/pixels.c");
+export const IMAGE_NATIVE = readText("src/runtime/image.c");
+const IMAGE_STUB = readText("src/runtime/image_stub.c");
+
+export function imageStub(why: string): string {
+  return IMAGE_STUB.split("FSH_STUB_REASON").join(JSON.stringify(why + "\n"));
+}
+
 // The SQLite half of the runtime, a unit of its own compiled into a program, with -lsqlite3
 // linked, only when its IR calls it. Std's sqlite module runs every call here on the blocking
 // pool, a statement at a time for each connection.
