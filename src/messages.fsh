@@ -43,6 +43,7 @@ export const ENGLISH: Record<string, string> = {
   "parser.parenthesisePower": "parenthesise the left side of '**'",
   "parser.rangeLiteral": "expected a literal after '..='",
   "parser.template": "expected a template",
+  "parser.regex": "expected a regex",
   "parser.jsxName": "expected a tag's or an attribute's name",
   "parser.jsxValue": "expected an attribute's value, a string or '{...}'",
   "parser.jsxClose": "expected '</{0}>' to close '<{0}>', found '</{1}>'",
