@@ -334,6 +334,8 @@ export type Tables = {
   // `handle.abort()` calls and `handle.isFinished` reads.
   abortCalls: NodeSet<Expr>;
   finishedReads: NodeSet<Expr>;
+  // Reads of a `!` field's own slot, `T | null`, under the `!` every other read of it became.
+  definiteSlots: NodeSet<Expr>;
   // std:util's `format` calls.
   formatCalls: NodeSet<Expr>;
   // The timer calls written in a program, rewritten into the std's own, and the async arrows
@@ -613,6 +615,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     joinCalls: new NodeSet<Expr>(),
     abortCalls: new NodeSet<Expr>(),
     finishedReads: new NodeSet<Expr>(),
+    definiteSlots: new NodeSet<Expr>(),
     formatCalls: new NodeSet<Expr>(),
     timerSets: new NodeSet<Expr>(),
     timerWrappers: new NodeSet<Expr>(),

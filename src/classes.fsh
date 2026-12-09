@@ -95,11 +95,12 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
       continue;
     }
     const access = modifiers(m.modifiers, { start: m.start, end: m.end }, m.name);
-    if (m.definite) throw unsupported("definite assignment assertions", { start: m.start, end: m.end });
+    if (m.definite && m.init !== undefined) throw new CompileError("E0703", `'${m.name}' has an initializer, so it is assigned already; remove the '!'`, m.start, m.end);
+    if (m.definite && m.type === undefined) throw new CompileError("E0104", `a field declared with '!' needs its type written, as in '${m.name}!: T'`, m.start, m.end);
     if (m.type === undefined && m.init === undefined) throw new CompileError("E0104", `property '${m.name}' implicitly has an 'any' type; add a type annotation`, m.start, m.end);
-    // An optional field is an Option, empty until assigned.
-    const init: Expr | undefined = m.init !== undefined ? cloneExpr(m.init) : m.optional ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end } : undefined;
-    add(d, fieldOf(tables.ids, m.name, m.type !== undefined ? cloneTypeNode(m.type) : undefined, m.optional, init, access, m.modifiers.includes("readonly"), { start: m.start, end: m.end }));
+    // An optional field is an Option, empty until assigned, and so is a `!` field.
+    const init: Expr | undefined = m.init !== undefined ? cloneExpr(m.init) : m.optional || m.definite ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end } : undefined;
+    add(d, fieldOf(tables.ids, m.name, m.type !== undefined ? cloneTypeNode(m.type) : undefined, m.optional, init, access, m.modifiers.includes("readonly"), { start: m.start, end: m.end }, m.definite));
   }
   if (d.methods.has(DISPOSE) && tables.typing.rec(type).c === true) throw new CompileError("E1007", "a '@c' struct can't have a '[Symbol.dispose]' method: C copies its values, so one would be disposed of twice", node.start, node.end);
   if (d.methods.has(DISPOSE)) {
@@ -239,12 +240,13 @@ function selfCapture(at: Ref<Span>): CompileError {
   return new CompileError("E0210", "this arrow uses 'this', so storing it in a field would leave the object holding a borrow of itself; make it a method, or keep the shared state in an 'Rc' the arrow captures", at.start, at.end);
 }
 
-function fieldOf(ids: Mut<Ids>, name: string, written: TypeNode | undefined, optional: boolean, init: Expr | undefined, access: Access, readonly: boolean, at: Ref<Span>): FieldDecl {
+function fieldOf(ids: Mut<Ids>, name: string, written: TypeNode | undefined, optional: boolean, init: Expr | undefined, access: Access, readonly: boolean, at: Ref<Span>, definite: boolean = false): FieldDecl {
   const span = { start: at.start, end: at.end };
-  const type: TypeNode | undefined = written === undefined ? undefined : optional ? { id: nextId(ids), kind: "union", types: [cloneTypeNode(written), { id: nextId(ids), kind: "ref", name: "null", args: [], ...span }], ...span } : cloneTypeNode(written);
+  const type: TypeNode | undefined = written === undefined ? undefined : optional || definite ? { id: nextId(ids), kind: "union", types: [cloneTypeNode(written), { id: nextId(ids), kind: "ref", name: "null", args: [], ...span }], ...span } : cloneTypeNode(written);
   let f: FieldDecl = { name, type, init, access, readonly, start: span.start, end: span.end };
   if (optional && written !== undefined) f.written = cloneTypeNode(written);
-  if (!optional && written !== undefined && spellsUndefined(written)) f.undefinedSpelled = true;
+  if (!optional && !definite && written !== undefined && spellsUndefined(written)) f.undefinedSpelled = true;
+  if (definite) f.definite = true;
   return f;
 }
 
@@ -252,6 +254,7 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
   let out: FieldDecl = { name: f.name, type: f.type !== undefined ? cloneTypeNode(f.type) : undefined, init: f.init !== undefined ? cloneExpr(f.init) : undefined, access: f.access, readonly: f.readonly, start: f.start, end: f.end };
   if (f.written !== undefined) out.written = cloneTypeNode(f.written);
   if (f.undefinedSpelled !== undefined) out.undefinedSpelled = true;
+  if (f.definite !== undefined) out.definite = true;
   return out;
 }
 
