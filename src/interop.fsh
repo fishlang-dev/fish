@@ -13,7 +13,7 @@ import type { ArrayType, VariantType, ClassType, ClosureType, Field, FunctionTyp
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
-import type { BodyId, Body } from "./arenas.fsh";
+import type { BodyId, Body, LocalId } from "./arenas.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
 import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type RouteHandler, TIMER_KINDS, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
@@ -47,8 +47,8 @@ export class Interop<C extends Context> {
     return new Receivers(this.ctx);
   }
 
-  // A callback given as a declared function's name becomes the closure calling it. A local
-  // function given by name isn't converted yet.
+  // A callback given as a declared or nested function's name becomes the closure calling it. A
+  // variable holding a function, given by name, isn't converted yet.
   /** @throws {CompileError} */
   namedFunction(this: Mut<this>, callback: Ref<Expr>): Expr | undefined {
     if (callback.kind === "instantiation") return this.instantiationArrow(callback);
@@ -62,6 +62,8 @@ export class Interop<C extends Context> {
       return this.methodValue(callback.id, { start: callback.start, end: callback.end }, { start: object.start, end: object.end }, onThis, held, name, method);
     }
     if (callback.kind !== "ident") return undefined;
+    const nested = this.ctx.st.owning ? undefined : this.ctx.peek(callback.name);
+    if (nested !== undefined && this.ctx.nestedLocal(nested)) return this.nestedValue(callback, nested);
     const local = this.ctx.lookup(callback.name, undefined);
     if (local !== undefined) {
       const written = this.ctx.view().arenas.localOf(local).type;
@@ -163,11 +165,9 @@ export class Interop<C extends Context> {
     return this.expecting().inheritedIn(classId, "methods", name)?.bodyId;
   }
 
-  // The closure calling `callee` with the parameters of the function `fId`, in place of the node
-  // `id` at `e`; `written` is how the function is named in messages, and `avoid` the names its
-  // parameters can't take.
+  // The closure calling the declared function `fId`, refused where it can't be one.
   /** @throws {CompileError} */
-  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr): Expr | undefined {
+  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: string[], fId: BodyId, callee: Expr): Expr | undefined {
     const f = this.ctx.view().arenas.bodyOf(fId);
     if (f.foreign === true) throw unsupported(`${f.rust !== undefined ? "Rust" : "C"} functions used as values`, e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
@@ -177,14 +177,37 @@ export class Interop<C extends Context> {
       throw refused;
     }
     if (f.throws !== undefined) throw unsupported("functions that throw used as values", e);
+    // Typed where it is declared, so a type name means what it means there.
+    const fnInstance = this.ctx.instanceOf(fId, undefined);
+    const types = this.ctx.paramTypes(fnInstance);
+    return this.arrowCalling(id, e, written, avoid, fId, types, callee);
+  }
+
+  // `add` named as a callback, a nested function, is the closure calling it with its parameters,
+  // so each call borrows what `add` uses, as a call of it written in the body does.
+  /** @throws {CompileError} */
+  private nestedValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, local: LocalId): Expr | undefined {
+    const written = this.ctx.view().arenas.localOf(local).type;
+    const lowered = this.ctx.tables().typing.lower(written);
+    const called = this.ctx.closureBody(lowered as ClosureType);
+    const fId = this.ctx.view().arenas.instanceOf(called).body;
+    const types = this.typing().rec(lowered as ClosureType).params.slice();
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: e.name, start: e.start, end: e.end };
+    return this.arrowCalling(e.id, { start: e.start, end: e.end }, e.name, [e.name], fId, types, callee);
+  }
+
+  // The closure calling `callee` with the parameters of the function `fId`, typed `given`, in
+  // place of the node `id` at `e`; `written` is how the function is named in messages, and
+  // `avoid` the names its parameters can't take.
+  /** @throws {CompileError} */
+  private arrowCalling(this: Mut<this>, id: usize, e: Span, written: string, avoid: string[], fId: BodyId, given: Type[], callee: Expr): Expr | undefined {
+    const f = this.ctx.view().arenas.bodyOf(fId);
     for (const p of f.params) {
       if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? "functions with comptime parameters used as values" : p.rest ? "functions with rest parameters used as values" : "functions with defaulted parameters used as values", e);
     }
-    // Typed where it is declared, so a type name means what it means there.
     // A function it takes is a stored callable, as a function type's parameters are.
     let types: Type[] = [];
-    const fnInstance = this.ctx.instanceOf(fId, undefined);
-    for (const t of this.ctx.paramTypes(fnInstance)) {
+    for (const t of given) {
       const bound = boundFunction(this.typing(), t);
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);

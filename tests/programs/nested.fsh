@@ -527,3 +527,47 @@ class C {
   }
 }
 function main() { console.log(new C().m()); }
+// case: nested_passed_by_name
+// expect: 11,12,13
+// expect: 2,4
+// expect: a,b,c
+// expect: 6 6
+// expect: 43
+// expect: x=1 y=2
+// expect: 3
+// A nested function given by name to std's callbacks is the arrow calling it, each call
+// borrowing what it uses, and changing what it changes.
+function main() {
+  const base = 10;
+  function add(x: i64): i64 { return x + base; }
+  console.log([1, 2, 3].map(add).join(","));
+  function even(x: i64): boolean { return x % 2 === 0; }
+  console.log([1, 2, 3, 4].filter(even).join(","));
+  const names = ["c", "a", "b"];
+  function cmp(a: string, b: string): i64 { return a < b ? -1 : a > b ? 1 : 0; }
+  names.sort(cmp);
+  console.log(names.join(","));
+  let total = 0;
+  function tally(x: i64) { total += x; }
+  [1, 2, 3].forEach(tally);
+  function sum(acc: i64, x: i64): i64 { return acc + x; }
+  console.log(total, [1, 2, 3].reduce(sum, 0));
+  function addBase(acc: i64, x: i64): i64 { return acc + x + base; }
+  console.log([1, 2, 3].reduce(addBase, 7));
+  const m = new Map<string, i64>([["x", 1], ["y", 2]]);
+  let shown: string[] = [];
+  function show(v: i64, k: string) { shown.push(`${k}=${v}`); }
+  m.forEach(show);
+  console.log(shown.join(" "));
+  function big(x: i64): boolean { return x > 1; }
+  console.log([1, 2, 3, 4].filter(big).length);
+}
+// case: nested_passed_by_name_lent
+// error: write '(p) => near(p.clone())'
+// A nested function taking its own value isn't given a lent element.
+type Pt = { x: i64 };
+function main() {
+  const ps: Pt[] = [{ x: 1 }];
+  function near(p: Pt): i64 { return p.x; }
+  console.log(ps.map(near).length);
+}
