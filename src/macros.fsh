@@ -212,7 +212,7 @@ type Prepared = { linked: Expr; args: Argument[]; builtin: boolean };
 
 // The checked macro code, as the host comptime runs the macros in: every function in it is
 // checked already.
-class MacroHost implements ComptimeHost {
+export class MacroHost implements ComptimeHost {
   tables: Tables;
   instances: InstanceId[];
 
@@ -778,7 +778,7 @@ function pendingOf(d: Ref<Stmt>): Pending {
   return { where: "own", index: 0, decorator: cloneExpr(own[own.length - 1]!) };
 }
 
-function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
+export function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
   let found = new Map<string, Func>();
   for (const s of program) {
     const d = declOf(s);
@@ -1031,7 +1031,7 @@ type Visit = { at: usize; via: string | undefined };
 // The std library, the macros, and every declaration they use, found by name, then the
 // arguments' constants.
 /** @throws {CompileError} */
-function macroProgram(program: Stmt[], macros: Ref<Map<string, Func>>, sites: Ref<Set<usize>>, constants: Stmt[]): Stmt[] {
+export function macroProgram(program: Stmt[], macros: Ref<Map<string, Func>>, sites: Ref<Set<usize>>, constants: Stmt[]): Stmt[] {
   let byName = new Map<string, usize>();
   for (let i: usize = 0; i < program.length; i++) if (program[i]!.start < STD_BASE) for (const n of namesOf(program[i]!)) byName.set(n, i);
   let kept = new Set<usize>();
@@ -1226,7 +1226,7 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
 }
 
 // The instance the checked macro code compiles a macro to, found by where it is written.
-function macroInstance(host: Ref<MacroHost>, macro: Ref<Func>): InstanceId | undefined {
+export function macroInstance(host: Ref<MacroHost>, macro: Ref<Func>): InstanceId | undefined {
   for (const id of host.instances) {
     const b = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id));
     if (b.name === macro.name && b.start === macro.start) return id;
@@ -1445,7 +1445,7 @@ function givenChecked(v: Ref<Value>): void {
 }
 
 // What a macro gave, one value each: an array's elements, or the one value.
-function givenValues(v: Value): Value[] {
+export function givenValues(v: Value): Value[] {
   if (v !== null && typeof v === "object" && v.kind === "member") return givenValues(v.value);
   if (v !== null && typeof v === "object" && v.kind === "array") return v.items;
   return [v];
