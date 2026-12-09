@@ -65,11 +65,11 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip
 }
 
 // Formats the files `paths` name, a directory standing for its `.fsh` files, rewriting those that
-// change; with `check`, writes nothing and lists them instead. Gives the exit code: 1 when a file
+// change, at `width` columns; with `check`, writes nothing and lists them instead. Gives the exit code: 1 when a file
 // isn't formatted under `check` or couldn't be formatted, else 0. A file `skip` excludes is left as
 // it is, named or found.
 /** @throws {IoError} */
-export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }): i64 {
+export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }, width: i64 = 80): i64 {
   let code = 0;
   let problems: string[] = [];
   let files: string[] = [];
@@ -95,7 +95,7 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
     if (seen.has(real)) continue;
     seen.add(real);
     const text = decoded(bytes, shown(file), problems);
-    const out = text === undefined ? undefined : formatted(text, shown(file), problems);
+    const out = text === undefined ? undefined : formatted(text, shown(file), problems, width);
     code = reported(problems, code);
     if (out === undefined || out === text) continue;
     if (check) {
@@ -109,13 +109,13 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
   return code;
 }
 
-// Formats standard input to standard output; with `check`, writes nothing and gives 1 when the
+// Formats standard input to standard output at `width` columns; with `check`, writes nothing and gives 1 when the
 // input isn't formatted.
 /** @throws {IoError} */
-export function formatStdin(check: boolean): i64 {
+export function formatStdin(check: boolean, width: i64 = 80): i64 {
   let problems: string[] = [];
   const text = decoded(readFileSync(0), "<stdin>", problems);
-  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems);
+  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems, width);
   const code = reported(problems, 0);
   if (out === undefined) return code;
   if (check) return out === text ? 0 : 1;
@@ -140,9 +140,9 @@ function decoded(bytes: Ref<Uint8Array>, name: string, problems: Mut<string[]>):
   }
 }
 
-function formatted(text: string, name: string, problems: Mut<string[]>): string | undefined {
+function formatted(text: string, name: string, problems: Mut<string[]>, width: i64): string | undefined {
   try {
-    return format(text);
+    return format(text, width);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
     else problems.push(`fishc fmt: '${name}' was left as it was, because of a bug in the formatter (${(e instanceof Error ? e.message : "an internal error").split(":")[0]}); please report it`);

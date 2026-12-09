@@ -10,6 +10,8 @@ import { declaredFor, here, Index, membersOf, staticsOf, type Declared, type Mem
 import type { Ids } from "./ids.fsh";
 import { isReserved, parse, type ClassMember, type Declarator, type Expr, type Param, type Span, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
 import { format } from "./printer.fsh";
+import { findManifest } from "./manifest.fsh";
+import { loadManifest } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
@@ -808,18 +810,30 @@ function spanText(src: string, n: Ref<Span>): string {
   return src.slice(n.start as i64, n.end as i64);
 }
 
-// The edit formatting `text` makes: the whole document replaced, or none when it is formatted
-// already or doesn't parse.
-export function formatting(text: string): string {
+// The edit formatting `text` makes, at `width` columns: the whole document replaced, or none when
+// it is formatted already or doesn't parse.
+export function formatting(text: string, width: i64 = 80): string {
   let formatted = "";
   try {
-    formatted = format(text);
+    formatted = format(text, width);
   } catch (e) {
     return "null";
   }
   if (formatted === text) return "[]";
   let lines = new Lines();
   return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(lines, "", text, text.length) }, newText: formatted }]);
+}
+
+// The `[fmt] width` of the package holding `path`, or 80 when there is none or its manifest
+// doesn't load: a broken manifest shouldn't stop the editor formatting.
+function formatWidth(path: string): i64 {
+  try {
+    const found = findManifest(dirname(path));
+    if (found === undefined) return 80;
+    return loadManifest(found!).fmtWidth ?? 80;
+  } catch (_e) {
+    return 80;
+  }
 }
 
 // "Run" and "Debug" lenses above `main` and "Run test" and "Debug test" above each test, whose
@@ -1336,7 +1350,7 @@ class Server {
     if (text === undefined || !uri.startsWith("file:")) return "null";
     try {
       const path = resolve(fileURLToPath(uri));
-      if (method === "textDocument/formatting") return formatting(text!);
+      if (method === "textDocument/formatting") return formatting(text!, formatWidth(path));
       if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
       if (method === "textDocument/documentSymbol") return outline(text!);
       const at: Ref<Position | undefined> = params.position;

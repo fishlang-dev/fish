@@ -4311,8 +4311,21 @@ async function main(): Promise<void> {
     let paths = positionals.slice(1);
     if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude") || (paths.includes("-") && paths.length > 1)) fail(usage);
     const check = values.check === true;
-    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check));
     const found = findManifest(process.cwd());
+    let width: i64 = 80;
+    let listed: string[] = [];
+    if (found !== undefined) {
+      try {
+        const manifest = loadManifest(found!);
+        if (manifest.fmtWidth !== undefined) width = manifest.fmtWidth!;
+        if (manifest.fmtExclude !== undefined) listed = manifest.fmtExclude!;
+      } catch (e) {
+        if (!(e instanceof CompileError)) throw e;
+        console.error(painted(e, relative(process.cwd(), found!), ""));
+        process.exit(1);
+      }
+    }
+    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check, width));
     if (paths.length === 0) {
       if (found === undefined) fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
       paths.push(dirname(found!));
@@ -4320,17 +4333,8 @@ async function main(): Promise<void> {
     const given: string[] = values.exclude === undefined ? [] : [...values.exclude];
     let skip: Excluded = { dir: found === undefined ? process.cwd() : dirname(found!), globs: given };
     for (const g of skip.globs) if (g === "" || g.startsWith("/") || g.split("/").includes("..")) fail(`fishc fmt: '--exclude ${g}' reaches outside the package; a glob is relative to the directory holding ${MANIFEST}, with no '..'`);
-    if (found !== undefined) {
-      try {
-        const listed = loadManifest(found!).fmtExclude;
-        if (listed !== undefined) for (const g of listed!) skip.globs.push(g);
-      } catch (e) {
-        if (!(e instanceof CompileError)) throw e;
-        console.error(painted(e, relative(process.cwd(), found!), ""));
-        process.exit(1);
-      }
-    }
-    process.exit(formatPaths(paths, check, skip));
+    for (const g of listed) skip.globs.push(g);
+    process.exit(formatPaths(paths, check, skip, width));
   }
   if (command === "lint") {
     let paths = positionals.slice(1);

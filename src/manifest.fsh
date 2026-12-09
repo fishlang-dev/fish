@@ -27,7 +27,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // classes are checked against and `Html.stylesheet()` shakes.
 // `description`, `license` (an SPDX expression), `repository` and `authors` describe the package
 // to the registry; `fishc publish` needs the first two.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtWidth?: i64; sqlSchema?: string; stylesheet?: string; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -64,7 +64,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "width"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -133,6 +133,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const exclude = globList(pkg.keys, "exclude");
   const fmt = tables.get("fmt");
   const fmtExclude = fmt === undefined || Array.isArray(fmt) ? undefined : globList(fmt.keys, "exclude");
+  const fmtWidth = fmt === undefined || Array.isArray(fmt) ? undefined : columnsIn(fmt.keys);
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (dev !== undefined) made.devDependencies = dev;
   if (reads !== undefined) made.reads = reads;
@@ -143,6 +144,7 @@ export function readManifest(src: string, dir: string): Manifest {
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
+  if (fmtWidth !== undefined) made.fmtWidth = fmtWidth;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
   const description = textIn(pkg.keys, "description", true);
@@ -261,6 +263,16 @@ function globList(keys: Ref<Entries>, key: string): string[] | undefined {
     out.push(glob);
   }
   return out;
+}
+
+// `width = 100` under [fmt]: the column the formatter lays lines out to.
+/** @throws {CompileError} */
+function columnsIn(keys: Ref<Entries>): i64 | undefined {
+  const found = keys.get("width");
+  if (found === undefined) return undefined;
+  const written = found.value.value;
+  if (typeof written !== "number" || written < 1) throw new CompileError("E0905", "[fmt] width is a whole number of columns, as in width = 100", found.value.start, found.value.end);
+  return written;
 }
 
 // The dependencies under the table `table`, written inline in it or each as `[<table>.<name>]`.

@@ -351,3 +351,14 @@ test("a dependency can come from the workspace, alone or with capabilities, and 
   is(refused(pkg + `[dependencies]\nu = { workspace = true, version = "^1.0.0" }\n`), "fish.toml:5:25: error[E0905]: a dependency from the workspace takes where it comes from there; 'version' doesn't go with workspace = true", "a version beside it");
   is(refused(pkg + `[workspace]\nmember = ["b"]\n`), "fish.toml:5:1: error[E0905]: [workspace] has no key 'member'; it has members", "a misspelled [workspace] key");
 });
+
+test("[fmt] width is a whole number of columns, at least 1", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[fmt]\n`;
+  is(`${manifest(head + "width = 100\n").fmtWidth}`, "100", "width = 100");
+  is(`${manifest(head).fmtWidth}`, "undefined", "no width");
+  const form = "error[E0905]: [fmt] width is a whole number of columns, as in width = 100";
+  is(refused(head + `width = "100"\n`), `fish.toml:5:9: ${form}`, "a string");
+  is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");
+  is(refused(head + "width = 80.5\n"), `fish.toml:5:9: ${form}`, "a float");
+  is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width", "a misspelled key");
+});
