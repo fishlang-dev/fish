@@ -6,7 +6,7 @@ Support for Fish Lang (`.fsh`) files:
   `comptime`, `unsafe`, `macro function`, `throws`, `move`, the sized number and borrow types, and
   server-side JSX elements and fragments, whose text is never read as keywords.
 - **The fishc language server** (`fishc lsp`): errors and warnings as you type, hints on calls
-  that can throw, hover types, go to definition, find all references, member completion after
+  that can throw, hover types, go to definition, find all references, rename, member completion after
   `.`, a string's, an array's, a Map's and a Set's built-in members included, formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off), and quick
   fixes renaming an unused variable to `_x` and replacing a misspelled name with the one suggested.
 - **Code lenses**: **Run** above `main` and **Run test** above each `test(...)`, run as fishc tasks.

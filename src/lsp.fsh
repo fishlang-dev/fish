@@ -8,7 +8,7 @@ import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
-import { parse, type Stmt } from "./parser.fsh";
+import { isReserved, parse, type Stmt } from "./parser.fsh";
 import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
@@ -23,7 +23,7 @@ import { compiledOf } from "./emit.fsh";
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string; newName?: string;
   initializationOptions?: Options; settings?: { fsh?: Settings }; capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } } };
 };
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
@@ -277,6 +277,43 @@ export function references(index: Ref<Index>, path: string, text: string, offset
     if (at !== undefined) out.push(at!);
   }
   return out;
+}
+
+// The workspace edit renaming the declaration at `offset`, and every place naming it, to `to`, as
+// `{ changes }` by file; a shorthand, as in `{ x }`, keeps its key as `x: to`. Only places reading
+// the old name are edited. `refused` says why there is nothing to rename.
+export function renamed(index: Ref<Index>, path: string, text: string, offset: usize, to: string): { edit: string } | { refused: string } {
+  const decl = index.declAt(offset);
+  if (decl === undefined) return { refused: "there's no name here to rename" };
+  if (decl!.start >= STD_BASE) return { refused: "this name is declared in std, which can't be renamed" };
+  const at = sourceOf(text, path, decl!.start, index.files);
+  const old = at.src.slice(at.offset as i64, (at.offset + (decl!.end - decl!.start)) as i64);
+  if (!/^#?[A-Za-z_$][\w$]*$/.test(old)) return { refused: "there's no name here to rename" };
+  const valid = old.startsWith("#") ? /^#[A-Za-z_$][\w$]*$/.test(to) : /^[A-Za-z_$][\w$]*$/.test(to) && !isReserved(to);
+  if (!valid) return { refused: old.startsWith("#") ? `'${to}' isn't a private name like '${old}'; start it with '#'` : `'${to}' isn't a name '${old}' can be renamed to` };
+  let places: Declared[] = index.usesOf(decl!);
+  places.unshift(decl!);
+  let lines = new Lines();
+  let files = new Map<string, string[]>();
+  let seen = new Set<string>();
+  for (const p of places) {
+    if (p.start >= STD_BASE || p.end - p.start !== old.length) continue;
+    const there = sourceOf(text, path, p.start, index.files);
+    if (!there.src.startsWith(old, there.offset as i64)) continue;
+    const loc = located(lines, path, text, index.files, p.start, p.end)!;
+    const key = `${loc.uri}:${p.start}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const newText = index.shorthands.has(p.start) ? `${old}: ${to}` : to;
+    let edits: string[] = [];
+    const had = files.get(loc.uri);
+    if (had !== undefined) edits = had!;
+    edits.push(JSON.stringify({ range: loc.range, newText }));
+    files.set(loc.uri, edits);
+  }
+  let out: string[] = [];
+  for (const [uri, edits] of files) out.push(`${JSON.stringify(uri)}:[${edits.join(",")}]`);
+  return { edit: `{"changes":{${out.join(",")}}}` };
 }
 
 // `fishc type`: the type of the expression at 1-based `line` and `col` of `path`, whose text is
@@ -565,7 +602,7 @@ type Reply = { result: string } | { code: i64; message: string };
 
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
-  textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
+  textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true, renameProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["quickfix"] },
 };
@@ -782,6 +819,23 @@ class Server {
     return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));
   }
 
+  // Rename, at the request's position in the held check's document.
+  renaming(this: Mut<this>, params: Ref<Params>): Reply {
+    const uri = params.textDocument?.uri ?? "";
+    const at: Ref<Position | undefined> = params.position;
+    const to = params.newName;
+    if (at === undefined || to === undefined) return { code: -32602, message: "a rename needs a position and a new name" };
+    if (!this.current(uri)) return { code: -32602, message: "the document doesn't check cleanly yet, so its names can't be renamed" };
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    try {
+      const done = renamed(held.index[0]!, fileURLToPath(uri), held.text, offsetOf(held.text, at!), to!);
+      if ("refused" in done) return { code: -32602, message: done.refused };
+      return { result: done.edit };
+    } catch (e) {
+      return { code: -32603, message: `fishc couldn't rename in '${uri}': ${(e as { message: string }).message}` };
+    }
+  }
+
   // Completion, formatting and code lenses, which read the document's text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
@@ -865,6 +919,7 @@ class Server {
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "textDocument/codeAction") return { result: this.actions(params) };
+    if (method === "textDocument/rename") return this.renaming(params);
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "initialize") {
       // Configured before refreshing is known, since nothing may be asked of the client before
