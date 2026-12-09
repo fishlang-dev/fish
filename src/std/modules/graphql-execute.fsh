@@ -47,6 +47,8 @@ class GqlCollected {
 }
 
 class GqlRun {
+  // The schema, which introspection objects read.
+  state: shared<GqlState>;
   doc: GqlDocument;
   types: GqlTypes;
   vars: Map<string, Json>;
@@ -54,7 +56,8 @@ class GqlRun {
   queue: GqlWork[] = [];
   errors: Json[] = [];
 
-  constructor(doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>) {
+  constructor(state: shared<GqlState>, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>) {
+    this.state = state;
     this.doc = doc;
     this.types = types;
     this.vars = vars;
@@ -148,7 +151,8 @@ class GqlRun {
     try {
       const args = gqlCoerceArgs(sel, def, this.vars, this.types);
       const f = new GqlField(sel.name.clone(), args);
-      out = await obj.__gqlResolve(f);
+      if (type === this.types.root && (sel.name === "__schema" || sel.name === "__type")) out = gqlMetaRoot(this.state.clone(), this.types, f);
+      else out = await obj.__gqlResolve(f);
     } catch (e) {
       out = gqlFail(e.message);
     }
@@ -340,9 +344,9 @@ function gqlEmit(nodes: Ref<GqlNode[]>, slot: Ref<GqlSlot>): GqlEmitted {
 
 // Runs a validated operation against its root object, mutation root fields one at a time, each
 // with everything below it, before the next.
-async function gqlExecute(root: Ref<Dyn<GqlObject>>, rootType: string, op: Ref<GqlOperation>, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>): Promise<Json> {
+async function gqlExecute(state: shared<GqlState>, root: Ref<Dyn<GqlObject>>, rootType: string, op: Ref<GqlOperation>, doc: GqlDocument, types: GqlTypes, vars: Map<string, Json>): Promise<Json> {
   const serial = op.kind === "mutation";
-  let run = new GqlRun(doc, types, vars);
+  let run = new GqlRun(state, doc, types, vars);
   const sets: i64[] = [op.set];
   const fields = run.collect(rootType, sets);
   const path: Json[] = [];
