@@ -63,6 +63,7 @@ export const COMMANDS: Command[] = [
   { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp [--log <path>]"] },
   { name: "mcp", summary: "serve checks, types, borrow explanations, surveys and fixes to coding agents over MCP on stdio", usage: ["fishc mcp"] },
   { name: "daemon", summary: "keep builds warm in the background for later builds and checks", usage: ["fishc daemon"] },
+  { name: "cache", summary: "show the object cache's size, or clean its objects", usage: ["fishc cache [clean]"] },
   { name: "upgrade", summary: "install the latest fishc release, or the one named, as install.sh does", usage: ["fishc upgrade [<version>]"] },
   { name: "doctor", summary: "check that clang, the linker and each target are ready to build with", usage: ["fishc doctor [--sysroot <dir>]"] },
   { name: "completions", summary: "print a shell's completion script for fishc", usage: ["fishc completions bash|zsh|fish"] },

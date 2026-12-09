@@ -67,6 +67,7 @@ import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { upgrade } from "./upgrade.fsh";
+import { cacheUsage, cleanObjects, sizeText } from "./objectcache.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
@@ -4128,6 +4129,21 @@ async function main(): Promise<void> {
       for (const line of upgrade(named)) console.log(line);
     } catch (e) {
       fail(`fishc upgrade: ${e.message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "cache") {
+    if (positionals.length > 2 || (named !== undefined && named !== "clean") || flags.some((k) => k !== "panic")) fail(usageOf("cache"));
+    try {
+      if (named === "clean") {
+        const was = cleanObjects();
+        console.log(`removed ${was.objects} objects, ${sizeText(was.bytes)}`);
+      } else {
+        const now = cacheUsage();
+        console.log(`${now.dir}: ${now.objects} objects, ${sizeText(now.bytes)}`);
+      }
+    } catch (e) {
+      fail(`fishc cache: ${e.message}`);
     }
     process.exit(0);
   }

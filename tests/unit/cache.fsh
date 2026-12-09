@@ -14,6 +14,7 @@ import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync,
 import { CHECK_FORMAT, checkKey, checkPath, outputKey, outputPath, readCheck, readEnvelope, readOutput, readWarnings, writeCheck, writeOutput, writtenEnvelope, writtenWarnings, type Envelope, type Output } from "../../src/checkcache.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { hostTarget } from "../../src/target.fsh";
+import { sizeText } from "../../src/objectcache.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { fishcPath, read, removed, root as repo, same, scratch, text } from "./support.fsh";
 
@@ -816,4 +817,62 @@ test("a check's warnings are kept as they read, notes and made-up names included
   assert(empty !== undefined && empty!.length === 0, "no warnings didn't read back as none");
   assert(readWarnings(text.slice(0, (text.length - 2) as i64)) === undefined, "a cut list was read");
   assert(readWarnings(`${text}1\nx`) === undefined, "a list with more after it was read");
+});
+
+// `fishc cache` with the cache at `cache`: its exit code and output.
+function cacheCommand(cache: string, args: string[]): { status: i64; out: string; err: string } {
+  const run = spawnSync("env", [`FISH_CACHE_DIR=${cache}`, fishcPath(), "cache", ...args]);
+  return { status: run.status ?? -1, out: text(run.stdout), err: text(run.stderr) };
+}
+
+test("fishc cache shows the objects' count and size, and clean removes them", () => {
+  const root = scratch("fish-cache-");
+  const program = hello(root);
+  const cache = join(root, "cache");
+  const out = join(root, "hello");
+  same(cacheCommand(cache, []).out, `${join(cache, "objects")}: 0 objects, 0 B\n`, "an empty cache");
+  fishc(cache, ["build", program, "-o", out]);
+  const objects = listed(join(cache, "objects")).filter((f) => f.endsWith(".o")).length;
+  assert(objects > 0, "the build left no objects");
+  const shown = cacheCommand(cache, []);
+  assert(shown.out.startsWith(`${join(cache, "objects")}: ${objects} objects, `), `fishc cache: ${shown.out}${shown.err}`);
+  const cleaned = cacheCommand(cache, ["clean"]);
+  assert(cleaned.status === 0 && cleaned.out.startsWith(`removed ${objects} objects, `), `fishc cache clean: ${cleaned.out}${cleaned.err}`);
+  same(cacheCommand(cache, []).out, `${join(cache, "objects")}: 0 objects, 0 B\n`, "the cache after a clean");
+  fishc(cache, ["build", program, "-o", out]);
+  same(ranOut(out), "hello\n", "the program built after a clean");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("fishc cache clean refuses while a build or another clean is running, and not for one that ended", () => {
+  const root = scratch("fish-cache-");
+  const cache = join(root, "cache");
+  made(join(cache, "objects"));
+  write(join(cache, "objects", "runtime-0.o"), "object");
+  made(join(cache, "builds"));
+  write(join(cache, "builds", `${process.pid}`), "");
+  const busy = cacheCommand(cache, ["clean"]);
+  assert(busy.status === 2 && busy.err.includes(`using the cache (process ${process.pid})`), `a clean beside a build: ${busy.out}${busy.err}`);
+  same(JSON.stringify(listed(join(cache, "objects"))), `["runtime-0.o"]`, "the objects a refused clean leaves");
+  same(JSON.stringify(listed(cache)), `["builds","objects"]`, "the marks a refused clean leaves");
+  removed(join(cache, "builds", `${process.pid}`));
+  write(join(cache, "cleaning"), `${process.pid}\n`);
+  const twice = cacheCommand(cache, ["clean"]);
+  assert(twice.status === 2 && twice.err.includes(`another fishc cache clean is running (process ${process.pid})`), `a clean beside a clean: ${twice.out}${twice.err}`);
+  removed(join(cache, "cleaning"));
+  // Out of any system's pid range, so no process has it.
+  write(join(cache, "builds", "999999999"), "");
+  write(join(cache, "cleaning"), "999999999\n");
+  const ended = cacheCommand(cache, ["clean"]);
+  same(ended.out, "removed 1 objects, 6 B\n", "a clean after a build and a clean that ended");
+  same(JSON.stringify(listed(cache)), `["builds"]`, "the cache after the clean");
+  same(JSON.stringify(listed(join(cache, "builds"))), "[]", "the marks after the clean");
+  removed(root);
+});
+
+test("sizes read in powers of 1024", () => {
+  same(sizeText(0), "0 B", "nothing");
+  same(sizeText(1023), "1023 B", "under a KiB");
+  same(sizeText(1536), "1.5 KiB", "a KiB and a half");
+  same(sizeText(3 * 1024 * 1024 * 1024), "3.0 GiB", "3 GiB");
 });
