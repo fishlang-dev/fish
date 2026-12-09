@@ -130,6 +130,26 @@ test("new and init refuse bad names and overwriting", () => {
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc new --template api makes an API package that builds and passes its own tests", () => {
+  const root = scratch("fish-cli-");
+  const here = dir(root, "templates");
+  ran(fishcIn(here, ["new", "shop", "--template", "api"]), 0, "created the package 'shop' in shop/\n", "", "fishc new --template api");
+  const p = join(here, "shop");
+  for (const f of ["README.md", ".env.example", "migrations/001_users.sql", "src/main.fsh", "src/routes.fsh", "src/auth.fsh", "src/db.fsh", "src/jobs.fsh", "src/config.fsh", "tests/api.fsh"]) {
+    assert(existsSync(join(p, f)), `no ${f}`);
+  }
+  assert(read(join(p, "README.md")).startsWith("# shop\n"), "the README's name");
+  assert(read(join(p, "fish.toml")).includes(`reads = ["migrations/*.sql"]`), "the manifest's comptime reads");
+  same(read(join(p, ".gitignore")), "/target\n.env\n*.db\n", "the .gitignore");
+  const built = fishcIn(p, ["build"]);
+  assert(built.code === 0, `the build failed: ${built.err}`);
+  const tested = fishcIn(p, ["test"]);
+  assert(tested.code === 0 && tested.out.includes("3 passed, 0 failed"), `the tests: ${tested.out}${tested.err}`);
+  ran(fishcIn(here, ["new", "other", "--template", "web"]), 2, "", "fishc new: there is no template 'web'; the templates are api\n", "an unknown template");
+  assert(!existsSync(join(here, "other")), "an unknown template made a directory");
+  removed(root);
+}, { timeout: 300_000 });
+
 function compat(): string {
   return "this file is in the TS-compat edition, which Fish doesn't compile; run 'fishc lint' to find what to change, then mark it '// @fish-edition native'";
 }
