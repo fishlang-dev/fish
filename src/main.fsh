@@ -9,6 +9,7 @@ import { codegenChecked } from "./codegen.fsh";
 import { demangled, helperName, namesFrom, namesText, plainName } from "./demangle.fsh";
 import { analyze, expanded, sourced } from "./analysis.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type BuildInfo, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
+import { codemodPaths } from "./codemod.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
@@ -3709,6 +3710,22 @@ function layoutTypes(file: string, named: string, json: boolean): never {
   return process.exit(0);
 }
 
+// `fishc codemod`: the transform in `transform` run over the files `paths` name.
+function codemodReport(transform: string, paths: string[], dryRun: boolean): never {
+  if (!transform.endsWith(".fsh")) fail(`fishc codemod: '${transform}' isn't a .fsh file`);
+  if (!existsSync(transform)) fail(`fishc codemod: '${transform}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(transform, "utf8");
+    process.exit(codemodPaths(cachedSession(), transform, paths, dryRun));
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, transform, src));
+    else console.error(`fishc codemod: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(1);
+}
+
 // `fishc expand`: `file` printed with its macros, decorators and derives expanded.
 function expandReport(file: string): never {
   if (!file.endsWith(".fsh")) fail(`fishc expand: '${file}' isn't a .fsh file`);
@@ -4896,6 +4913,10 @@ async function main(): Promise<void> {
   if (command === "expand") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("expand"));
     expandReport(named!);
+  }
+  if (command === "codemod") {
+    if (positionals.length < 3 || flags.some((k) => k !== "panic" && k !== "dry-run")) fail(usageOf("codemod"));
+    codemodReport(positionals[1]!, positionals.slice(2), values["dry-run"] === true);
   }
   if (command === "type") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("type"));
