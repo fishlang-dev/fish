@@ -375,3 +375,35 @@ class Qualify implements Scoping {
     return true;
   }
 }
+
+// What a module re-exported under one name exports: its names, a namespace's members named by
+// their paths, and its namespaces.
+export type Reexported = { names: string[]; spaces: Spaces };
+
+// `export * as ns from "./mod"`: each name the module exports re-exported as `ns::name`, with `ns`
+// a namespace the file exports, as an importer reaches it. `exportsOf` gives what the module a
+// re-export names exports, or undefined for one not re-exported this way. `taken` is what else
+// the file exports. Gives the namespaces made, or undefined for none.
+/** @throws {CompileError} */
+export function reexportSpaces(ids: Mut<Ids>, statements: Mut<Stmt[]>, taken: Ref<Set<string>>, exportsOf: (s: Ref<Stmt>) => Reexported | undefined): Spaces | undefined {
+  let out: Spaces = new Map<string, Space>();
+  for (let i: usize = 0; i < statements.length; i++) {
+    const s: Ref<Stmt> = statements[i]!;
+    if (s.kind !== "exportAll" || s.alias === undefined) continue;
+    const ns = s.alias!;
+    const theirs = exportsOf(s);
+    if (theirs === undefined) continue;
+    if (out.has(ns) || taken.has(ns)) throw new CompileError("E0907", `'${ns}' is already exported from this file`, s.start, s.end);
+    let top = new Set<string>();
+    let specifiers: Specifier[] = [];
+    for (const name of theirs.names) {
+      top.add(name.split("::")[0]!);
+      specifiers.push({ id: nextId(ids), name, alias: memberPath(ns, name), typeOnly: false, start: s.start, end: s.end });
+    }
+    for (const [path, space] of theirs.spaces) out.set(memberPath(ns, path), { members: new Set<string>([...space.members]), exported: new Set<string>([...space.exported]) });
+    out.set(ns, { members: new Set<string>([...top]), exported: top });
+    const made: Stmt = { id: s.id, kind: "exportNamed", typeOnly: s.typeOnly, specifiers, module: s.module, start: s.start, end: s.end };
+    statements[i] = made;
+  }
+  return out.size > 0 ? out : undefined;
+}

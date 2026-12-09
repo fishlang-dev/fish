@@ -811,7 +811,7 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>) {
       moduleRule(s, st.start, { specifier: st.require, form: true, namespaced: false, std: false, names: [] });
       break;
     case "exportAll":
-      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined, namespaced: false, std: st.alias === undefined, names: [] });
+      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined && !st.module.startsWith("."), namespaced: false, std: st.alias === undefined, names: [] });
       break;
     case "exportAsNamespace":
     case "exportAssign":
