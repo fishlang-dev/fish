@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { firstLine, git as run } from "./git.fsh";
 import { openIndex, registryUrl, resolveVersions, Unresolved, type Index, type IndexEntry, type Request } from "./registry_index.fsh";
 import { parseRange, parseVersion, satisfies } from "./semver.fsh";
@@ -26,6 +26,13 @@ type Blame = { file: string; start: usize; end: usize };
 /** @throws {IoError} */
 function failure(at: Ref<Blame>, message: string): CompileError {
   return inManifest(new CompileError("E0906", message, at.start, at.end), at.file);
+}
+
+// An error about a dependency, the catalog's `key` with `args`, shown against the manifest that
+// lists it.
+/** @throws {IoError} */
+function refused(at: Ref<Blame>, key: string, args: string[]): CompileError {
+  return inManifest(catalogued("E0906", key, args, at.start, at.end), at.file);
 }
 
 // A registry dependency of one of the program's own packages, by the package's place, and where
@@ -70,7 +77,7 @@ class Resolver {
     for (const dep of deps) {
       const blame: Blame = { file: join(here, MANIFEST), start: dep.start, end: dep.end };
       // What a commit pins can't reach past it to files on this machine.
-      if (fromGit && "path" in dep) throw failure(blame, `'${pkgName}' comes from git, so its dependencies must too; a path dependency would bring in files its commit doesn't pin`);
+      if (fromGit && "path" in dep) throw refused(blame, "dependencies.gitPath", [pkgName]);
       if ("version" in dep) {
         this.wanted.push({ pkg: at, name: dep.name, version: dep.version, blame });
         continue;
@@ -89,7 +96,7 @@ class Resolver {
         if (this.packages[chain[i]!]!.dir !== dir) continue;
         let names: string[] = [];
         for (let k = i; k < chain.length; k++) names.push(this.packages[chain[k]!]!.manifest.name);
-        throw failure(blame, `'${dep.name}' depends back on '${pkgName}': ${names.join(" -> ")} -> ${dep.name}; packages can't depend on each other in a cycle`);
+        throw refused(blame, "dependencies.cycle", [dep.name, pkgName, names.join(" -> ")]);
       }
       // One commit is one package, however much of its hash a manifest wrote.
       let found = this.byDir.get(dir);
@@ -103,11 +110,11 @@ class Resolver {
         }
       }
       if (found === undefined) {
-        if (git !== undefined && !existsSync(join(dir, MANIFEST))) throw failure(blame, `'${git.url}' has no ${MANIFEST} at its top, so it isn't a Fish package`);
+        if (git !== undefined && !existsSync(join(dir, MANIFEST))) throw refused(blame, "dependencies.gitNoManifest", [git.url, MANIFEST]);
         const manifest = loadManifest(join(dir, MANIFEST), "lib");
         named(manifest.name, dir, dep.name, here, blame);
         const other = this.byName.get(dep.name);
-        if (other !== undefined) throw failure(blame, `'${dep.name}' already comes from '${relative(here, this.packages[other]!.dir)}' in this program, so it can't also come from '${relative(here, dir)}'`);
+        if (other !== undefined) throw refused(blame, "dependencies.twoPlaces", [dep.name, relative(here, this.packages[other]!.dir), relative(here, dir)]);
         const made = this.add({ manifest, dir, deps: new Map<string, string>(), git });
         this.byName.set(dep.name, made);
         this.visit(made, chain);
@@ -129,7 +136,7 @@ class Resolver {
       if (!first.has(w.name)) first.set(w.name, { file: w.blame.file, start: w.blame.start, end: w.blame.end });
       const other = this.byName.get(w.name);
       const asker: Ref<Package> = this.packages[w.pkg]!;
-      if (other !== undefined) throw failure(w.blame, `'${w.name}' already comes from '${relative(asker.dir, this.packages[other]!.dir)}' in this program, so it can't also come from the registry`);
+      if (other !== undefined) throw refused(w.blame, "dependencies.alsoRegistry", [w.name, relative(asker.dir, this.packages[other]!.dir)]);
       const had = roots.get(w.name);
       let asked: Request[] = had !== undefined ? had : [];
       asked.push({ range: w.version, by: asker.manifest.name });
@@ -273,7 +280,7 @@ function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; 
       own.add(m.dir);
       if (r.byDir.has(m.dir)) continue;
       const other = r.byName.get(m.name);
-      if (other !== undefined) throw inManifest(new CompileError("E0906", `the member '${m.name}' has the name of a package this program already has from '${relative(ws.dir, r.packages[other]!.dir)}'`, 0, 1), ws.file);
+      if (other !== undefined) throw inManifest(catalogued("E0906", "dependencies.memberName", [m.name, relative(ws.dir, r.packages[other]!.dir)], 0, 1), ws.file);
       const at = r.add({ manifest: loadManifest(join(m.dir, MANIFEST)), dir: m.dir, deps: new Map<string, string>() });
       r.byName.set(m.name, at);
       r.visit(at, []);
@@ -288,7 +295,7 @@ function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; 
   for (const p of packages) {
     const lib = join(p.dir, p.manifest.lib);
     const holder = existsSync(lib) ? packageOf(packages, lib) : undefined;
-    if (holder !== undefined && holder.dir !== p.dir) throw fieldError(join(p.dir, MANIFEST), "lib", `the lib '${p.manifest.lib}' is a file inside the package '${holder.manifest.name}'; a package's lib is one of its own files`);
+    if (holder !== undefined && holder.dir !== p.dir) throw fieldError(join(p.dir, MANIFEST), "lib", "dependencies.libInPackage", [p.manifest.lib, holder.manifest.name]);
   }
   // A crate's build script and macros run on the machine building, so for now only the package
   // being built chooses its crates.
@@ -300,7 +307,7 @@ function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; 
     const table = parseToml(src).get("rust-dependencies");
     const start = table !== undefined && !Array.isArray(table) ? table.start : 0;
     const end = table !== undefined && !Array.isArray(table) ? table.end : 1;
-    throw inManifest(new CompileError("E0906", `the dependency '${p.manifest.name}' lists Rust crates under [rust-dependencies]; only the package being built may list them for now`, start, end), manifestFile, src);
+    throw inManifest(catalogued("E0906", "dependencies.rustCrates", [p.manifest.name], start, end), manifestFile, src);
   }
   const written = lock(locking, all, lockDir, own);
   return { packages, lock: written };
@@ -376,7 +383,7 @@ function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, 
     // The same source at the same version should be the same files; a new version is just new.
     const same = before !== undefined && stringAt(before, "source") === source && stringAt(before, "version") === (registry !== undefined ? registry.version : undefined);
     if (before !== undefined && checksum !== undefined && same && stringAt(before, "checksum") !== checksum) {
-      throw inManifest(new CompileError("E0906", `the files of '${p.manifest.name}' at ${p.dir} no longer match its checksum in ${LOCKFILE}; delete that directory to fetch it again`, before.start, before.end), file, had);
+      throw inManifest(catalogued("E0906", "dependencies.checksum", [p.manifest.name, p.dir, LOCKFILE], before.start, before.end), file, had);
     }
     // The package manager flags a dependency that uses unsafe when it first enters the lock.
     if (registry !== undefined && registry.unsafe && (before === undefined || !trueAt(before, "unsafe"))) console.error(`note: '${p.manifest.name}' ${registry.version} from the registry uses unsafe`);
@@ -391,7 +398,7 @@ function lock(locking: Ref<Locking>, packages: Ref<Package[]>, rootDir: string, 
   }
   const text = lines.join("\n") + "\n";
   if (text === had || locking.dryRun === true) return { file, had, text };
-  if (locking.locked) throw inManifest(new CompileError("E0906", `${LOCKFILE} is out of date with ${MANIFEST}, and --locked keeps it as it is; build without --locked to update it, then commit it`, 0, 1), had === undefined ? join(rootDir, MANIFEST) : file, had);
+  if (locking.locked) throw inManifest(catalogued("E0906", "dependencies.locked", [LOCKFILE, MANIFEST], 0, 1), had === undefined ? join(rootDir, MANIFEST) : file, had);
   // Written beside it and moved over it, so a build reading it never sees half a lock.
   const next = `${file}.${randomUUID()}.tmp`;
   writeFileSync(next, text);
@@ -613,7 +620,7 @@ function download(url: string): Uint8Array {
 /** @throws {CompileError | IoError} */
 function named(own: string, dir: string, name: string, by: string, blame: Ref<Blame>): void {
   const shown = relative(by, dir);
-  if (own !== name) throw failure(blame, `the package at '${shown !== "" ? shown : "."}' is named '${own}' in its ${MANIFEST}, not '${name}'; depend on it by that name`);
+  if (own !== name) throw refused(blame, "dependencies.namedOtherwise", [shown !== "" ? shown : ".", own, MANIFEST, name]);
 }
 
 // The packages a lockfile records, by name.
@@ -624,7 +631,7 @@ function locked(file: string, src: string): Map<string, Table> {
     const top = toml.get("");
     const version = top !== undefined && !Array.isArray(top) ? top.keys.get("version") : undefined;
     if (version === undefined || !isOne(version.value.value)) {
-      throw new CompileError("E0906", `this ${LOCKFILE} isn't one this fishc writes, version 1; a newer fishc may have written it`, version !== undefined ? version.value.start : 0, version !== undefined ? version.value.end : 1);
+      throw catalogued("E0906", "dependencies.lockVersion", [LOCKFILE], version !== undefined ? version.value.start : 0, version !== undefined ? version.value.end : 1);
     }
     const found = toml.get("package");
     let tables: Table[] = found === undefined ? [] : Array.isArray(found) ? found : [found];
@@ -703,8 +710,8 @@ function firstLink(dir: string, at: string = ""): string | undefined {
 /** @throws {CompileError | IoError} */
 function located(from: string, dep: Ref<Extract<Dependency, { path: string }>>, blame: Ref<Blame>): string {
   const dir = resolve(from, dep.path);
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw failure(blame, `can't find the directory '${dep.path}' for '${dep.name}'`);
-  if (!existsSync(join(dir, MANIFEST))) throw failure(blame, `'${dep.path}' has no ${MANIFEST}, so it isn't a Fish package`);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) throw refused(blame, "dependencies.noDirectory", [dep.path, dep.name]);
+  if (!existsSync(join(dir, MANIFEST))) throw refused(blame, "dependencies.pathNoManifest", [dep.path, MANIFEST]);
   return realpathSync(dir);
 }
 
@@ -844,7 +851,7 @@ export function dependencyLib(packages: Ref<Package[]>, from: string, specifier:
   for (const dep of packages) {
     if (dep.dir !== depDir) continue;
     // A package's lib is its public face: its other files' exports are for its own files alone.
-    if (name !== specifier) throw new CompileError("E0903", `'${specifier}' is a file inside the package '${name}', and a package's files are private to it; import from '${name}', which gives what its lib ${dep.manifest.lib} exports`, at.start, at.end);
+    if (name !== specifier) throw catalogued("E0903", "dependencies.privateFile", [specifier, name, dep.manifest.lib], at.start, at.end);
     return join(dep.dir, dep.manifest.lib);
   }
   return undefined;

@@ -4915,7 +4915,7 @@ async function main(): Promise<void> {
       const manifest = loadManifest(found, "entry");
       // An entry inside a package nested here would build as that package's program.
       const holder = findManifest(dirname(realpathSync(join(manifest.dir, manifest.entry))));
-      if (holder !== undefined && realpathSync(holder) !== realpathSync(found!)) throw fieldError(found, "entry", `the entry '${manifest.entry}' is a file inside the package '${loadManifest(holder).name}'; a package's entry is one of its own files`);
+      if (holder !== undefined && realpathSync(holder) !== realpathSync(found!)) throw fieldError(found, "entry", "manifest.entryInPackage", [manifest.entry, loadManifest(holder).name]);
       target = relative(process.cwd(), join(manifest.dir, manifest.entry));
       if (out === undefined) out = join(manifest.dir, "target", release ? "release" : "debug", manifest.name);
       if (values["emit-llvm"] !== true && command !== "check" && values.check !== true) mkdirSync(dirname(out), { recursive: true });
