@@ -50,6 +50,7 @@ import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type
 import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
+import { formatUnused, unused } from "./unused.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, readReport, sources, survey, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
@@ -3374,6 +3375,32 @@ function schemaFile(file: string, named: string, pretty: boolean, out: string | 
   return process.exit(0);
 }
 
+// `fishc unused`: the files, exports and dependencies of the package around `dir` that none of its
+// entry points reach, as text or JSON.
+/** @throws {IoError} */
+function unusedIn(dir: string, json: boolean): i64 {
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) fail(`fishc unused: '${dir}' isn't a directory; give a package's directory, or run it inside one`);
+  const found = findManifest(dir);
+  let root = dir;
+  let entries: string[] = [];
+  let dependencies: string[] = [];
+  if (found !== undefined) {
+    try {
+      const m = loadManifest(found);
+      root = m.dir;
+      entries = [join(m.dir, m.entry), join(m.dir, m.lib)];
+      for (const d of m.dependencies) dependencies.push(d.name);
+    } catch (e) {
+      if (!(e instanceof CompileError)) throw e;
+      console.error(painted(e, relative(process.cwd(), found!), readFileSync(found!, "utf8")));
+      return 1;
+    }
+  }
+  const u = unused(root, entries, dependencies);
+  console.log(json ? indented(JSON.stringify(u)) : formatUnused(u));
+  return 0;
+}
+
 // A directory `fishc survey` can read, holding TypeScript.
 /** @throws {IoError} */
 function checkProject(dir: string, fish: boolean = false) {
@@ -4016,6 +4043,10 @@ async function main(): Promise<void> {
   if (command === "bind") {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
     bindFile(positionals[2]!, values.out, positionals.slice(3));
+  }
+  if (command === "unused") {
+    if (positionals.length > 2 || flags.some((k) => k !== "json" && k !== "panic")) fail(usageOf("unused"));
+    process.exit(unusedIn(positionals.length > 1 ? positionals[1]! : ".", values.json === true));
   }
   if (command === "survey") {
     const dirs = positionals.slice(1);
