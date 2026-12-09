@@ -32,7 +32,7 @@ import { Expressions } from "./values.fsh";
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
-import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, identifiers, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
+import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
 import { deprecation } from "./docs.fsh";
 import { Control } from "./control.fsh";
@@ -74,6 +74,57 @@ function parentOf(arenas: Ref<Arenas>, at: InstanceId): InstanceId | undefined {
 function nestedFunctions(list: Ref<Stmt[]>): usize[] {
   let out: usize[] = [];
   for (const s of list) if (s.kind === "function" && s.body !== undefined && !s.async) out.push(s.id);
+  return out;
+}
+
+// What makes a lifted function apart from the body around it, in messages.
+function liftKind(fn: Ref<Func>, overloaded: boolean): string {
+  if (overloaded) return "overloaded";
+  if (fn.typeParams.some((p) => !isLifetime(p))) return "generic";
+  return fn.generator ? "a generator" : "mutually recursive";
+}
+
+// The nested functions that call one another, each with the group it is lifted in: those it
+// reaches through calls and that reach it back, with every function any of them reaches.
+function mutualGroups(functions: Ref<usize[]>, named: Ref<Map<usize, string>>, uses: Ref<Map<usize, Set<string>>>): Map<usize, usize[]> {
+  let reach = new Map<usize, Set<usize>>();
+  for (const id of functions) {
+    let seen = new Set<usize>();
+    let todo: usize[] = [id];
+    while (todo.length > 0) {
+      const at = todo.pop()!;
+      const called = uses.get(at)!;
+      for (const other of functions) {
+        if (other !== at && !seen.has(other) && called.has(named.get(other)!)) {
+          seen.add(other);
+          todo.push(other);
+        }
+      }
+    }
+    reach.set(id, seen);
+  }
+  let groups: Set<usize>[] = [];
+  for (const id of functions) {
+    const from = reach.get(id)!;
+    if (!from.has(id)) continue;
+    let group = new Set<usize>([...from]);
+    group.add(id);
+    // Groups sharing a function are one.
+    let apart: Set<usize>[] = [];
+    while (groups.length > 0) {
+      const other = groups.pop()!;
+      if ([...other].some((m) => group.has(m))) {
+        for (const m of other) group.add(m);
+      } else apart.push(other);
+    }
+    apart.push(group);
+    groups = apart;
+  }
+  let out = new Map<usize, usize[]>();
+  for (const group of groups) {
+    const members = functions.filter((f) => group.has(f));
+    for (const m of members) out.set(m, members.slice());
+  }
   return out;
 }
 
@@ -4896,19 +4947,37 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
 
   // Nested functions go right after the declarations of the variables they use, as early as
   // that allows, so a call before a function's own statement still finds it, as JavaScript's
-  // hoisting does. A function using another goes after it.
-  hoist(list: Mut<Stmt[]>): void {
+  // hoisting does. A function using another goes after it. Functions calling one another are
+  // lifted together, so each goes after what any of them uses.
+  hoist(this: Mut<this>, list: Mut<Stmt[]>): void {
     // An async one takes over what it uses when it is made, so it stays where it is written.
     const functions = nestedFunctions(list);
     if (functions.length === 0) return;
+    let uses = new Map<usize, Set<string>>();
+    let named = new Map<usize, string>();
+    for (const s of list) {
+      if (s.kind !== "function" || s.body === undefined || !functions.includes(s.id)) continue;
+      uses.set(s.id, freeNames(s.params, s.body));
+      named.set(s.id, s.name);
+    }
+    const groups = mutualGroups(functions, named, uses);
+    for (const [id, members] of groups) {
+      let stmts: Stmt[] = [];
+      for (const s of list) if (members.includes(s.id)) stmts.push(cloneStmt(s));
+      this.state.groups.set(id, stmts);
+    }
     for (let pass: usize = 0; pass < functions.length; pass++) {
       for (const id of functions) {
         let removed = list.splice(list.findIndex((s) => s.id === id), 1);
         const fn = removed.pop()!;
-        const used = fn.kind === "function" && fn.body !== undefined ? freeNames(fn.params, fn.body) : new Set<string>();
-        const name = fn.kind === "function" ? fn.name : "";
+        const members: usize[] = groups.has(id) ? groups.get(id)!.slice() : [id];
+        let used = new Set<string>();
+        for (const m of members) {
+          const called = uses.get(m)!;
+          for (const n of called) if (!members.some((o) => named.get(o) === n)) used.add(n);
+        }
         let at = 0;
-        for (let i = 0; i < list.length; i++) if (declaredNames(list[i]!).some((n) => n !== name && used.has(n))) at = i + 1;
+        for (let i = 0; i < list.length; i++) if (declaredNames(list[i]!).some((n) => used.has(n))) at = i + 1;
         list.splice(at as i64, 0, fn);
       }
     }
@@ -5388,7 +5457,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   // A generic function written in a body, or a generic arrow a const holds, is a generic
-  // function of its own, instantiated per call, so it can use nothing of the body around it.
+  // function of its own, instantiated per call, taking what it uses of the body around it.
   /** @throws {CompileError} */
   lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func, overloaded: boolean): undefined {
     this.lifted(cloneStmt(s), name, fn, `'${name}'`, overloaded, undefined, undefined);
@@ -5443,28 +5512,68 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // spreading a statement has no `overloadNames` or `signature` field to read here.
   /** @throws {CompileError} */
   lifted(this: Mut<this>, key: Stmt | Expr, name: string, fn: Func, who: string, overloaded: boolean, implName: string | undefined, implSymbol: string | undefined): string {
-    const own = fn.typeParams.some((p) => !isLifetime(p));
-    const kind = overloaded ? "overloaded" : own || !fn.generator ? "generic" : "a generator";
-    if (holdsNode({ of: "stmts", node: fn.body }, (n) => n.of === "expr" && n.node.kind === "this")) {
-      throw new CompileError("E0409", `${who} is ${overloaded ? "overloaded, so it is made apart from the function around it" : kind === "generic" ? "generic, so it is made anew for each call" : "a generator, so it is made apart from the function around it"} and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
+    const implFrom = implName ?? "";
+    let used = this.liftedUses(fn, name, who, liftKind(fn, overloaded), !overloaded && name !== "", implFrom, []);
+    const known = this.cx.tables.liftedFunctions.get(key);
+    if (known !== undefined) return known.symbol;
+    const symbol = this.liftSymbol(name, fn.start);
+    used.siblings.set(name, { symbol, env: used.env.slice() });
+    this.liftedAs(key, name, fn, symbol, used.env, used.siblings, implFrom, implSymbol ?? "");
+    return symbol;
+  }
+
+  // A group of nested functions that call each other, lifted together when the first of them is
+  // met: each takes every local any of them uses, so each can pass them on to the others.
+  /** @throws {CompileError} */
+  liftGroup(this: Mut<this>, s: Ref<Stmt>): undefined {
+    if (!this.cx.tables.liftedFunctions.has(s)) {
+      let members: Stmt[] = [];
+      const group = this.state.groups.get(s.id)!;
+      for (const m of group) members.push(cloneStmt(m));
+      let names: string[] = [];
+      for (const m of members) if (m.kind === "function") names.push(m.name);
+      let env: string[] = [];
+      let siblings = new Map<string, { symbol: string; env: string[] }>();
+      for (const m of members) {
+        if (m.kind !== "function" || m.body === undefined) continue;
+        const used = this.liftedUses({ ...m, body: m.body.slice() }, m.name, `'${m.name}'`, liftKind({ ...m, body: m.body.slice() }, false), true, "", names);
+        for (const n of used.env) if (!env.includes(n)) env.push(n);
+        for (const [n, l] of used.siblings) siblings.set(n, { symbol: l.symbol, env: l.env.slice() });
+      }
+      for (const m of members) if (m.kind === "function") siblings.set(m.name, { symbol: this.liftSymbol(m.name, m.start), env: env.slice() });
+      for (const m of members) {
+        if (m.kind !== "function" || m.body === undefined) continue;
+        this.liftedAs(cloneStmt(m), m.name, { ...m, body: m.body.slice() }, siblings.get(m.name)!.symbol, env, siblings, "", "");
+      }
     }
-    // It is checked apart from the body around it, so a name that body declares anywhere,
-    // before or after, a sibling generic function or a type parameter included, would mean
-    // something else inside it. A named function takes the locals in sight that it uses as
-    // parameters of its own, and calls a function lifted before it in sight by what it was
-    // lifted to, passing on what that one takes.
+    const empty = this.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "empty", start: s.start, end: s.end });
+    return this.statement(empty) as undefined;
+  }
+
+  // The locals of this body a function lifted out of it takes, and the functions lifted before it
+  // that it calls, after refusing what it can't take. It is checked apart from the body around
+  // it, so a name that body declares anywhere, before or after, a sibling generic function or a
+  // type parameter included, would mean something else inside it. A named function takes the
+  // locals in sight that it uses as parameters of its own, and calls a function lifted before it
+  // in sight by what it was lifted to, passing on what that one takes. `group` names the
+  // functions lifted with it, which it calls as they are lifted.
+  /** @throws {CompileError} */
+  liftedUses(this: Mut<this>, fn: Ref<Func>, name: string, who: string, kind: string, capturing: boolean, implName: string, group: Ref<string[]>): { env: string[]; siblings: Map<string, { symbol: string; env: string[] }> } {
+    if (holdsNode({ of: "stmts", node: fn.body }, (n) => n.of === "expr" && n.node.kind === "this")) {
+      throw new CompileError("E0409", `${who} is ${kind === "generic" ? "generic, so it is made anew for each call" : `${kind}, so it is made apart from the function around it`} and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
+    }
     const around = new Set([...declaredIn(this.f()), ...this.scopeNames(), ...this.scopeList().flatMap((s) => [...s.keys()])]);
-    const capturing = !overloaded && name !== "";
     let env: string[] = [];
     let siblings = new Map<string, { symbol: string; env: string[] }>();
-    // The names it uses that it doesn't declare anywhere itself, a loop's variable included.
+    // A name it declares in an inner block, a loop's variable say, may still mean a local in
+    // sight elsewhere in it, so only one with none in sight is its own.
     const ownNames = declaredIn(fn);
-    let uses: string[] = [...identifiers(fn.body)].filter((n) => !ownNames.has(n));
+    let uses: string[] = [...freeNames(fn.params, fn.body)];
     for (let k: usize = 0; k < uses.length; k++) {
       const n = uses[k]!;
-      if (n === name || n === implName || env.includes(n) || siblings.has(n)) continue;
+      if (n === name || n === implName || group.includes(n) || env.includes(n) || siblings.has(n)) continue;
       const local = this.lookup(n, undefined);
-      if (!around.has(n) && local === undefined) continue;
+      if ((!around.has(n) || ownNames.has(n)) && local === undefined) continue;
       const sibling = capturing && local !== undefined ? this.cx.localOf(local).generic : undefined;
       if (sibling !== undefined) {
         const lifted = this.cx.tables.arenas.bodyOf(sibling);
@@ -5484,20 +5593,23 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     };
     const typed = fn.params.some((p) => holdsNode({ of: "param", node: p }, outer)) || (fn.returnType !== undefined && holdsNode({ of: "typeNode", node: fn.returnType }, outer)) || holdsNode({ of: "stmts", node: fn.body }, outer);
     if (typed) throw new CompileError("E0409", `${who} is ${kind}, so it is made apart from the function around it and can't use its types; declare it at the top level`, fn.start, fn.end);
-    const known = this.cx.tables.liftedFunctions.get(key);
-    if (known !== undefined) return known.symbol;
-    const id = nextId(this.cx.tables.ids);
-    // Named by where it sits in the body around it, so it keeps its name whatever was lifted before
-    // it, and by its place in the file when two bodies named alike lift at the same place.
+    return { env, siblings };
+  }
+
+  // Named by where it sits in the body around it, so it keeps its name whatever was lifted before
+  // it, and by its place in the file when two bodies named alike lift at the same place.
+  liftSymbol(this: Mut<this>, name: string, start: usize): string {
     const enclosing = this.f();
-    let symbol = `${enclosing.name}.${name !== "" ? name : "arrow"}+${fn.start - enclosing.start}`;
-    if (this.cx.byName.has(symbol)) symbol = `${symbol}@${fn.start}`;
-    siblings.set(name, { symbol, env: env.slice() });
-    // Its calls of itself call what it was lifted to.
-    // Plain strings, not the optional parameters: a closure reading those leaves this method's
-    // generic instance partly untyped, and codegen then fails on it.
-    const implFrom = implName ?? "";
-    const implTo = implSymbol ?? "";
+    const symbol = `${enclosing.name}.${name !== "" ? name : "arrow"}+${start - enclosing.start}`;
+    return this.cx.byName.has(symbol) ? `${symbol}@${start}` : symbol;
+  }
+
+  // Adds a lifted function as `symbol`, taking the locals `env` names after its own parameters.
+  // Its calls of itself and of `siblings` call what they were lifted to, passing on what each
+  // takes; an overload signature's function calls its implementation, `implFrom`, as `implTo`.
+  /** @throws {CompileError} */
+  liftedAs(this: Mut<this>, key: Stmt | Expr, name: string, fn: Func, symbol: string, env: Ref<string[]>, siblings: Ref<Map<string, { symbol: string; env: string[] }>>, implFrom: string, implTo: string): void {
+    const id = nextId(this.cx.tables.ids);
     walk({ of: "stmts", node: fn.body }, (n) => {
       if (n.of === "expr" && n.node.kind === "call" && n.node.callee.kind === "ident" && siblings.has(n.node.callee.name)) {
         const callee: Ref<Extract<Expr, { kind: "ident" }>> = n.node.callee;
@@ -5528,11 +5640,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (env.length > 0) {
       let body = this.cx.tables.arenas.bodyMut(added);
       body.scope = scope;
-      body.env = env;
+      body.env = env.slice();
     }
     this.cx.byName.set(symbol, added);
     this.cx.funcs.push(added);
-    return symbol;
   }
 
   // Whether `this` may be used: a constructor's can't until every field is assigned, nor can
