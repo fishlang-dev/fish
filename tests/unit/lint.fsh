@@ -3,7 +3,7 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { REJECTS } from "../../src/migrate.fsh";
+import { message } from "../../src/messages.fsh";
 import { fishc, ran, read, same, type Ran } from "./support.fsh";
 
 // A fresh directory for one test, by its real path.
@@ -42,7 +42,7 @@ function dir(top: string, name: string, files: Ref<[string, string][]>): string 
 }
 
 function reject(rule: string): string {
-  return REJECTS[rule]!;
+  return message(`migrate.reject${rule}`, []);
 }
 
 function guidedG7(): string {

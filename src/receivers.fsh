@@ -17,7 +17,7 @@ import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
-import { type Call, type Context, article, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
+import { type Call, type Context, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 
 // Members reached through a value: enum variants, copies and clones, receivers and the classes
@@ -267,37 +267,38 @@ export class Receivers<C extends Context> {
       if (r.kind === "dyn") dyn = true;
       if (r.kind === "future" && r.name.startsWith("promise await")) promised = true;
     }
-    if (permit) throw cloneRefused("can't clone a 'Semaphore' or a 'Permit', or a value holding one: a semaphore's slots are counted, so share it inside a shared value or a class instead", at, by);
+    if (permit) throw cloneRefused("expr.cloneSemaphore", [], at, by);
     let rust: ClassType | undefined = undefined;
     const behind = isRefType(this.typing(), stored) ? this.typing().rec(stored).to : stored;
     const reached = this.typing().partsOf(behind);
     for (const u of reached) if (rust === undefined && rustClassOf(this.typing(), u) !== undefined && isClassType(this.typing(), u)) rust = u;
     if (rust !== undefined) {
       const name = rustClassOf(this.ctx.tables().typing, rust)!.name;
-      if (this.expecting().cls(rust).methods.has("clone")) throw cloneRefused(`can't clone a value holding a Rust '${name}' as a whole; clone each '${name}' with its 'clone()'`, at, by);
-      throw cloneRefused(`can't clone a Rust '${name}'${rustClassOf(this.ctx.tables().typing, behind) !== undefined ? "" : ", or a value holding one,"} unless its class declares 'clone(): ${name}', which calls its Clone`, at, by);
+      if (this.expecting().cls(rust).methods.has("clone")) throw cloneRefused("expr.cloneRustEach", [name], at, by);
+      throw cloneRefused(rustClassOf(this.ctx.tables().typing, behind) !== undefined ? "expr.cloneRust" : "expr.cloneRustHolding", [name], at, by);
     }
     // An instance with a disposer is copied only as its class says, or two would be disposed.
     let disposed: ClassType | undefined = undefined;
     for (const u of reached) if (disposed === undefined && this.typing().disposable(u) && isClassType(this.typing(), u)) disposed = u;
     if (disposed !== undefined) {
       const name = this.typing().rec(disposed).name;
-      if (this.expecting().cls(disposed).methods.has("clone")) throw cloneRefused(`can't clone a value holding a '${name}' as a whole, since a '${name}' has a '[Symbol.dispose]' method and is copied only by its own 'clone()'; clone each '${name}' with its 'clone()'`, at, by);
-      throw cloneRefused(`can't clone a '${name}'${behind === disposed ? "" : ", or a value holding one"}: it has a '[Symbol.dispose]' method, which would then run for the copy too; declare 'clone(): ${name}' on the class to say what a copy is`, at, by);
+      if (this.expecting().cls(disposed).methods.has("clone")) throw cloneRefused("expr.cloneDisposableEach", [name], at, by);
+      throw cloneRefused(behind === disposed ? "expr.cloneDisposable" : "expr.cloneDisposableHolding", [name], at, by);
     }
     // An array method's copy of a Dyn may panic, which unwinds as a Dyn's own copy does; only
     // `clone()` written on a value holding one asks for its Dyns to be cloned one by one.
-    if (!dyns && kindOf(this.typing(), stored) !== "dyn" && dyn) throw cloneRefused("can't clone a value holding a Dyn, whose clone may fail at run time; clone its Dyns one by one", at, by);
+    if (!dyns && kindOf(this.typing(), stored) !== "dyn" && dyn) throw cloneRefused("expr.cloneDyn", [], at, by);
     const inner = this.typing().holdsInterior(stored);
     if (inner !== undefined) {
       const which = this.typing().rec(inner).which;
-      throw cloneRefused(`can't clone ${inner === stored ? "" : "a value holding "}${article(which)}, which is changed in place wherever it is shared; make a new one from what it holds`, at, by);
+      const an = /^[aeiou]/i.test(which);
+      throw cloneRefused(inner === stored ? (an ? "expr.cloneInteriorAn" : "expr.cloneInterior") : an ? "expr.cloneInteriorHoldingAn" : "expr.cloneInteriorHolding", [which], at, by);
     }
-    if (this.typing().holdsHandle(stored)) throw cloneRefused("can't clone a JoinHandle, or a value holding one: only one place can await a task's result, so pass the handle itself", at, by);
+    if (this.typing().holdsHandle(stored)) throw cloneRefused("expr.cloneHandle", [], at, by);
     // Its value is given once, so a copy awaited after the first would find nothing to give.
-    if (promised) throw cloneRefused("can't clone a Promise made with 'new Promise', or a value holding one: its value is given once, to one await; await it once and share the value", at, by);
+    if (promised) throw cloneRefused("expr.clonePromise", [], at, by);
     // Two mutable references to one thing can't be.
-    if (this.typing().holdsMut(type)) throw cloneRefused("can't clone a value holding a mutable reference ('Mut'), since the copy would change the same thing", at, by);
+    if (this.typing().holdsMut(type)) throw cloneRefused("expr.cloneMut", [], at, by);
   }
 
   // The type of a member call's receiver, unless it is `super` or a class's name.

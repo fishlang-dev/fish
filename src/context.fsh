@@ -1104,9 +1104,10 @@ export function identName(x: Ref<Expr>): string | undefined {
   return x.kind === "ident" ? x.name : undefined;
 }
 
-// Why a value can't be cloned, said of an array method `by` that gives clones of elements.
-export function cloneRefused(why: string, at: Ref<Span>, by: string | undefined): CompileError {
-  return by !== undefined ? catalogued("E0213", "expr.clonesElements", [by!, why], at.start, at.end) : new CompileError("E0213", why, at.start, at.end);
+// Why a value can't be cloned, the catalog's `key` with `args`; said of an array method `by` that
+// gives clones of elements, it is the key's `Elements` form, naming `by` first.
+export function cloneRefused(key: string, args: string[], at: Ref<Span>, by: string | undefined): CompileError {
+  return by !== undefined ? catalogued("E0213", `${key}Elements`, [by!, ...args], at.start, at.end) : catalogued("E0213", key, args, at.start, at.end);
 }
 
 // How many arguments a call or `new` is written with.

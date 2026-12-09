@@ -1,11 +1,11 @@
 import { catalogued, noted, noteSaid, said } from "../../src/diag.fsh";
 import { CATALOGS, ENGLISH, filled, languages, message, translated, translatedFound } from "../../src/messages.fsh";
-import { parse, type Span } from "../../src/parser.fsh";
+import { parse, parseWithComments, type Span } from "../../src/parser.fsh";
 import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
 import { componentOf } from "../../src/component.fsh";
 import { checkQuery, parseSchema } from "../../src/sql.fsh";
 import { testOf } from "../../src/tests.fsh";
-import { editionOf } from "../../src/migrate.fsh";
+import { editionOf, migrations } from "../../src/migrate.fsh";
 import { unsupported } from "../../src/unsupported.fsh";
 import { same } from "./support.fsh";
 
@@ -327,6 +327,23 @@ test("each form not supported yet is a whole message of its own", () => {
   same(message("unsupported.asyncClosuresHoldingRustValue", ["v"]), "async closures holding a Rust value, as this one holds 'v', are not supported yet", "a capture an async closure can't copy");
   same(message("comptime.unsupportedOperatorOn", ["**", "i8"]), "'**' on 'i8' isn't supported in comptime code yet", "an operator comptime can't run");
   same(message("comptime.unsupportedSetMethod", ["union"]), "calling 'union' on a Set isn't supported in comptime code yet", "a Set method comptime can't run");
+});
+
+test("clone refusals, lint texts and comptime's refusals choose between whole messages", () => {
+  same(message("expr.cloneInteriorHoldingAn", ["Atomic"]), "can't clone a value holding an 'Atomic', which is changed in place wherever it is shared; make a new one from what it holds", "a value holding an Atomic");
+  same(message("expr.cloneRustElements", ["map", "Conn"]), "'map' gives clones of the array's elements, and can't clone a Rust 'Conn' unless its class declares 'clone(): Conn', which calls its Clone", "an array method's clone of a Rust value");
+  same(message("migrate.strictStrings", ["=="]), "'==' becomes '===', as both sides are strings", "a loose comparison of strings");
+  same(message("migrate.varScopedCapturedInLoop", []), "'var' belongs to the whole function, and here that matters: a closure in the loop captures it; rename or move it, then use 'let' or 'const'", "a var a loop's closure captures");
+  same(message("migrate.guideG11Names", ["a", "b"]).slice(0, 47), "'a' and 'b' hold one value, changed through one", "two names for one value");
+  same(message("comptime.refusedRust", ["open"]), "the Rust function 'open' can't run while compiling: comptime code only computes values", "a Rust call while compiling");
+  same(message("reads.notListed", ["a.txt"]), "'a.txt' isn't listed under [comptime] reads in fish.toml; add a glob that matches it, as in reads = [\"a.txt\"]", "a file the globs don't list");
+});
+
+test("a lint hit carries its message's key and arguments", () => {
+  const src = "var a = 1;\n";
+  const hits = migrations(parseWithComments(src, { last: 0 }), src);
+  const said = hits.filter((h) => h.rule === "A1").map((h) => `${h.key ?? ""} | ${h.message ?? ""}`).join("\n");
+  same(said, `migrate.varBecomesConst | ${message("migrate.varBecomesConst", [])}`, "a var nothing assigns again");
 });
 
 test("a form not supported yet is refused by key", () => {
