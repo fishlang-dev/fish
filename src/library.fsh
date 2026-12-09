@@ -1296,6 +1296,61 @@ export class Library<C extends Context> {
     return { type: t, what: "'JSON.parse'" };
   }
 
+  // Whether `t` is the dynamic `Json` value, or a reference to one: its union, or a union holding
+  // it, as a Map's `get` gives `Json | null`.
+  /** @throws {CompileError} */
+  jsonValue(this: Mut<this>, t: Type): boolean {
+    if (!this.ctx.decls().aliases.has(JSON_VALUE_NAME)) return false;
+    const r = recOf(this.typing(), t);
+    const held = r !== undefined && r.kind === "ref" ? r.to : t;
+    const named: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: 0, end: 0 };
+    const json = this.ctx.resolveType(named);
+    const want = this.unionParts(json);
+    const got = this.unionParts(held);
+    return got.length === want.length && got.every((m) => want.includes(m));
+  }
+
+  // A union's members, a member standing for a union taken apart too.
+  private unionParts(this: Mut<this>, t: Type): Type[] {
+    const r = recOf(this.typing(), this.typing().unfold(t));
+    if (r === undefined || r.kind !== "union") return [t];
+    let parts: Type[] = [];
+    for (const m of r.members) {
+      const inner = recOf(this.typing(), this.typing().unfold(m));
+      const members = inner !== undefined && inner.kind === "union" ? inner.members : [m];
+      for (const x of members) if (!parts.includes(x)) parts.push(x);
+    }
+    return parts;
+  }
+
+  // `v.a` on a dynamic `Json`: its field `a`, or null where v is no object or has none, so a path
+  // `v.a.b` reads as far as it goes.
+  /** @throws {CompileError} */
+  jsonField(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Type {
+    if (this.ctx.exprsState.writing === e.id) throw new CompileError("E0502", `a 'Json' value's properties are read, not written; narrow it with 'instanceof Map' and call 'set', as in 'if (v instanceof Map) v.set("${e.name}", x)'`, e.start, e.end);
+    const at = { start: e.start, end: e.end };
+    const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: e.name, ...at };
+    const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "json field", ...at };
+    const none: TypeNode[] = [];
+    const call: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: helper, args: [cloneExpr(e.object), key], typeArgs: none, optional: false, ...at };
+    const made = this.expecting().become(e, call);
+    return this.ctx.typeOf(made);
+  }
+
+  // `v.at(pointer)` on a dynamic `Json`: the value a JSON Pointer names, like '/items/0/name', or
+  // null where it names nothing.
+  /** @throws {CompileError} */
+  jsonAt(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (e.args.length !== 1) throw new CompileError("E0504", "'at' on a 'Json' value takes a JSON Pointer, like 'v.at(\"/items/0/name\")'", e.start, e.end);
+    const pointer: Ref<Expr> = e.args[0]!;
+    if (pointer.kind === "string" && pointer.value !== "" && !pointer.value.startsWith("/")) throw new CompileError("E0504", `a JSON Pointer is empty or starts with '/', like '/${pointer.value}'`, pointer.start, pointer.end);
+    const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "json at", start: callee.start, end: callee.end };
+    const none: TypeNode[] = [];
+    const by: Expr = { ...e, callee: helper, args: [cloneExpr(callee.object), cloneExpr(pointer)], typeArgs: none };
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
   // `structuredClone(x)`: a deep copy, which is `x.clone()`. JavaScript's can't copy a function,
   // so this refuses one too, though a closure can be cloned.
   /** @throws {CompileError} */
