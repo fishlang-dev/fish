@@ -1967,17 +1967,26 @@ export class Interop<C extends Context> {
     }
     if (this.receivers().linked(callee)) throw unsupported(`optional chains calling '${which}' methods`, callee);
     if (e.args.length !== 1) throw new CompileError("E0506", `'${method}' takes 1 argument, a callback like 'v => ...'`, e.start, e.end);
-    if (e.args[0]!.kind !== "arrow") throw unsupported(`callbacks passed to '${method}' by name; write the arrow function in place`, e.args[0]!);
     const of = this.typing().rec(t).of;
     const kept = this.ctx.tables().typing.lowerKeepingBrands(of);
+    const given: Ref<Expr> = e.args[0]!;
+    // A function given by name gets the value whole, where a value with interior-mutable parts
+    // lends a sharing callback only its fields.
+    if (given.kind !== "arrow" && sharing && this.typing().interiorMutable(kept)) {
+      const shown = this.receivers().placeText(given);
+      throw new CompileError("E0304", `${counting ? "an Rc's" : "a shared value's"} '${method}' lends its callback only the fields of a value with interior-mutable parts, which '${shown}' would get whole; write the arrow in place, as in '(v) => ${shown}(v.field)'`, given.start, given.end);
+    }
+    const made = this.namedFunction(given);
+    const callback: Ref<Expr> = made !== undefined ? made : given;
+    if (callback.kind !== "arrow") throw new CompileError("E0506", `'${method}' takes an arrow function written in place, or a function by name`, callback.start, callback.end);
     const held = this.ctx.tables().typing.refType(kept, method !== "read");
     const signature = this.ctx.tables().typing.functionType(["value"], [held], "void");
     this.ctx.tables().typing.lockCallbacks.set(signature, method);
     if (sharing) this.ctx.tables().typing.sharedCallbacks.add(signature);
     if (counting) this.ctx.tables().typing.rcCallbacks.add(signature);
-    this.ctx.expect(e.args[0]!, signature);
-    const ran = this.lockCallback(method, held, e.args[0]!);
-    return trying ? this.lockTried(ran.type, e.args[0]!) : ran;
+    this.ctx.expect(callback, signature);
+    const ran = this.lockCallback(method, held, callback);
+    return trying ? this.lockTried(ran.type, callback) : ran;
   }
 
   // What 'tryLock' gives: null when the lock is held, as Rust's try_lock gives WouldBlock, or else
