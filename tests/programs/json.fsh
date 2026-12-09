@@ -909,3 +909,59 @@ function main(): void throws JsonError {
     console.log(JSON.stringify(e.message));
   }
 }
+// case: json_parse_fixed
+// expect: 1 2.5 -3
+// expect: 7 a b
+// expect: 4 6
+// expect: [1,2.5,-3]
+// A fixed array reads exactly its length, at the top level and inside other values.
+type Shot = { id: i64; tags: FixedArray<string, 2> };
+function main() throws JsonError {
+  const v = JSON.parse<FixedArray<f64, 3>>("[1, 2.5, -3]");
+  console.log(v[0], v[1], v[2]);
+  const s = JSON.parse<Shot>("{\"tags\": [\"a\", \"b\"], \"id\": 7}");
+  console.log(s.id, s.tags[0], s.tags[1]);
+  const grid = JSON.parse<FixedArray<i64, 2>[]>("[[1, 2], [3, 4]]");
+  console.log(grid[1][0], grid[0][1] + grid[1][1]);
+  console.log(JSON.stringify(v));
+}
+// case: json_parse_fixed_failures
+// expect: expected an array of 3 at $
+// expect: expected an array of 3 at $
+// expect: expected f64 at $[1]
+// expect: expected array at $
+// expect: expected an array of 2 at $.tags
+// expect: expected string at $.tags[1]
+// expect: ok 0
+// A fixed array of any other length fails as a tuple does, dropping what it read.
+type Named = { tags: FixedArray<string, 2> };
+function tryV(s: string) {
+  try {
+    const v = JSON.parse<FixedArray<f64, 3>>(s);
+    console.log("ok", v[0]);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function tryN(s: string) {
+  try {
+    const n = JSON.parse<Named>(s);
+    console.log("ok", n.tags[0]);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main() {
+  tryV("[1, 2]");
+  tryV("[1, 2, 3, 4]");
+  tryV("[1, \"x\", 3]");
+  tryV("{}");
+  tryN("{\"tags\": [\"a\", \"c\", \"d\"]}");
+  tryN("{\"tags\": [\"a\", 1]}");
+  try {
+    const e = JSON.parse<FixedArray<i64, 0>>("[]");
+    console.log("ok", e.length);
+  } catch (e) {
+    console.log(e.message);
+  }
+}

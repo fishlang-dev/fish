@@ -1227,7 +1227,6 @@ export class Library<C extends Context> {
     this.interop().jsonable(t, { start: written.start, end: written.end }, "read from");
     if (this.typing().holdsRef(t)) throw catalogued("E0509", "expr.jsonParseRefs", [this.typing().show(t)], written.start, written.end);
     if (this.ctx.tables().typing.holdsPattern(t)) throw unsupported("unsupported.templateLiteralPatternTypesInJson", written);
-    if (this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "fixed")) throw unsupported("unsupported.fixedSizeArraysInJsonParse", written);
     if (this.typing().holdsPart(t, (u) => this.typing().isTuple(u) && this.typing().tailOf(u as ObjectType).length > 0)) throw unsupported("unsupported.tuplesWithElementsAfterRestInJsonParse", written);
     // Reading builds an instance without its constructor, so nothing would say it is one to dispose.
     if (this.typing().holdsPart(t, (u) => this.typing().disposable(u))) throw catalogued("E0509", "expr.jsonParseDisposable", [], written.start, written.end);
