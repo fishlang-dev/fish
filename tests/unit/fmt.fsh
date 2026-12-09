@@ -95,6 +95,34 @@ test("--check writes nothing, lists the unformatted files and exits 1, and exits
   done(top);
 });
 
+test("--diff writes nothing, prints each change as a unified diff git applies, and exits 1, or 0 when all are formatted", () => {
+  const top = fresh();
+  const dir = files(top, "diff", [["a.fsh", messy()], ["b.fsh", tidy()], ["c.fsh", "let x=[1,2]"]]);
+  const patch = "--- a/a.fsh\n+++ b/a.fsh\n@@ -1 +1 @@\n-const   a=1\n+const a = 1;\n--- a/c.fsh\n+++ b/c.fsh\n@@ -1 +1 @@\n-let x=[1,2]\n\\ No newline at end of file\n+let x = [1, 2];\n";
+  ran(fmt(dir, ["--diff", "a.fsh", "b.fsh", "c.fsh"]), 1, patch, "", "--diff");
+  ran(fmt(dir, ["a.fsh", "--check", "--diff"]), 1, "--- a/a.fsh\n+++ b/a.fsh\n@@ -1 +1 @@\n-const   a=1\n+const a = 1;\n", "", "--diff beside --check");
+  same([at(dir, "a.fsh"), at(dir, "c.fsh")].join("|"), [messy(), "let x=[1,2]"].join("|"), "the files");
+  ran(fmt(dir, ["--diff", "b.fsh"]), 0, "", "", "--diff on a formatted file");
+  writeFileSync(join(dir, "p.diff"), patch);
+  const applied = spawnSync("git", ["apply", "p.diff"], { cwd: dir });
+  assert(applied.status === 0, `git apply: ${applied.stderr}`);
+  same([at(dir, "a.fsh"), at(dir, "c.fsh")].join("|"), [tidy(), "let x = [1, 2];\n"].join("|"), "the files once the diff is applied");
+  done(top);
+});
+
+test("--diff keeps three lines of context, joins changes whose contexts meet, and starts a hunk for those apart", () => {
+  const top = fresh();
+  const dir = files(top, "hunks", []);
+  let written = "";
+  for (let i: i64 = 0; i < 20; i++) written += i === 1 || i === 7 || i === 18 ? `let a${i}=${i}\n` : `let a${i} = ${i};\n`;
+  let want = "--- a/<stdin>\n+++ b/<stdin>\n@@ -1,11 +1,11 @@\n let a0 = 0;\n-let a1=1\n+let a1 = 1;\n";
+  for (let i: i64 = 2; i < 7; i++) want += ` let a${i} = ${i};\n`;
+  want += "-let a7=7\n+let a7 = 7;\n let a8 = 8;\n let a9 = 9;\n let a10 = 10;\n@@ -16,5 +16,5 @@\n let a15 = 15;\n let a16 = 16;\n let a17 = 17;\n-let a18=18\n+let a18 = 18;\n let a19 = 19;\n";
+  ran(fmt(dir, ["-", "--diff"], written), 1, want, "", "- --diff");
+  ran(fmt(dir, ["-", "--diff"], tidy()), 0, "", "", "- --diff, formatted");
+  done(top);
+});
+
 test("- formats standard input to standard output, and with --check exits 1 on unformatted input", () => {
   const top = fresh();
   const dir = files(top, "stdin", []);
@@ -150,10 +178,10 @@ test("a rewritten file keeps its mode, a read-only or missing one is reported, a
 test("a flag fmt doesn't take, or - beside other paths, prints usage and exits 2, and an unknown flag exits 2", () => {
   const top = fresh();
   const dir = files(top, "usage", [["a.fsh", tidy()]]);
-  const cases: string[][] = [["--release", "a.fsh"], ["-", "a.fsh"]];
+  const cases: string[][] = [["--release", "a.fsh"], ["-", "a.fsh"], ["--diff=x", "a.fsh"]];
   for (const args of cases) {
     const run = fmt(dir, args.clone());
-    assert(run.code === 2 && run.err.includes("usage: fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]..."), `${args.join(" ")}: exit code ${run.code}, stderr: ${run.err}`);
+    assert(run.code === 2 && run.err.includes("usage: fishc fmt [<path>...] [-p <member>] [--check] [--diff] [--exclude <glob>]..."), `${args.join(" ")}: exit code ${run.code}, stderr: ${run.err}`);
   }
   const unknown = fmt(dir, ["--fast", "a.fsh"]);
   assert(unknown.code === 2 && unknown.err.includes("Unknown option '--fast'"), `--fast: exit code ${unknown.code}, stderr: ${unknown.err}`);
