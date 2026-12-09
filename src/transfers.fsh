@@ -7,7 +7,8 @@ import { CompileError } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { idOf, type FixedRecord, copyField, type FixedType, type DynType, type Field, readsFrom, redundantBang, bare, type ClassType, type ObjectType, type UnionType, isNumeric, type Type } from "./typing.fsh";
+import { idOf, type FixedRecord, copyField, type FixedType, type DynType, type Field, readsFrom, redundantBang, bare, type ClassType, type ObjectType, type UnionType, isNumeric, integerInfo, type Integer, type Type } from "./typing.fsh";
+import { DTRACE_REFERENCES, dtraceSymbols, probeKind, semaphore, stapsdtCall } from "./probes.fsh";
 import { innerOf, keepsAll, keepsPart, unboxes } from "./places.fsh";
 import { isDyn } from "./context.fsh";
 import { C_TYPES, type CodegenHost, Hooks, Pad, RustGiven, cStructOf, consumeChild, crossed, crossing, declared, exprKey, plain, rustGiven, shimGives, shimmed, unwrappedConsume } from "./emit.fsh";
@@ -1317,6 +1318,11 @@ export class Transfers<H extends CodegenHost> {
       if (at !== undefined) return this.rustInvoke(target, pointer, args, at, hooks);
       return this.rustInvoke(target, pointer, args, undefined, hooks);
     }
+    if (this.host.bodyAt(target).probe === true) {
+      this.probe(target, args);
+      hooks.after?.(this.host);
+      return undefined;
+    }
     if (this.host.bodyAt(target).foreign === true && shimmed(this.host.tables.typing, this.host.tables.arenas.instanceOf(target)!)) return this.shimInvoke(target, args, hooks);
     const values = (pointer !== undefined && pointer !== "") ? [`ptr ${pointer}`, ...args] : args;
     // A narrow value crosses to C widened, both ways.
@@ -1369,6 +1375,66 @@ export class Transfers<H extends CodegenHost> {
     const resultType2 = this.host.resultType(target);
     const part = this.host.bodyAt(target).self?.constructor !== true;
     return this.unpacked(resultType2, result, type, at!, hooks, part);
+  }
+
+  // A probe's call: when a tracer has it enabled, its arguments as words and C strings handed to
+  // the tracepoint. The program's strings are given up after, as a call taking them would.
+  probe(this: Mut<this>, target: InstanceId, args: Ref<string[]>): void {
+    const name = this.host.bodyAt(target).name;
+    const params = this.host.inst(target).signature!;
+    let values: string[] = [];
+    // Every probe argument is a word, a boolean or a pointer, whose LLVM type has no space.
+    for (let i: usize = 0; i < params.length; i++) values.push(args[i]!.slice(args[i]!.indexOf(" ") + 1));
+    const kind = probeKind(this.host.tables.session.build?.triple ?? "", process.platform);
+    if (kind !== undefined) {
+      const on = this.host.temp();
+      let fire = "";
+      if (kind === "dtrace") {
+        for (const line of DTRACE_REFERENCES) this.host.emit(line);
+        const symbols = dtraceSymbols(name, params);
+        const enabled = this.host.temp();
+        this.host.emit(`${enabled} = call i32 ${symbols.enabled}()`);
+        this.host.emit(`${on} = icmp ne i32 ${enabled}, 0`);
+        fire = symbols.probe;
+      } else {
+        const count = this.host.temp();
+        this.host.emit(`${count} = load volatile i16, ptr @${semaphore(name)}, align 2`);
+        this.host.emit(`${on} = icmp ne i16 ${count}, 0`);
+      }
+      const [enabledBlock, done] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${on}, label %${enabledBlock}, label %${done}`);
+      this.host.startBlock(enabledBlock);
+      let passed: string[] = [];
+      let strings: string[] = [];
+      let signed: boolean[] = [];
+      for (let i: usize = 0; i < params.length; i++) {
+        const t = params[i]!;
+        const v = values[i]!;
+        if (t === "string") {
+          const c = this.host.temp();
+          this.unwinding(`call ptr @fsh_rt_str_cstring(ptr ${v})`, c);
+          strings.push(c);
+          passed.push(`ptr ${c}`);
+          signed.push(false);
+          continue;
+        }
+        const wide = t === "boolean" || !integerInfo(t as Integer).signed ? "zext" : "sext";
+        const llvm = this.host.llvm(t);
+        let word = v;
+        if (llvm !== "i64") {
+          word = this.host.temp();
+          this.host.emit(`${word} = ${wide} ${llvm} ${v} to i64`);
+        }
+        passed.push(`i64 ${word}`);
+        signed.push(wide === "sext");
+      }
+      if (kind === "dtrace") this.host.emit(`call void ${fire}(${passed.join(", ")})`);
+      else this.host.emit(stapsdtCall(name, params, signed, passed));
+      for (const c of strings) this.host.emit(`call void @fsh_rt_free(ptr ${c})`);
+      this.host.emit(`br label %${done}`);
+      this.host.startBlock(done);
+    }
+    for (let i: usize = 0; i < params.length; i++) if (params[i]! === "string") this.host.dispose(values[i]!, "string");
   }
 
   // After a C function the program declared returns, its errno is kept for lastError(); std's

@@ -239,3 +239,102 @@ async function main() {
   const a = await loader.load(1);
   console.log(a);
 }
+// case: stream_pipeline
+// expect: 2,4,6,8
+// expect: 10,12,14,16
+// expect: 18,20
+// Results come out in the source's order though later items finish first.
+import { buffered, mapStream, batched } from "std:async";
+async function* numbers(n: i64): AsyncGenerator<i64> {
+  for (let i = 1; i <= n; i++) yield i;
+}
+async function slowDouble(n: i64): Promise<i64> {
+  await sleep(5 * (4 - n % 4));
+  return n * 2;
+}
+async function main() {
+  let out = numbers(10) |> buffered(%, 2) |> mapStream(%, 3, slowDouble) |> batched(%, 4);
+  for await (const b of out) console.log(b.join(","));
+}
+// case: stream_backpressure
+// expect: 10,20,30,40,50,60,70,80,90,100,110,120,130,140,150,160,170,180,190,200
+// expect: true true
+// expect: true
+// No more than the concurrency run at once, and a slow consumer keeps the source from running
+// further ahead than each stage holds.
+import { buffered, mapStream } from "std:async";
+const made = new Atomic<i64>(0);
+const lead = new Atomic<i64>(0);
+const running = new Atomic<i64>(0);
+const peak = new Atomic<i64>(0);
+async function* counted(n: i64): AsyncGenerator<i64> {
+  for (let i = 1; i <= n; i++) {
+    made.add(1);
+    yield i;
+  }
+}
+async function slow(n: i64): Promise<i64> {
+  const now = running.add(1) + 1;
+  if (now > peak.load()) peak.store(now);
+  await sleep(5 * (4 - n % 4));
+  running.sub(1);
+  return n * 10;
+}
+async function main() {
+  let seen: i64 = 0;
+  let out = counted(20) |> mapStream(%, 3, slow);
+  let got: i64[] = [];
+  for await (const v of out) {
+    seen++;
+    const ahead = made.load() - seen;
+    if (ahead > lead.load()) lead.store(ahead);
+    got.push(v);
+    await sleep(3);
+  }
+  console.log(got.join(","));
+  console.log(peak.load() <= 3, lead.load() <= 4);
+  made.store(0);
+  lead.store(0);
+  seen = 0;
+  let b = counted(20) |> buffered(%, 4);
+  for await (const _v of b) {
+    seen++;
+    const ahead = made.load() - seen;
+    if (ahead > lead.load()) lead.store(ahead);
+    await sleep(2);
+  }
+  console.log(lead.load() <= 5);
+}
+// case: stream_empty_and_batches
+// expect: 0
+// expect: a,b,c|d,e
+import { buffered, mapStream, batched } from "std:async";
+async function* none(): AsyncGenerator<string> {
+  for (const s of ["x"]) if (s === "y") yield s;
+}
+async function* letters(): AsyncGenerator<string> {
+  for (const s of ["a", "b", "c", "d", "e"]) yield s;
+}
+async function same(s: string): Promise<string> {
+  return s;
+}
+async function main() {
+  let count: i64 = 0;
+  let empty = none() |> buffered(%, 1) |> mapStream(%, 2, same);
+  for await (const _s of empty) count++;
+  console.log(count);
+  let parts: string[] = [];
+  let bs = letters() |> batched(%, 3);
+  for await (const b of bs) parts.push(b.join(","));
+  console.log(parts.join("|"));
+}
+// case: stream_size_zero
+// panic: batched's size must be at least 1
+import { batched } from "std:async";
+async function* one(): AsyncGenerator<i64> {
+  yield 1;
+}
+async function main() {
+  let bs = one() |> batched(%, 0);
+  for await (const b of bs) console.log(b.length);
+}

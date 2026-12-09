@@ -8987,6 +8987,9 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   if (n.blocking !== undefined) {
     out.push({ name: "blocking", value: { kind: "boolean", value: n.blocking } });
   }
+  if (n.probe !== undefined) {
+    out.push({ name: "probe", value: { kind: "boolean", value: n.probe } });
+  }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
   }

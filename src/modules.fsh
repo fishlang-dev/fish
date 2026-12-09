@@ -81,7 +81,10 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
     throw e;
   }
   withoutUnusedOpenSsl(loader.modules);
-  for (const m of loader.modules) compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:") });
+  for (const m of loader.modules) {
+    const enabled = m.pkg === undefined || loader.fish === undefined ? undefined : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
+    compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:"), pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!] });
+  }
   const reads = readsFor(loader.modules.map((m) => m.path));
   let at: ReadsAt = [];
   for (let i: usize = 0; i < loader.modules.length; i++) {
@@ -1015,6 +1018,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
 function decorated(s: Ref<Stmt>): boolean {
   const d: Ref<Stmt> = s.kind === "export" ? s.body : s.kind === "exportDefault" && s.declaration !== undefined ? s.declaration : s;
   if (d.kind === "function") return d.macro || (d.decorators !== undefined && d.decorators.length > 0);
+  if (d.kind === "declare" && d.body.kind === "function") return (d.body.decorators !== undefined && d.body.decorators.length > 0) || d.body.params.some((p) => p.decorators.length > 0);
   if (d.kind === "class") return d.decorators.length > 0 || d.members.some((m) => m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0);
   if (d.kind === "typeAlias") return d.decorators !== undefined && d.decorators.length > 0;
   if (d.kind === "interface") return d.decorators !== undefined && d.decorators.length > 0;

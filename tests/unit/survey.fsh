@@ -6,8 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReport, formatReportMarkdown, grade, readReport, scanFiles, survey, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
-import { fishc, root, same, type Ran } from "./support.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { fishc, read, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
   return join(root(), "tests", "survey", "sample");
@@ -1101,4 +1101,88 @@ test("a spread argument is a guided rewrite unless it spreads a name the file ty
     "}",
     "",
   ].join("\n"), ["spread: 1"]);
+});
+
+test("--files lists the files waiting on nothing first, then by fewest blockers", () => {
+  const dir = project([
+    ["d.ts", 'import vm from "vm";\nexport function f(m: WeakMap<object, number>): void {}\n'],
+    ["c.ts", 'import vm from "vm";\n'],
+    ["b.ts", "export function f(x: any): void {}\n"],
+    ["a.ts", "var a = 1;\n"],
+  ]);
+  const text = formatReadiness(readiness(dir));
+  same(text, [
+    "fishc survey --files: 4 files, 2 waiting on nothing in Fish",
+    "",
+    "ready to port, fewest rewrites first",
+    "  a.ts  (1 line, 0 rewrites)",
+    "  b.ts  (1 line, 1 rewrite)",
+    "",
+    "waiting on Fish, fewest blockers first",
+    "  c.ts  (1 line, 0 rewrites): node:vm (1)",
+    "  d.ts  (2 lines, 0 rewrites): WeakMap and WeakSet over Rc (1), node:vm (1)",
+  ].join("\n"), "the text");
+  same(cli(["survey", dir, "--files"]).out, `${text}\n`, "the command");
+  const json = cli(["survey", dir, "--files", "--json"]);
+  try {
+    const parsed = JSON.parse<{ files: { file: string; blockers: { name: string; count: usize }[] }[] }>(json.out);
+    same(parsed.files.map((f) => `${f.file} ${f.blockers.length}`).join(", "), "a.ts 0, b.ts 0, c.ts 1, d.ts 2", "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse: ${e.message}\n${json.out}${json.err}`);
+  }
+  const clash = cli(["survey", dir, "--files", "--rank"]);
+  assert(clash.code === 2 && clash.err.includes("leave out --rank and --compare"), clash.err);
+  const md = cli(["survey", dir, "--files", "--format", "md"]);
+  assert(md.code === 2 && md.err.includes("--files prints as text or json"), md.err);
+  done(dir);
+});
+
+test("require calls and the Buffer and process globals count as built-in uses, with what of each is used", () => {
+  const dir = project([
+    ["a.ts", 'const fs = require("fs");\nexport const t = fs.readFileSync("x", "utf8");\n'],
+    ["b.ts", 'const { spawn } = require("child_process");\nexport const p = process.argv.length + process.hrtime()[0];\nexport const b = Buffer.from("a").length + Buffer.poolSize;\n'],
+    ["c.ts", 'import { readFileSync, watchFile } from "node:fs";\n'],
+  ]);
+  const r = survey(dir);
+  const all: Ref<Builtin[] | undefined> = r.builtins;
+  list(all !== undefined ? all.map((b) => `${b.module} ${b.files}/${b.used}: ${b.functions.map((f) => `${f.name} ${f.files}${f.fish ? "" : " (not in Fish)"}`).join(", ")}`) : [], [
+    "fs 2/2: readFileSync 2, watchFile 1 (not in Fish)",
+    "buffer 1/1: from 1, poolSize 1 (not in Fish)",
+    "child_process 1/1: spawn 1 (not in Fish)",
+    "process 0/1: argv 1, hrtime 1 (not in Fish)",
+  ], "the built-ins");
+  const text = formatReport(r);
+  assert(text.includes("                         readFileSync 2, watchFile 1 (not in Fish)"), text);
+  assert(/  process\s+1 file   in std: std:process, .*, none waiting/.test(text), text);
+  done(dir);
+});
+
+test("--fail-on-worse exits 1 when the grade, the score or a rejected construct gets worse", () => {
+  const dir = project([["a.ts", "export const a = 1;\n"]]);
+  const base = join(dir, "base.json");
+  try {
+    writeFileSync(base, JSON.stringify(survey(dir)));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const same0 = cli(["survey", dir, "--compare", base, "--fail-on-worse"]);
+  assert(same0.code === 0 && same0.err === "", `${same0.code}: ${same0.err}`);
+  try {
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\nexport const b = eval(\"2\");\n");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  try {
+    const why = worse(compare(readReport(read(base)), survey(dir)));
+    assert(why.some((w) => w.startsWith("the score rose from 0 to ")), why.join("\n"));
+    assert(why.some((w) => w.startsWith("eval and new Function") && w.endsWith(": 0 -> 1")), why.join("\n"));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const gated = cli(["survey", dir, "--compare", base, "--fail-on-worse"]);
+  assert(gated.code === 1 && gated.err.includes("fishc survey: worse than the baseline: the score rose"), `${gated.code}: ${gated.err}`);
+  assert(gated.out.includes("grade "), gated.out);
+  const alone = cli(["survey", dir, "--fail-on-worse"]);
+  assert(alone.code === 2 && alone.err.includes("give the baseline with --compare"), alone.err);
+  done(dir);
 });
