@@ -2591,7 +2591,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.errorsHoldingReferences": "errors holding references are not supported yet",
   "unsupported.exports": "exports are not supported yet",
   "unsupported.fixedArraysMutableReferences": "fixed arrays of mutable references are not supported yet",
-  "unsupported.fixedSizeArraysInJsonParse": "fixed-size arrays in 'JSON.parse' are not supported yet",
   "unsupported.forAwaitLoopsInTryWith": "'for await' loops in a 'try' with a 'finally' are not supported yet",
   "unsupported.forAwaitLoopsInsideMatchArms": "'for await' loops inside match arms are not supported yet",
   "unsupported.forInLoopsOverVariableDeclared": "'for...in' loops over a variable declared outside them are not supported yet",
