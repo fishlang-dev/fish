@@ -513,6 +513,39 @@ export function findBrotli(target: Ref<Target>): OpenSsl {
   return { missing: "fishc build: brotli, in std:compress and std:zlib, needs libbrotlienc and libbrotlidec, which weren't found; install brotli (brew install brotli on macOS, apt install libbrotli-dev on Debian and Ubuntu, apk add brotli-dev on Alpine) and build the program again" };
 }
 
+const IMAGE_LIBS = ["-lturbojpeg", "-lpng16", "-lwebp"];
+
+// libjpeg-turbo, libpng and libwebp for `target`, which std:image's codecs are compiled and linked
+// with: found as brotli is, through pkg-config, Homebrew's prefixes or the system's headers, and
+// only in the sysroot for another target; or why they aren't there.
+export function findImageCodecs(target: Ref<Target>): OpenSsl {
+  const headers = ["turbojpeg.h", "png.h", join("webp", "encode.h")];
+  const at = target.compile.indexOf("--sysroot");
+  const sysroot = at >= 0 ? target.compile[(at + 1) as usize] : undefined;
+  if (sysroot !== undefined || target.compile.includes("-target")) {
+    if (sysroot !== undefined && headers.every((h) => existsSync(join(sysroot, "usr", "include", h)))) return { compile: [], link: [...IMAGE_LIBS] };
+    const where = sysroot === undefined ? "no sysroot was given" : `the sysroot ${sysroot} lacks their headers`;
+    return { missing: `fishc build: std:image needs libjpeg-turbo, libpng and libwebp built for ${target.triple}, and ${where}; install them into a sysroot for that target and build the program again` };
+  }
+  const flags = pkgConfigFlags("libturbojpeg libpng libwebp");
+  if (flags !== undefined) return { compile: flags.filter((f) => f.startsWith("-I")), link: flags.filter((f) => !f.startsWith("-I")) };
+  let compile: string[] = [];
+  let link: string[] = [];
+  const homes: [string, string][] = [["jpeg-turbo", "turbojpeg.h"], ["libpng", "png.h"], ["webp", join("webp", "encode.h")]];
+  for (const [name, header] of homes) {
+    const dir = ["/opt/homebrew/opt", "/usr/local/opt"].map((d) => join(d, name)).find((d) => existsSync(join(d, "include", header)));
+    if (dir !== undefined) {
+      compile.push("-I");
+      compile.push(join(dir, "include"));
+      link.push("-L");
+      link.push(join(dir, "lib"));
+    } else if (!existsSync(join("/usr/include", header))) {
+      return { missing: "fishc build: std:image needs libjpeg-turbo, libpng and libwebp, which weren't all found; install them (brew install jpeg-turbo libpng webp on macOS, apt install libturbojpeg0-dev libpng-dev libwebp-dev on Debian and Ubuntu, apk add libjpeg-turbo-dev libpng-dev libwebp-dev on Alpine) and build the program again" };
+    }
+  }
+  return { compile, link: [...link, ...IMAGE_LIBS] };
+}
+
 export const ALLOCATORS = ["mimalloc", "jemalloc"];
 
 // The allocator `fsh_rt_alloc` is built over when `--allocator` names one: found as OpenSSL is,
