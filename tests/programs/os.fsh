@@ -39,10 +39,10 @@ function main() {
   console.log(hostname(), os.hostname().length > 0);
 }
 // case: os_unknown_member
-// error: 'std:os' has no export named 'cpus'; it has 'hostname', 'tmpdir', 'constants', 'homedir', 'platform', 'availableParallelism', 'devNull', 'endianness', 'loadavg'
+// error: 'std:os' has no export named 'networkInterfaces'; it has 'hostname', 'tmpdir'
 import os from "node:os";
 function main() {
-  console.log(os.cpus());
+  console.log(os.networkInterfaces());
 }
 // case: os_unknown_import
 // error: 'std:os' has no export named 'nope'
@@ -102,4 +102,19 @@ function main() {
 import { platform } from "node:os";
 function main() {
   console.log(platform());
+}
+// case: os_system_info
+// expect: "\n" true true true true true
+// expect: true true true
+// expect: true true true
+// os.type() and os.platform() agree, the free memory is part of the total, and each CPU has times.
+import os from "node:os";
+import { EOL, cpus, userInfo } from "node:os";
+function main() {
+  const t = os.type();
+  console.log(JSON.stringify(EOL), os.arch() === process.arch, (t === "Darwin" && os.platform() === "darwin") || (t === "Linux" && os.platform() === "linux"), os.release().length > 0, os.totalmem() >= os.freemem(), os.uptime() > 0);
+  const u = userInfo();
+  console.log(u.uid >= 0, u.username.length > 0, u.homedir.length > 0);
+  const c = cpus();
+  console.log(c.length > 0, c[0]!.model.length > 0, c.every((x) => x.times.idle >= 0));
 }

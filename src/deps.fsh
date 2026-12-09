@@ -27,6 +27,7 @@ function equivalents(): Map<string, Equivalent> {
   // p-all runs a list of tasks and rejects with the first to fail.
   m.set("p-all", IN_STD("taskGroup, with { maxConcurrent: n } for a concurrency limit"));
   m.set("p-map", IN_STD("std:async's mapConcurrent"));
+  add(m, ["streaming-iterables", "it-batch", "it-parallel-batch"], IN_STD("std:async's buffered, mapStream and batched"));
   add(m, ["lodash.debounce", "debounce", "just-debounce-it"], IN_STD("std:async's debounce"));
   add(m, ["lodash.throttle", "throttle-debounce"], IN_STD("std:async's throttle and debounce"));
   m.set("dataloader", IN_STD("std:async's DataLoader"));
@@ -93,6 +94,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
+  add(m, ["peggy", "pegjs"], IN_STD("std:peg's @grammar, typed from labels rather than actions"));
   add(m, ["fast-xml-parser", "sax", "saxes", "xml2js", "xmlbuilder", "xmlbuilder2"], IN_STD("std:xml's XmlParser, parseXml and XmlBuilder"));
   add(m, ["smol-toml", "@iarna/toml", "toml", "@ltd/j-toml"], IN_STD("std:toml's parseToml<T>"));
   add(m, ["@msgpack/msgpack", "msgpackr", "msgpack-lite", "msgpack5"], IN_STD("@derive(MessagePack), with toMessagePack and fromMessagePack"));
@@ -100,6 +102,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["testcontainers", "@testcontainers/postgresql", "@testcontainers/redis"], IN_STD("std:services's postgres, redis and container, torn down with the test"));
   add(m, ["supertest", "light-my-request"], IN_STD("std:testclient's testClient, sending requests to a Router in process"));
   m.set("nodemailer", IN_STD("std:smtp's createTransport and sendMail"));
+  add(m, ["@react-email/components", "@react-email/render", "react-email", "html-to-text"], IN_STD("std:email's components, renderEmail and plainText"));
   add(m, ["sd-notify", "systemd-socket", "socket-activation"], IN_STD("std:systemd's ready and watchdog, and listeners taken from LISTEN_FDS by bind"));
   m.set("eventemitter3", PLANNED("EventTarget and EventEmitter"));
   add(m, ["inquirer", "prompts"], PLANNED("Interactive prompts"));
