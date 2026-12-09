@@ -267,3 +267,92 @@ const TypeError = 5;
 async function main(): Promise<void> {
   console.log(TypeError, new Response("hi").status);
 }
+// case: error_stack
+// stderr: Error: deep
+// stderr:     at inner (error_stack.fsh:7:10)
+// stderr:     at outer (error_stack.fsh:10:13)
+// stderr:     at main (error_stack.fsh:14:17)
+// An Error records where it was made, innermost first, each frame at the call it was making.
+function inner(): Error {
+  return new Error("deep");
+}
+function outer(): Error {
+  const e = inner();
+  return e;
+}
+function main() {
+  console.error(outer().stack);
+}
+// case: error_stack_subclass
+// expect: 3
+// stderr: Boom: bad
+// stderr:     at Boom.constructor (error_stack_subclass.fsh:12:5)
+// stderr:     at thrower (error_stack_subclass.fsh:17:9)
+// stderr:     at main (error_stack_subclass.fsh:21:5)
+// stderr: Error
+// stderr:     at main (error_stack_subclass.fsh:26:17)
+// A subclass's stack is headed by the name and message it has when read, and an Error with no
+// message by its name alone.
+class Boom extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Boom";
+  }
+}
+function thrower(): void throws Boom {
+  throw new Boom("bad");
+}
+function main() {
+  try {
+    thrower();
+  } catch (b) {
+    console.error(b.stack);
+    console.log(b.stack.split("\n").length - 1);
+  }
+  console.error(new Error().stack);
+}
+// case: error_stack_limit
+// expect: 11
+// expect:     at down (error_stack_limit.fsh:6:13)
+// Only the innermost 10 frames are kept, as V8 keeps by default.
+function down(n: i64): Error {
+  if (n === 0) return new Error("bottom");
+  const e = down(n - 1);
+  return e;
+}
+function main() {
+  const lines = down(30).stack.split("\n");
+  console.log(lines.length);
+  console.log(lines[10]!.replace(/\(.*\//, "("));
+}
+// case: error_stack_type_error
+// expect: TypeError: wrong
+// expect: 2
+// TypeError records its stack too.
+function main() {
+  const lines = new TypeError("wrong").stack.split("\n");
+  console.log(lines[0]!);
+  console.log(lines.length);
+}
+// case: error_stack_release
+// mode: release
+// expect: Error: deep
+// expect: Boom
+// A release build keeps no frames, so a stack is its header alone.
+class Boom extends Error {
+  constructor() {
+    super();
+    this.name = "Boom";
+  }
+}
+function main() {
+  console.log(new Error("deep").stack);
+  console.log(new Boom().stack);
+}
+// case: error_stack_comptime
+// expect: Error: made while compiling
+// An Error made while compiling has no frames.
+const STACK = comptime new Error("made while compiling").stack;
+function main() {
+  console.log(STACK);
+}
