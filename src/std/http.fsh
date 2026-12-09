@@ -1282,7 +1282,10 @@ type __routerNext = (req: Request) => Promise<Response>;
 type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response>;
 // Each route's method, split path, handler, whether it takes every path below its own, and the
 // middleware of the routers mounted around it, outermost first, added together under one lock.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][] };
+// The routes' segments also form a tree, node 0 its root, that a request's path walks to the routes
+// it can match: `edges` keys a node and a literal segment, or `\0:` for a :param, to the next node,
+// `ends` lists the routes ending at each node, and `dynamic` the prefix and '*' routes it can't hold.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[] };
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
@@ -1785,7 +1788,9 @@ class Router {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
     const handlers: ServeHandler[] = [];
     const groups: __routerMiddleware[][] = [];
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups };
+    const ends: usize[][] = [[]];
+    const dynamic: usize[] = [];
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, edges: new Map<string, usize>(), ends, dynamic };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -1860,6 +1865,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(false);
       t.groups.push(none);
+      Router.index(t);
     });
   }
 
@@ -1894,6 +1900,7 @@ class Router {
         mine.handlers.push(handler);
         mine.prefixes.push(prefixed);
         mine.groups.push(group);
+        Router.index(mine);
       });
     }
   }
@@ -1924,6 +1931,7 @@ class Router {
       t.handlers.push(handler);
       t.prefixes.push(true);
       t.groups.push(none);
+      Router.index(t);
     });
   }
 
@@ -2097,13 +2105,58 @@ class Router {
   // :params it reads, whether it is a prefix route, and the index after it.
   private static find(t: Ref<__routerRoutes>, method: string, have: Ref<string[]>, start: usize): { handler: ServeHandler; params: string[]; prefix: boolean; next: usize; group: __routerMiddleware[] } | null {
     const head = method === "HEAD";
-    for (let i = start; i < t.paths.length; i++) {
+    for (const i of Router.candidates(t, have)) {
+      if (i < start) continue;
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
       const found = Router.match(t.paths[i], have, t.prefixes[i]);
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
     return null;
+  }
+
+  // Puts the route added last in the tree, or in the dynamic list when it is a prefix or ends in '*'.
+  private static index(t: Mut<__routerRoutes>) {
+    const i = t.paths.length - 1;
+    const path = t.paths[i].clone();
+    if (t.prefixes[i] || (path.length > 1 && path[path.length - 1] === "*")) {
+      t.dynamic.push(i);
+      return;
+    }
+    let node: usize = 0;
+    for (const seg of path) {
+      const key = String(node) + (seg.startsWith(":") ? "\0:" : "/" + seg);
+      const next = t.edges.get(key);
+      if (next !== undefined) node = next;
+      else {
+        const made = t.ends.length;
+        t.ends.push([]);
+        t.edges.set(key, made);
+        node = made;
+      }
+    }
+    t.ends[node].push(i);
+  }
+
+  // The routes a path can match, in the order they were added: those the tree reaches through its
+  // segments, a :param taking any but an empty one, and every dynamic route.
+  private static candidates(t: Ref<__routerRoutes>, have: Ref<string[]>): usize[] {
+    let out = t.dynamic.clone();
+    let nodes: usize[] = [0];
+    for (const seg of have) {
+      let next: usize[] = [];
+      for (const n of nodes) {
+        const literal = t.edges.get(String(n) + "/" + seg);
+        if (literal !== undefined) next.push(literal);
+        const param = seg.length > 0 ? t.edges.get(String(n) + "\0:") : undefined;
+        if (param !== undefined) next.push(param);
+      }
+      nodes = next;
+      if (nodes.length === 0) break;
+    }
+    for (const n of nodes) for (const i of t.ends[n]) out.push(i);
+    out.sort((a, b) => (a < b ? -1 : 1));
+    return out;
   }
 
   // The router with state its handlers and middleware are given, as axum's with_state: each
