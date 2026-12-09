@@ -313,6 +313,12 @@ class Loader {
       if (holder !== undefined && !samePackage(holder.dir, this.fish, path)) throw new CompileError("E0903", `'${specifier}' is a file inside the package '${holder.manifest.name}'; import it by name, as '${holder.manifest.name}'`, s.start, s.end);
     }
     const text = readWith(read, target);
+    // A TS-compat .ts file isn't compiled: a Fish file importing it runs it in the JS engine, as
+    // a package, typed from its own source and bundled by its path from the importing file.
+    if (!std && target.endsWith(".ts") && this.editionAt(target, text) === "ts-compat") {
+      const real = realpathSync(target);
+      return this.packageModule(cx, path, `./${relative(dirname(realpathSync(path)), real)}`, s, importing, real);
+    }
     const shown = relative(dirname(this.entry), target);
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
   }
@@ -365,9 +371,10 @@ class Loader {
   // What an import from a package names, as a module of its own: the declarations of the names it
   // imports, each where the package declares it, as JS declarations.
   /** @throws {CompileError | IoError} */
-  packageModule(this: Mut<this>, cx: Mut<Compilation>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>): Module {
+  // `file` is a local .ts file that is its own declarations.
+  packageModule(this: Mut<this>, cx: Mut<Compilation>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>, file?: string): Module {
     let reader = new DeclarationReader();
-    const exports = packageExports(cx.ids, reader, from, specifier, s, this.entry);
+    const exports = packageExports(cx.ids, reader, from, specifier, s, this.entry, file);
     const dir = dirname(realpathSync(from));
     let found: usize | undefined = undefined;
     for (let i: usize = 0; i < this.packages.length; i++) {
@@ -787,15 +794,9 @@ function membersUsed(statements: Ref<Stmt[]>, name: string): { name: string; sta
 // The exports of the package an import names, once each name it imports is found among them;
 // a name not found is refused saying what the package exports.
 /** @throws {CompileError | IoError} */
-function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: string, specifier: string, s: Ref<Stmt>, entry: string): Exports {
-  // A name a Node module has is that module, unless an npm package of that name is installed, as
-  // a bundler takes it.
-  const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
-  if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
-    throw new CompileError("E0908", `'${specifier}' is a Node module Fish's std doesn't have yet`, s.start, s.end);
-  }
-  if ("missing" in found) throw new CompileError("E0902", found.missing, s.start, s.end);
-  const exports = reader.exportsOf(ids, found.file, specifier);
+function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: string, specifier: string, s: Ref<Stmt>, entry: string, file: string | undefined): Exports {
+  const declarations = file ?? typingsOf(from, specifier, s);
+  const exports = reader.exportsOf(ids, declarations, file === undefined ? specifier : undefined);
   if (typeof exports === "string") throw new CompileError("E0902", exports, s.start, s.end);
   let names: string[] = [];
   if (s.kind === "import") {
@@ -812,9 +813,22 @@ function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: str
     // What a re-export couldn't reach may be where the name is.
     const unread = exports.problems.length > 0 ? `; ${exports.problems[0]}` : "";
     const at = specifierAt(s, missing);
-    throw new CompileError("E0902", `'${specifier}' has no export ${what}; its declarations in '${relative(dirname(entry), found.file)}' export ${listed}${unread}`, at.start, at.end);
+    throw new CompileError("E0902", `'${specifier}' has no export ${what}; its declarations in '${relative(dirname(entry), declarations)}' export ${listed}${unread}`, at.start, at.end);
   }
   return exports;
+}
+
+// The declaration file of a package a file imports.
+/** @throws {CompileError} */
+function typingsOf(from: string, specifier: string, s: Ref<Stmt>): string {
+  // A name a Node module has is that module, unless an npm package of that name is installed, as
+  // a bundler takes it.
+  const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
+  if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
+    throw new CompileError("E0908", `'${specifier}' is a Node module Fish's std doesn't have yet`, s.start, s.end);
+  }
+  if ("missing" in found) throw new CompileError("E0902", found.missing, s.start, s.end);
+  return found.file;
 }
 
 // Where an import or re-export names `name`, or the statement when it names it as its default.
