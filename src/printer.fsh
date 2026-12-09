@@ -4,7 +4,7 @@
 import { CompileError } from "./diag.fsh";
 import { dup, nextId, type Ids } from "./nodes.fsh";
 import { quoteTree, type QuoteField, type QuoteValue } from "./walk.fsh";
-import { cloneFunc, cloneTypeMember } from "./rebuild.fsh";
+import { cloneFunc, cloneInterface, cloneTypeMember } from "./rebuild.fsh";
 import {
   align, conditionalGroup, fill, group, ifBreak, indent, indentIfBreak, join, label, lineSuffix, newBreakParent, newHardline,
   newLine, newLineSuffixBoundary, newLiteralline, newSoftline, print, share, sharedDoc, unshared, type Doc,
@@ -1900,13 +1900,20 @@ class Printer {
           f.blocking = undefined;
           bare = f;
         }
+        // `@component.import declare interface` prints its decorators before `declare` too.
+        if (s.body.kind === "interface" && s.body.decorators !== undefined) {
+          let i = cloneInterface(s.body);
+          i.decorators = undefined;
+          bare = i;
+        }
         const declaredNode: Ref<Stmt> = bare !== undefined ? bare : s.body;
         const declared: At<"stmt"> = { sort: "stmt", node: declaredNode, key: "declaration", parent: upOf(path) };
         const list = this.commentsOf(s.body.id);
         let leading: Doc[] = [];
         for (const p of list) if (p.placement === "leading") leading.push(leadingComment(p, src, this.printComment(p)));
         const doc = this.statementDoc(declared, src);
-        return [leading, blocking ? ["@blocking", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        const printed: Doc = [blocking ? ["@blocking", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        return [leading, s.body.kind === "interface" ? this.macroDecorators(s.body.decorators, printed, path, src) : printed];
       }
       case "import":
         return this.importDoc(s, path, src);

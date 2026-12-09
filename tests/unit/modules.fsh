@@ -299,8 +299,9 @@ function checkerReaches(): string[] {
   return [
     "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "check", "classes", "coercion", "compilation", "comptime", "context", "control", "css", "csv", "declarations",
     "defaults", "destructuring", "diag", "docs", "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer",
-    "library", "loadenv", "locals", "match", "moves", "narrow", "nodes", "operations", "operators", "overloads", "ownership", "parseargs", "parser", "patterns", "places", "program",
-    "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "rust", "sizes", "sql", "std", "suggest", "toml", "tomlread", "typefns", "types", "typing", "unions",
+    "library", "loadenv", "locals", "match", "matchers", "messages", "moves", "narrow", "nodes", "nopanic", "operations", "operators", "overloads", "ownership", "parseargs", "parser",
+    "patterns", "places", "program", "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "routeclient", "rust", "sizes", "sql", "std", "suggest", "taint",
+    "toml", "tomlread", "typefns", "types", "typing", "unions",
     "uniprops", "unsupported", "values", "walk", "warnings",
   ];
 }
@@ -513,6 +514,8 @@ function classifyThrow(v: Ref<Expr>, cur: Ref<Item>): string[] {
   }
   // toml.fsh's `mismatch` makes the TomlError a TOML value of the wrong kind throws.
   if (v.kind === "call" && v.callee.kind === "ident" && v.callee.name === "mismatch") return ["TomlError"];
+  // comptime.fsh's `stopped` makes the Stop a refusal raised from the catalog throws.
+  if (cur.file === "comptime" && v.kind === "call" && v.callee.kind === "ident" && v.callee.name === "stopped") return ["Stop"];
   if (cur.file === "comptime" && v.kind === "ident") {
     if (v.name === "left") return ["Return", "Thrown"];
     if (v.name === "r") return ["Return"];

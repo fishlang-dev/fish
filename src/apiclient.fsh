@@ -4,7 +4,7 @@
 // method per operation answering with its JSON read as its type, nothing, or its own response, and
 // a request not answered ok thrown as std's ClientError.
 import { dig, member } from "./breaking.fsh";
-import { ident, methodName } from "./client.fsh";
+import { ident, methodName } from "./routeclient.fsh";
 import type { CompileError } from "./diag.fsh";
 import { Rewrites, walk, type Ids } from "./nodes.fsh";
 import { parse, type Stmt } from "./parser.fsh";

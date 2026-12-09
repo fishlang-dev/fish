@@ -9,8 +9,8 @@ import { aliasedSpecifier, type PathAlias } from "./manifest.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
-import { nextId, renumberExpr, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
-import { cloneExpr, clonePattern, cloneTypeNode } from "./rebuild.fsh";
+import { nextId, renumberExpr, respanFunc, Rewrites, shiftSpansStmts, type Ids } from "./nodes.fsh";
+import { cloneExpr, clonePattern, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { parse, parseWithComments, type Expr, type Func, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 
 // Top-level `test("name", () => { ... })` blocks, `test.each(cases)("name", (a, b) => { ... })`
@@ -313,16 +313,19 @@ export function ungroup(ids: Mut<Ids>, statements: Mut<Stmt[]>): string[] {
   let pending: Stmt[] = [];
   while (statements.length > 0) pending.push(statements.pop()!);
   let n: Counted = { next: 0 };
-  while (pending.length > 0) placed(ids, pending.pop()!, "", "", statements, groups, n);
+  let rewrites = new Rewrites();
+  while (pending.length > 0) placed(ids, rewrites, pending.pop()!, "", "", statements, groups, n);
+  rebuiltStmts(statements, rewrites);
   return groups;
 }
 
 type Counted = { next: usize };
 
 /** @throws {Error} */
-function placed(ids: Mut<Ids>, s: Stmt, prefix: string, group: string, out: Mut<Stmt[]>, groups: Mut<string[]>, n: Mut<Counted>): void {
+function placed(ids: Mut<Ids>, rewrites: Mut<Rewrites>, s: Stmt, prefix: string, group: string, out: Mut<Stmt[]>, groups: Mut<string[]>, n: Mut<Counted>): void {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "describe") {
-    out.push(prefix === "" ? s : named(s, prefix));
+    if (prefix !== "") named(rewrites, s, prefix);
+    out.push(s);
     groups.push(group);
     return;
   }
@@ -335,22 +338,18 @@ function placed(ids: Mut<Ids>, s: Stmt, prefix: string, group: string, out: Mut<
   if (body.kind === "arrow" || body.kind === "function") {
     let members = bodyStatements(ids, body);
     members.reverse();
-    while (members.length > 0) placed(ids, members.pop()!, `${prefix}${name.value} `, inner, out, groups, n);
+    while (members.length > 0) placed(ids, rewrites, members.pop()!, `${prefix}${name.value} `, inner, out, groups, n);
   }
 }
 
-// A test's statement inside groups, its name led by `prefix`, their names.
-function named(s: Stmt, prefix: string): Stmt {
-  let t = s;
-  if (t.kind === "expr" && t.expr.kind === "call") {
-    // A parameterized test's name is a template, where a percent sign is written twice.
-    const shown = t.expr.callee.kind === "call" ? prefix.replaceAll("%", "%%") : prefix;
-    let renamed: Expr | undefined = undefined;
-    const first: Ref<Expr | undefined> = t.expr.args[0];
-    if (first !== undefined && first.kind === "string") renamed = { id: first.id, kind: "string", value: `${shown}${first.value}`, start: first.start, end: first.end };
-    if (renamed !== undefined) t.expr.args[0] = renamed!;
-  }
-  return t;
+// A test's statement inside groups given its name led by `prefix`, their names, as a replacement
+// for the name's string.
+function named(rewrites: Mut<Rewrites>, t: Ref<Stmt>, prefix: string): void {
+  if (t.kind !== "expr" || t.expr.kind !== "call") return;
+  // A parameterized test's name is a template, where a percent sign is written twice.
+  const shown = t.expr.callee.kind === "call" ? prefix.replaceAll("%", "%%") : prefix;
+  const first: Ref<Expr | undefined> = t.expr.args[0];
+  if (first !== undefined && first.kind === "string") rewrites.replace(first, { id: first.id, kind: "string", value: `${shown}${first.value}`, start: first.start, end: first.end });
 }
 
 // The names of the tests the file at `path` declares, from its parse alone, so a run can build only

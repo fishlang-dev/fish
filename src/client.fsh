@@ -18,6 +18,7 @@ import type {
   TypeNode,
   TypeParam,
 } from "./parser.fsh";
+import { ident, methodName } from "./routeclient.fsh";
 import {
   literalText,
   tupleElements,
@@ -196,19 +197,6 @@ function shapeTs(
     default:
       return "unknown";
   }
-}
-
-// A method's name from its operation: the method, then each word of the path, as `getUsersId`.
-export function methodName(method: string, path: string): string {
-  let name = method;
-  for (const word of path.split(/[^A-Za-z0-9]+/))
-    if (word !== "") name += word[0].toUpperCase() + word.slice(1);
-  return name === method ? `${name}Root` : name;
-}
-
-export function ident(name: string): string {
-  const cleaned = name.replace(/[^A-Za-z0-9_$]/g, "_");
-  return /^[0-9]/.test(cleaned) ? `_${cleaned}` : cleaned;
 }
 
 function methodText(
