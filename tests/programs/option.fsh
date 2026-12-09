@@ -498,3 +498,37 @@ function main() {
 // expect: 1 3 null
 // expect: 11 11 12
 // expect: 101 101
+// case: option_fallback_other_type
+// A '??' whose fallback is another type gives the union of what the Option holds and the fallback.
+class Named {
+  constructor(public name: string) {}
+}
+function first(names: Ref<Named[]>, n: string): Ref<Named> | null {
+  for (const x of names) if (x.name === n) return x
+  return null
+}
+function pick(maybe: string | null, other: i64 | null): string | i64 | null {
+  return maybe ?? other
+}
+function main() {
+  const xs = [1, 2, 3]
+  const found = xs.find((x) => x > 1) ?? "none"
+  const missing = xs.find((x) => x > 5) ?? "none"
+  console.log(found, missing, typeof found, typeof missing)
+  const words = ["a" + "b", "c" + "d"]
+  const w = words.find((s) => s === "cd") ?? -1
+  const v = words.find((s) => s === "zz") ?? -1
+  console.log(w, v, typeof w === "string", typeof v === "number")
+  const named = [new Named("x"), new Named("y")]
+  const name = first(named, "y") ?? false
+  const none = first(named, "q") ?? false
+  if (typeof name === "boolean") console.log("no name")
+  else console.log(name.name)
+  console.log(none)
+  console.log(pick(null, null), pick(null, 4), pick("s", 4))
+}
+// expect: 2 none number string
+// expect: cd -1 true true
+// expect: y
+// expect: false
+// expect: null 4 s

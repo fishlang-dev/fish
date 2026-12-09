@@ -809,8 +809,29 @@ export class Operations<C extends Context> {
     const fallback = this.ctx.value(e.right);
     // An Option of a reference takes a place to lend as its fallback.
     const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
+    // A fallback of another type makes the union of the two, as TypeScript types it. A default
+    // a destructuring assignment adds meets its target's type, so it must fit what the Option holds.
+    if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option)) {
+      const widened = this.orEither(e, inner, fallback);
+      if (widened !== undefined) return widened;
+    }
     this.ctx.coerce(e.right, fallback, to, `type '${this.typing().show(fallback)}' is not assignable to type '${this.typing().show(to)}', what '${this.typing().show(option)}' holds`);
     return to;
+  }
+
+  // The union of what an Option holds, read through a reference, and a fallback of another type;
+  // undefined for a side no union holds, which keeps the fallback's error.
+  /** @throws {CompileError} */
+  private orEither(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, inner: Type, fallback: Type): Type | undefined {
+    const present = isRefType(this.typing(), inner) ? this.typing().rec(inner).to : inner;
+    const given = this.coercion().loaded(e.right, fallback);
+    for (const t of [present, given]) {
+      const kind = this.ctx.tables().typing.kindOf(t);
+      if (t === "void" || kind === "closure" || kind === "interface" || kind === "param" || kind === "generator") return undefined;
+    }
+    const union = this.ctx.tables().typing.unionType([present, given]);
+    this.ctx.coerceAs(e.right, given, union, "type ", " is not assignable to type ", "");
+    return union;
   }
 
   // Whether an expression of only literals could take this number type.
