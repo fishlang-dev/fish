@@ -157,9 +157,9 @@ export function sources(dir: string, fish: boolean = false, exclude: string[] = 
   return found;
 }
 
-// One file as surveyed: its non-blank lines, whether it could be read, and what it shows, in
-// source order.
-export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[] };
+// One file as surveyed: its non-blank lines, whether it could be read, what it shows, in
+// source order, and the npm packages it imports by value, by name.
+export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[]; packages: string[] };
 
 export function scanFiles(dir: string, fish: boolean = false, exclude: string[] = []): FileScan[] {
   let paths = sources(dir, fish, exclude);
@@ -186,16 +186,17 @@ function scanFile(path: string, file: string): FileScan {
   try {
     src = readFileSync(path, "utf8").replace(/^﻿/, "");
   } catch (e) {
-    return { file, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]], uses: [] };
+    return { file, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]], uses: [], packages: [] };
   }
   let lines: usize = 0;
   for (const l of src.split("\n")) if (l.trim() !== "") lines++;
   let findings: [string, Example][] = [];
   let uses: BuiltinUse[] = [];
+  let packages: string[] = [];
   try {
     let ids: { last: usize } = { last: 0 };
     let program = parse(src, ids);
-    let found = scan(path, program, uses);
+    let found = scan(path, program, uses, packages);
     while (found.length > 0) {
       const f = found.shift()!;
       findings.push([f.id, example(file, src, f.at, f.module)]);
@@ -215,13 +216,13 @@ function scanFile(path: string, file: string): FileScan {
       col = at.col;
     }
     const note = e instanceof Error && e.name === "RangeError" ? "too deeply nested to read" : messageOf(e, "it can't be read");
-    return { file, lines, read: false, findings: [["parse", { file, line, col, note }]], uses: [] };
+    return { file, lines, read: false, findings: [["parse", { file, line, col, note }]], uses: [], packages: [] };
   }
   findings.sort((a, b) => {
     const byLine = (a[1].line as i64) - (b[1].line as i64);
     return byLine !== 0 ? byLine : (a[1].col as i64) - (b[1].col as i64);
   });
-  return { file, lines, read: true, findings, uses };
+  return { file, lines, read: true, findings, uses, packages };
 }
 
 // The planned Fish features a file waits on, by title; a file the parser can't read waits on
@@ -547,6 +548,7 @@ type Scan = {
   spreads: Spread[]; loops: Loop[]; tuples: Set<string>; arrays: Set<string>;
   // Node built-ins used, and the local names bound to one whole, by import or `require`.
   uses: BuiltinUse[]; bound: Map<string, string>;
+  packages: string[];
 };
 
 function note(s: Mut<Scan>, id: string, at: usize) {
@@ -554,12 +556,12 @@ function note(s: Mut<Scan>, id: string, at: usize) {
 }
 
 // The rules a file's tree shows, each at its offset, in the order the walk meets them.
-function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[] {
+function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>, packages: Mut<string[]>): Hit[] {
   let s: Scan = {
     path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
     envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), writes: new Set<usize>(),
     spreads: [], loops: [], tuples: new Set<string>(), arrays: new Set<string>(),
-    uses: [], bound: new Map<string, string>(),
+    uses: [], bound: new Map<string, string>(), packages: [],
   };
   for (const st of program) {
     if (st.kind === "let" && st.keyword === "let") note(s, "A4", st.start);
@@ -581,6 +583,7 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
   while (late.length > 0) s.hits.push(late.shift()!);
   while (s.uses.length > 0) uses.push(s.uses.shift()!);
+  while (s.packages.length > 0) packages.push(s.packages.shift()!);
   return s.hits;
 }
 
@@ -809,24 +812,31 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>) {
       decorators(s, st.decorators);
       break;
     case "import":
-      moduleRule(s, st.start, { specifier: st.module, form: st.namespace !== undefined, namespaced: st.namespace !== undefined, std: true, names: specifierNames(st.named) });
+      moduleRule(s, st.start, { specifier: st.module, form: st.namespace !== undefined, namespaced: st.namespace !== undefined, std: true, names: specifierNames(st.named), types: typesOnly(st.typeOnly, st.default === undefined && st.namespace === undefined, st.named) });
       break;
     case "importEquals":
-      moduleRule(s, st.start, { specifier: st.require, form: true, namespaced: false, std: false, names: [] });
+      moduleRule(s, st.start, { specifier: st.require, form: true, namespaced: false, std: false, names: [], types: st.typeOnly });
       break;
     case "exportAll":
-      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined && !st.module.startsWith("."), namespaced: false, std: st.alias === undefined, names: [] });
+      moduleRule(s, st.start, { specifier: st.module, form: st.alias !== undefined && !st.module.startsWith("."), namespaced: false, std: st.alias === undefined, names: [], types: st.typeOnly });
       break;
     case "exportAsNamespace":
     case "exportAssign":
       moduleRule(s, st.start, { specifier: undefined, form: true, namespaced: false, std: false, names: [] });
       break;
     case "exportNamed":
-      moduleRule(s, st.start, { specifier: st.module, form: false, namespaced: false, std: true, names: specifierNames(st.specifiers) });
+      moduleRule(s, st.start, { specifier: st.module, form: false, namespaced: false, std: true, names: specifierNames(st.specifiers), types: typesOnly(st.typeOnly, true, st.specifiers) });
       break;
     default:
       break;
   }
+}
+
+// Whether an import or re-export brings in only types: `import type`, or braces whose every name
+// is marked `type`, beside no default or namespace binding.
+function typesOnly(typeOnly: boolean, named: boolean, list: Ref<Specifier[] | undefined>): boolean {
+  if (typeOnly) return true;
+  return named && list !== undefined && list.length > 0 && list.every((sp) => sp.typeOnly);
 }
 
 function specifierNames(list: Ref<Specifier[] | undefined>): string[] {
@@ -854,7 +864,7 @@ function typeRules(t: Ref<TypeNode>, s: Mut<Scan>) {
       params(s, t.params, false);
       break;
     case "import":
-      moduleRule(s, t.start, { specifier: t.module, form: false, namespaced: false, std: true, names: [] });
+      moduleRule(s, t.start, { specifier: t.module, form: false, namespaced: false, std: true, names: [], types: true });
       break;
     default:
       break;
@@ -1005,8 +1015,8 @@ function namesBun(top: Ref<Stmt>): boolean {
 
 // An import, export or re-export as the module rules read it: its specifier, whether it is in a
 // form Fish refuses, whether it is a namespace import, whether Fish's std may answer
-// it, and the names it imports or re-exports.
-type Use = { specifier: string | undefined; form: boolean; namespaced: boolean; std: boolean; names: string[] };
+// it, the names it imports or re-exports, and whether it brings in only types.
+type Use = { specifier: string | undefined; form: boolean; namespaced: boolean; std: boolean; names: string[]; types?: boolean };
 
 // What an import, export or re-export still needs, if anything: imports and exports between the
 // program's files work, except in the forms Fish refuses; a path alias (`~/`, `@/` or `#`), a
@@ -1038,6 +1048,11 @@ function moduleRule(s: Mut<Scan>, at: usize, u: Ref<Use>) {
   if (specifier === "bun" || specifier.startsWith("bun:")) rule = "bunModules";
   else if (u.form && !u.namespaced) rule = "moduleForms";
   if (rule !== undefined) note(s, rule, at);
+  if (rule !== "bunModules" && !specifier.includes(":") && u.types !== true) {
+    const parts = specifier.split("/");
+    const name = specifier.startsWith("@") && parts.length > 1 ? `${parts[0]!}/${parts[1]!}` : parts[0]!;
+    if (!s.packages.includes(name)) s.packages.push(name);
+  }
 }
 
 // Whether an import of a Node built-in is one Fish's std module answers: the module whole, or

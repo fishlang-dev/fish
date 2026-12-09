@@ -511,6 +511,26 @@ test("imports wait on other files or Node built-ins by how they are written, and
   done(third);
 });
 
+test("the ranking waits on what replaces each package a file imports, or on the package when nothing does", () => {
+  const dir = project([
+    ["a.ts", 'import { Command } from "commander";\nimport express from "express";\n'],
+    ["b.ts", 'import mongoose from "mongoose";\nimport type { Options } from "yargs";\nimport { type Meow } from "meow";\n'],
+    ["c.ts", 'import { left } from "left-pad/lib";\nimport { rpc } from "@acme/rpc/client";\nexport * from "left-pad";\n'],
+    ["d.ts", 'import nodemailer from "nodemailer";\nimport cors from "cors";\n'],
+    ["plan.md", "- [ ] 4. **Typed CLI arguments**\n"],
+  ]);
+  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => f.packages)), '[["commander","express"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]', "the packages");
+  const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
+  same(`${r.curve.start.files}`, "2", "files portable at the start");
+  list(r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`), [
+    "Typed CLI arguments: 4 false packages",
+    "package @acme/rpc: null packages",
+    "package left-pad: null packages",
+  ], "the steps");
+  same(`${r.curve.steps[2]!.gained.files} ${r.curve.steps[2]!.portable.share}`, "1 100", "the last step");
+  done(dir);
+});
+
 test("an installed package with no declarations imports as JsValues, as a typed one imports; a missing one is the dependency report's", () => {
   const dir = project([
     ["a.ts", 'import u from "untyped";\n'], ["b.ts", 'import t from "typed";\n'], ["c.ts", 'import m from "missing";\n'],

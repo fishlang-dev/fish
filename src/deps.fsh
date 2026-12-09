@@ -71,6 +71,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["nats", "@nats-io/transport-node"], IN_STD("std:nats's connect, with subscriptions read through for await over messages()"));
   add(m, ["mqtt", "async-mqtt"], IN_STD("std:mqtt's connectAsync, with messages read through for await over messages()"));
   m.set("mongodb", IN_STD("std:mongodb's MongoClient"));
+  m.set("mongoose", IN_STD("std:mongodb's MongoClient, its collections typed as Fish types rather than through schemas"));
   m.set("amqplib", IN_STD("std:amqp's connect"));
   add(m, ["glob", "fast-glob", "globby"], PLANNED("Glob"));
   m.set("fs-extra", PLANNED("Directory operations"));
@@ -83,6 +84,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["http-problem-details", "problem-json"], IN_STD("std:problem's Problem"));
   add(m, ["express-sslify", "express-force-https"], IN_STD("httpsRedirect, served on port 80 beside the HTTPS server"));
   m.set("cors", IN_STD("std:cors's cors"));
+  m.set("body-parser", IN_STD("req.json, req.text and req.formData"));
   m.set("server-timing", IN_STD("res.timing, which serve sends unless NODE_ENV is production"));
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
@@ -150,6 +152,14 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["pbkdf2", "futoin-hkdf", "@panva/hkdf"], IN_STD("crypto.pbkdf2Sync and hkdfSync, and their awaited pbkdf2 and hkdf"));
   m.set("@noble/ed25519", IN_STD("crypto.sign and verify, with Ed25519 keys from generateKeyPairSync, createPrivateKey and createPublicKey"));
   return m;
+}
+
+// What a file importing the package waits on before it ports: the planned feature replacing it,
+// nothing when std does, or the package itself when nothing is mapped.
+export function waitOf(name: string): string | undefined {
+  const e = EQUIVALENTS.get(name);
+  if (e === undefined) return `package ${name}`;
+  return e.planned ? e.name : undefined;
 }
 
 function add(m: Mut<Map<string, Equivalent>>, names: Ref<string[]>, e: Ref<Equivalent>) {
