@@ -1059,6 +1059,45 @@ async function main() throws IoError {
 }`,
     },
   },
+  W0020: {
+    title: "a database query inside a loop over query results",
+    long: {
+      text: `A query to std:sqlite or std:postgres is made inside a loop over the rows another query returned:
+a 'for...of' over them, a counting 'for' whose test reads them, or a callback given to one of
+their array methods such as 'map' or 'forEach'. It runs once per row, so a page of 100 rows makes
+101 round trips to the database, the N+1 query problem. It is a warning, so the program still
+builds. A query made by a function the loop calls isn't followed.
+
+ORMs such as Rails' Bullet and Django's tooling report the same pattern at runtime.
+
+To fix it, fetch the related rows together: a join, or one query with 'IN (...)' over the ids,
+grouped in the program afterwards. In GraphQL resolvers, batch the lookups with a DataLoader.`,
+      example: `import { Database, RowError, SqliteError } from "std:sqlite";
+
+type User = { id: i64; name: string };
+type Post = { title: string };
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open("blog.db");
+  const users = await db.query<User>("select id, name from users");
+  for (const u of users) {
+    const posts = await db.query<Post>("select title from posts where author = ?", [u.id]);
+    console.log(u.name, posts.length);
+  }
+}`,
+      fixed: `import { Database, RowError, SqliteError } from "std:sqlite";
+
+type Count = { name: string; posts: i64 };
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  const db = await Database.open("blog.db");
+  const counts = await db.query<Count>(
+    "select users.name, count(posts.author) as posts from users left join posts on posts.author = users.id group by users.id",
+  );
+  for (const c of counts) console.log(c.name, c.posts);
+}`,
+    },
+  },
 };
 
 // What 'fishc explain' prints for `code`, or undefined when no code is that.

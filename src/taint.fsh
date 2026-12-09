@@ -46,6 +46,22 @@ const SINKS = new Map<string, SinkKind>([
   ["|Html.static raw", "html"],
 ]);
 
+// std's calls that run a query of their own beside those taking SQL text: a prepared statement's,
+// and a std:query builder's compiled query.
+const READS = new Set(["std:sqlite|Statement.all", "std:sqlite|Statement.get", "std:sqlite|Statement.run", "std:sqlite|Statement.iterate", "std:sqlite|Database.executeQuery", "std:postgres|Pool.executeQuery"]);
+
+// Whether a call of `callee` is a round trip to a database: std:sqlite's or std:postgres's.
+export function isQueryCall(tables: Ref<Tables>, callee: InstanceId): boolean {
+  if (!stdBody(tables, callee)) return false;
+  const key = `${stdModuleAt(tables.files, bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start) ?? ""}|${stdName(tables, callee)}`;
+  return SINKS.get(key) === "sql" || READS.has(key);
+}
+
+// A std function's name as its symbol gives it, without an instance's number or a module's suffix.
+function stdName(tables: Ref<Tables>, callee: InstanceId): string {
+  return tables.arenas.instanceOf(callee).symbol.replace(/#.*$/, "").replace(/-fsh\d+/g, "");
+}
+
 // What escapes text for HTML, which clears it for 'Html.raw' alone.
 const ESCAPES = new Set(["escapeXml", "escapeHtml", "Html.static escape"]);
 
@@ -432,7 +448,7 @@ function call(tables: Ref<Tables>, st: Mut<State>, e: Ref<Extract<Expr, { kind: 
   if (!stdBody(tables, callee)) return called(tables, st, callee, args);
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   const module = stdModuleAt(tables.files, b.start) ?? "";
-  const name = tables.arenas.instanceOf(callee).symbol.replace(/#.*$/, "").replace(/-fsh\d+/g, "");
+  const name = stdName(tables, callee);
   if (module === "" && b.name === "trusted") return none();
   if (module === "std:query") return none();
   const sink = SINKS.get(`${module}|${name}`);
