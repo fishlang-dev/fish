@@ -306,7 +306,13 @@ typedef struct {
   int64_t indent, depth;
   // Node's showHidden, which util.format's %o turns on: an array also shows its [length].
   int hidden;
+  // Node's compact and breakLength options; `whole` is `compact: true`, Node's other layout.
+  double compact;
+  int whole;
+  double width;
 } fsh_ictx;
+
+static const fsh_ictx fsh_insp_defaults = {0, 0, 0, 3, 0, 80};
 
 static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse);
 
@@ -327,7 +333,7 @@ static char *fsh_insp_string(fsh_ictx *c, fsh_insp *v) {
     n = i;
     units = 10000;
   }
-  if (units > 16 && units > 80 - c->indent - 4) {
+  if (!c->whole && units > 16 && units > c->width - c->indent - 4) {
     int64_t from = 0;
     for (int64_t i = 0; i < n; i++) {
       if (v->text[i] != '\n' && i != n - 1) continue;
@@ -347,12 +353,12 @@ static char *fsh_insp_string(fsh_ictx *c, fsh_insp *v) {
   return fsh_sb_done(&b);
 }
 
-static int fsh_insp_below(char **output, int64_t n, int64_t start) {
+static int fsh_insp_below(fsh_ictx *c, char **output, int64_t n, int64_t start) {
   int64_t total = n + start;
-  if (total + n > 80) return 0;
+  if (total + n > c->width) return 0;
   for (int64_t i = 0; i < n; i++) {
     total += fsh_ulen(output[i]);
-    if (total > 80) return 0;
+    if (total > c->width) return 0;
   }
   return 1;
 }
@@ -369,15 +375,13 @@ static int64_t fsh_insp_group(fsh_ictx *c, char **output, int64_t n, int more, i
     if (max < widths[i]) max = widths[i];
   }
   int64_t actual = max + 2, lines = 0;
-  if (actual * 3 + c->indent < 80 && ((double)total / actual > 5 || max <= 6)) {
+  if (actual * 3 + c->indent < c->width && ((double)total / actual > 5 || max <= 6)) {
     double bias = sqrt(actual - (double)total / n);
     double biased = fmax(actual - 3 - bias, 1);
     double ideal = floor(sqrt(2.5 * biased * length) / biased + 0.5);
-    int64_t columns = (int64_t)ideal;
-    int64_t fit = (80 - c->indent) / actual;
-    if (fit < columns) columns = fit;
-    // Node's limits: compact times four, and fifteen.
-    if (12 < columns) columns = 12;
+    // Node's limits: the line's width, compact times four, and fifteen.
+    double most = fmin(fmin(ideal, floor((c->width - c->indent) / actual)), fmin(c->compact * 4, 15));
+    int64_t columns = most > 1 ? (int64_t)most : 0;
     if (columns > 1) {
       int64_t *widest = fsh_rt_alloc(columns * sizeof(int64_t));
       for (int64_t i = 0; i < columns; i++) {
@@ -423,7 +427,30 @@ static char *fsh_insp_reduce(fsh_ictx *c, char **output, int64_t n, const char *
   int64_t entries = n;
   char **lines = output;
   char **grouped = NULL;
-  if (array && n > 6) {
+  if (c->whole) {
+    // compact: true. The entries on one line when they fit, else one to a line, the first beside a
+    // one-character brace.
+    fsh_sb b = {0};
+    int one = !strchr(open, '\n') && fsh_insp_below(c, output, n, 0);
+    fsh_sb_str(&b, open);
+    if (one || strlen(open) == 1) fsh_sb_str(&b, " ");
+    else {
+      fsh_sb_str(&b, "\n");
+      fsh_sb_spaces(&b, c->indent + 2);
+    }
+    for (int64_t i = 0; i < n; i++) {
+      if (i > 0 && one) fsh_sb_str(&b, ", ");
+      else if (i > 0) {
+        fsh_sb_str(&b, ",\n");
+        fsh_sb_spaces(&b, c->indent + 2);
+      }
+      fsh_sb_str(&b, output[i]);
+    }
+    fsh_sb_str(&b, " ");
+    fsh_sb_str(&b, close);
+    return fsh_sb_done(&b);
+  }
+  if (array && n > 6 && c->compact >= 1) {
     grouped = fsh_rt_alloc(n * sizeof(char *));
     int64_t made = fsh_insp_group(c, output, n, more, numeric, grouped);
     if (made > 0) {
@@ -434,9 +461,9 @@ static char *fsh_insp_reduce(fsh_ictx *c, char **output, int64_t n, const char *
   fsh_sb b = {0};
   int done = 0;
   // A base of several lines, as an Error's header may be, never sits on one line with its parts.
-  if (c->depth - recurse < 3 && entries == n && !strchr(open, '\n')) {
+  if (c->compact >= 1 && c->depth - recurse < c->compact && entries == n && !strchr(open, '\n')) {
     int64_t start = n + c->indent + fsh_ulen(open) + 10;
-    if (fsh_insp_below(lines, n, start)) {
+    if (fsh_insp_below(c, lines, n, start)) {
       fsh_sb joined = {0};
       for (int64_t i = 0; i < n; i++) {
         if (i > 0) fsh_sb_str(&joined, ", ");
@@ -493,6 +520,17 @@ static char *fsh_insp_indented(const char *text, int64_t indent) {
     if (*p == '\n') fsh_sb_spaces(&b, indent);
   }
   return fsh_sb_done(&b);
+}
+
+// A key's colon and what parts it from its value: under compact: true, a value wider than the
+// line starts on a line of its own.
+static void fsh_insp_colon(fsh_ictx *c, fsh_sb *b, const char *x) {
+  if (!c->whole || fsh_insp_width(x) <= c->width) {
+    fsh_sb_str(b, ": ");
+    return;
+  }
+  fsh_sb_str(b, ":\n");
+  fsh_sb_spaces(b, c->indent + 1);
 }
 
 // Node's formatValue and formatRaw for the kinds Fish values have.
@@ -585,7 +623,10 @@ static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse) {
       output[n++] = fsh_sb_done(&b);
       continue;
     }
+    int three = c->whole && v->kind == FSH_INSP_OBJECT;
+    c->indent += three;
     char *x = fsh_insp_value(c, v->items[i], recurse);
+    c->indent -= three;
     if (!v->items[i]->numeric) numeric = 0;
     if (v->kind != FSH_INSP_OBJECT) {
       output[n++] = x;
@@ -599,7 +640,7 @@ static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse) {
     if (length == 9 && strcmp(key, "__proto__") == 0) fsh_sb_str(&b, "['__proto__']");
     else if ((fsh_insp_identifier(key) && (int64_t)strlen(key) == length) || ((v->error || v->shown) && key[0] == '[')) fsh_sb_str(&b, key);
     else fsh_insp_quote(&b, key, length);
-    fsh_sb_str(&b, ": ");
+    fsh_insp_colon(c, &b, x);
     fsh_sb_str(&b, x);
     fsh_rt_free(x);
     output[n++] = fsh_sb_done(&b);
@@ -615,8 +656,10 @@ static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse) {
     fsh_sb b = {0};
     if (fsh_insp_identifier(v->keys[i]) && (int64_t)strlen(v->keys[i]) == v->lengths[i]) fsh_sb_str(&b, v->keys[i]);
     else fsh_insp_quote(&b, v->keys[i], v->lengths[i]);
-    fsh_sb_str(&b, ": ");
+    c->indent += c->whole;
     char *x = fsh_insp_value(c, v->items[i], recurse);
+    c->indent -= c->whole;
+    fsh_insp_colon(c, &b, x);
     fsh_sb_str(&b, x);
     fsh_rt_free(x);
     output[n++] = fsh_sb_done(&b);
@@ -645,7 +688,7 @@ fsh_str *fsh_rt_insp_done(fsh_insp *v) {
   fsh_str *s;
   if (v->kind == FSH_INSP_STRING) s = fsh_str_of(v->text, v->length);
   else {
-    fsh_ictx c = {0, 0, 0};
+    fsh_ictx c = fsh_insp_defaults;
     char *text = fsh_insp_value(&c, v, 0);
     s = fsh_str_of(text, strlen(text));
     fsh_rt_free(text);
@@ -657,8 +700,18 @@ fsh_str *fsh_rt_insp_done(fsh_insp *v) {
 // A tree laid out at an inspect depth. The default depth 2 starts at 0, so depth d starts
 // at 2 - d, which the trees codegen builds are also cut by.
 static char *fsh_insp_at(fsh_insp *v, int64_t depth, int hidden) {
-  fsh_ictx c = {0, 0, hidden};
+  fsh_ictx c = fsh_insp_defaults;
+  c.hidden = hidden;
   return fsh_insp_value(&c, v, 2 - depth);
+}
+
+// The depth an inspect tree starts at for Node's depth option: a value deeper than it is cut,
+// so the default 2 starts at 0. No limit (null, Infinity or NaN) starts far enough back that no
+// value reaches the cut.
+int64_t fsh_rt_insp_start(double depth) {
+  if (isnan(depth) || depth > 1e12) depth = 1e12;
+  if (depth < -1e12) depth = -1e12;
+  return 2 - (int64_t)floor(depth);
 }
 
 // Text being built for JavaScript's String(x) of a value with parts, which codegen writes in.
@@ -842,10 +895,19 @@ static void fsh_fargs_free(fsh_farg *args, int64_t n) {
   }
 }
 
-// util.inspect: what %O writes.
-fsh_str *fsh_rt_inspect(fsh_farg *a) {
+// util.inspect and console.dir: the tree starts at `start`, as fsh_rt_insp_start
+// gives it, and is laid out by compact, `whole` being `compact: true`, and breakLength.
+fsh_str *fsh_rt_inspect_with(fsh_farg *a, int64_t start, double compact, int32_t whole, double width) {
   fsh_sb b = {0};
-  fsh_farg_inspect(&b, a, 2, 0);
+  if (a->kind != FSH_FARG_STRING && a->kind != FSH_FARG_PARTS) fsh_farg_plain(&b, a);
+  else {
+    fsh_ictx c = {0, 0, 0, compact, whole, width};
+    fsh_insp *quoted = a->kind == FSH_FARG_STRING ? fsh_rt_insp_string(a->text) : NULL;
+    char *text = fsh_insp_value(&c, quoted ? quoted : a->tree, start);
+    fsh_sb_str(&b, text);
+    fsh_rt_free(text);
+    if (quoted) fsh_insp_free(quoted);
+  }
   fsh_fargs_free(a, 1);
   fsh_str *s = fsh_str_of(b.p ? b.p : "", b.n);
   fsh_rt_free(b.p);

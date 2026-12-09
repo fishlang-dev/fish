@@ -361,7 +361,7 @@ export interface CodegenHost extends PrintHost {
   // An argument's description: its kind and value, and for a value with parts its String(x) when
   // `need.text` and its inspect tree, cut at `need.depth`, when that isn't -1. A union is
   // described by its member.
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void;
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>, start: string): void;
   // A value's tree for the runtime's layout, through the function made for its type when it
   // has parts. The type as written is kept beside the lowered one, for how fields were spelled.
   // `depth` is how deep in the printed value this one sits, as Node counts it.

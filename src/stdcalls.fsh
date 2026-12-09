@@ -378,15 +378,7 @@ export class StdCalls<H extends CodegenHost> {
     if (statics !== undefined) return this.jsValues().jsStatic(e, statics);
     if (target === undefined) {
       if (this.host.tables.formatCalls.has(e)) return this.glueCode().formatted(e);
-      if (this.host.tables.inspectCalls.has(e)) {
-        const a: Ref<Expr> = e.args[0]!;
-        const [slot, result] = [this.host.alloca(FARG), this.host.temp()];
-        const chosen = a.kind === "string" ? this.host.text(a.value) : this.host.value(a, false);
-        this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2 });
-        this.host.emit(`${result} = call ptr @fsh_rt_inspect(ptr ${slot})`);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
-        return result;
-      }
+      if (this.host.tables.inspectCalls.has(e)) return this.glueCode().inspectCall(e);
       if (this.host.tables.printCalls.has(e)) {
         this.glueCode().printing(e);
         return undefined;
