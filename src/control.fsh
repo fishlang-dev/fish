@@ -885,16 +885,20 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A field initializer's body is checked only for the type it gives, which the field holds
         // as the callable an arrow's signature describes.
         const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
+        // With no return type written, a closure returned makes the function give the stored
+        // callable of its signature, as TypeScript infers the function type.
+        let callable: Type | undefined = undefined;
         if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn" && !fieldArrow) {
           if (this.host.f().comptime === "const") throw new CompileError("E0801", "a top-level const holding a function is supported when its value is an arrow written in place, as in 'const f = (x: i64) => ...'; declare the function with 'function', or call it by its own name", s.value!.start, s.value!.end);
-          throw unsupported("functions returned without a function return type", s.value!);
+          if (this.host.state.declared === undefined) callable = this.host.cx.tables.typing.heldArgument(type);
+          if (callable === undefined || kindOf(this.host.cx.tables.typing, callable) === "closure") throw unsupported("functions returned without a function return type", s.value!);
         }
         // A top-level const lives for the whole program, with no holder for the borrow checker
         // to follow what it borrows through.
         if (this.host.f().comptime === "const" && s.value !== undefined && r?.kind !== "ref" && this.host.cx.tables.typing.holdsRef(type)) throw unsupported("top-level consts holding references", s.value);
         // Returns of different regexes give any regex, as TypeScript infers 'RegExp'.
         if (this.host.state.declared === undefined && kindOf(this.host.cx.tables.typing, this.host.state.inferred) === "regex" && r?.kind === "regex" && this.host.state.inferred !== type) this.host.state.inferred = ANY_REGEX;
-        const expected = this.host.state.declared ?? this.host.state.inferred;
+        const expected = this.host.state.declared ?? this.host.state.inferred ?? callable;
         // A subclass's copy of a member returning `this` must give back the subclass.
         const ownType = this.host.f().self?.type;
         const inherits = this.host.f().copyOf !== undefined && selfTyped(this.host.f()) ? `: '${this.host.cx.tables.typing.show(ownType!)}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'` : "";
