@@ -93,3 +93,22 @@ function main() {
 function main() {
   zzqx();
 }
+// case: messages_interop_race_empty
+// error: error[E0305]: 'Promise.race' needs a Promise to wait for; an empty race never settles
+async function main() {
+  const r = await Promise.race([]);
+}
+// case: messages_interop_timer_args
+// error: error[E0504]: 'setTimeout' takes the function to run, then the milliseconds to wait
+async function main(): Promise<void> {
+  setTimeout();
+}
+// case: messages_interop_helper_count
+// error: error[E0504]: 'take' takes 1 argument, a count
+function* count(n: i64): Generator<i64> {
+  for (let i = 0; i < n; i++) yield i;
+}
+
+function main() {
+  console.log(count(3).take().toArray());
+}
