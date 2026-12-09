@@ -43,7 +43,7 @@ type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
 // `tags` holds 1, LSP's `Unnecessary`, on unused and unreachable code, which editors fade.
 type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; tags?: i64[]; relatedInformation?: Related[] };
-type Hint = { position: Position; label: string; paddingLeft: boolean; tooltip?: string };
+type Hint = { position: Position; label: string; paddingLeft?: boolean; paddingRight?: boolean; tooltip?: string };
 
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
 // Each body follows headers ending in a blank line, with `Content-Length` its length in bytes.
@@ -109,7 +109,7 @@ function located(lines: Mut<Lines>, path: string, text: string, sources: Ref<Sou
 // it is. `kept` is the last check of this document, which an edit rechecks only the changed bodies
 // of; a check that fails gives nothing back, so the next one starts afresh.
 /** @throws {Error | IoError} */
-export function diagnose(session: Session, path: string, text: string, open: Map<string, string>, kept: Kept | undefined): { diagnostics: Diagnostic[]; kept?: Kept } {
+export function diagnose(session: Session, path: string, text: string, open: Map<string, string>, kept: Kept | undefined): { diagnostics: Diagnostic[]; kept?: Kept; moves: Hint[] } {
   let queries = new Queries(path, undefined, open, true);
   let looked: string[] = [];
   try {
@@ -124,13 +124,21 @@ export function diagnose(session: Session, path: string, text: string, open: Map
       if (w.code === "W0001" || w.code === "W0002") d.tags = [1];
       warnings.push(d);
     }
-    return { diagnostics: warnings, kept: made };
+    return { diagnostics: warnings, kept: made, moves: [] };
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     let lines = new Lines();
     let diagnostics: Diagnostic[] = [];
-    for (const x of errorsOf(e)) diagnostics.push(diagnostic(lines, x, path, text));
-    return { diagnostics };
+    let moves: Hint[] = [];
+    const uri = pathToFileURL(path).href;
+    for (const x of errorsOf(e)) {
+      diagnostics.push(diagnostic(lines, x, path, text));
+      // A use after a move notes the move, which a failed check has no other record of.
+      if (x.code !== "E0201" || x.note === undefined) continue;
+      const moved = located(lines, path, text, x.sources, x.note.start, x.note.end);
+      if (moved !== undefined && moved.uri === uri) moves.push(moveHint(moved.range.start));
+    }
+    return { diagnostics, moves };
   }
 }
 
@@ -189,6 +197,32 @@ export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: strin
   ends.sort((a, b) => (a as i64) - (b as i64));
   let out: Hint[] = [];
   for (const end of ends) out.push(found.get(end)!);
+  return out;
+}
+
+function moveHint(at: Position): Hint {
+  return { position: at, label: "move", paddingRight: true };
+}
+
+// A hint before each use in `text` within `range` that moves a value out of its place, which
+// can't be read again until it is given a new one. Like `hints`, a place is hinted once.
+export function moveHints(checked: Ref<Checked>, sources: Ref<Source[]>, text: string, range: Ref<Range>): Hint[] {
+  let found = new Set<usize>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.moves === undefined) continue;
+    for (const start of instance.moves!) {
+      const at = here(sources, start);
+      if (at < text.length) found.add(at);
+    }
+  }
+  let starts = [...found];
+  starts.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: Hint[] = [];
+  for (const start of starts) {
+    const place = position(lines, "", text, start);
+    if (before(range.start, place) && before(place, range.end)) out.push(moveHint(place));
+  }
   return out;
 }
 
@@ -688,6 +722,9 @@ type Settled = { text: string; contents: Map<string, string | undefined> };
 // from it, made when one first asks, in an array since it is made after the check is held.
 export type Held = { uri: string; text: string; kept: Kept; index: Index[] };
 
+// A document whose check failed: the text checked, and the moves its use-after-move errors name.
+type Broken = { text: string; moves: Hint[] };
+
 // How many documents' checks are held, the least recently checked dropped first, so editing across
 // a few open files keeps each one's check incremental while memory stays bounded.
 const HELD: usize = 4;
@@ -700,6 +737,7 @@ class Server {
   documents: Map<string, string>;
   held: Held[];
   settled: Map<string, Settled>;
+  broken: Map<string, Broken>;
   completed: Completed[];
   changed: boolean;
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
@@ -717,6 +755,7 @@ class Server {
     this.documents = new Map<string, string>();
     this.held = [];
     this.settled = new Map<string, Settled>();
+    this.broken = new Map<string, Broken>();
     this.completed = [];
     this.changed = false;
     this.inlayHints = true;
@@ -751,6 +790,17 @@ class Server {
 
   exit(): never {
     return process.exit(this.shutdown ? 0 : 1);
+  }
+
+  // The moves the failed check of the document at `uri` named within `range`, while it reads as
+  // it did then.
+  brokenMoves(uri: string, range: Ref<Range>): Hint[] {
+    const b = this.broken.get(uri);
+    const written = this.documents.get(uri);
+    let out: Hint[] = [];
+    if (b === undefined || written === undefined || b!.text !== written!) return out;
+    for (const m of b!.moves) if (before(range.start, m.position) && before(m.position, range.end)) out.push({ ...m });
+    return out;
   }
 
   // Where the held check of the document at `uri` is, or -1.
@@ -792,6 +842,8 @@ class Server {
       let kept = this.taken(uri);
       const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
+      this.broken.delete(uri);
+      if (found.kept === undefined) this.broken.set(uri, { text: now, moves: found.moves });
       if (found.kept !== undefined) {
         this.settled.set(uri, { text: now, contents: found.kept!.contents.clone() });
         this.held.push({ uri, text: now, kept: found.kept!, index: [] });
@@ -830,6 +882,7 @@ class Server {
       this.documents.delete(uri);
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
+      this.broken.delete(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.
@@ -994,9 +1047,12 @@ class Server {
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
       const range: Ref<Range | undefined> = params.range;
-      if (!this.inlayHints || !this.current(uri) || range === undefined) return { result: "[]" };
+      if (!this.inlayHints || range === undefined) return { result: "[]" };
+      if (!this.current(uri)) return { result: JSON.stringify(this.brokenMoves(uri, range)) };
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
-      return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
+      let out = hints(h.kept.checked, h.kept.loaded.sources, h.text, range);
+      for (const m of moveHints(h.kept.checked, h.kept.loaded.sources, h.text, range)) out.push({ ...m });
+      return { result: JSON.stringify(out) };
     }
     if (method === "textDocument/semanticTokens/full") {
       const uri = params.textDocument?.uri ?? "";

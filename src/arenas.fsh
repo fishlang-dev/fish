@@ -230,6 +230,9 @@ export type Instance = {
   // The loops of an async function whose back-edges may stop for other tasks to run, by node id:
   // those where nothing is lent, set by its move check.
   preempts?: Set<usize>;
+  // Where each use that moves a value out of its place starts, set by its move check unless the
+  // build keeps nothing for a later reader.
+  moves?: Set<usize>;
   // Whether the body stores a value holding references into `this`, set by its move check; a
   // call of a method that doesn't can't keep what it lends, so its arguments may be anything.
   keeps?: boolean;

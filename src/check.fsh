@@ -4842,6 +4842,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     for (const id of moved.consumes) this.instance().consumes.add(id);
     this.instance().keeps = moved.keeps;
     this.instance().preempts = moved.preempts.size > 0 ? moved.preempts : undefined;
+    // Only the language server reads where values move, so a build keeps none.
+    if (this.cx.tables.session.plain !== true) this.instance().moves = moved.moves.size > 0 ? moved.moves : undefined;
     // A class's own `clone()` replaces the compiler's copy, so it has to make one.
     const selfType = this.st.self?.type;
     if (selfType !== undefined && this.cx.registry().classOf(selfType).methods.get("clone") === this.f().bodyId && (this.f().params.length > 0 || type !== selfType)) {
@@ -6041,7 +6043,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // both are taken out while it runs, leaving stand-ins with what a call of the body by itself
   // reads: its signature, whether it keeps what it is lent, and what it captures.
   /** @throws {CompileError} */
-  movesChecked(this: Mut<this>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean; preempts: Set<usize> } {
+  movesChecked(this: Mut<this>, origins: Origin[]): { captures: Set<LocalId>; consumes: Set<usize>; keeps: boolean; preempts: Set<usize>; moves: Set<usize> } {
     const mark = timingStart(this.cx.tables);
     const instanceId = this.instance().id;
     const bodyId = this.f().bodyId;

@@ -751,6 +751,31 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("a use that moves a value is hinted, and still is once a later use of it fails the check", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "type Box = { items: string[] };\nfunction main() {\n  const b: Box = { items: [\"a\"] };\n  let kept: Box[] = [];\n  kept.push(b);\n  print(kept.length);\n}\n";
+  const broken = src.replace("  print(kept.length);", "  print(kept.length);\n  print(b.items.length);");
+  file(dir, "moved.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "moved.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const all = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":99,\\"character\\":0}}}";
+const id = await s.request("textDocument/inlayHint", all);
+const hinted = await s.next(answering(id));
+facts.set("clean", canon(at(hinted, "result")));
+await changed(s, uri, 2, ${JSON.stringify(broken)});
+const again = await s.request("textDocument/inlayHint", all);
+const failed = await s.next(answering(again));
+facts.set("broken", canon(at(failed, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const want = `[{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}]`;
+  same(fact(r, "clean"), want, "the move hints");
+  same(fact(r, "broken"), want, "the move hint once a later use fails");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
 test("a TS-compat document is refused at its directive, pointing at fishc lint", () => {
   const dir = scratch("fishc-lsp-");
   const src = "// @fish-edition ts-compat\nfunction main() {}\n";
