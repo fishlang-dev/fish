@@ -3,18 +3,28 @@
 // Metadata is kept in SQLite; archives are files in a directory, or objects in an S3 bucket.
 //
 //   registry token <owner>   prints a new publish token for owner, kept only as its hash
+//   registry verify          packs each version waiting on verification again from its source
 //   registry                 serves on REGISTRY_HOST (127.0.0.1) and REGISTRY_PORT (8080)
 //
 // REGISTRY_DB names the SQLite file (registry.db) and REGISTRY_ARCHIVES the archive directory
 // (archives). REGISTRY_S3_BUCKET, when set, keeps archives in that bucket instead, with the
 // credentials std:s3 reads from the environment. REGISTRY_URL is the base clients reach the
 // server at, for the index's download URLs; the request's own host when unset.
+//
+// A version published with a `fish-source: <git url>#<commit>` header waits as `pending` until
+// `registry verify`, run on a schedule or beside the server, clones that commit and packs it with
+// `fishc publish --dry-run` (REGISTRY_FISHC, else fishc on PATH), which runs none of the package's
+// code. The same sha256 makes it `verified`, anything else `failed`; one with no source stays
+// `unverified`. A source on this machine's disk is refused unless REGISTRY_LOCAL_SOURCES is 1.
 import { Database, RowError, SqliteError, type SqlValue } from "sqlite";
 import { hash, randomUUID } from "crypto";
-import { mkdirSync } from "fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { readFile, writeFile } from "fs/promises";
 import { S3Client } from "std:s3";
 import * as log from "std:log";
+import { tmpdir } from "os";
+import { dirname, join } from "path";
+import { firstLine, git } from "../src/git.fsh";
 
 // What every handler is given: the database and where archives go.
 // A class, since the router hands each request a clone of its state, and a Database is cloned only
@@ -38,7 +48,8 @@ class Registry {
 }
 
 type PackageRow = { name: string; owner: string };
-type VersionRow = { version: string; sha256: string; dependencies: string; unsafe: i64; yanked: i64; downloads: i64; published: string };
+type VersionRow = { version: string; sha256: string; dependencies: string; unsafe: i64; yanked: i64; downloads: i64; published: string; source: string | null; verification: string; detail: string | null };
+type Pending = { name: string; version: string; sha256: string; source: string };
 type Found = { name: string; downloads: i64; latest: string | null };
 
 // The largest archive taken, as a build accepts.
@@ -70,6 +81,11 @@ function validVersion(version: string): boolean {
   return /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/.test(version) && version.length <= 64;
 }
 
+// A git URL and the full hash of a commit, as `fishc publish` declares a release's source.
+function validSource(source: string): boolean {
+  return /^[^\s#-][^\s#]{0,511}#([0-9a-f]{40}|[0-9a-f]{64})$/.test(source);
+}
+
 // The database's failures are logged with what they said and reach the client as a bare 500.
 async function rows<T>(db: Ref<Database>, sql: string, params: SqlValue[]): Promise<T[]> throws ApiError {
   try {
@@ -99,10 +115,17 @@ async function exec(db: Ref<Database>, sql: string, params: SqlValue[]): Promise
   }
 }
 
-async function schema(db: Ref<Database>): Promise<void> throws SqliteError {
+async function schema(db: Ref<Database>): Promise<void> throws SqliteError | RowError {
   await db.run("create table if not exists tokens (hash text primary key, owner text not null)");
   await db.run("create table if not exists packages (name text primary key, owner text not null)");
   await db.run("create table if not exists versions (name text not null, version text not null, sha256 text not null, dependencies text not null, unsafe integer not null, yanked integer not null default 0, downloads integer not null default 0, published text not null, primary key (name, version))");
+  // Databases made before versions recorded their source gain the columns, every version unverified.
+  const columns = await db.query<{ name: string }>("select name from pragma_table_info('versions')");
+  if (!columns.some((c) => c.name === "source")) {
+    await db.run("alter table versions add column source text");
+    await db.run("alter table versions add column verification text not null default 'unverified'");
+    await db.run("alter table versions add column detail text");
+  }
 }
 
 // The owner a request's bearer token belongs to.
@@ -173,7 +196,7 @@ async function indexFile(req: Request, state: Registry): Promise<Response> throw
   if (versions.length === 0) throw new ApiError(404, "no package '" + name + "'");
   let text = "";
   for (const v of versions) {
-    text += "{\"name\":" + JSON.stringify(name) + ",\"version\":" + JSON.stringify(v.version) + ",\"dependencies\":" + v.dependencies + ",\"sha256\":\"" + v.sha256 + "\",\"yanked\":" + (v.yanked === 1 ? "true" : "false") + ",\"unsafe\":" + (v.unsafe === 1 ? "true" : "false") + "}\n";
+    text += "{\"name\":" + JSON.stringify(name) + ",\"version\":" + JSON.stringify(v.version) + ",\"dependencies\":" + v.dependencies + ",\"sha256\":\"" + v.sha256 + "\",\"yanked\":" + (v.yanked === 1 ? "true" : "false") + ",\"unsafe\":" + (v.unsafe === 1 ? "true" : "false") + (v.verification === "verified" ? ",\"verified\":true" : "") + "}\n";
   }
   return new Response(text);
 }
@@ -192,6 +215,8 @@ async function publish(req: Request, state: Registry): Promise<Response> throws 
   } catch (_e) {
     throw new ApiError(400, "fish-dependencies isn't a JSON object of names and version ranges");
   }
+  const source = req.headers.get("fish-source");
+  if (source !== null && !validSource(source)) throw new ApiError(400, "fish-source isn't '<git url>#<commit>', with the commit's full hash");
   for (const [dep, range] of Object.entries(dependencies)) {
     if (!validName(dep) || range.length === 0 || range.length > 128 || /["\\\n\r]/.test(range)) throw new ApiError(400, "the dependency '" + dep + "' isn't a name with a version range");
   }
@@ -207,7 +232,7 @@ async function publish(req: Request, state: Registry): Promise<Response> throws 
   await store(state, name, version, archive);
   if (pkg === null) await exec(state.db, "insert or ignore into packages (name, owner) values (?, ?)", [name, who.clone()]);
   const unsafe = req.headers.get("fish-unsafe") === "true";
-  await exec(state.db, "insert into versions (name, version, sha256, dependencies, unsafe, published) values (?, ?, ?, ?, ?, ?)", [name, version, sum.clone(), JSON.stringify(dependencies), unsafe, new Date().toISOString()]);
+  await exec(state.db, "insert into versions (name, version, sha256, dependencies, unsafe, published, source, verification) values (?, ?, ?, ?, ?, ?, ?, ?)", [name, version, sum.clone(), JSON.stringify(dependencies), unsafe, new Date().toISOString(), source, source === null ? "unverified" : "pending"]);
   log.info("published", { name, version, owner: who });
   return Response.json({ name, version, sha256: sum }, { status: 201 });
 }
@@ -219,10 +244,13 @@ async function info(req: Request, state: Registry): Promise<Response> throws Api
   if (pkg === null) throw new ApiError(404, "no package '" + name + "'");
   const versions = await rows<VersionRow>(state.db, "select * from versions where name = ? order by rowid", [name]);
   let downloads: i64 = 0;
-  let listed: { version: string; yanked: boolean; downloads: i64; published: string }[] = [];
+  let listed: { version: string; yanked: boolean; downloads: i64; published: string; verification: string; repository: string | null; commit: string | null; detail: string | null }[] = [];
   for (const v of versions) {
     downloads += v.downloads;
-    listed.push({ version: v.version, yanked: v.yanked === 1, downloads: v.downloads, published: v.published });
+    const at = v.source === null ? -1 : v.source.lastIndexOf("#");
+    const repository = v.source === null ? null : v.source.slice(0, at);
+    const commit = v.source === null ? null : v.source.slice(at + 1);
+    listed.push({ version: v.version, yanked: v.yanked === 1, downloads: v.downloads, published: v.published, verification: v.verification, repository, commit, detail: v.detail });
   }
   return Response.json({ name: pkg.name, owner: pkg.owner, downloads, versions: listed });
 }
@@ -268,6 +296,68 @@ async function unyank(req: Request, state: Registry): Promise<Response> throws A
   return await marked(req, state, false);
 }
 
+// Whether git reaches `url` over the network, rather than this machine's disk.
+function networked(url: string): boolean {
+  return /^(https?|ssh|git):\/\//.test(url) || /^[\w.-]+@[\w.-]+:/.test(url);
+}
+
+function decoded(bytes: Ref<Uint8Array>): string {
+  return new TextDecoder().decode(bytes);
+}
+
+// Why `p`'s source doesn't pack into its archive, or null when it does: the commit checked out,
+// each fish.toml naming the package packed by `fishc publish --dry-run`, which parses the package
+// and runs none of its code.
+function mismatch(fishc: string, p: Ref<Pending>): string | null throws IoError {
+  const at = p.source.lastIndexOf("#");
+  const url = p.source.slice(0, at);
+  const commit = p.source.slice(at + 1);
+  if (!networked(url) && process.env.REGISTRY_LOCAL_SOURCES !== "1") return "the source '" + url + "' isn't a network URL";
+  const dir = mkdtempSync(join(tmpdir(), "registry-verify-"));
+  try {
+    const cloned = git(dir, "clone", "--quiet", "--no-checkout", "--", url, "repo");
+    if (cloned.exitCode !== 0) return "can't clone " + url + ": " + firstLine(decoded(cloned.stderr));
+    const repo = join(dir, "repo");
+    const out = git(repo, "checkout", "--quiet", "--detach", commit);
+    if (out.exitCode !== 0) return "can't check out " + commit + ": " + firstLine(decoded(out.stderr));
+    let why = "no fish.toml at " + commit + " names '" + p.name + "' " + p.version;
+    for (const path of decoded(git(repo, "ls-files", "-z", "--", "fish.toml", "*/fish.toml").stdout).split("\0")) {
+      if (path === "") continue;
+      const named = /^name\s*=\s*["']([^"']*)["']/m.exec(readFileSync(join(repo, path), "utf8"));
+      if (named === null || named[1] !== p.name) continue;
+      const packed = Bun.spawnSync([fishc, "publish", "--dry-run"], { cwd: join(repo, dirname(path)), stdout: "pipe", stderr: "pipe" });
+      const found = /^packed (\S+) (\S+): .*sha256 ([0-9a-f]{64})$/m.exec(decoded(packed.stdout));
+      if (found === null) {
+        why = "packing " + path + " failed: " + firstLine(decoded(packed.stderr));
+        continue;
+      }
+      if (found[2] !== p.version) continue;
+      return found[3] === p.sha256 ? null : "packing " + commit + " gives sha256 " + found[3] + ", not the published " + p.sha256;
+    }
+    return why;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// One pass over the versions waiting on verification, oldest first.
+async function verify(db: Ref<Database>): Promise<void> throws SqliteError | RowError | IoError {
+  const fishc = env("REGISTRY_FISHC", Bun.which("fishc") ?? "");
+  if (fishc === "") {
+    console.error("registry verify: packing versions again needs fishc, which isn't on PATH; install it or set REGISTRY_FISHC");
+    process.exit(1);
+  }
+  const pending = await db.query<Pending>("select name, version, sha256, source from versions where verification = 'pending' order by rowid");
+  for (const p of pending) {
+    const tool = fishc.clone();
+    const asked = p.clone();
+    const why = await spawnBlocking(() => mismatch(tool, asked));
+    await db.run("update versions set verification = ?, detail = ? where name = ? and version = ?", [why === null ? "verified" : "failed", why, p.name, p.version]);
+    if (why === null) log.info("verified", { name: p.name, version: p.version });
+    else log.warn("verification failed", { name: p.name, version: p.version, why });
+  }
+}
+
 async function main(): Promise<void> throws SqliteError | RowError | IoError {
   const db = await Database.open(env("REGISTRY_DB", "registry.db"));
   await schema(db);
@@ -278,8 +368,12 @@ async function main(): Promise<void> throws SqliteError | RowError | IoError {
     console.log(token);
     return;
   }
+  if (args.length === 1 && args[0] === "verify") {
+    await verify(db);
+    return;
+  }
   if (args.length > 0) {
-    console.error("usage: registry [token <owner>]");
+    console.error("usage: registry [token <owner> | verify]");
     process.exit(2);
   }
   const archives = env("REGISTRY_ARCHIVES", "archives");

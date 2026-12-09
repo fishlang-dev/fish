@@ -20,8 +20,9 @@ import { openIndex, registryUrl, resolveVersions, sparseBase, versions, type Ind
 import { cacheDir } from "./target.fsh";
 
 // A package packed for the registry: its manifest, the archive's bytes and sha256, where it was
-// written, the files it holds, and the public API its lib exports.
-export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; file: string; files: string[]; unsafe: UnsafeUse[]; api: ApiEntry[] };
+// written, the files it holds, the public API its lib exports, and where a registry can fetch the
+// commit it was packed from to pack it again, as `<remote url>#<commit>`.
+export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; file: string; files: string[]; unsafe: UnsafeUse[]; api: ApiEntry[]; source: string | undefined };
 
 // Packs the package whose manifest is `file`: the files git tracks in its directory that its
 // include and exclude keep, checked as a build would check them once they come back from the
@@ -91,7 +92,21 @@ export function pack(file: string, dirty = false): Packed {
   const sha256 = createHash("sha256").update(bytes.slice()).digest("hex");
   let paths = files.map((f) => f.path);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return { manifest, bytes, sha256, file: archive, files: paths, unsafe: uses, api };
+  // Files allowed to differ from the commit can't be packed again from it.
+  const source = dirty ? undefined : sourceOf(dir);
+  return { manifest, bytes, sha256, file: archive, files: paths, unsafe: uses, api, source };
+}
+
+// HEAD's commit and the URL of the remote it can be fetched from, origin when there is one, with
+// any credentials an http URL holds left out; none when the repository has no remote.
+/** @throws {IoError} */
+function sourceOf(dir: string): string | undefined {
+  const head = text(git(dir, "rev-parse", "HEAD").stdout).trim();
+  const remotes = text(git(dir, "remote").stdout).split("\n").filter((r) => r !== "");
+  if (head === "" || remotes.length === 0) return undefined;
+  const url = text(git(dir, "remote", "get-url", remotes.includes("origin") ? "origin" : remotes[0]!).stdout).trim();
+  if (url === "" || /[\s#]/.test(url)) return undefined;
+  return `${url.replace(/^(https?:\/\/)[^/@]*@/i, "$1")}#${head}`;
 }
 
 // The fish.toml a package publishes: a path dependency on a member of its workspace written as
@@ -397,7 +412,7 @@ export function upload(packed: Ref<Packed>): string {
   const dir = mkdtempSync(join(tmpdir(), "fish-publish-"));
   const headers = join(dir, "headers");
   try {
-    writeFileSync(headers, `authorization: Bearer ${token}\nfish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\ncontent-type: application/gzip\n`);
+    writeFileSync(headers, `authorization: Bearer ${token}\nfish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}content-type: application/gzip\n`);
     const target = `${base}/api/v1/packages/${name}/${version}`;
     const sent = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--fail-with-body", "--proto", "=https,http", "--max-time", "600", "-X", "PUT", "-H", `@${headers}`, "--data-binary", `@${packed.file}`, "--", target], { stdout: "pipe", stderr: "pipe" });
     if (sent.exitCode !== 0) {

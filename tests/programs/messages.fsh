@@ -175,3 +175,30 @@ function main() {
   const r = /a/g;
   console.log(r.test("a"));
 }
+// case: messages_check_redeclare
+// error: error[E0402]: cannot redeclare 'x' in the same scope
+function main() {
+  let x = 1;
+  let x = 2;
+  console.log(x);
+}
+// case: messages_check_break_outside
+// error: error[E0604]: 'break' can only be used inside a loop or 'switch'
+function main() {
+  break;
+}
+// case: messages_check_let_needs_type
+// error: error[E0406]: 'x' needs a type to be declared without a value, like 'let x: string'; Fish doesn't work it out from later assignments
+function main() {
+  let x;
+  x = 1;
+  console.log(x);
+}
+// case: messages_check_must_declare_throws
+// error: error[E0602]: 'f' must declare 'throws Error' after its return type to throw here, or catch it with try/catch
+function f(): void {
+  throw new Error("no");
+}
+function main() {
+  f();
+}

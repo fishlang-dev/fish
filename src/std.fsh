@@ -245,6 +245,9 @@ export const STD_MODULES: Record<string, string> = {
   // Fault injection for a Router, imported as std:faults: latency, errors and dropped connections
   // per route and percentage, from a seeded Random, only while FISH_FAULTS is set.
   faults: readText("src/std/modules/faults.fsh"),
+  // fetch's record and replay for tests, imported as std:cassette: exchanges recorded once into a
+  // JSON file and replayed offline, with secrets scrubbed.
+  cassette: readText("src/std/modules/cassette.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
   // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
@@ -387,7 +390,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "kv", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "crdt", "load"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "kv", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
@@ -556,11 +559,11 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest", "router client send"]);
+  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logRequest", "router client send", "__fetchTapeStart"]);
   // std:metrics' module names __metricsRender, and its handler a Response.
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // A typed router client's methods call std's through its send helper.
-  const fetchUsed = httpUsed && (lambdaBuild || uses(compilation, seen, fetching, ["fetch", "router client send"]));
+  const fetchUsed = httpUsed && (lambdaBuild || uses(compilation, seen, fetching, ["fetch", "router client send", "__fetchTapeStart"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
