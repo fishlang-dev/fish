@@ -3,7 +3,7 @@ import { didYouMean } from "./suggest.fsh";
 import type { Checked } from "./check.fsh";
 import { AstValues, comptimeBody, comptimeCall, type ComptimeHost } from "./comptime.fsh";
 import { macroCompilation, type Compilation, type Tables, type Value, type Categories, type Free, type Hygiene, type Quote } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
@@ -54,7 +54,7 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
       const first: Ref<Site> = sites[0]!;
       const found = placed(declOf(loaded.modules[first.module]!.statements[first.index]!));
       const at: Ref<Expr> = found[0]!.decorator;
-      throw new CompileError("E1103", `macros gave declarations using macros ${ROUNDS} rounds deep; does a macro give back what it was applied to, with its decorator?`, at.start, at.end);
+      throw catalogued("E1103", "macros.tooDeep", [`${ROUNDS}`], at.start, at.end);
     }
     if (builtinOnly(loaded, sites)) {
       applyBuiltins(compilation, loaded, sites);
@@ -203,7 +203,7 @@ function nextPrepared(statements: Ref<Stmt[]>, from: usize, count: usize, prepar
 function argumentError(e: CompileError, constants: Ref<Span[]>): CompileError {
   if (e instanceof CompileError && constants.some((c) => e.start >= c.start && e.end <= c.end)) {
     const misfit = /^type '(.*)' is not assignable to return type '(.*)'$/.exec(e.message);
-    if (misfit !== null) return new CompileError("E1103", `this argument is a '${misfit[1]!}', but the macro takes a '${misfit[2]!}' here`, e.start, e.end);
+    if (misfit !== null) return catalogued("E1103", "macros.argumentMisfit", [misfit[1]!, misfit[2]!], e.start, e.end);
   }
   return e;
 }
@@ -248,27 +248,27 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
   if (callee.kind === "ident" && callee.name === "binary") return binaryField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
-  if (pending.where !== "own" || !derivable) throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
-  if (at.kind !== "call" || at.args.length === 0) throw new CompileError("E1104", "'derive' names what to derive, as in '@derive(Eq)'", at.start, at.end);
+  if (pending.where !== "own" || !derivable) throw catalogued("E1104", "macros.deriveTarget", [], at.start, at.end);
+  if (at.kind !== "call" || at.args.length === 0) throw catalogued("E1104", "macros.deriveNames", [], at.start, at.end);
   let names: string[] = [];
   for (const t of at.args) {
-    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw new CompileError("E1104", `'derive' knows 'Eq', 'Hash', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; '${t.kind === "ident" ? t.name : "this"}' isn't one it can derive yet`, t.start, t.end);
+    if (t.kind !== "ident" || !DERIVABLE.includes(t.name)) throw t.kind === "ident" ? catalogued("E1104", "macros.deriveUnknown", [t.name], t.start, t.end) : catalogued("E1104", "macros.deriveUnknownForm", [], t.start, t.end);
     names.push(t.name);
   }
   const eq = names.includes("Eq");
   const id = nextId(compilation.ids);
   let decl: Stmt;
   for (const codec of ["Binary", "MessagePack", "Cbor"]) {
-    if (d.kind === "enum" && names.includes(codec)) throw new CompileError("E1104", `'derive(${codec})' applies to a class; an enum has no wire form yet`, at.start, at.end);
+    if (d.kind === "enum" && names.includes(codec)) throw catalogued("E1104", "macros.deriveCodecEnum", [codec], at.start, at.end);
   }
-  if (d.kind === "enum" && names.includes("Copy")) throw new CompileError("E1104", "'derive(Copy)' applies to a class; an enum holding values moves for now", at.start, at.end);
-  if (d.kind === "enum" && names.includes("Default")) throw new CompileError("E1104", "'derive(Default)' applies to a class; an enum has no default member yet", at.start, at.end);
+  if (d.kind === "enum" && names.includes("Copy")) throw catalogued("E1104", "macros.deriveCopyEnum", [], at.start, at.end);
+  if (d.kind === "enum" && names.includes("Default")) throw catalogued("E1104", "macros.deriveDefaultEnum", [], at.start, at.end);
   if (hashWithoutEq(d, names)) {
     // A key is found by its hash and then compared, so the two must agree: Hash comes with Eq.
-    throw new CompileError("E1104", "'derive(Hash)' needs 'Eq' beside it, as in '@derive(Hash, Eq)', so values hashed alike compare alike", at.start, at.end);
+    throw catalogued("E1104", "macros.hashWithoutEq", [], at.start, at.end);
   }
   if (d.kind === "enum") decl = { ...d, id, decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, names) };
-  else if (d.kind !== "class") throw new CompileError("E1104", "'derive' applies to a class or an enum", at.start, at.end);
+  else if (d.kind !== "class") throw catalogued("E1104", "macros.deriveTarget", [], at.start, at.end);
   else {
     let derives = derivesWith(d.derives, names);
     let members: ClassMember[] = [...d.members];
@@ -288,7 +288,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
       const base = baseName(d.extends);
       if (base === "Map" || base === "Set") {
         const shown = base === "Map" ? "Map" : "Set";
-        throw new CompileError("E1104", `'derive(Eq)' can't compare a class extending '${shown}': a ${shown} isn't compared by value; write the class's 'equals', comparing its entries`, at.start, at.end);
+        throw catalogued("E1104", "macros.eqCollection", [shown], at.start, at.end);
       }
       // A base's fields compare through the base's own `equals`.
       let parts: string[] = d.extends !== undefined ? ["super.equals(other)"] : [];
@@ -316,10 +316,10 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
 /** @throws {CompileError} */
 function cStruct(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
-  if (pending.where !== "own" || d.kind !== "class") throw new CompileError("E1104", "'@c' applies to a class, which it lays out as a C struct", at.start, at.end);
-  if (d.typeParams.length > 0) throw new CompileError("E1007", "a '@c' struct can't be generic: C structs have no type parameters; declare one for each type", d.start, d.end);
-  if (d.extends !== undefined) throw new CompileError("E1007", "a '@c' struct can't extend a class: C structs have no bases; hold the other struct in a field", d.extends.start, d.extends.end);
-  if (d.abstract) throw new CompileError("E1007", "a '@c' struct can't be abstract: C makes and reads its values", d.start, d.end);
+  if (pending.where !== "own" || d.kind !== "class") throw catalogued("E1104", "macros.cTarget", [], at.start, at.end);
+  if (d.typeParams.length > 0) throw catalogued("E1007", "macros.cGeneric", [], d.start, d.end);
+  if (d.extends !== undefined) throw catalogued("E1007", "macros.cExtends", [], d.extends.start, d.extends.end);
+  if (d.abstract) throw catalogued("E1007", "macros.cAbstract", [], d.start, d.end);
   const decl: Stmt = { ...d, id: nextId(compilation.ids), decorators: withoutLast(d.decorators), derives: derivesWith(d.derives, ["C"]) };
   if (!exported) return [decl];
   const start = decl.start;
@@ -332,8 +332,8 @@ function cStruct(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
 /** @throws {CompileError} */
 function componentExport(compilation: Mut<Compilation>, d: Ref<Stmt>, pending: Ref<Pending>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
-  if (pending.where !== "own" || d.kind !== "class") throw new CompileError("E1104", "'@component.export' marks a class implementing the interfaces a component exports", at.start, at.end);
-  if (at.kind === "call") throw new CompileError("E1104", "'@component.export' takes no arguments: the component's own package exports the interfaces its class implements", at.start, at.end);
+  if (pending.where !== "own" || d.kind !== "class") throw catalogued("E1104", "macros.componentExportTarget", [], at.start, at.end);
+  if (at.kind === "call") throw catalogued("E1104", "macros.componentExportArgs", [], at.start, at.end);
   const decl: Stmt = { ...d, id: nextId(compilation.ids), decorators: withoutLast(d.decorators) };
   const start = decl.start;
   const end = decl.end;
@@ -345,7 +345,7 @@ function componentExport(compilation: Mut<Compilation>, d: Ref<Stmt>, pending: R
 /** @throws {CompileError} */
 function componentImport(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>, file: Ref<Stmt[]>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
-  if (pending.where !== "own" || d.kind !== "interface") throw new CompileError("E1104", "'@component.import' marks an interface, as in '@component.import declare interface Host { ... }'", at.start, at.end);
+  if (pending.where !== "own" || d.kind !== "interface") throw catalogued("E1104", "macros.componentImportTarget", [], at.start, at.end);
   // A package that isn't one is refused here, in every build, not only a component's.
   importPackage(at);
   let made = parse(importSource(d, file), compilation.ids);
@@ -362,7 +362,7 @@ function componentImport(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: 
 /** @throws {CompileError | Error} */
 function durable(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
-  if (pending.where !== "own" || d.kind !== "function") throw new CompileError("E1108", "'@durable' marks an async function, whose awaits it records", at.start, at.end);
+  if (pending.where !== "own" || d.kind !== "function") throw catalogued("E1108", "macros.durableTarget", [], at.start, at.end);
   const body = durableBody(compilation, d, at);
   const decl: Stmt = { ...d, id: nextId(compilation.ids), decorators: withoutLast(d.decorators), body };
   if (!exported) return [decl];
@@ -376,7 +376,7 @@ function durable(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
 /** @throws {CompileError} */
 function binaryField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
-  const misplaced = new CompileError("E1104", "'@binary' sets a field's byte order and length prefixes in a class with '@derive(Binary)'", at.start, at.end);
+  const misplaced = catalogued("E1104", "macros.binaryMisplaced", [], at.start, at.end);
   if (pending.where !== "member" || d.kind !== "class") throw misplaced;
   const m: Ref<ClassMember> = d.members[pending.index]!;
   const field = m.kind === "field" && typeof m.name === "string" ? m.name : undefined;
@@ -427,8 +427,8 @@ const DERIVABLE = ["Eq", "Hash", "Json", "Binary", "MessagePack", "Cbor", "Copy"
 // at the decorator.
 /** @throws {CompileError | Error} */
 function codecMembers(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, what: string, source: string, at: Ref<Expr>): ClassMember[] {
-  if (d.name === undefined) throw new CompileError("E1104", `'derive(${what})' needs a named class, which its decoders make`, at.start, at.end);
-  if (d.typeParams.length > 0) throw new CompileError("E1104", `'derive(${what})' can't write a generic class's codec yet; derive it on a class for each type`, at.start, at.end);
+  if (d.name === undefined) throw catalogued("E1104", "macros.codecUnnamed", [what], at.start, at.end);
+  if (d.typeParams.length > 0) throw catalogued("E1104", "macros.codecGeneric", [what], at.start, at.end);
   let made = parse(source, compilation.ids);
   let made0 = made.shift();
   if (made0 === undefined || made0.kind !== "class") throw new Error(`internal error: the derived ${what} codec didn't parse as a class`);
@@ -471,9 +471,9 @@ function hasStaticDefault(members: Ref<ClassMember[]>): boolean {
 // once it knows the type, as it does `T.default()`.
 /** @throws {CompileError | Error} */
 function defaulted(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, members: Ref<ClassMember[]>, at: Ref<Expr>): ClassMember[] {
-  if (d.name === undefined) throw new CompileError("E1104", "'derive(Default)' needs a named class, which its 'default()' makes", at.start, at.end);
-  if (d.typeParams.length > 0) throw new CompileError("E1104", "'derive(Default)' can't make a generic class's default yet, since its statics can't name its type parameters; write 'static default()' on a class for each type", at.start, at.end);
-  if (d.abstract) throw new CompileError("E1104", "'derive(Default)' makes the class, and an abstract class is never made", at.start, at.end);
+  if (d.name === undefined) throw catalogued("E1104", "macros.defaultUnnamed", [], at.start, at.end);
+  if (d.typeParams.length > 0) throw catalogued("E1104", "macros.defaultGeneric", [], at.start, at.end);
+  if (d.abstract) throw catalogued("E1104", "macros.defaultAbstract", [], at.start, at.end);
   let args: Expr[] = [];
   let out: ClassMember[] = [];
   const constructs = members.some((m) => m.kind === "constructor" && m.body !== undefined);
@@ -481,8 +481,8 @@ function defaulted(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "
   for (const m of members) {
     let copy = cloneClassMember(m);
     if (!constructs && copy.kind === "field" && copy.init === undefined && !copy.optional && !copy.definite && !copy.modifiers.includes("static")) {
-      const shown = typeof copy.name === "string" ? `'${copy.name}'` : "this field";
-      if (copy.type === undefined) throw new CompileError("E1104", `'derive(Default)' needs the type of ${shown} written to know its default`, copy.start, copy.end);
+      const field = typeof copy.name === "string" ? copy.name : undefined;
+      if (copy.type === undefined) throw field !== undefined ? catalogued("E1104", "macros.defaultType", [field!], copy.start, copy.end) : catalogued("E1104", "macros.defaultTypeField", [], copy.start, copy.end);
       copy.init = defaultOf(compilation, copy.type!, { start: at.start, end: at.end });
     }
     if (m.kind === "constructor" && m.body !== undefined && !made) {
@@ -490,9 +490,9 @@ function defaulted(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "
       for (const p of m.params) {
         if (p.optional || p.rest || p.default !== undefined) break;
         const named: Ref<Pattern> = p.pattern;
-        const shown = named.kind === "ident" ? `'${named.name}'` : "this parameter";
-        if (p.modifiers.length === 0) throw new CompileError("E1104", `'derive(Default)' gives each parameter property its type's default, and ${shown} isn't one; write 'static default()' yourself`, p.start, p.end);
-        if (p.type === undefined) throw new CompileError("E1104", `'derive(Default)' needs the type of ${shown} written to know its default`, p.start, p.end);
+        const param = named.kind === "ident" ? named.name : undefined;
+        if (p.modifiers.length === 0) throw param !== undefined ? catalogued("E1104", "macros.defaultNotProperty", [param!], p.start, p.end) : catalogued("E1104", "macros.defaultNotPropertyParameter", [], p.start, p.end);
+        if (p.type === undefined) throw param !== undefined ? catalogued("E1104", "macros.defaultType", [param!], p.start, p.end) : catalogued("E1104", "macros.defaultTypeParameter", [], p.start, p.end);
         args.push(defaultOf(compilation, p.type!, { start: at.start, end: at.end }));
       }
     }
@@ -744,7 +744,7 @@ function pendingOf(d: Ref<Stmt>): Pending {
       const params = memberParams(m);
       if (params === undefined) continue;
       for (const p of params) {
-        if (p.decorators.length > 0) throw new CompileError("E0801", "decorators on method and constructor parameters aren't supported yet; decorate the method, or a top-level function's parameter", p.decorators[0]!.start, p.decorators[0]!.end);
+        if (p.decorators.length > 0) throw catalogued("E0801", "macros.memberParamDecorators", [], p.decorators[0]!.start, p.decorators[0]!.end);
       }
     }
     for (let index: usize = 0; index < d.members.length; index++) {
@@ -779,11 +779,11 @@ const written = (name: string) => name.replace(/-fsh\d+$/, "");
 /** @throws {CompileError} */
 function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
-  if (callee.kind !== "ident") throw new CompileError("E1104", "a decorator names a macro, as in '@name' or '@name(args)'", d.start, d.end);
+  if (callee.kind !== "ident") throw catalogued("E1104", "macros.decoratorName", [], d.start, d.end);
   const macro = macros.get(callee.name);
   if (macro === undefined) {
     const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "blocking", "noPanic"]));
-    throw new CompileError("E1104", `'${written(callee.name)}' isn't a macro${hint !== "" ? hint : `; a decorator applies a 'macro function ${written(callee.name)}(input: Ast): Ast'`}`, callee.start, callee.end);
+    throw hint !== "" ? catalogued("E1104", "macros.notMacroHint", [written(callee.name), hint], callee.start, callee.end) : catalogued("E1104", "macros.notMacro", [written(callee.name)], callee.start, callee.end);
   }
   return macro;
 }
@@ -805,17 +805,18 @@ function argumentsOf(compilation: Mut<Compilation>, d: Ref<Expr>, macros: Ref<Ma
   const before: usize = where === "own" ? 1 : 2;
   const indexed = macro.params.length > 1 && isIndex(macro.params[1]!.type);
   if (before === 2 && !indexed) {
-    const what = where === "member" ? "the class and the member's index, as in 'macro function log(input: Ast, member: i64): Ast'" : "the function and the parameter's index, as in 'macro function check(input: Ast, param: i64): Ast'";
-    throw new CompileError("E1103", `a macro on a ${where === "member" ? "member" : "parameter"} takes ${what}`, d.start, d.end);
+    throw catalogued("E1103", where === "member" ? "macros.memberParams" : "macros.parameterParams", [], d.start, d.end);
   }
   const given: usize = d.kind === "call" ? d.args.length : 0;
   const params = macro.params.slice(before as i64);
   let needed: usize = 0;
   for (const p of params) if (p.default === undefined && !p.optional) needed++;
   if (given < needed || given > params.length) {
-    const count = needed === params.length ? `${needed}` : `${needed} to ${params.length}`;
-    const index = where === "own" && indexed && given < needed ? "; a macro taking an index applies to a member or a parameter" : "";
-    throw new CompileError("E1103", `the macro '${written(macro.name)}' takes ${count} argument${params.length === 1 ? "" : "s"} after what it is applied to, but this gives ${given}${index}`, d.start, d.end);
+    const index = where === "own" && indexed && given < needed ? "Index" : "";
+    const name = written(macro.name);
+    // With one parameter, a range is "0 to 1 argument".
+    if (needed === params.length) throw params.length === 1 ? catalogued("E1103", `macros.argumentOne${index}`, [name, `${given}`], d.start, d.end) : catalogued("E1103", `macros.arguments${index}`, [name, `${needed}`, `${given}`], d.start, d.end);
+    throw params.length === 1 ? catalogued("E1103", `macros.argumentRangeOne${index}`, [name, `${given}`], d.start, d.end) : catalogued("E1103", `macros.argumentRange${index}`, [name, `${needed}`, `${params.length}`, `${given}`], d.start, d.end);
   }
   // A parameter left out takes its default, the macro's own code computing its value, or else
   // nothing.
@@ -1061,8 +1062,8 @@ function keep(program: Ref<Stmt[]>, byName: Ref<Map<string, usize>>, sites: Ref<
     if (sites.has(declOf(s).id)) {
       const first = firstName(s);
       const name = written(first !== undefined ? first : "");
-      const what = by.macro !== undefined ? `the macro '${written(by.macro)}'` : "this argument";
-      throw new CompileError("E1103", `${what} uses '${name}'${via !== undefined ? ` through '${written(via)}'` : ""}, which a macro makes or changes; a macro can't depend on an expansion`, by.start, by.end);
+      if (by.macro !== undefined) throw via !== undefined ? catalogued("E1103", "macros.dependsOnExpansionVia", [written(by.macro!), name, written(via!)], by.start, by.end) : catalogued("E1103", "macros.dependsOnExpansion", [written(by.macro!), name], by.start, by.end);
+      throw via !== undefined ? catalogued("E1103", "macros.argumentDependsOnExpansionVia", [name, written(via!)], by.start, by.end) : catalogued("E1103", "macros.argumentDependsOnExpansion", [name], by.start, by.end);
     }
     kept.add(at);
     const self = firstName(s);
@@ -1116,10 +1117,10 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   const id = macroInstance(host, macro);
   // A parameter of an object or interface type makes a function generic, with no instance until
   // it is called.
-  if (id === undefined) throw new CompileError("E1103", "a macro's parameters can't be object types or interfaces yet, which make it generic; use a class", macro.start, macro.end);
+  if (id === undefined) throw catalogued("E1103", "macros.genericParams", [], macro.start, macro.end);
   const param: Ref<Param> = macro.params[0]!;
   const returns = host.tables.arenas.instanceOf(id).returns;
-  if (typeof returns === "string" || host.tables.typing.kindOf(returns) === "literal") throw new CompileError("E1103", `a macro gives the declarations it makes, as an 'Ast' or an 'Ast[]', not '${host.tables.typing.show(returns)}'`, macro.start, macro.end);
+  if (typeof returns === "string" || host.tables.typing.kindOf(returns) === "literal") throw catalogued("E1103", "macros.givesType", [host.tables.typing.show(returns)], macro.start, macro.end);
   const input = localType(host, id, param);
   const [bare, strip] = stripped(compilation.ids, decl, pending);
   const value = inputValue(host.tables, bare, input, param);
@@ -1171,12 +1172,12 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   // A name past the linker's suffix is one only a pin may write, as `ident` can't.
   for (const v of items) {
     const forged = forgedIn(v, kept);
-    if (forged !== undefined) throw new CompileError("E1103", `the macro '${written(macro.name)}' gave the name '${forged}', which no program can write; 'ident' makes a name as written in the program`, nearest.start, nearest.end);
+    if (forged !== undefined) throw catalogued("E1103", "macros.forgedName", [written(macro.name), forged!], nearest.start, nearest.end);
   }
   for (const v of items) {
     if (!declares(v)) {
       const kind = givenKind(v);
-      throw new CompileError("E1103", `the macro '${written(macro.name)}' gave ${kind !== undefined ? `a '${kind}'` : "nothing"}, but a macro gives declarations that can stand at the top level`, nearest.start, nearest.end);
+      throw kind !== undefined ? catalogued("E1103", "macros.givesKind", [written(macro.name), kind!], nearest.start, nearest.end) : catalogued("E1103", "macros.givesNothing", [written(macro.name)], nearest.start, nearest.end);
     }
   }
   let made: Stmt[] = [];
@@ -1187,7 +1188,7 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   }
   // A macro on a member gives the class back, and one on a parameter its function.
   if (pending.where !== "own" && !made.some((d) => declOf(d).kind === decl.kind)) {
-    throw new CompileError("E1103", `a macro on a ${pending.where === "member" ? "member gives the class back" : "parameter gives the function back"}, changed as it likes, but '${written(macro.name)}' gave none`, nearest.start, nearest.end);
+    throw catalogued("E1103", pending.where === "member" ? "macros.memberGaveNone" : "macros.parameterGaveNone", [written(macro.name)], nearest.start, nearest.end);
   }
   let rewrites = new Rewrites();
   restore(strip, decl, pending, made, rewrites);
@@ -1238,7 +1239,7 @@ function inputValue(tables: Mut<Tables>, bare: Stmt, input: Type, param: Ref<Par
     return built<Value, AstValues>(tables, quote, types, undefined, values, scope, free);
   } catch (e) {
     if (e instanceof CompileError && e.code !== "E1103") throw e;
-    throw new CompileError("E1103", "a macro's parameter takes the declaration it is applied to, so its type is 'Ast' or 'AstStmt'", param.start, param.end);
+    throw catalogued("E1103", "macros.parameterType", [], param.start, param.end);
   }
 }
 
@@ -1333,7 +1334,7 @@ function restore(strip: Ref<Strip>, decl: Ref<Stmt>, pending: Ref<Pending>, give
   // Decorators of members or parameters need their container back to go on.
   if (named < 0) {
     for (const list of [...strip.members, ...strip.params]) {
-      if (list.length > 0) throw new CompileError("E1104", `a macro gave no '${name !== undefined ? name : "undefined"}' back, so the decorators still to apply to its ${decl.kind === "class" ? "members" : "parameters"} have nowhere to go`, list[0]!.start, list[0]!.end);
+      if (list.length > 0) throw catalogued("E1104", decl.kind === "class" ? "macros.gaveNoClass" : "macros.gaveNoFunction", [name !== undefined ? name : "undefined"], list[0]!.start, list[0]!.end);
     }
   }
   if (at < 0) return;
@@ -1372,7 +1373,7 @@ function restoreMembers(list: Ref<ClassMember[]>, before: Ref<ClassMember[]>, sa
     let at = -1;
     for (let k: usize = 0; k < list.length && at < 0; k++) if (!taken.has(k) && memberKey(list[k]!) === want) at = k as i64;
     if (at < 0 && i < list.length && !taken.has(i) && list[i]!.kind === before[i]!.kind) at = i as i64;
-    if (at < 0) throw new CompileError("E1104", "a macro took away what these decorators were waiting to apply to", decorators[0]!.start, decorators[0]!.end);
+    if (at < 0) throw catalogued("E1104", "macros.tookAway", [], decorators[0]!.start, decorators[0]!.end);
     taken.add(at as usize);
     const target: Ref<ClassMember> = list[at as usize]!;
     rewrites.replaceClassMember({ id: target.id }, withDecorators(target, [...decorators, ...target.decorators]));
@@ -1396,7 +1397,7 @@ function restoreParams(list: Ref<Param[]>, before: Ref<Param[]>, saved: Ref<Expr
       if (!taken.has(k) && (p.kind === "ident" ? p.name : "#-1") === want) at = k as i64;
     }
     if (at < 0 && i < list.length && !taken.has(i)) at = i as i64;
-    if (at < 0) throw new CompileError("E1104", "a macro took away what these decorators were waiting to apply to", decorators[0]!.start, decorators[0]!.end);
+    if (at < 0) throw catalogued("E1104", "macros.tookAway", [], decorators[0]!.start, decorators[0]!.end);
     taken.add(at as usize);
     const target: Ref<Param> = list[at as usize]!;
     rewrites.replaceParam(target, { ...target, decorators: [...decorators, ...target.decorators] });
