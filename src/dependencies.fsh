@@ -467,6 +467,67 @@ function newer(v: Ref<Version | undefined>, than: Ref<Version | undefined>): boo
   return v !== undefined && (than === undefined || compare(v, than) > 0);
 }
 
+// Resolved packages as `fishc tree` and `fishc why` draw them, each by its directory: how it is
+// shown, the directory of each name, and the packages below it.
+export type Graph = { labels: Map<string, string>; dirs: Map<string, string>; edges: Map<string, string[]> };
+
+// Adds one resolved program's packages to `g`, each package's dependencies below it, or under
+// `inverse` the packages depending on it. A path package is shown relative to `rootDir`.
+export function graphOf(g: Mut<Graph>, packages: Ref<Package[]>, rootDir: string, inverse: boolean): void {
+  for (const p of packages) {
+    if (!g.labels.has(p.dir)) g.labels.set(p.dir, shownPackage(p, rootDir));
+    if (!g.dirs.has(p.manifest.name)) g.dirs.set(p.manifest.name, p.dir);
+    for (const d of p.deps.values()) {
+      const from = inverse ? d : p.dir;
+      const to = inverse ? p.dir : d;
+      const had = g.edges.get(from);
+      let next: string[] = had !== undefined ? [...had] : [];
+      if (!next.includes(to)) next.push(to);
+      g.edges.set(from, next);
+    }
+  }
+}
+
+// A package as a graph shows it: its name and version, and where it comes from unless that is the
+// registry or `rootDir` itself.
+function shownPackage(p: Ref<Package>, rootDir: string): string {
+  const git: Ref<{ url: string; commit: string } | undefined> = p.git;
+  const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
+  if (registry !== undefined) return `${p.manifest.name} ${registry.version}`;
+  const shown = `${p.manifest.name} ${p.manifest.version}`;
+  if (git !== undefined) return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})`;
+  const near = relative(rootDir, p.dir);
+  return near === "" ? shown : `${shown} (path ${near})`;
+}
+
+// The lines of the tree from `top` down `g`'s edges, children sorted as shown. A package already
+// expanded is shown again marked `(*)`, without what is below it.
+export function drawTree(g: Ref<Graph>, top: string): string[] {
+  let lines = [g.labels.get(top) ?? top];
+  let expanded = new Set<string>([top]);
+  drawBelow(g, top, "", expanded, lines);
+  return lines;
+}
+
+function drawBelow(g: Ref<Graph>, at: string, indent: string, expanded: Mut<Set<string>>, lines: Mut<string[]>): void {
+  const below = g.edges.get(at);
+  if (below === undefined) return;
+  let kids: [string, string][] = [];
+  for (const k of below) kids.push([g.labels.get(k) ?? k, k]);
+  kids.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (let i: usize = 0; i < kids.length; i++) {
+    const label = kids[i]![0];
+    const dir = kids[i]![1];
+    const last = i + 1 === kids.length;
+    const more = g.edges.get(dir);
+    const again = expanded.has(dir) && more !== undefined && more.length > 0;
+    lines.push(`${indent}${last ? "└── " : "├── "}${label}${again ? " (*)" : ""}`);
+    if (again) continue;
+    expanded.add(dir);
+    drawBelow(g, dir, indent + (last ? "    " : "│   "), expanded, lines);
+  }
+}
+
 // An error at the program's own request for the package it is about, or its first one.
 /** @throws {IoError} */
 function blamed(first: Ref<Map<string, Blame>>, e: unknown, about: string | undefined): CompileError {

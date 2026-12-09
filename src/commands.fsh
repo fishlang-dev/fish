@@ -29,6 +29,8 @@ export const COMMANDS: Command[] = [
   { name: "remove", summary: "remove a dependency from the manifest and the lockfile", usage: ["fishc remove <name> [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
   { name: "outdated", summary: "list dependencies with newer versions, within their range and beyond it", usage: ["fishc outdated"] },
+  { name: "tree", summary: "print the resolved dependency graph", usage: ["fishc tree"] },
+  { name: "why", summary: "show which packages bring a dependency into the graph", usage: ["fishc why <name>"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...", "fishc fmt - [--check]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish, and needless clones and borrows", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"] },
