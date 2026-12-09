@@ -663,7 +663,7 @@ export class Expressions<C extends Context> implements Union<C> {
     }
     // std's `exitHookSet(listener, before)`: the runtime keeps a `process.on("exit")` or
     // "beforeExit" listener, owning what it captures, until it runs at a normal exit.
-    if (callee.kind === "ident" && inStd && callee.name === "exitHookSet") {
+    if (callee.kind === "ident" && callee.name === "exitHookSet" && (inStd || stdModuleAt(this.ctx.tables().files, e.start) === "std:process")) {
       if (e.args.length !== 2) throw new CompileError("E0504", "'exitHookSet' takes the listener and whether it runs before exit", e.start, e.end);
       const fn = this.ctx.tables().typing.functionType(["code"], ["i64"], "void");
       const listener = this.ctx.tables().typing.callableType(fn);
