@@ -5,6 +5,7 @@ import { AstValues, comptimeBody, comptimeCall, type ComptimeHost } from "./comp
 import { macroCompilation, type Compilation, type Tables, type Value, type Categories, type Free, type Hygiene, type Quote } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
+import { componentMark, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
@@ -12,7 +13,7 @@ import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern
 import { built, declaredBy, freshName, quoted } from "./quote.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Type } from "./typing.fsh";
-import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
+import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, respanStmt, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneFunc, cloneStmt, cloneStmts, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
 import { markGenerated } from "./warnings.fsh";
@@ -225,9 +226,11 @@ class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c`, `@durable` or `@binary`, which the compiler gives
+// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary` or `@component.export` or
+// `.import`, which the compiler gives
 // unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
+  if (componentMark(d) !== undefined) return !macros.has("component");
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
   return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
 }
@@ -237,6 +240,9 @@ function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
 /** @throws {CompileError | Error} */
 function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
   const at: Ref<Expr> = pending.decorator;
+  const mark = componentMark(at);
+  if (mark === "export") return componentExport(compilation, d, pending);
+  if (mark === "import") return componentImport(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "c") return cStruct(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
@@ -319,6 +325,34 @@ function cStruct(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const start = decl.start;
   const end = decl.end;
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// `@component.export`: a class whose interfaces a wasm32-wasip2 build exports, always exported
+// from its file, since that build's generated entry imports it.
+/** @throws {CompileError} */
+function componentExport(compilation: Mut<Compilation>, d: Ref<Stmt>, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own" || d.kind !== "class") throw new CompileError("E1104", "'@component.export' marks a class implementing the interfaces a component exports", at.start, at.end);
+  const decl: Stmt = { ...d, id: nextId(compilation.ids), decorators: withoutLast(d.decorators) };
+  const start = decl.start;
+  const end = decl.end;
+  return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// `@component.import`: an interface a component imports, lowered in `src/component.fsh` to a class
+// of its name whose static methods call the imports.
+/** @throws {CompileError} */
+function componentImport(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own" || d.kind !== "interface") throw new CompileError("E1104", "'@component.import' marks an interface, as in '@component.import declare interface Host { ... }'", at.start, at.end);
+  let made = parse(importSource(d), compilation.ids);
+  let out: Stmt[] = [];
+  while (made.length > 0) {
+    let s = respanStmt(made.shift()!, { start: d.start, end: d.end });
+    markGenerated(compilation.generated, { of: "stmt", node: s });
+    out.push(exported && s.kind === "class" ? { id: nextId(compilation.ids), kind: "export", body: s, start: d.start, end: d.end } : s);
+  }
+  return out;
 }
 
 // `@durable`: an async function whose awaits its run records, lowered in `src/durable.fsh`.
@@ -513,9 +547,12 @@ function memberName(m: Ref<ClassMember>): string {
   return typeof name === "string" ? name : "";
 }
 
-// A top-level statement's declaration: an export's body, or the statement itself.
+// A top-level statement's declaration: an export's or an ambient declaration's body, or the
+// statement itself.
 function declOf(s: Ref<Stmt>): Ref<Stmt> {
-  return s.kind === "export" ? s.body : s;
+  if (s.kind === "export") return s.body;
+  if (s.kind === "declare") return s.body;
+  return s;
 }
 
 // A declaration's own decorators, none for a kind that can't have any.

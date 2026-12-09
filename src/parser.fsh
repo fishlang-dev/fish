@@ -907,10 +907,17 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const blocking = given.some((d) => isBlockingMark(d));
   const decorators = given.filter((d) => !isBlockingMark(d));
   const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
+  const ambient = c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
-    || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
+    || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign || ambient;
   if (!at) throw c.error("parser.afterDecorators", []);
   let s = statement(c);
+  // `@component.import declare interface`: the decorators are the interface's.
+  if (s.kind === "declare" && s.body.kind === "interface") {
+    s.start = start;
+    s.body.decorators = decorators;
+    return s;
+  }
   if (s.kind === "declare" && s.body.kind === "function") {
     s.start = start;
     s.body.blocking = true;
