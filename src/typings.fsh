@@ -7,8 +7,9 @@ import { cloneStmt, cloneStmts } from "./rebuild.fsh";
 import { parseRange, parseVersion, satisfies } from "./semver.fsh";
 
 // A package's declarations, found as TypeScript's `bundler` resolution finds them: the file and
-// the package directory holding it, or why there is none, said in the words of a message.
-export type Typings = { file: string; package: string } | { missing: string };
+// the package directory holding it, or why there is none, said in the words of a message. A
+// package installed with no declarations at all, nor any in `@types`, is `untyped`: its root.
+export type Typings = { file: string; package: string } | { missing: string; untyped?: string };
 
 // What a package.json says of where its declarations are. An `exports` target is a path, a list
 // tried in order, conditions in their own key order, or null, which excludes it.
@@ -91,6 +92,7 @@ export function findTypings(from: string, specifier: string): Typings {
   if (name === "" || (scoped && parts.length < 2)) return { missing: `'${specifier}' isn't a package name` };
   const types = `@types/${scoped ? name.slice(1).replace("/", "__") : name}`;
   let untyped: string | undefined = undefined;
+  let bare: string | undefined = undefined;
   let typed = false;
   for (let dir = resolve(dirname(from)); ; dir = dirname(dir)) {
     for (const candidate of [name, types]) {
@@ -100,11 +102,14 @@ export function findTypings(from: string, specifier: string): Typings {
       const found = fromPackage(root, sub, candidate === types ? `${types}${sub !== "" ? `/${sub}` : ""}` : specifier);
       if ("file" in found) return { file: real(found.file), package: real(found.package) };
       // A package without declarations may still have them in `@types`, here or further up.
-      if (untyped === undefined) untyped = found.missing;
+      if (untyped === undefined) {
+        untyped = found.missing;
+        if (candidate === name && found.untyped !== undefined) bare = root;
+      }
     }
     if (dirname(dir) === dir) break;
   }
-  if (untyped !== undefined) return { missing: `${untyped}, ${typed ? `and '${types}' doesn't declare it either` : `and there is no '${types}'`}; Fish types a package from its declarations` };
+  if (untyped !== undefined) return { missing: `${untyped}, ${typed ? `and '${types}' doesn't declare it either` : `and there is no '${types}'`}; Fish types a package from its declarations`, untyped: typed ? undefined : bare };
   return { missing: `can't find the package '${name}': no 'node_modules/${name}' in '${resolve(dirname(from))}' or any directory above it; install it with npm` };
 }
 
@@ -127,14 +132,14 @@ function fromPackage(root: string, sub: string, shown: string): Typings {
     const key = sub === "" ? "." : `./${sub}`;
     const target = exportsTarget(exports, key, root);
     if (!target.matched) return { missing: `'${shown}' doesn't export '${key}' in its package.json 'exports'` };
-    return at(target.file, root) ?? { missing: `'${shown}' exports '${key}', but none of what it maps it to has a declaration file` };
+    return at(target.file, root) ?? { missing: `'${shown}' exports '${key}', but none of what it maps it to has a declaration file`, untyped: root };
   }
   if (sub !== "") {
     for (const mapped of versioned(pkg.typesVersions, sub)) {
       const file = subpath(join(root, mapped));
       if (file !== undefined) return { file, package: root };
     }
-    return { missing: `'${shown}' has no declaration for '${sub}'` };
+    return { missing: `'${shown}' has no declaration for '${sub}'`, untyped: root };
   }
   // `typings` is read first, and a file it names that isn't there leaves index.d.ts, as tsc does.
   const typings = pkg.typings;
@@ -150,7 +155,7 @@ function fromPackage(root: string, sub: string, shown: string): Typings {
   }
   const main = pkg.main;
   const fromMain = typeof main === "string" ? declarationFor(join(root, main)) : undefined;
-  return at(fromMain ?? declarationFor(join(root, "index")), root) ?? { missing: `'${shown}' has no TypeScript declarations: its package.json gives no 'types', and it has no index.d.ts` };
+  return at(fromMain ?? declarationFor(join(root, "index")), root) ?? { missing: `'${shown}' has no TypeScript declarations: its package.json gives no 'types', and it has no index.d.ts`, untyped: root };
 }
 
 // A subpath's declaration, as tsc looks: the file first, then a directory's package.json, whose
@@ -357,6 +362,12 @@ export class DeclarationReader {
       before = new Map<string, Exports>();
       for (const [k, x] of this.pass.done) before.set(k, copyExports(x));
     }
+  }
+
+  // Declarations written for a file that isn't on disk, read from then on as if it were.
+  /** @throws {CompileError} */
+  given(this: Mut<this>, ids: Mut<Ids>, file: string, src: string): void {
+    this.parsed.set(file, { src, statements: parseWithComments(src, ids).program });
   }
 
   // What `name` stands for where `declared` is declared.

@@ -27,6 +27,13 @@ function found(dir: string, specifier: string): string {
   return "file" in t ? relative(dir, t.file) : `missing: ${t.missing}`;
 }
 
+// The root of the package a specifier names when it is installed with no declarations at all, which
+// it then imports as JsValues, relative to the project, or "".
+function untypedAt(dir: string, specifier: string): string {
+  const t = findTypings(join(dir, "src", "main.fsh"), specifier);
+  return "missing" in t && t.untyped !== undefined ? relative(dir, t.untyped) : "";
+}
+
 function at(dir: string, specifier: string, want: string): void {
   same(found(dir, specifier), want, `'${specifier}'`);
 }
@@ -185,6 +192,9 @@ test("each miss says where it looked", () => {
   at(dir, "l", "missing: 'l' has no TypeScript declarations: its package.json gives no 'types', and it has no index.d.ts, and there is no '@types/l'; Fish types a package from its declarations");
   near(dir, "m", "'m' names 'gone.d.ts' as its 'types', which isn't there");
   near(dir, "n", "'n' has a package.json that isn't JSON");
+  same(untypedAt(dir, "l"), "node_modules/l", "a package with no declarations");
+  same(untypedAt(dir, "m"), "", "a package naming declarations it lacks");
+  same(untypedAt(dir, "none"), "", "a package not installed");
   removed(dir);
 });
 
