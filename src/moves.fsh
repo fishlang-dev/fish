@@ -1533,7 +1533,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert`, std:math's bit
     // operations, the explicit panics, and the copies between fixed arrays and arrays read their
     // arguments.
-    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e) || cx.tables.fixedArrays.has(e) || cx.tables.fixedFroms.has(e)) {
+    // An inspect's options are a literal the checker never typed as a whole: only their values are read.
+    if (cx.tables.inspectCalls.has(e)) {
+      this.expr(cx, e.args[0]!);
+      const options: Ref<Expr> = e.args[e.args.length - 1]!;
+      if (e.args.length > 1 && options.kind === "object") for (const p of options.props) if (p.kind === "property") this.expr(cx, p.value);
+      return;
+    }
+    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e) || cx.tables.fixedArrays.has(e) || cx.tables.fixedFroms.has(e)) {
       for (const a of e.args) this.expr(cx, a);
       return;
     }

@@ -87,7 +87,7 @@ const MEMBER_GLOBALS = new Set(["console", "process", "JSON", "Number", "Promise
 export function missingMember(e: Ref<Expr>, err: CompileError): CompileError {
   if (e.kind !== "member" || e.object.kind !== "ident" || err.code !== "E0401" || err.start !== e.object.start || !MEMBER_GLOBALS.has(e.object.name)) return err;
   const object = e.object.name;
-  const has = object === "console" ? `; it has ${[...CONSOLE_PRINTS, ...CONSOLE_LABELS].map((m) => `'${m}'`).join(", ")}` : "";
+  const has = object === "console" ? `; it has ${[...CONSOLE_PRINTS, ...CONSOLE_LABELS, "dir"].map((m) => `'${m}'`).join(", ")}` : "";
   return new CompileError("E0502", `'${object}' has no member '${e.name}'${has}`, e.start, e.end);
 }
 
