@@ -844,11 +844,11 @@ test("ws and the frameworks' WebSocket helpers are replaced by Router.ws and the
   done(dir);
 });
 
-test("event stream, IP address, JSON-RPC, OAuth and OpenID Connect packages are replaced by std", () => {
-  const dir = project([["package.json", '{"dependencies":{"eventsource":"2","ipaddr.js":"2","jayson":"4","arctic":"1","openid-client":"5"}}'], ["a.ts", "const x = 1;\n"]]);
+test("event stream, IP address, JSON-RPC, OAuth, OpenID Connect and WebAuthn packages are replaced by std", () => {
+  const dir = project([["package.json", '{"dependencies":{"eventsource":"2","ipaddr.js":"2","jayson":"4","arctic":"1","openid-client":"5","@simplewebauthn/server":"13"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
-  same(countsOf(d), "std 5, planned 0, native 0, pure 0, unknown 0", "the counts");
-  list(equivalents(d), ["the EventSource global false", "std:net's IpAddr, SocketAddr, CidrRange and isIP false", "std:jsonrpc's RpcServer and RpcClient false", "std:oauth's OAuthClient, with PKCE and GitHub and Google presets false", "std:oauth's discover and verifyIdToken, over its OAuthClient false"], "the equivalents");
+  same(countsOf(d), "std 6, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["the EventSource global false", "std:net's IpAddr, SocketAddr, CidrRange and isIP false", "std:jsonrpc's RpcServer and RpcClient false", "std:oauth's OAuthClient, with PKCE and GitHub and Google presets false", "std:oauth's discover and verifyIdToken, over its OAuthClient false", "std:webauthn's registrationOptions, verifyRegistration and verifyAuthentication, with 'none' attestation false"], "the equivalents");
   done(dir);
 });
 
