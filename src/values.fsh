@@ -20,7 +20,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { FIXED_METHODS, BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -403,9 +403,8 @@ export class Expressions<C extends Context> implements Union<C> {
     const lowered = receiver !== undefined ? this.ctx.tables().typing.lower(receiver) : undefined;
     const vector = callee.kind === "member" && lowered !== undefined ? this.typing().simd(lowered) : undefined;
     if (callee.kind === "member" && vector !== undefined) return this.library().simdMethod(e, callee, lowered!, vector);
-    if (callee.kind === "member" && receiver !== undefined && isFixed(this.typing(), receiver)) {
-      throw new CompileError("E0502", `a FixedArray has no method '${callee.name}' yet; loop over it with 'for...of', or read 'length'`, callee.start, callee.end);
-    }
+    const fixedHeld = receiver !== undefined && isRefType(this.typing(), receiver) ? this.typing().rec(receiver).to : receiver;
+    if (callee.kind === "member" && fixedHeld !== undefined && isFixed(this.typing(), fixedHeld)) return this.library().fixedMethod(e, callee);
     // A field holding a stored callable, through an object-typed parameter's bound too.
     const bound = recv?.kind === "param" ? recOf(this.typing(), recv.bound) : undefined;
     if (callee.kind === "member" && bound?.kind === "object") {

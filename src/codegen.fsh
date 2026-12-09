@@ -2624,6 +2624,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.arrays().fixedFilled(e, type);
   }
 
+  fromFixed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    return this.arrays().fromFixed(e);
+  }
+
+  fixedFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    return this.arrays().fixedFrom(e);
+  }
+
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean {
     return this.arrays().fresh(eGiven);
   }

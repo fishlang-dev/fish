@@ -12,7 +12,7 @@ import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_
 import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
-import { ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, writtenEmpty, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
+import { FIXED_METHODS, ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, writtenEmpty, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -910,12 +910,15 @@ export class Library<C extends Context> {
   // `FixedArray.filled<T, N>(v)`: N copies of `v`, its type written or the one expected.
   /** @throws {CompileError} */
   filled(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
-    if (callee.name !== "filled") throw new CompileError("E0502", `'FixedArray' has no '${callee.name}'; make one with 'FixedArray.filled<T, N>(value)' or a literal`, callee.start, callee.end);
+    if (callee.name !== "filled" && callee.name !== "from") throw new CompileError("E0502", `'FixedArray' has no '${callee.name}'; make one with 'FixedArray.filled<T, N>(value)', 'FixedArray.from<T, N>(array)' or a literal`, callee.start, callee.end);
     let written: Type | undefined;
     if (e.typeArgs.length > 0) {
       const refId = nextId(this.ctx.tables().ids);
       written = this.ctx.resolveType({ id: refId, kind: "ref", name: "FixedArray", args: cloneTypeNodes(e.typeArgs), start: e.start, end: e.end });
     } else written = this.ctx.exprsState.wanted.get(e);
+    const wantedRec = written === undefined ? undefined : recOf(this.typing(), written);
+    if (callee.name === "from" && wantedRec?.kind === "union") written = wantedRec.members.find((m) => isFixed(this.typing(), m));
+    if (callee.name === "from") return this.fixedFrom(e, written);
     if ((written === undefined) || !isFixed(this.typing(), written)) throw new CompileError("E0104", "say which fixed array to fill, as in 'FixedArray.filled<i64, 4>(0)'", e.start, e.end);
     if (e.args.length !== 1) throw new CompileError("E0504", "'FixedArray.filled' takes the value to fill it with", e.start, e.end);
     this.receivers().clonable(this.typing().rec(written).element, { start: e.start, end: e.end }, "FixedArray.filled");
@@ -926,6 +929,46 @@ export class Library<C extends Context> {
     this.ctx.tables().fixedFills.addId(e.id);
     this.ctx.types().set(e, written);
     return { type: written, what: "'FixedArray.filled'" };
+  }
+
+  // `FixedArray.from<T, N>(xs)`: clones of xs's elements as a fixed array, or null when xs doesn't
+  // hold exactly N, so the length is checked where it can't be known while compiling.
+  /** @throws {CompileError} */
+  fixedFrom(this: Mut<this>, e: Ref<Call>, written: Type | undefined): { type: Type; what: string } {
+    if ((written === undefined) || !isFixed(this.typing(), written)) throw new CompileError("E0104", "say which fixed array to make, as in 'FixedArray.from<i64, 4>(xs)'", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'FixedArray.from' takes the array to copy", e.start, e.end);
+    const element = this.typing().rec(written).element;
+    this.receivers().clonable(element, { start: e.start, end: e.end }, "FixedArray.from");
+    const array = this.ctx.tables().typing.arrayType(element);
+    this.ctx.expect(e.args[0]!, array);
+    const t = this.ctx.value(e.args[0]!);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    if (!isArray(this.typing(), held) || this.typing().rec(held).element !== element) {
+      throw new CompileError("E0101", `argument of type '${this.typing().show(t)}' is not assignable to parameter of type '${this.typing().show(array)}'`, e.args[0]!.start, e.args[0]!.end);
+    }
+    this.ctx.tables().fixedFroms.addId(e.id);
+    const result = this.ctx.tables().typing.unionType([written, "null"]);
+    this.ctx.types().set(e, result);
+    return { type: result, what: "'FixedArray.from'" };
+  }
+
+  // A FixedArray's array methods: `a.m(...)` is `Array.from(a).m(...)`, an array of clones of its
+  // elements, so what changes the array in place is refused rather than lost on the copy.
+  // ponytail: clones every element first; a method that only reads could read the fixed array in place.
+  /** @throws {CompileError} */
+  fixedMethod(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (CHANGING_METHODS.has(callee.name) || callee.name === "push" || callee.name === "pop" || callee.name === "sort") {
+      throw new CompileError("E0502", `a FixedArray keeps its length and order; use 'toSorted', 'toReversed' or 'with' for a changed copy, or 'Array.from' for an array to change`, callee.start, callee.end);
+    }
+    if (!FIXED_METHODS.has(callee.name)) throw new CompileError("E0502", `a FixedArray has no method '${callee.name}'; loop over it with 'for...of', read 'length', or make an array with 'Array.from'`, callee.start, callee.end);
+    const [start, end] = [callee.start, callee.end];
+    const arrayName: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Array", start, end };
+    const fromCallee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: arrayName, name: "from", optional: false, start, end };
+    const from: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: fromCallee, args: [cloneExpr(callee.object)], typeArgs: [], optional: false, start, end };
+    const method: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: from, name: callee.name, optional: false, start, end };
+    const args: Expr[] = e.args.map((a) => cloneExpr(a));
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: method, args, typeArgs: cloneTypeNodes(e.typeArgs), optional: false, start: e.start, end: e.end });
+    return this.receivers().callMade(made);
   }
 
   // `Array.of(a, b)` is the array literal `[a, b]`; `Array.from(x, f?)` is the array of what x

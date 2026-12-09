@@ -363,6 +363,8 @@ export interface CodegenHost extends PrintHost {
   // `FixedArray.filled<T, N>(v)`: a copy of `v` in each slot but the last, which takes `v`
   // itself, filled in a loop so a large one stays small.
   fixedFilled(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, type: FixedType): string;
+  fromFixed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string;
+  fixedFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string;
   // Whether an expression makes a value of its own, rather than reading one that lives somewhere.
   // A conditional or `??` makes one from whichever side it gives.
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean;

@@ -1239,6 +1239,8 @@ export class Transfers<H extends CodegenHost> {
       const get2 = this.host.cur().types.get(e) as FixedType;
       return this.host.fixedFilled(e, get2);
     }
+    if (this.host.tables.fixedArrays.has(e)) return this.host.fromFixed(e);
+    if (this.host.tables.fixedFroms.has(e)) return this.host.fixedFrom(e);
     const simd = this.host.tables.simdCalls.get(e);
     if (simd !== undefined) return this.host.simdCall(e, simd);
     if (this.host.tables.stringBuilds.has(e)) return this.host.stringBuilt(e, this.host.tables.stringBuilds.get(e)!);
