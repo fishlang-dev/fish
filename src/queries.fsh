@@ -132,9 +132,10 @@ function preparedFrom(session: Session, file: string, looked: Mut<string[]>, man
   // So does the schema `sql` templates are checked against.
   if (compilation.sql !== undefined) contents.set(compilation.sql!.path, textIn(open, compilation.sql!.path));
   if (compilation.css !== undefined) contents.set(compilation.css!.path, textIn(open, compilation.css!.path));
-  // std:build's text is made from the build's target and flags rather than read, so it keys too.
+  // std:build's text is made from the build's target and flags rather than read, and std:i18n's
+  // from whichever locale files there are, so each keys too.
   let entry = file;
-  for (const m of loaded.modules) if (m.path === "std:build") entry = `${file}\0${m.src}`;
+  for (const m of loaded.modules) if (m.path === "std:build" || m.path === "std:i18n") entry = `${entry}\0${m.src}`;
   const key = cached(compilation.session) ? checkKey(compilerDigest(), entry, editing, false, contents) : "";
   return { compilation, loaded, contents, key };
 }

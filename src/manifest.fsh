@@ -23,9 +23,10 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,
 // which std:query's `sql` templates are checked against.
 // `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
-// classes are checked against and `Html.stylesheet()` shakes.
+// classes are checked against and `Html.stylesheet()` shakes. `i18nSource`: the source locale's
+// messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; paths?: PathAlias[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; dir: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -66,7 +67,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["paths", []], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -137,6 +138,8 @@ export function readManifest(src: string, dir: string): Manifest {
   if (schema !== undefined) made.sqlSchema = schema;
   const stylesheet = packagePath(tables.get("jsx"), "stylesheet");
   if (stylesheet !== undefined) made.stylesheet = stylesheet;
+  const i18n = packagePath(tables.get("i18n"), "source");
+  if (i18n !== undefined) made.i18nSource = i18n;
   const paths = pathAliases(tables.get("paths"));
   if (paths !== undefined) made.paths = paths;
   if (include !== undefined) made.include = include;
@@ -474,15 +477,20 @@ export function readableFiles(all: Ref<(Reads | undefined)[]>): string[] {
 // absolute path, and its text when it can be read. Undefined when there is no manifest or it
 // names none.
 export function sqlSchemaOf(entry: string): { written: string; path: string; text?: string } | undefined {
-  return packageFileOf(entry, false);
+  return packageFileOf(entry, "sql");
 }
 
 // The same for the stylesheet the package names under `[jsx] stylesheet`.
 export function stylesheetOf(entry: string): { written: string; path: string; text?: string } | undefined {
-  return packageFileOf(entry, true);
+  return packageFileOf(entry, "css");
 }
 
-function packageFileOf(entry: string, stylesheet: boolean): { written: string; path: string; text?: string } | undefined {
+// The same for the source locale's messages the package names under `[i18n] source`.
+export function i18nSourceOf(entry: string): { written: string; path: string; text?: string } | undefined {
+  return packageFileOf(entry, "i18n");
+}
+
+function packageFileOf(entry: string, which: "sql" | "css" | "i18n"): { written: string; path: string; text?: string } | undefined {
   let written: string | undefined = undefined;
   let dir = "";
   try {
@@ -490,7 +498,7 @@ function packageFileOf(entry: string, stylesheet: boolean): { written: string; p
     if (manifest === undefined) return undefined;
     dir = dirname(manifest!);
     const m = readManifest(readFileSync(manifest!, "utf8"), dir);
-    written = stylesheet ? m.stylesheet : m.sqlSchema;
+    written = which === "css" ? m.stylesheet : which === "i18n" ? m.i18nSource : m.sqlSchema;
   } catch (_e) {
     return undefined;
   }

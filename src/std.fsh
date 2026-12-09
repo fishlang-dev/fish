@@ -198,6 +198,9 @@ export const STD_MODULES: Record<string, string> = {
   s3: readText("src/std/modules/s3.fsh"),
   // What a build is for, made per build from its target, release mode and flags by the loader.
   build: "",
+  // The typed Messages catalog, made per program by the loader from the locale files fish.toml
+  // names under [i18n].
+  i18n: "",
   // Node's assert and assert.ok, whose calls the checker gives the global assert's meaning, so
   // they panic where they are made.
   assert: readText("src/std/modules/assert.fsh"),
@@ -400,7 +403,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "kv", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load", "image", "search", "intl"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "graphql", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "faults", "etag", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "site", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "kv", "mem", "systemd", "test", "migrations", "testclient", "cassette", "jobs", "collections", "crdt", "load", "image", "search", "intl", "i18n"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.

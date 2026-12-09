@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { didYouMean } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -11,7 +11,7 @@ import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
 import { parse, parseExpression, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
-import { aliasedSpecifier, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
+import { aliasedSpecifier, i18nSourceOf, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
@@ -26,6 +26,7 @@ import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
+import { catalogModule, type LocaleText } from "./i18n.fsh";
 
 // A program spread over files: the entry and every file it imports, each parsed once with its own
 // offset range, so a position anywhere in the program says which file it is in.
@@ -271,6 +272,7 @@ class Loader {
       return this.visit(cx, read, "std:engine", ENGINE_HOOK, "std:engine");
     }
     if (specifier.startsWith("rust:")) return this.rustModule(cx, read, key, specifier.slice("rust:".length as i64), s);
+    if (specifier === "std:i18n") return this.i18n(cx, read, s);
     // A path alias the importing file's package lists stands for a file of that package, before
     // any package of the name, as tsconfig's `paths` do.
     const aliased = std ? undefined : this.aliased(path, specifier);
@@ -323,6 +325,47 @@ class Loader {
     const text = readWith(read, target);
     const shown = relative(dirname(this.entry), target);
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
+  }
+
+  // std:i18n, made from the messages the entry's package names under `[i18n] source` and the
+  // other locales' files beside it, once for the program at its first import `s`.
+  /** @throws {CompileError | Error | IoError} */
+  i18n(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, s: Ref<Stmt>): Module {
+    const known = this.byPath.get("std:i18n");
+    if (known !== undefined) return known;
+    const named = i18nSourceOf(this.entry);
+    if (named === undefined) throw catalogued("E1120", "i18n.noSource", [], s.start, s.end);
+    const dir = dirname(named!.path);
+    const own = basename(named!.path);
+    let names: string[] = [];
+    try {
+      names = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== own);
+    } catch (_e) {
+      throw catalogued("E1120", "i18n.unread", [named!.written], s.start, s.end);
+    }
+    names.sort();
+    names.unshift(own);
+    const at = dirname(named!.written);
+    let files: LocaleText[] = [];
+    for (const name of names) {
+      const path = join(dir, name);
+      const written = at === "." ? name : `${at}/${name}`;
+      cx.looked.push(resolve(path));
+      let text = "";
+      try {
+        text = readWith(read, path);
+      } catch (_e) {
+        throw catalogued("E1120", "i18n.unread", [written], s.start, s.end);
+      }
+      files.push({ locale: name.slice(0, -5), written, text });
+    }
+    const made = catalogModule(files, s.start, s.end);
+    if (made.warnings.length > 0) {
+      let all: CompileError[] = cx.editionWarnings !== undefined ? cx.editionWarnings!.map((w) => w.clone()) : [];
+      for (const w of made.warnings) all.push(w.clone());
+      cx.editionWarnings = all;
+    }
+    return this.visit(cx, read, "std:i18n", made.text, "std:i18n");
   }
 
   // The relative specifier `specifier` stands for under the `[paths]` of the package holding `path`.
