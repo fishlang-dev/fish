@@ -296,6 +296,21 @@ export function testNamesIn(path: string): string[] | undefined {
   return names;
 }
 
+// The names of the tests `src`, the file shown as `file`, declares, from its parse alone as
+// `liftTests` names them, doc examples included with `docs`, so nothing is built to list them.
+/** @throws {CompileError} */
+export function testsListedIn(src: string, file: string, docs: boolean): string[] {
+  let ids: Ids = { last: 0 };
+  const parsed = parseWithComments(src, ids);
+  let names: string[] = [];
+  for (const s of parsed.program) {
+    const found = testOf(s);
+    if (found !== undefined) for (const name of found.names) names.push(name);
+  }
+  if (docs) for (const e of examplesIn(src, parsed.comments)) names.push(`doc example at ${file}:${e.line}`);
+  return names;
+}
+
 // The files `path` imports or re-exports from by a relative path, as real paths: none when it can't
 // be read or doesn't parse, and none for an import that names no file.
 export function importsIn(path: string): string[] {
