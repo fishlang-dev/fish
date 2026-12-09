@@ -369,9 +369,33 @@ function main() {
   console.log("a1".replace(/\d/, (m) => 1));
 }
 // case: regex_method_match_string
-// error: 'match' takes a regex, like 'match(/x/)'; Fish doesn't turn a string into one
+// error: 'match' takes a regex, like 'match(/x/)', or a string literal read as one; a regex is compiled while compiling, so Fish doesn't turn a string known only at run time into one
 function main() {
-  console.log("a".match("a"));
+  const p = "a" + "b";
+  console.log("ab".match(p));
+}
+// case: regex_method_string_literal
+// expect: 2 -1 2
+// expect: a1 1 1
+// expect: true
+// expect: 1:a1 3:b22
+// expect: a.b
+function main() {
+  const s = "xa1b22";
+  console.log(s.search("\\d"), s.search("z"), s.search(`1`));
+  const m = s.match("([a-z])(\\d)");
+  if (m !== null) console.log(m[0], m[2], m.index);
+  console.log("abc".match(".z") === null);
+  let found: string[] = [];
+  for (const x of s.matchAll("[ab]\\d+")) found.push(`${x.index}:${x[0]}`);
+  console.log(found.join(" "));
+  const dot = "a.b".match("a.b");
+  if (dot !== null) console.log(dot[0]);
+}
+// case: regex_method_string_literal_invalid
+// error: invalid regular expression: missing )
+function main() {
+  console.log("a".match("("));
 }
 // case: regex_method_unknown
 // error: 'matchAll' types its matches from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter
