@@ -594,7 +594,11 @@ export class Cells<H extends CodegenHost> {
       const env = this.host.alloca(this.host.llvm(closure));
       const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
       this.host.emit(line);
-
+      if (this.host.tables.entryUpdates.has(e)) {
+        const gone = this.host.temp();
+        this.host.emit(`${gone} = xor i1 ${there}, true`);
+        new Lowering(this.host).panicIf(gone, "called `Option::unwrap()` on a `None` value", { start: e.start, end: e.end });
+      }
       this.host.emit(`br i1 ${there}, label %${hit}, label %${done}`);
       this.host.startBlock(hit);
       const found = this.host.temp();

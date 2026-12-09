@@ -285,6 +285,9 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
+  // The `update` calls a statement changing `m.get(k)!` in place became; a missing key panics, as
+  // the `!` would.
+  entryUpdates: NodeSet<Expr>;
   // `new Array(n).fill(x)` calls, rewritten into calls of the prelude's `array filled`.
   fills: NodeSet<Expr>;
   filling: NodeSet<Expr>;
@@ -595,6 +598,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>(),
     dictCalls: new NodeSet<Expr>(),
+    entryUpdates: new NodeSet<Expr>(),
     fills: new NodeSet<Expr>(),
     filling: new NodeSet<Expr>(),
     packed: new NodeSet<Expr>(),
