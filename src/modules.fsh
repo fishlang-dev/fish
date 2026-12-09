@@ -20,6 +20,7 @@ import { lowerRcEdition } from "./refcounted.fsh";
 import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
+import { lowerDynamicImports } from "./dynimports.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneStmt, cloneTypeNode, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
@@ -200,6 +201,8 @@ class Loader {
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    // Only a file whose text calls `import(` can hold one, so no other file is walked for it.
+    if (!std && /\bimport\s*\(/.test(text)) lowerDynamicImports(cx.ids, parsed);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.

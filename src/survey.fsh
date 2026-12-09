@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { CompileError, locate } from "./diag.fsh";
+import { boundImport } from "./dynimports.fsh";
 import { countOf, dependencies, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
 import { hoistLocals } from "./locals.fsh";
 import { surveyHits } from "./migrate.fsh";
@@ -67,7 +68,7 @@ const RULES: Rule[] = [
   { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
   { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
   { id: "jsx", action: "guided", title: "JSX: an element compiles as written and gives an Html; a component React renders becomes a function that gives one" },
-  { id: "moduleForms", action: "unsupported", title: "dynamic import(), 'import x = require()', 'export =' and re-exports of a whole package", feature: "Dynamic import with a literal path" },
+  { id: "moduleForms", action: "unsupported", title: "dynamic import() with a computed path or not bound by a declaration, 'import x = require()', 'export =' and re-exports of a whole package", feature: "import = require and export =" },
   { id: "pathAliases", action: "guided", title: "imports through path aliases such as '@/lib' or '~/lib': list each under [paths] in fish.toml, as tsconfig's paths, as in \"@/*\" = \"src/*\"" },
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
   { id: "untypedPackages", action: "unsupported", title: "imports of installed npm packages with no TypeScript declarations", feature: "Calling JsValues" },
@@ -540,10 +541,11 @@ type Loop = { at: usize; array: boolean; name: string | undefined };
 // Object.keys, which Fish takes (any other use of it, it doesn't), `statements` the destructuring
 // and `??=` assignments written as statements of their own, `metaRead` the `import.meta` nodes whose
 // member is read, `heads` the declarations heading a loop, and `writes` the `process.stdout` and
-// `process.stderr` nodes whose `write` or `isTTY` is read.
+// `process.stderr` nodes whose `write` or `isTTY` is read, and `imported` the dynamic imports a
+// declaration binds.
 type Scan = {
   path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
-  envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>;
+  envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>; imported: Set<usize>;
   spreads: Spread[]; loops: Loop[]; tuples: Set<string>; arrays: Set<string>;
   // Node built-ins used, and the local names bound to one whole, by import or `require`.
   uses: BuiltinUse[]; bound: Map<string, string>;
@@ -557,7 +559,7 @@ function note(s: Mut<Scan>, id: string, at: usize) {
 function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[] {
   let s: Scan = {
     path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
-    envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), heads: new Set<usize>(), writes: new Set<usize>(),
+    envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), heads: new Set<usize>(), writes: new Set<usize>(), imported: new Set<usize>(),
     spreads: [], loops: [], tuples: new Set<string>(), arrays: new Set<string>(),
     uses: [], bound: new Map<string, string>(),
   };
@@ -709,13 +711,15 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
     if (!(tag.kind === "member" && tag.name === "raw" && named(tag.object, "String"))) note(s, "tagged", e.start);
   } else if (e.kind === "privateName") note(s, "classForms", e.start);
   else if (e.kind === "import") {
-    // A dynamic `import("x")` names its module as its first argument.
+    // A dynamic `import("x")` names its module as its first argument, and one a declaration binds
+    // is linked as a namespace import is.
     let specifier: string | undefined = undefined;
     if (e.args.length > 0) {
       const first: Ref<Expr> = e.args[0]!;
       if (first.kind === "string") specifier = first.value;
     }
-    moduleRule(s, e.start, { specifier, form: true, namespaced: false, exportAll: false, std: true, names: [] });
+    const namespaced = specifier !== undefined && s.imported.has(e.id);
+    moduleRule(s, e.start, { specifier, form: true, namespaced, exportAll: false, std: true, names: [] });
   } else if (e.kind === "class") decorators(s, e.decorators);
 }
 
@@ -778,6 +782,8 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         // `const { file } = import.meta` reads its members.
         if (d.target.kind === "object" && init !== undefined && init.kind === "meta") s.metaRead.add(init.id);
         if (init !== undefined && init.kind === "call") requireBinding(s, d.target, init);
+        const dynamic = boundImport(st.keyword, d);
+        if (dynamic !== undefined) s.imported.add(dynamic.id);
         const name = d.target.kind === "ident" ? d.target.name : undefined;
         if (name === undefined) continue;
         const type: Ref<TypeNode | undefined> = d.type;
