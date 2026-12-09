@@ -127,7 +127,8 @@ function implicitBound(typing: Ref<Typing>, t: Type): Type {
   return r?.kind === "param" && typing.kindOf(r.bound) === "function" ? r.bound! : t;
 }
 
-function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
+// Whether two types are the same, function types compared by their parts.
+export function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const left = implicitBound(typing, a);
   const right = implicitBound(typing, b);
   const x = typeof left === "string" ? undefined : typing.rec(left);

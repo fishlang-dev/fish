@@ -797,6 +797,8 @@ export class Expressions<C extends Context> implements Union<C> {
       const named = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(callee.name));
       if (named !== undefined) foundId = named.bodyId;
     } else if (foundId === undefined && callee.kind === "member") {
+      const onUnion = this.receivers().unionCall(e, callee, receiver);
+      if (onUnion !== undefined) return onUnion;
       foundId = this.receivers().method(callee, receiver).bodyId;
       const routed = this.interop().routeArgs(e, foundId);
       if (routed !== undefined) {

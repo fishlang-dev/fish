@@ -999,7 +999,8 @@ export class Expecting<C extends Context> {
       // `n: i64` tests for the members of the matched union that are the written type, and binds
       // the value as the union of them.
       case "typed": {
-        const wanted = this.ctx.resolveType(p.type);
+        const preset = this.ctx.tables().unionArms.get(p.id);
+        const wanted = preset !== undefined ? preset : this.ctx.resolveType(p.type);
         let held: Type[] = [];
         for (const m of members) if (this.ctx.tables().typing.fits(m, wanted)) held.push(m);
         if (held.length === 0) throw this.neverMatches(p, type);
