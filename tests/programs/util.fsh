@@ -83,7 +83,7 @@ function main() {
   console.log(inspect(v, { depth: 0 }));
   console.log(inspect(v, { depth: 1 }));
   console.log(inspect(v, { depth: null }));
-  console.log(inspect(v, { depth: Infinity }));
+  console.log(inspect(v, { depth: Number.POSITIVE_INFINITY }));
   const d = 1.5;
   console.log(inspect([[[[1, 2]]]], { depth: d }));
   console.log(inspect(v, { depth: -1 }));
@@ -155,7 +155,7 @@ function main() {
   console.log(inspect({ alpha: "aaaa", beta: "bbbb", gamma: "cccc" }, { breakLength: 20 }));
   let xs: i64[] = [];
   for (let i = 0; i < 30; i++) xs.push(i * 7);
-  console.log(inspect(xs, { breakLength: Infinity }));
+  console.log(inspect(xs, { breakLength: Number.POSITIVE_INFINITY }));
   console.log(inspect(xs, { compact: 1 }));
 }
 // case: util_inspect_option_unsupported

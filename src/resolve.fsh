@@ -738,7 +738,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (p.decorators.length > 0) throw unsupported("decorators", p);
     if (p.modifiers.length > 0 && !property) throw unsupported("parameter properties", p);
     if (name === "this") throw unsupported("'this' parameters", p);
-    if (p.default !== undefined) throw unsupported("default parameter values", p);
+    // A comptime parameter keeps its default, which each call leaving it out is given in its place.
+    if (p.default !== undefined && !p.comptime) throw unsupported("default parameter values", p);
     if (p.type === undefined) throw new CompileError("E0104", `parameter '${name}' implicitly has an 'any' type; add a type annotation`, p.start, p.end);
     // A parameter with a default is optional to callers, and holds its declared type in the body.
     const lowered = this.host.tables.defaulted.get(p);

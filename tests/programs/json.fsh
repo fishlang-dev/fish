@@ -863,7 +863,7 @@ function main() {
 // expect: {"a":10,"b":[20,"x",[null]],"c":{"d":true},"e":null}
 // expect: ""
 function main() throws JsonError {
-  const v = JSON.parse("{\"a\":1,\"b\":[2,\"x\",[null]],\"c\":{\"d\":true},\"e\":null}", (k, v) => {
+  const v = JSON.parse("{\"a\":1,\"b\":[2,\"x\",[null]],\"c\":{\"d\":true},\"e\":null}", (k, v): Json => {
     console.log(`${JSON.stringify(k)} ${JSON.stringify(v)}`);
     if (typeof v === "number") return v * 10;
     return v;
