@@ -341,6 +341,9 @@ export class Expecting<C extends Context> {
       for (const x of e.elements) if (x !== undefined) this.ctx.expect(x, element);
     }
     if (e.kind === "call" && isFixed(this.typing(), t)) this.ctx.exprsState.wanted.setId(e.id, t);
+    // `Object.fromEntries(...)` where a dictionary is expected makes that dictionary.
+    const dict = e.kind === "call" && e.callee.kind === "member" && e.callee.name === "fromEntries" && identName(e.callee.object) === "Object" ? this.literalDict(t) : undefined;
+    if (dict !== undefined) this.ctx.exprsState.wanted.setId(e.id, dict);
     // A literal where a tuple is expected is that tuple, each element expected to be its own; an
     // Option or union holding one tuple expects that tuple.
     const tupled = e.kind === "array" || this.ctx.view().tupleLiterals.has(e);
