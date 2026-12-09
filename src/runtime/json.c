@@ -8,6 +8,7 @@ fsh_json_in *fsh_rt_json_in(fsh_str *s) {
   FSH_OPEN(s);
   if (s == &s_view.s) memcpy(r->small, s_view.own, sizeof r->small);
   r->p = s == &s_view.s ? (const unsigned char *)r->small : (const unsigned char *)s->bytes;
+  r->src = s == &s_view.s ? NULL : s;
   r->n = s->length;
   r->at = 0;
   r->depth = 0;
@@ -288,7 +289,26 @@ int32_t fsh_rt_json_text(fsh_json_in *r, fsh_str **out, const char *what) {
   // Decoding never lengthens a string, so its raw extent bounds the buffer: sizing it by the rest
   // of the input made a document of many short strings allocate quadratically.
   int64_t end = r->at + 1;
-  while (end < r->n && r->p[end] != '"') end += r->p[end] == '\\' ? 2 : 1;
+  int escaped = 0;
+  while (end < r->n && r->p[end] != '"') {
+    if (r->p[end] == '\\') {
+      escaped = 1;
+      end++;
+    }
+    end++;
+  }
+  // With no escape the string is its raw bytes, shared with the input rather than copied.
+  if (!escaped && end < r->n && r->src) {
+    for (int64_t i = r->at + 1; i < end; i++) {
+      if (r->p[i] < 0x20) {
+        r->at = i;
+        return fsh_json_syntax(r);
+      }
+    }
+    *out = fsh_share(r->src, r->at + 1, end);
+    r->at = end + 1;
+    return 1;
+  }
   char *bytes = fsh_rt_alloc((end < r->n ? end : r->n) - r->at + 1);
   int64_t length = 0, i = r->at + 1;
   for (;;) {
