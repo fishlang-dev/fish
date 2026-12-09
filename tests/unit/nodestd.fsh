@@ -55,7 +55,7 @@ function moduleOf(dir: string, name: string): NodeModuleCoverage {
     return { module: name, present: 0, differing: 0, missing: 0, names: [], problems: [] };
   }
   same(`${c.modules.length}`, "1", "modules read");
-  return c.modules[0]!;
+  return c.modules[0]!.clone();
 }
 
 function listed(m: Ref<NodeModuleCoverage>): string {

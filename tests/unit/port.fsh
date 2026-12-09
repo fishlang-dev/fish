@@ -1,9 +1,8 @@
 // `fishc port --skeleton` over a small project in a fresh directory, removed at the test's end.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatPort, skeleton } from "../../src/port.fsh";
-import { fishc, root } from "./support.fsh";
+import { fishc, removed, root, scratch } from "./support.fsh";
 
 const A = `export type User = { name: string; nick?: string };
 
@@ -36,10 +35,10 @@ export function renamed(user: User): void {
 `;
 
 test("fishc port --skeleton writes .fsh files that check, with the fixes, borrows and todo()", () => {
-  const dir = mkdtempSync(join(tmpdir(), "port-"));
-  writeFileSync(join(dir, "a.ts"), A);
-  writeFileSync(join(dir, "b.ts"), B);
+  const dir = scratch("port-");
   try {
+    writeFileSync(join(dir, "a.ts"), A);
+    writeFileSync(join(dir, "b.ts"), B);
     const p = skeleton(dir, undefined);
     const report = formatPort(p);
     assert(p.unparsed.length === 0 && p.skeletons.length === 2, report);
@@ -64,7 +63,7 @@ test("fishc port --skeleton writes .fsh files that check, with the fixes, borrow
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removed(dir);
   }
 });
 
@@ -100,11 +99,11 @@ export function make() {
 `;
 
 test("fishc port --skeleton writes Hono, Express and Fastify routes as Router handlers", () => {
-  const dir = mkdtempSync(join(tmpdir(), "port-routes-"));
-  writeFileSync(join(dir, "hono.ts"), HONO);
-  writeFileSync(join(dir, "express.ts"), EXPRESS);
-  writeFileSync(join(dir, "fastify.ts"), FASTIFY);
+  const dir = scratch("port-routes-");
   try {
+    writeFileSync(join(dir, "hono.ts"), HONO);
+    writeFileSync(join(dir, "express.ts"), EXPRESS);
+    writeFileSync(join(dir, "fastify.ts"), FASTIFY);
     const p = skeleton(dir, undefined);
     const report = formatPort(p);
     assert(p.unparsed.length === 0 && p.skeletons.length === 3, report);
@@ -126,6 +125,6 @@ test("fishc port --skeleton writes Hono, Express and Fastify routes as Router ha
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removed(dir);
   }
 });

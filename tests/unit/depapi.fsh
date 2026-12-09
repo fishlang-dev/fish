@@ -45,7 +45,7 @@ test("each dependency's exports are usable or refused with why", () => {
     return;
   }
   same(apis.map((a) => a.name).join(" "), "case gone tool", "dependencies");
-  const c = apis[0]!;
+  const c: Ref<DependencyApi> = apis[0]!;
   same(listed(c), ["Options type usable", "VERSION value usable", "camelCase function usable", "counts function refused", "inner namespace refused"].join("\n"), "case");
   same(`${c.usable} ${c.refused}`, "3 2", "case's counts");
   const counts = c.exports.find((x) => x.name === "counts")!.refused ?? "";

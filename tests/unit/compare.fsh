@@ -18,8 +18,13 @@ test("streams that match are same, and the first differing line is shown quoted"
 });
 
 function compareIn(dir: string, args: string[], path: string, stdin: string): [i64, string, string] {
-  const run = Bun.spawnSync([fishcPath(), "compare", ...args], { cwd: dir, env: { PATH: path, HOME: process.env.HOME ?? "" }, stdin: new TextEncoder().encode(stdin) });
-  return [run.exitCode ?? -1, text(run.stdout), text(run.stderr)];
+  try {
+    const run = Bun.spawnSync([fishcPath(), "compare", ...args], { cwd: dir, env: { PATH: path, HOME: process.env.HOME ?? "" }, stdin: new TextEncoder().encode(stdin) });
+    return [run.exitCode ?? -1, text(run.stdout), text(run.stderr)];
+  } catch (e) {
+    assert(false, `can't run ${fishcPath()}: ${e.message}`);
+    return [-1, "", ""];
+  }
 }
 
 test("fishc compare runs both with the same arguments and stdin", () => {
