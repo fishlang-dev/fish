@@ -6,7 +6,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type { ZlibError } from "node:zlib";
 import { MAX_DOWNLOAD, MAX_UNPACKED } from "./dependencies.fsh";
 import { firstLine, git } from "./git.fsh";
-import { MANIFEST, readManifest, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
+import { MANIFEST, readManifest, withoutDependency, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
 import { workspaceOf, type Member, loadManifest } from "./workspace.fsh";
 import { MAX_ENTRIES, tar, untar, type TarFile } from "./tar.fsh";
 import { CompileError, locate } from "./diag.fsh";
@@ -94,7 +94,8 @@ export function pack(file: string, dirty = false): Packed {
 
 // The fish.toml a package publishes: a path dependency on a member of its workspace written as
 // `^<that member's version>`, once the registry has that version, and an entry taken from the
-// workspace written as the workspace gives it. Every other byte is as the file stands.
+// workspace written as the workspace gives it. Its dev-dependencies are left out, as nothing
+// depending on it resolves them. Every other byte is as the file stands.
 /** @throws {CompileError | Error | IoError} */
 function publishedManifest(file: string, manifest: Ref<Manifest>): string {
   const src = readFileSync(file, "utf8");
@@ -117,6 +118,11 @@ function publishedManifest(file: string, manifest: Ref<Manifest>): string {
   edits.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
   let out = src;
   for (const e of edits) out = `${out.slice(0, e.start as i64)}${e.text}${out.slice(e.end as i64)}`;
+  const dev = readManifest(out, manifest.dir).devDependencies;
+  if (dev === undefined) return out;
+  let gone = [...dev!];
+  gone.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
+  for (const d of gone) out = withoutDependency(out, d);
   return out;
 }
 

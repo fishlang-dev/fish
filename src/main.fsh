@@ -1213,6 +1213,7 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   let { core, caches } = apart(session);
   if (target.triple !== "") core.build = buildFor(core.build, target.triple, release);
   let compilation = newCompilation(core);
+  compilation.tests = true;
   let loaded = load(compilation, entry, src);
   let tests: Test[] = [];
   let program: Stmt[] = [];
@@ -1710,6 +1711,7 @@ function discoverFuzz(session: BuildSession, dir: string, files: Ref<string[]>):
     if (scratchDir !== undefined) writeFileSync(entry, src);
     let { core } = apart(session);
     let compilation = newCompilation(core);
+    compilation.tests = true;
     let loaded = load(compilation, entry, src);
     try {
       const targets = liftFuzz(compilation, loaded.modules, paths);
@@ -1740,6 +1742,7 @@ function buildFuzzTarget(session: BuildSession, dir: string, files: Ref<string[]
     if (scratchDir !== undefined) writeFileSync(entry, src);
     let { core, caches } = apart(session);
     let compilation = newCompilation(core);
+    compilation.tests = true;
     let loaded = load(compilation, entry, src);
     let program: Stmt[] = [];
     try {

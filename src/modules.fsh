@@ -274,7 +274,7 @@ class Loader {
     if (specifier.startsWith("rust:")) return this.rustModule(cx, read, key, specifier.slice("rust:".length as i64), s);
     // A bare name the importing file's own fish.toml depends on is that Fish package, even one
     // Node also has; `std:` and `node:` always mean the built-in, and any other bare name is npm's.
-    const lib = this.fish !== undefined && !std && !/^(\.\.?(\/|$)|node:|std:)/.test(specifier) ? dependencyLib(this.fish, path, specifier, { start: s.start, end: s.end }) : undefined;
+    const lib = this.fish !== undefined && !std && !/^(\.\.?(\/|$)|node:|std:)/.test(specifier) ? dependencyLib(this.fish, path, specifier, { start: s.start, end: s.end }, cx.tests === true && testFile(this.fish, path, importing)) : undefined;
     if (lib !== undefined) {
       const text = readWith(read, lib);
       let target = this.visit(cx, read, lib, text, relative(dirname(this.entry), lib));
@@ -613,6 +613,21 @@ class Loader {
     this.modules.push(made);
     return handle;
   }
+}
+
+// Whether `file`, with top-level `statements`, is a test file: one under its package's `tests/`
+// directory, or one declaring a test, a property or a fuzz target.
+/** @throws {IoError} */
+function testFile(fish: Ref<FishPackage[]>, file: string, statements: Ref<Stmt[]>): boolean {
+  const pkg = packageOf(fish, file);
+  if (pkg !== undefined && realpathSync(file).startsWith(join(pkg.dir, "tests") + "/")) return true;
+  for (const s of statements) {
+    if (s.kind !== "expr" || s.expr.kind !== "call") continue;
+    const callee: Ref<Expr> = s.expr.callee;
+    if (callee.kind === "ident" && (callee.name === "test" || callee.name === "property" || callee.name === "fuzz")) return true;
+    if (callee.kind === "call" && callee.callee.kind === "member" && callee.callee.name === "each" && callee.callee.object.kind === "ident" && callee.callee.object.name === "test") return true;
+  }
+  return false;
 }
 
 // Whether the package holding `file` is the one whose directory is `dir`.

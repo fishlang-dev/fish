@@ -41,10 +41,11 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `sql`: the schema file the entry's package names under `[sql] schema`, as written and where it
 // is, with its text when it could be read. `css`: the stylesheet it names under `[jsx] stylesheet`,
 // the same way.
+// `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; tests?: boolean;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
@@ -163,6 +164,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     readsAt: c.readsAt === undefined ? undefined : c.readsAt!.map((r): { base: usize; reads?: Reads } => (r.reads === undefined ? { base: r.base } : { base: r.base, reads: { dir: r.reads!.dir, globs: [...r.reads!.globs] } })),
     sql: c.sql === undefined ? undefined : { written: c.sql!.written, path: c.sql!.path, text: c.sql!.text },
     css: c.css === undefined ? undefined : { written: c.css!.written, path: c.css!.path, text: c.css!.text },
+    tests: c.tests,
   };
 }
 
@@ -208,6 +210,7 @@ export type Tables = {
   readsAt?: ReadsAt;
   sql?: SqlSchemaFile;
   css?: SqlSchemaFile;
+  tests?: boolean;
   // The classes the program's JSX writes as literals, checked against `css`, which
   // `Html.stylesheet()` keeps the rules of.
   cssUsed: Set<string>;
@@ -539,7 +542,7 @@ export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
   while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
 }
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, readsAt, sql, css, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, readsAt, sql, css, tests, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
     names,
@@ -552,6 +555,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     readsAt,
     sql,
     css,
+    tests,
     cssUsed: new Set<string>(),
     comptimeNotes: [],
     typing,
