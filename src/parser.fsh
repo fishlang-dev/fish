@@ -904,14 +904,16 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   // `@blocking` is no macro: the checker reads it, so it costs no macro round.
   const blocking = given.some((d) => isBlockingMark(d));
   const decorators = given.filter((d) => !isBlockingMark(d));
-  const foreign = blocking && decorators.length === 0 && c.at("declare") && isToken(next, "function");
+  const foreign = c.at("declare") && isToken(next, "function");
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
     || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
   if (!at) throw c.error("expected a class, function, type, interface or enum after decorators");
   let s = statement(c);
   if (s.kind === "declare" && s.body.kind === "function") {
     s.start = start;
-    s.body.blocking = true;
+    if (blocking) s.body.blocking = true;
+    // A C declaration's decorators are macros on it, as on a function: std:ffi's ownership ones.
+    if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
   if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
