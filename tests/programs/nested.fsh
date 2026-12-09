@@ -472,3 +472,58 @@ function main() {
   }
   for (const v of counting()) seen = v + 10;
 }
+// case: nested_mutual_recursion
+// expect: true false
+// expect: 6
+// Nested functions calling each other each borrow what any of them uses, for each call.
+function main() {
+  let calls = 0;
+  const zero = 0;
+  function even(n: i64): boolean {
+    calls += 1;
+    return n === zero ? true : odd(n - 1);
+  }
+  function odd(n: i64): boolean {
+    calls += 1;
+    return n === zero ? false : even(n - 1);
+  }
+  console.log(even(2), odd(2));
+  console.log(calls);
+}
+// case: nested_mutual_called_first
+// expect: a,b,c
+// Called before they are declared, as JavaScript's hoisting allows.
+function main() {
+  const sep = ",";
+  console.log(first(["a", "b", "c"], 0));
+  function first(xs: string[], i: usize): string { return i < xs.length ? xs[i] + rest(xs, i + 1) : ""; }
+  function rest(xs: string[], i: usize): string { return i < xs.length ? sep + first(xs, i) : ""; }
+}
+// case: nested_mutual_uses_helper
+// expect: ping
+// expect: pong
+// expect: ping
+// A function the group calls is lifted with it.
+function main() {
+  function log(s: string): void { console.log(s); }
+  function ping(n: i64): void {
+    log("ping");
+    if (n > 0) pong(n - 1);
+  }
+  function pong(n: i64): void {
+    log("pong");
+    if (n > 0) ping(n - 1);
+  }
+  ping(2);
+}
+// case: nested_mutual_this
+// error: 'a' is mutually recursive, so it is made apart from the function around it and can't use 'this'
+class C {
+  n: i64 = 1;
+  m(): i64 {
+    function a(k: i64): i64 { return k > 0 ? b(k - 1) : this.n; }
+    function b(k: i64): i64 { return a(k); }
+    return a(2);
+  }
+}
+function main() { console.log(new C().m()); }

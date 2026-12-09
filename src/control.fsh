@@ -384,6 +384,8 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       // A nested function is a closure under its name, lending what it uses per call.
       case "function": {
         if (s.body === undefined) throw unsupported("nested functions without a body", s);
+        // Functions calling one another are lifted out of the body together.
+        if (this.host.state.groups.has(s.id)) return this.host.liftGroup(s);
         // An overloaded nested function is made apart from the body around it, as a generic one
         // is, so its calls choose among its signatures' functions as a top-level one's do.
         if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
