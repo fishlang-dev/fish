@@ -24,11 +24,19 @@ export function addAlias(aliases: Mut<Map<string, TypeAlias>>, s: TypeAlias, nam
   aliases.set(s.name, s);
 }
 
+// Only an interface declaration declares statics: an object type has no class to satisfy them.
+/** @throws {CompileError} */
+function refuseStatics(members: Ref<TypeMember[]>): void {
+  for (const m of members) if (m.kind === "method" && m.static === true) throw catalogued("E0702", "resolve.staticOutsideInterface", [], m.start, m.end);
+}
+
 // An object type with a method describes values by what they do, as an interface does, so an
 // alias of one is that interface.
+/** @throws {CompileError} */
 export function traitAlias(ids: Mut<Ids>, a: Ref<TypeAlias>): Interface | undefined {
   const t: Ref<TypeNode> = a.type;
   if (t.kind !== "object" || !t.members.some((m) => m.kind === "method")) return undefined;
+  refuseStatics(t.members);
   let typeParams: TypeParam[] = [];
   for (const p of a.typeParams) typeParams.push(cloneTypeParam(p));
   let members: TypeMember[] = [];
@@ -1592,6 +1600,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       args.push(v);
     }
     const name = `{} ${t.id} ${names.join(",")}`;
+    refuseStatics(t.members);
     let seen: string[] = [];
     for (const m of t.members) {
       const name = memberName(m);
