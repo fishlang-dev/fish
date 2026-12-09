@@ -1,13 +1,14 @@
 // Each project is a fresh directory removed at the test's end, the CLI
 // is the native fishc, and an object Bun compares with toEqual is shown here as sorted lines or as
 // its JSON, so it prints in full when it differs.
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatProfile, formatReadiness, formatReport, formatReportMarkdown, grade, profileRanking, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
-import { fishc, read, root, same, type Ran } from "./support.fsh";
+import { fishc, fishcPath, read, root, same, text, type Ran } from "./support.fsh";
 
 function sample(): string {
   return join(root(), "tests", "survey", "sample");
@@ -1319,6 +1320,31 @@ test("a Markdown comparison lists the newly blocked lines, with where the head h
   assert(md.includes("#### Newly blocked lines (2)"), md);
   assert(md.includes("| more | construct | found at, e.g. |"), md);
   assert(md.includes("| +2 | eval and new Function") && md.includes("`a.ts:2:"), md);
+  done(dir);
+});
+
+// The survey-fish action's script, run as a pull request's step would be, with no pull request
+// to comment on, so the report goes only to the job summary.
+test("the survey-fish action compares the head with the base commit in the job summary", () => {
+  const dir = project([["repo/app/a.ts", "export const a = 1;\n"]]);
+  const repo = join(dir, "repo");
+  const git = "git -c user.name=t -c user.email=t@t";
+  const step = (path: string, gate: string): string =>
+    `FISHC='${fishcPath()}' INPUT_PATH=${path} INPUT_BASE=$(git rev-parse HEAD~1) INPUT_FAIL_ON_WORSE=${gate} RUNNER_TEMP='${dir}' GITHUB_STEP_SUMMARY='${dir}/summary' GITHUB_OUTPUT='${dir}/output' sh '${join(root(), "survey-fish", "survey.sh")}'`;
+  const setup = `git init -q && ${git} add -A && ${git} commit -qm base && printf 'export const a = 1;\\nexport const b = eval("2");\\n' > app/a.ts && ${git} commit -qam head`;
+  const shown = spawnSync("sh", ["-c", `${setup} && ${step("app", "false")}`], { cwd: repo });
+  assert(shown.status === 0, text(shown.stderr));
+  const summary = read(join(dir, "summary"));
+  assert(summary.startsWith("<!-- fishc-survey app -->\n### fishc survey: grade A -> "), summary);
+  assert(summary.includes("**Worse than the base branch:**") && summary.includes("- the score rose from 0 to "), summary);
+  assert(read(join(dir, "output")).includes("worse=true\n"), read(join(dir, "output")));
+  const gated = spawnSync("sh", ["-c", step("app", "true")], { cwd: repo });
+  assert(gated.status === 1 && text(gated.stderr).includes("worse than the base branch"), text(gated.stderr));
+  const fresh = spawnSync("sh", ["-c", `mkdir new && cp app/a.ts new/ && ${step("new", "true")}`], { cwd: repo });
+  assert(fresh.status === 0, text(fresh.stderr));
+  assert(read(join(dir, "summary")).includes("The base commit has no project at `new`"), read(join(dir, "summary")));
+  const worktrees = spawnSync("git", ["worktree", "list"], { cwd: repo });
+  same(text(worktrees.stdout).trim().split("\n").length.toString(), "1", "the worktrees left");
   done(dir);
 });
 

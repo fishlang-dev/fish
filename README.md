@@ -109,6 +109,32 @@ newer and puts both on `PATH`, caching the download:
 - run: fishc build main.fsh -o main && ./main
 ```
 
+The `survey-fish` action, for a TypeScript project being ported, comments on each pull request how
+`fishc survey`'s grade, score and blocked lines changed against the base commit, editing its own
+comment as the pull request moves. It needs fishc 0.1.5 or newer from `setup-fish` first:
+
+```yaml
+on: pull_request
+permissions:
+  contents: read
+  pull-requests: write
+jobs:
+  survey:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: fishlang-dev/fish/setup-fish@main
+        with:
+          clang: false       # a survey builds nothing
+      - uses: fishlang-dev/fish/survey-fish@main
+        with:
+          path: .            # the project, from the repository's root
+          fail-on-worse: false # true fails the check when the grade, score or rejected constructs get worse
+```
+
+A pull request from a fork gets a read-only token, so the comment is skipped with a warning and the
+report is in the job's summary.
+
 ## Quickstart
 
 Check that the machine is ready, then make a package and run it:
