@@ -257,6 +257,18 @@ export function updateLock(entry: string, locking: Ref<Locking>): string[] {
   return r === undefined ? [] : lockChanges(r.lock.file, r.lock.had, r.lock.text);
 }
 
+// The C libraries a program links: `given`, as `--link` names them, then each package's `links`, in
+// the packages' order, which puts a dependent before what it depends on, as static libraries need.
+export function packageLinks(packages: Ref<Package[] | undefined>, given: Ref<string[]>): string[] {
+  let out = [...given];
+  if (packages === undefined) return out;
+  for (const p of packages) {
+    if (p.manifest.links === undefined) continue;
+    for (const l of p.manifest.links!) if (!out.includes(`${l}`)) out.push(`${l}`);
+  }
+  return out;
+}
+
 // The packages, as resolvePackages gives them, and the lock as it was and as it is now.
 /** @throws {CompileError | Error | IoError} */
 function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; lock: Written } | undefined {
