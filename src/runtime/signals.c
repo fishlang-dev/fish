@@ -563,6 +563,22 @@ int64_t fsh_rt_budget_over(int64_t b) {
   return __atomic_load_n(&((fsh_budget *)(intptr_t)b)->over, __ATOMIC_ACQUIRE);
 }
 
+// The budget the running task counts against, 0 for none: a request's, or measure()'s.
+int64_t fsh_rt_budget_current(void) {
+  return (int64_t)(intptr_t)fsh_budget_now;
+}
+
+// What a budget's tasks have spent so far: bytes allocated, allocations, tasks spawned besides the
+// first, which is the handler's or the measured one, and CPU in nanoseconds of polls that ended.
+void fsh_rt_budget_cost(int64_t b, int64_t *out) {
+  fsh_budget *p = (fsh_budget *)(intptr_t)b;
+  out[0] = __atomic_load_n(&p->bytes, __ATOMIC_RELAXED);
+  out[1] = __atomic_load_n(&p->allocs, __ATOMIC_RELAXED);
+  int64_t tasks = __atomic_load_n(&p->tasks, __ATOMIC_RELAXED);
+  out[2] = tasks > 0 ? tasks - 1 : 0;
+  out[3] = __atomic_load_n(&p->cpu_ns, __ATOMIC_RELAXED);
+}
+
 void fsh_rt_budget_release(int64_t b) {
   fsh_budget_release((fsh_budget *)(intptr_t)b);
 }
