@@ -77,3 +77,50 @@ async function main(): Promise<void> {
   await post(app, "Hello, World?");
   console.log("route ran", ran.n.load());
 }
+
+// case: webhook_sender
+// expect: verified true true
+// expect: verified true true
+// expect: delivered 2 500 204
+// expect: failed 3 0 true 2
+// expect: skipped 0
+// expect: true
+// A message is signed as Standard Webhooks signs it, so verifyWebhook's "standard" provider takes
+// it, and retried until a 2xx; an endpoint whose messages fail every attempt disableAfter times in a
+// row is disabled, and what is sent to it then is skipped, until it is enabled again.
+import { WebhookSender, verifyWebhook } from "std:webhook";
+const SECRET = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw";
+async function main(): Promise<void> throws IoError | AbortError | TypeError {
+  const hits = shared({ n: new Atomic(0) });
+  const seen = hits.clone();
+  let app = new Router();
+  app.post("/ok", async (req) => {
+    let r = req;
+    const body = await r.bytes();
+    console.log("verified", verifyWebhook({ secret: SECRET, provider: "standard" }, r.headers, body), r.headers.get("webhook-id")!.startsWith("msg_"));
+    return new Response("", { status: seen.n.add(1) === 0 ? 500 : 204 });
+  });
+  app.post("/down", async (_req) => new Response("", { status: 503 }));
+  const found = shared({ port: new Atomic(0) });
+  const at = found.clone();
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info) => { at.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "http://127.0.0.1:" + String(found.port.load());
+  const sender = new WebhookSender({ retryDelaysMs: [10, 10], disableAfter: 2 });
+  sender.addEndpoint("ok", { url: base + "/ok", secret: SECRET });
+  sender.addEndpoint("down", { url: base + "/down", secret: SECRET });
+  const a = await sender.send("ok", "user.created", "{\"id\":1}");
+  const b = await sender.send("down", "user.created", "{}");
+  await sender.send("down", "user.created", "{}");
+  await sender.idle();
+  const ma = sender.message(a)!;
+  console.log(ma.state, ma.attempts.length, ma.attempts[0]!.status, ma.attempts[1]!.status);
+  const mb = sender.message(b)!;
+  const down = sender.endpoint("down")!;
+  console.log(mb.state, mb.attempts.length, mb.attempts[0]!.status === 503 ? 0 : 1, down.disabled, down.failures);
+  const d = await sender.send("down", "user.created", "{}");
+  const skipped = sender.message(d)!;
+  console.log(skipped.state, skipped.attempts.length);
+  sender.enable("down");
+  console.log(!sender.endpoint("down")!.disabled);
+}

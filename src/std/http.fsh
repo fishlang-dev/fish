@@ -1447,6 +1447,18 @@ declare function fsh_rt_budget_new(maxBytes: i64, maxTasks: i64, maxCpuMs: i64):
 declare function fsh_rt_budget_enter(budget: i64): void;
 declare function fsh_rt_budget_over(budget: i64): i64;
 declare function fsh_rt_budget_release(budget: i64): void;
+declare function fsh_rt_budget_current(): i64;
+declare function fsh_rt_budget_cost(budget: i64, out: MutPtr<i64>): void;
+
+// What the request or measured task running now has spent so far: bytes allocated, allocations,
+// tasks spawned besides its first, and CPU nanoseconds; empty outside one.
+function __costNow(): i64[] {
+  const budget = unsafe { fsh_rt_budget_current() };
+  if (budget === 0) return [];
+  let out: i64[] = [0, 0, 0, 0];
+  unsafe { fsh_rt_budget_cost(budget, mutPtrOf(out[0])) };
+  return out;
+}
 declare function fsh_rt_restart_ready(): void;
 declare function fsh_rt_restart_spawn(port: i64): i64;
 declare function fsh_rt_restart_wait(fd: i64, ms: i64): i64;
@@ -1651,11 +1663,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const range = method === "GET" ? head.headers.get("range") : null;
       const ifRange = head.headers.get("if-range");
       // While the handler runs, a watcher aborts the request's signal if the client goes away, and
-      // under serve's limits, so does the request's budget going over.
+      // under serve's limits, so does the request's budget going over. Every request has a budget,
+      // which counts what it costs for std:log and std:metrics; its limits are 0 for none.
       const client = new AbortController();
-      const budgeted = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
-      const budget: i64 = budgeted ? unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) } : 0;
-      const signal = budgeted ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
+      const limited = limits.requestBytes > 0 || limits.requestTasks > 0 || limits.requestCpuMs > 0;
+      const budget: i64 = unsafe { fsh_rt_budget_new(limits.requestBytes, limits.requestTasks, limits.requestCpuMs) };
+      const signal = limited ? AbortSignal.any([client.signal, __budgetSignal(budget)]) : client.signal;
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
@@ -1676,9 +1689,9 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       // it to every task it spawns; the budget's own count is released once the handler answers.
       let res: Response;
       try {
-        if (budgeted) unsafe { fsh_rt_budget_enter(budget) };
+        unsafe { fsh_rt_budget_enter(budget) };
         const running = spawn(Http1.handle(handler.clone(), req));
-        if (budgeted) unsafe { fsh_rt_budget_enter(0) };
+        unsafe { fsh_rt_budget_enter(0) };
         if (traced.length > 0) __traceEnter(outer);
         res = await running.join();
       } catch (e) {
@@ -3108,8 +3121,9 @@ class Http1 {
     const began = __metricsStart();
     const at = performance.now();
     let res = await handler(req);
-    __metricsServed(method.clone(), res.status, began);
-    __logServed(method, path, res.status, at);
+    const cost = __costNow();
+    __metricsServed(method.clone(), res.status, began, cost);
+    __logServed(method, path, res.status, at, cost);
     __logEnd(slot);
     res.headers.set("x-request-id", id);
     return res;

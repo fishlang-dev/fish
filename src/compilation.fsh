@@ -151,7 +151,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     arenas: new Arenas(),
     counts: { enums: c.counts.enums, expansions: c.counts.expansions, constants: c.counts.constants, checks: c.counts.checks },
     upcasts: copied,
-    files: c.files.map((f) => ({ base: f.base, file: f.file, src: f.src, std: f.std })),
+    files: c.files.map((f) => ({ base: f.base, file: f.file, src: f.src, std: f.std, pkg: f.pkg, unstable: f.unstable === undefined ? undefined : [...f.unstable!] })),
     rust: { names: c.rust.names.copy(), classNodes: c.rust.classNodes.copy() },
     enumInits: c.enumInits.map(([a, b, name]): [usize, usize, string] => [a, b, name]),
     fileNames,
