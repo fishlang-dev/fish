@@ -340,7 +340,7 @@ function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
   if (user === undefined || (owner !== undefined && owner!.pkg === user!.pkg)) return;
   const { name, feature, note } = b.unstable;
   if (user!.unstable !== undefined && user!.unstable!.includes(feature)) return;
-  throw new CompileError("E0911", `'${name}' is unstable${note !== "" ? `: ${note}` : ""}; to use it, enable its feature in fish.toml with unstable = ["${feature}"] under [package]`, at.start, at.end, { message: `'${name}' is marked unstable here`, start: b.start, end: b.end });
+  throw new CompileError("E0912", `'${name}' is unstable${note !== "" ? `: ${note}` : ""}; to use it, enable its feature in fish.toml with unstable = ["${feature}"] under [package]`, at.start, at.end, { message: `'${name}' is marked unstable here`, start: b.start, end: b.end });
 }
 
 function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: Mut<Map<usize, CompileError>>): void {

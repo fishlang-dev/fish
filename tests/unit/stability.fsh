@@ -36,7 +36,7 @@ test("another package's unstable function is refused until the using package ena
   pkg(root, "lib", "", "", "lib.fsh", LIB);
   const app = pkg(root, "app", "", `lib = { path = "../lib" }\n`, "main.fsh", `import { fast, steady } from "lib";\nfunction main() {\n  console.log(steady(), fast());\n}\n`);
   const got = check(app);
-  const want = `src/main.fsh:3:25: error[E0911]: 'fast' is unstable: may change shape; to use it, enable its feature in fish.toml with unstable = ["fast-io"] under [package]`;
+  const want = `src/main.fsh:3:25: error[E0912]: 'fast' is unstable: may change shape; to use it, enable its feature in fish.toml with unstable = ["fast-io"] under [package]`;
   assert(got.code !== 0 && got.err.endsWith(want), `expected\n${want}\n--- got (exit ${got.code})\n${got.err}`);
   pkg(root, "app", `unstable = ["fast-io"]`, `lib = { path = "../lib" }\n`, "main.fsh", `import { fast, steady } from "lib";\nfunction main() {\n  console.log(steady(), fast());\n}\n`);
   const enabled = check(app);
@@ -49,7 +49,7 @@ test("a bare @unstable on a constructor puts new of its class behind a feature o
   pkg(root, "lib", "", "", "lib.fsh", LIB);
   const app = pkg(root, "app", `unstable = ["fast-io"]`, `lib = { path = "../lib" }\n`, "main.fsh", `import { Pool } from "lib";\nfunction main() {\n  const _p = new Pool();\n}\n`);
   const got = check(app);
-  assert(got.code !== 0 && got.err.includes(`error[E0911]: 'Pool' is unstable; to use it, enable its feature in fish.toml with unstable = ["Pool"] under [package]`), `got (exit ${got.code}) ${got.err}`);
+  assert(got.code !== 0 && got.err.includes(`error[E0912]: 'Pool' is unstable; to use it, enable its feature in fish.toml with unstable = ["Pool"] under [package]`), `got (exit ${got.code}) ${got.err}`);
   removed(root);
 }, { timeout: 60_000 });
 
