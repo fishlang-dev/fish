@@ -453,6 +453,34 @@ test("fishc remove drops a dependency from fish.toml and fish.lock, inline or as
   removed(root);
 }, { timeout: 30_000 });
 
+// An index line for `name` at `version` carrying a description.
+function described(name: string, version: string, description: string, yanked: boolean = false): string {
+  return `{"name":${JSON.stringify(name)},"version":${JSON.stringify(version)},"dependencies":{},"sha256":${JSON.stringify(SHA)},"yanked":${yanked},"description":${JSON.stringify(description)}}`;
+}
+
+test("fishc search finds packages by name and description, exact names first, passing over yanked ones", () => {
+  const root = scratch("fish-registry-");
+  const url = index(root, "reg-s", [
+    ["json", [described("json", "1.0.0", "Parse and print JSON"), described("json", "1.1.0", "Broken", true)]],
+    ["jsonl", [described("jsonl", "2.0.0", "JSON lines, one value per line")]],
+    ["yaml", [described("yaml", "1.0.0", "YAML, a superset of JSON")]],
+    ["toml", [described("toml", "1.0.0", "TOML files")]],
+    ["gone", [described("gone", "1.0.0", "json, yanked", true)]],
+    ["bare", [line("bare", "1.0.0")]],
+  ]);
+  const cache = join(root, "cache-s");
+  const all = fishc(root, url, cache, ["search", "JSON"]);
+  assert(all.code === 0 && all.err === "", `fishc search: ${all.code} ${all.err}`);
+  same(all.out, `json = "1.0.0"     # Parse and print JSON\njsonl = "2.0.0"    # JSON lines, one value per line\nyaml = "1.0.0"     # YAML, a superset of JSON\n`, "every match");
+  same(fishc(root, url, cache, ["search", "json", "--limit", "1"]).out, `json = "1.0.0"\n... and 2 more; show them with --limit 3\n`, "a limit");
+  same(fishc(root, url, cache, ["search", "json", "lines"]).out, `jsonl = "2.0.0"    # JSON lines, one value per line\n`, "every word");
+  same(fishc(root, url, cache, ["search", "bare"]).out, `bare = "1.0.0"\n`, "no description");
+  same(fishc(root, url, cache, ["search", "zzz"]).out, "no package in the registry matches 'zzz'\n", "no match");
+  same(fishc(root, url, cache, ["search"]).err, "usage: fishc search <query>... [--limit <n>]", "no query");
+  same(fishc(root, url, cache, ["search", "json", "--limit", "0"]).err, "fishc search: --limit takes a number of packages, 1 or more", "a bad limit");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("fishc outdated lists dependencies with newer versions, within their range and beyond it", () => {
   const root = scratch("fish-registry-");
   publish(root, "reg-o", "aa", "1.0.0", `export function a(): i64 { return 1; }\n`);
