@@ -269,7 +269,7 @@ test("--comptime-depth and --comptime-steps raise or lower comptime's limits, an
   removed(root);
 }, { timeout: 60_000 });
 
-test("fishc explain prints a code's explanation, and refuses a code that isn't one", () => {
+test("fishc explain prints a code's explanation, lists every code with none, and refuses a code that isn't one", () => {
   const root = scratch("fish-cli-");
   const explained = fishcIn(root, ["explain", "e0201"]);
   assert(explained.code === 0, `exited with ${explained.code}`);
@@ -277,7 +277,11 @@ test("fishc explain prints a code's explanation, and refuses a code that isn't o
   same(explained.err, "", "stderr");
   assert(explained.out.includes("In TypeScript, both names would refer to the same object"), `stdout: ${explained.out}`);
   ran(fishcIn(root, ["explain", "E9999"]), 2, "", "fishc explain: 'E9999' isn't an error code; a code looks like E0201 or W0001, as an error shows it\n", "an unknown code");
-  same(fishcIn(root, ["explain"]).err, "usage: fishc explain <code>\n", "no code");
+  const listed = fishcIn(root, ["explain"]);
+  assert(listed.code === 0, `exited with ${listed.code}`);
+  same(firstLine(listed.out), "E0001: syntax error", "the listing's first code");
+  assert(listed.out.includes("\nE0201: use of a moved value\n"), `stdout: ${listed.out}`);
+  same(fishcIn(root, ["explain", "E0201", "E0202"]).err, "usage: fishc explain [<code>]\n", "two codes");
   removed(root);
 }, { timeout: 30_000 });
 

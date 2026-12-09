@@ -38,7 +38,7 @@ export const COMMANDS: Command[] = [
   { name: "fuzz", summary: "run a package's fuzz blocks, or send its routes requests made from their types", usage: ["fishc fuzz [<file.fsh>] [<filter>] [--runs <n>] [--max-time <sec>] [--corpus <dir>] [--artifacts <dir>] [--replay <file>] [--no-asan] [--list]", "fishc fuzz routes [<file.fsh>] [--runs <n>] [--seed <n>]"] },
   { name: "survey", summary: "grade how much of a TypeScript project ports to Fish", usage: ["fishc survey <dir> [--compare <old.json> [--fail-on-worse]] [--format text|md|json] [--json]", "fishc survey <dir> --files [--json]", "fishc survey --rank <dir>... [--self <dir>] [--plan <build-plan.md>] [--json]"] },
   { name: "unused", summary: "list a package's files, exports and dependencies its entry points never reach", usage: ["fishc unused [<dir>] [--json]"] },
-  { name: "explain", summary: "explain an error code", usage: ["fishc explain <code>"] },
+  { name: "explain", summary: "explain an error code", usage: ["fishc explain [<code>]"] },
   { name: "explain-borrows", summary: "show where ownership moves and lends values, line by line", usage: ["fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json | --html]"] },
   { name: "learn", summary: "work through the exercises that teach Fish", usage: ["fishc learn [hint] [--check]"] },
   { name: "doc", summary: "write HTML documentation for a package", usage: ["fishc doc [<file.fsh>] [-o <dir>]"] },
