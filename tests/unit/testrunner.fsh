@@ -684,3 +684,58 @@ test("expect().toMatchSnapshot() writes a snapshot the first run, fails on a cha
   same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n"), "the file after the drop");
   removed(root);
 }, { timeout: 90_000 });
+
+// A package whose test prints the machine it ran on and passes, and one that fails.
+function anywhere(root: string): string {
+  return pkg(root, "anywhere", [["src/main.fsh", 'function main() {}\ntest("runs there", () => {\n  console.log(process.platform, process.arch);\n});\ntest("fails there", () => {\n  assert(1 > 2, "one isn\'t more than two");\n});\n']]);
+}
+
+test("--target is refused where its tests can't run, and --sysroot without it", () => {
+  const root = scratch("fish-test-");
+  const dir = anywhere(root);
+  for (const t of ["wasm32-wasip1", "x86_64-w64-windows-gnu", "lambda"]) {
+    const r = fishcTest(dir, ["--target", t]);
+    assert(r.code !== 0 && r.err.includes("fishc test: --target runs tests built for macOS or Linux"), `${t}: ${shown(r)}`);
+  }
+  const both = fishcTest(dir, ["--target", "x86_64-unknown-linux-gnu", "--interpret"]);
+  assert(both.code !== 0 && both.err.includes("can't be given with -g, --watch, --interpret or --coverage"), shown(both));
+  const alone = fishcTest(dir, ["--sysroot", "/s"]);
+  assert(alone.code !== 0 && alone.err.includes("--sysroot names the libraries a --target build links against"), shown(alone));
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--target x86_64-apple-darwin runs the tests under Rosetta on Apple silicon", () => {
+  if (process.platform !== "darwin" || process.arch !== "arm64" || spawnSync("arch", ["-x86_64", "/usr/bin/true"]).status !== 0) {
+    skip("needs a Mac on Apple silicon with Rosetta");
+    return;
+  }
+  const root = scratch("fish-test-");
+  const dir = anywhere(root);
+  const r = fishcTest(dir, ["--target", "x86_64-apple-darwin", "--show-output", "runs there"]);
+  assert(r.code === 0 && r.out.includes("\ndarwin x64\n") && r.out.includes("1 passed, 0 failed"), shown(r));
+  removed(root);
+}, { timeout: 120_000 });
+
+// With a Linux sysroot named in FISH_TEST_SYSROOT_ARM64 or FISH_TEST_SYSROOT_AMD64, the tests are
+// built for that Linux target and run in Docker; without one, or without Docker, the case skips.
+function linuxTests(arch: string, cpu: string): void {
+  const sysroot = arch === "arm64" ? process.env.FISH_TEST_SYSROOT_ARM64 : process.env.FISH_TEST_SYSROOT_AMD64;
+  const triple = `${cpu}-unknown-linux-gnu`;
+  if (sysroot === undefined || sysroot === "" || spawnSync("docker", ["info"]).status !== 0) {
+    skip(`testing for ${triple} needs FISH_TEST_SYSROOT_${arch.toUpperCase()} and Docker`);
+    return;
+  }
+  const root = scratch("fish-test-");
+  const dir = anywhere(root);
+  const r = fishcTest(dir, ["--target", triple, "--sysroot", sysroot!, "--show-output"]);
+  assert(r.code === 1 && r.out.includes("ok src/main.fsh > runs there") && r.out.includes(`\nlinux ${arch === "amd64" ? "x64" : "arm64"}\n`) && r.out.includes("FAIL src/main.fsh > fails there") && r.out.includes("one isn't more than two") && r.out.includes("1 passed, 1 failed"), shown(r));
+  removed(root);
+}
+
+test("--target runs aarch64 Linux tests in Docker", () => {
+  linuxTests("arm64", "aarch64");
+}, { timeout: 300_000 });
+
+test("--target runs x86_64 Linux tests in Docker", () => {
+  linuxTests("amd64", "x86_64");
+}, { timeout: 300_000 });

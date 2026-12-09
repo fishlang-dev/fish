@@ -5,6 +5,7 @@ import { dirname, join, relative } from "node:path";
 import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
+import type { Target, TestImage } from "./target.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
@@ -819,8 +820,9 @@ export const LIMIT: usize = 10_000;
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
 // a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
-// stored as it received it rather than compared.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize } };
+// stored as it received it rather than compared. `target`, from `--target`, is what the tests are built for, and
+// `image` the Docker image they run in when this machine can't run them itself.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; target?: Target; image?: TestImage };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -858,25 +860,48 @@ type Event = { kind: "exit"; at: usize; code: i64 } | { kind: "timeout"; at: usi
 
 // Starts `test` in a process group of its own, noted in `running`, its output read as it runs.
 /** @throws {IoError} */
-function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean, update: boolean): Running {
+function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: string, at: usize, timeout: usize, seed: u64 | undefined, propSeed: u64 | undefined, counted: boolean, update: boolean, image: Ref<TestImage | undefined>): Running {
   let env: { [name: string]: string } = {};
+  // What the runner tells the test, which a container is given on its own.
+  let own: { [name: string]: string } = {};
   // A run inside a test run doesn't update its snapshots unless told to itself.
   for (const [k, v] of Object.entries(process.env)) if (k !== "FISH_SNAPSHOT_UPDATE") env[k] = v;
-  env["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
-  if (update) env["FISH_SNAPSHOT_UPDATE"] = "1";
+  own["FISH_SNAPSHOT_DIR"] = join(snapshotsOf(binary), String(test.index));
+  if (update) own["FISH_SNAPSHOT_UPDATE"] = "1";
   // A failing test is reported by the runner, not by a crash report.
-  env["FISH_CRASH_REPORTS"] = "0";
-  if (seed !== undefined) env["FISH_SIM_SEED"] = String(seed!);
-  if (propSeed !== undefined) env["FISH_PROP_SEED"] = String(propSeed!);
+  own["FISH_CRASH_REPORTS"] = "0";
+  if (seed !== undefined) own["FISH_SIM_SEED"] = String(seed!);
+  if (propSeed !== undefined) own["FISH_PROP_SEED"] = String(propSeed!);
   // Clang's profile runtime writes the counts where this says, `%p` its process id.
-  if (counted) env["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
-  const child = Bun.spawn([binary, String(test.index)], { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
+  if (counted) own["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
+  for (const [k, v] of Object.entries(own)) env[k] = v;
+  const limit = test.timeout ?? timeout;
+  const command = image === undefined ? [binary, String(test.index)] : inContainer(image!, binary, cwd, own, limit, String(test.index));
+  const child = Bun.spawn(command, { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", detached: true });
   const group = child.pid as i32;
   running.add(group);
   const output: Promise<[string, string]> = outputOf(new Response(child.stdout), new Response(child.stderr));
-  const limit = test.timeout ?? timeout;
   const began = performance.now();
   return { at, child, group, output, limit, began, deadline: began + (limit as f64), late: false };
+}
+
+// `docker run` running the test `index` of `binary` in `image`, with the build's and the package's
+// directories mounted at their own paths so every path the runner names reads the same inside.
+// Killing the docker client leaves its container running, so the test is killed in the container
+// too, a few seconds after the runner's own limit.
+export function inContainer(image: Ref<TestImage>, binary: string, cwd: string, vars: Ref<{ [name: string]: string }>, limit: usize, index: string): string[] {
+  let command = ["docker", "run", "--rm", "--platform", image.platform, "-v", `${dirname(binary)}:${dirname(binary)}`, "-v", `${cwd}:${cwd}`, "-w", cwd];
+  if (image.user !== undefined) {
+    command.push("--user");
+    command.push(image.user!);
+  }
+  for (const [k, v] of Object.entries(vars)) {
+    command.push("-e");
+    command.push(`${k}=${v}`);
+  }
+  const seconds = (Math.ceil((limit as f64) / 1000) as i64) + 5;
+  for (const a of [image.image, "timeout", "-s", "KILL", String(seconds), binary, index]) command.push(a);
+  return command;
 }
 
 async function outputOf(stdout: Response, stderr: Response): Promise<[string, string]> {
@@ -999,7 +1024,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       if (done[at] !== undefined) continue;
       try {
         // Started before the push, so `flight` is lent to it only once nothing can throw.
-        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined, options.update);
+        const r = started(running, binary, tests[c.testAt]!, cwd, at, options.timeout, c.seed, options.propSeed, options.coverage !== undefined, options.update, options.image);
         flight.push(r);
       } catch (e) {
         done[at] = { passed: false, output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n` };

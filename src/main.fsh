@@ -30,7 +30,7 @@ import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, 
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
-import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
+import { copyTarget, dockerfile, isBareMetal, dockerfilePath, findBrotli, findFuzzerClang, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, testImage, threading, withFlags, type Container, type Target } from "./target.fsh";
 import { browserFiles, loader } from "./wasi.fsh";
 import { zipped } from "./serverless.fsh";
 import { type Excluded, fishFiles, formatPaths, formatStdin, rewrite } from "./fmt.fsh";
@@ -1202,14 +1202,16 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // harness, whose `main` runs one test by its index. With `interpret`, the tests whose name holds
 // `wanted`, or all of them, first run in the comptime interpreter, and the program is linked only
 // when one of them does what comptime code can't. With `coverage` the program is counted for
-// `fishc test --coverage`, built as one module, as the counters' mapping lives in one.
+// `fishc test --coverage`, built as one module, as the counters' mapping lives in one. `target` is
+// what the program is built for, the host by default.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false, target: Target = hostTarget()): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
   const src = harnessImports(dir, [...files]);
   let { core, caches } = apart(session);
+  if (target.triple !== "") core.build = buildFor(core.build, target.triple, release);
   let compilation = newCompilation(core);
   let loaded = load(compilation, entry, src);
   let tests: Test[] = [];
@@ -1243,16 +1245,17 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   const sources = [...loaded.sources];
   const made = generated(checked, loaded, { src, file: entry, release, panic: "unwind", sources, harness: true, debug: coverage || debug, coverage });
   const shim = rustShim(made.loaded.rust, made.checked);
-  const host = hostTarget();
+  if (shim !== undefined) refuseForeignRust(target);
   let halves: { cached: Unit[]; program: string } = { cached: [], program: "" };
   if (coverage) halves.program = made.ir.join("\n");
   else {
-    const split = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, host, debug);
+    const split = parts(made.ir, partSymbols(made.ir, made.checked, release, debug), release, target, debug);
     halves = { cached: split.cached, program: split.program };
   }
   let building = together(made.checked.tables.session, caches);
+  if (target.cc !== undefined) building.cc = target.cc;
   let known = new Map<string, string[]>();
-  linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, debug, known);
+  linked(building, nativesOf(made.ir, release, target, false), halves, out, release, [], shim, coverage ? withFlags(target, ["-fprofile-instr-generate"]) : target, false, debug, known);
   return { tests, ran };
 }
 
@@ -1402,7 +1405,7 @@ function shardFiles(dir: string, files: Ref<string[]>, index: usize, count: usiz
 async function testFiles(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
   let running = new Set<i32>();
   try {
-    const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined);
+    const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined, false, options.target === undefined ? hostTarget() : copyTarget(options.target!));
     const tests = built.tests;
     if (tests.length === 0) {
       console.log("no tests found");
@@ -4393,7 +4396,7 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth" && k !== "target" && k !== "sysroot") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -4427,6 +4430,27 @@ async function main(): Promise<void> {
       // Without --sim, the seed is the one every property draws its inputs from.
       options.propSeed = parseSimSeed(values.seed) ?? fail(`fishc test: --seed takes an unsigned 64-bit integer, not '${values.seed}'`);
     }
+    if (values.target !== undefined) {
+      const triple = values.target!;
+      if (debugging || values.watch === true || values.interpret === true || values.coverage === true) fail("fishc test: --target builds the tests for another target and runs them there; it can't be given with -g, --watch, --interpret or --coverage");
+      // FISH_SYSROOT is for building for another target, never the host's own.
+      const fromEnv = process.env.FISH_SYSROOT ?? "";
+      const sysroot = values.sysroot ?? (triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
+      try {
+        let image = testImage(triple);
+        if (image !== undefined && process.platform !== "darwin") {
+          const id = (flag: string) => new TextDecoder().decode(Bun.spawnSync(["id", flag]).stdout).trim();
+          image!.user = `${id("-u")}:${id("-g")}`;
+        }
+        if (image !== undefined && Bun.which("docker") === null) fail(`fishc test: tests built for ${triple} run in Docker, and 'docker' isn't on PATH; install Docker, or test on a ${triple} machine`);
+        const resolved = resolveTarget(triple, sysroot);
+        // A musl build links statically, so its tests need nothing from the image's libraries.
+        options.target = triple.endsWith("-musl") ? staticTarget(resolved) : resolved;
+        options.image = image;
+      } catch (e) {
+        fail((e as { message: string }).message.replace(/^fishc build:/, "fishc test:"));
+      }
+    } else if (values.sysroot !== undefined) fail("fishc test: --sysroot names the libraries a --target build links against; give --target too");
     const found = findManifest(process.cwd()) ?? fail(`fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`);
     if (debugging) process.exit(debugTests(sessionFor(), dirname(found!), file, values.out!, values.release === true));
     if (values.watch === true) {
