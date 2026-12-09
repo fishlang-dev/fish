@@ -138,8 +138,71 @@ int32_t fsh_rt_json_missing(fsh_json_in *r, const char *name) {
   return fsh_json_error(r, message);
 }
 
+// Sixteen bytes at a time where the target has vectors (NEON on ARM64, SSE2 on x86-64), with a
+// bit per byte to find the first that matters; a byte at a time on the rest and at the tail.
+#if defined(__aarch64__) || defined(__arm64__)
+#include <arm_neon.h>
+#define FSH_JSON_SIMD 1
+typedef uint8x16_t fsh_json_v;
+static fsh_json_v fsh_json_load(const unsigned char *p) { return vld1q_u8(p); }
+static fsh_json_v fsh_json_eq(fsh_json_v x, unsigned char c) { return vceqq_u8(x, vdupq_n_u8(c)); }
+static fsh_json_v fsh_json_below(fsh_json_v x, unsigned char c) { return vcltq_u8(x, vdupq_n_u8(c)); }
+static fsh_json_v fsh_json_or(fsh_json_v a, fsh_json_v b) { return vorrq_u8(a, b); }
+static fsh_json_v fsh_json_not(fsh_json_v m) { return vmvnq_u8(m); }
+// Four bits per byte from a narrowing shift, so the first match is the trailing zeros over four.
+static int64_t fsh_json_first(fsh_json_v m) {
+  uint64_t bits = vget_lane_u64(vreinterpret_u64_u8(vshrn_n_u16(vreinterpretq_u16_u8(m), 4)), 0);
+  return bits ? __builtin_ctzll(bits) >> 2 : 16;
+}
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#define FSH_JSON_SIMD 1
+typedef __m128i fsh_json_v;
+static fsh_json_v fsh_json_load(const unsigned char *p) { return _mm_loadu_si128((const __m128i *)p); }
+static fsh_json_v fsh_json_eq(fsh_json_v x, unsigned char c) { return _mm_cmpeq_epi8(x, _mm_set1_epi8((char)c)); }
+// Unsigned x < c as min(x, c - 1) == x, as SSE2 compares only signed bytes.
+static fsh_json_v fsh_json_below(fsh_json_v x, unsigned char c) { return _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8((char)(c - 1))), x); }
+static fsh_json_v fsh_json_or(fsh_json_v a, fsh_json_v b) { return _mm_or_si128(a, b); }
+static fsh_json_v fsh_json_not(fsh_json_v m) { return _mm_xor_si128(m, _mm_set1_epi8(-1)); }
+static int64_t fsh_json_first(fsh_json_v m) {
+  int bits = _mm_movemask_epi8(m);
+  return bits ? __builtin_ctz(bits) : 16;
+}
+#endif
+
+// Where a string's plain bytes end from i: a quote, a backslash or a control character, else n.
+static int64_t fsh_json_plain(const unsigned char *p, int64_t i, int64_t n) {
+#ifdef FSH_JSON_SIMD
+  for (; i + 16 <= n; i += 16) {
+    fsh_json_v x = fsh_json_load(p + i);
+    int64_t k = fsh_json_first(fsh_json_or(fsh_json_or(fsh_json_eq(x, '"'), fsh_json_eq(x, '\\')), fsh_json_below(x, 0x20)));
+    if (k < 16) return i + k;
+  }
+#endif
+  while (i < n && p[i] != '"' && p[i] != '\\' && p[i] >= 0x20) i++;
+  return i;
+}
+
+static int fsh_json_blank(unsigned char c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
 static void fsh_json_space(fsh_json_in *r) {
-  while (r->at < r->n && (r->p[r->at] == ' ' || r->p[r->at] == '\t' || r->p[r->at] == '\n' || r->p[r->at] == '\r')) r->at++;
+  // Compact JSON has no white space between tokens, so one byte settles most calls.
+  if (r->at >= r->n || !fsh_json_blank(r->p[r->at])) return;
+  r->at++;
+#ifdef FSH_JSON_SIMD
+  for (; r->at + 16 <= r->n; r->at += 16) {
+    fsh_json_v x = fsh_json_load(r->p + r->at);
+    fsh_json_v blank = fsh_json_or(fsh_json_or(fsh_json_eq(x, ' '), fsh_json_eq(x, '\t')), fsh_json_or(fsh_json_eq(x, '\n'), fsh_json_eq(x, '\r')));
+    int64_t k = fsh_json_first(fsh_json_not(blank));
+    if (k < 16) {
+      r->at += k;
+      return;
+    }
+  }
+#endif
+  while (r->at < r->n && fsh_json_blank(r->p[r->at])) r->at++;
 }
 
 // The next byte after white space, or -1 at the end.
@@ -288,22 +351,22 @@ int32_t fsh_rt_json_text(fsh_json_in *r, fsh_str **out, const char *what) {
   if (fsh_rt_json_peek(r) != '"') return fsh_json_wrong(r, what);
   // Decoding never lengthens a string, so its raw extent bounds the buffer: sizing it by the rest
   // of the input made a document of many short strings allocate quadratically.
-  int64_t end = r->at + 1;
+  int64_t end = r->at + 1, control = -1;
   int escaped = 0;
-  while (end < r->n && r->p[end] != '"') {
+  for (;;) {
+    end = fsh_json_plain(r->p, end, r->n);
+    if (end >= r->n || r->p[end] == '"') break;
     if (r->p[end] == '\\') {
       escaped = 1;
       end++;
-    }
+    } else if (control < 0) control = end;
     end++;
   }
   // With no escape the string is its raw bytes, shared with the input rather than copied.
   if (!escaped && end < r->n && r->src) {
-    for (int64_t i = r->at + 1; i < end; i++) {
-      if (r->p[i] < 0x20) {
-        r->at = i;
-        return fsh_json_syntax(r);
-      }
+    if (control >= 0) {
+      r->at = control;
+      return fsh_json_syntax(r);
     }
     *out = fsh_share(r->src, r->at + 1, end);
     r->at = end + 1;
@@ -312,6 +375,10 @@ int32_t fsh_rt_json_text(fsh_json_in *r, fsh_str **out, const char *what) {
   char *bytes = fsh_rt_alloc((end < r->n ? end : r->n) - r->at + 1);
   int64_t length = 0, i = r->at + 1;
   for (;;) {
+    int64_t plain = fsh_json_plain(r->p, i, r->n);
+    memcpy(bytes + length, r->p + i, plain - i);
+    length += plain - i;
+    i = plain;
     if (i >= r->n) {
       r->at = i;
       fsh_rt_free(bytes);
@@ -323,11 +390,6 @@ int32_t fsh_rt_json_text(fsh_json_in *r, fsh_str **out, const char *what) {
       r->at = i;
       fsh_rt_free(bytes);
       return fsh_json_syntax(r);
-    }
-    if (c != '\\') {
-      bytes[length++] = c;
-      i++;
-      continue;
     }
     unsigned char e = i + 1 < r->n ? r->p[i + 1] : 0;
     const char *simple = strchr("\"\\/bfnrt", e);

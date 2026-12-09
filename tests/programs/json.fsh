@@ -839,3 +839,30 @@ function main() {
   const short = JSON.parse<string[]>("[\"abc\",\"exactly 13 by\",\"ok\"]");
   console.log(short[0]!.length, short[1]!.length, short[2]!.length);
 }
+
+// case: json_parse_long_runs
+// expect: "0123456789abcde\nX0123456789abcdef0123"
+// expect: 36 true
+// expect: "Unexpected token \t in JSON at position 21"
+// expect: "Unexpected end of JSON input"
+// expect: "Unexpected non-whitespace character after JSON at position 46"
+// Strings and white space longer than the scanner's sixteen-byte blocks, with what ends a run
+// falling on either side of a block's edge.
+function main() {
+  const pretty = "{\n" + " ".repeat(20) + "\"k\": \"0123456789abcde\\nX0123456789abcdef0123\"" + "\n".repeat(20) + "}";
+  console.log(JSON.stringify(JSON.parse<{ k: string }>(pretty).k));
+  const accented = JSON.parse<string>("\"" + "a".repeat(15) + "\\u00e9" + "b".repeat(20) + "\"");
+  console.log(accented.length, accented === "a".repeat(15) + "é" + "b".repeat(20));
+  for (const bad of ["\"0123456789abcdefghij\tk\"", "\"" + "x".repeat(40)]) {
+    try {
+      JSON.parse<string>(bad);
+    } catch (e) {
+      console.log(JSON.stringify(e.message));
+    }
+  }
+  try {
+    JSON.parse<i64[]>("[1]" + " ".repeat(43) + "x");
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+}
