@@ -346,7 +346,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if ((annotated !== undefined)) this.exprs().expect(d.init, annotated);
         const type = this.exprs().value(d.init);
         if (s.keyword === "let") this.exprs().readOnlySubarray(d.init);
-        if (annotated !== undefined) this.exprs().coerceAs(d.init, type, annotated, "type ", " is not assignable to type ", "");
+        if (annotated !== undefined) this.exprs().coerceAs(d.init, type, annotated, "expr.typeNotAssignable", []);
         const closure = recOf(this.host.cx.tables.typing, type);
         if (family !== undefined && !(closure?.kind === "closure" && closure.generic !== undefined)) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to type '${this.host.cx.tables.typing.show(family)}': it takes a generic function, one that works for every type`, d.init.start, d.init.end);
         // An interface describes the value, which keeps its own concrete type.
@@ -841,7 +841,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           if (s.value === undefined) throw new CompileError("E0101", `this generator returns '${this.host.cx.tables.typing.show(returned)}', so its 'return' needs a value`, s.start, s.end);
           this.exprs().expect(s.value, returned);
           const t = this.exprs().value(s.value);
-          this.exprs().coerceAs(s.value, t, returned, "type ", " is not assignable to return type ", "");
+          this.exprs().coerceAs(s.value, t, returned, "expr.returnNotAssignable", []);
           return undefined;
         }
         if (s.value !== undefined && s.value.kind === "unary" && s.value.op === "await") this.awaiting(s.value);
@@ -870,7 +870,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // A subclass's copy of a member returning `this` must give back the subclass.
         const ownType = this.host.f().self?.type;
         const inherits = this.host.f().copyOf !== undefined && selfTyped(this.host.f()) ? `: '${this.host.cx.tables.typing.show(ownType!)}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'` : "";
-        if (expected !== undefined && s.value !== undefined) this.exprs().coerceAs(s.value, type, expected, "type ", " is not assignable to return type ", inherits);
+        if (expected !== undefined && s.value !== undefined) {
+          if (inherits === "") this.exprs().coerceAs(s.value, type, expected, "expr.returnNotAssignable", []);
+          else this.exprs().coerceAs(s.value, type, expected, "expr.returnNotAssignableInherited", [this.host.cx.tables.typing.show(ownType!)]);
+        }
         else if (expected !== undefined && type !== expected) throw new CompileError("E0101", `type '${this.host.cx.tables.typing.show(type)}' is not assignable to return type '${this.host.cx.tables.typing.show(expected)}'${inherits}`, s.start, s.end);
         const bound = r?.kind === "param" ? recOf(this.host.cx.tables.typing, r.bound) : undefined;
         const passedOn = bound?.kind === "function" && bound.generic !== undefined;
@@ -931,7 +934,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const gives = now !== undefined ? now : this.host.cx.tables.typing.widenLet(t);
     this.host.state.yielded = gives;
     if (this.host.cx.tables.typing.holdsRef(gives)) throw unsupported("generators yielding references", e.value);
-    this.exprs().coerce(e.value, t, gives, `type '${this.host.cx.tables.typing.show(t)}' is not assignable to the generator's '${this.host.state.generatorName}<${this.host.cx.tables.typing.show(gives)}>'`);
+    this.exprs().coerceAs(e.value, t, gives, "expr.generatorYields", [this.host.state.generatorName]);
     // `throw(e)` raises its error here, where the generator stopped.
     const error = this.host.state.errorType;
     if (this.host.f().async !== true && error !== undefined) this.host.raise(e, error, "'throw()' into this generator");

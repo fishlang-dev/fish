@@ -4109,8 +4109,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void {
-    this.exprs().coerceAs(a, type, to, lead, middle, tail);
+  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void {
+    this.exprs().coerceAs(a, type, to, key, args);
+  }
+
+  /** @throws {CompileError} */
+  coerceShown(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type, key: string, args: string[]): void {
+    this.exprs().coerceShown(a, type, to, shown, key, args);
   }
 
   /** @throws {CompileError} */
@@ -4931,7 +4936,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const to = this.cx.localOf(bound).type;
       this.exprs().expect(a, to);
       const t = this.exprs().value(a);
-      this.exprs().coerceAs(a, t, to, "argument of type ", " is not assignable to parameter of type ", "");
+      this.exprs().coerceAs(a, t, to, "expr.argumentNotAssignable", []);
     });
     this.cx.tables.selfCalls.add(cloneExpr(e));
     const id = this.instance().id;
@@ -5539,7 +5544,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const type = this.exprs().value(thrownValue);
     const errorType = this.state.errorType;
     const into = errorType !== undefined && this.state.handlers.length === 0 && (this.cx.tables.typing.fits(type, errorType) || this.exprs().adapt(thrownValue, errorType));
-    if (into) this.exprs().coerce(thrownValue, type, this.state.errorType!, `type '${this.cx.tables.typing.show(type)}' can't be thrown here: ${this.who()} throws '${this.cx.tables.typing.show(this.state.errorType!)}'`);
+    if (into) this.exprs().coerceAs(thrownValue, type, this.state.errorType!, "expr.cantThrowHere", [this.who()]);
     const raised = into ? this.state.errorType! : this.types().get(thrownValue)!;
     this.raiseAt(at, span, raised, "'throw'", true);
   }

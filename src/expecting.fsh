@@ -664,7 +664,7 @@ export class Expecting<C extends Context> {
     for (const t of types) if (typeof t !== "string" && this.typing().kindOf(t) === "closure") closures = true;
     if (type !== types[0] && closures) throw unsupported("unions holding functions", e);
     if (this.typing().holdsRef(type)) throw catalogued("E0801", this.typing().holdsHandle(type, true) ? "expr.matchReferenceHandle" : "expr.matchReference", [], e.start, e.subject.end + 1);
-    for (const [v, t] of given) if (t !== type) this.ctx.coerceAs(v, t, type, "this arm's ", " doesn't fit the match's ", "");
+    for (const [v, t] of given) if (t !== type) this.ctx.coerceAs(v, t, type, "expr.armMismatch", []);
     return type;
   }
 
@@ -908,7 +908,7 @@ export class Expecting<C extends Context> {
           throw catalogued("E0607", "expr.matchNumberUnion", [this.typing().show(type)], p.start, p.end);
         }
         if (isNumeric(t) && (numeric !== undefined) && t !== numeric) {
-          this.ctx.coerceAs(p.value, t, numeric, "", " can't match a ", "");
+          this.ctx.coerceAs(p.value, t, numeric, "expr.cantMatch", []);
           t = numeric;
         }
         if (!comparable(this.ctx.tables().typing, type, t)) throw this.neverMatches(p, type);

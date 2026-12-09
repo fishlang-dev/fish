@@ -489,7 +489,7 @@ export class Operations<C extends Context> {
         if (x === undefined) continue;
         this.ctx.expect(x, element);
         const t = this.ctx.value(x);
-        this.ctx.coerceAs(x, t, element, "type ", " is not assignable to type ", "");
+        this.ctx.coerceAs(x, t, element, "expr.typeNotAssignable", []);
       }
       return this.ctx.tables().typing.arrayType(element);
     }
@@ -501,7 +501,7 @@ export class Operations<C extends Context> {
       for (const x of e.elements) {
         if (x === undefined) continue;
         const t = this.ctx.value(x);
-        this.ctx.coerceAs(x, t, this.typing().rec(inline).element, "type ", " is not assignable to type ", "");
+        this.ctx.coerceAs(x, t, this.typing().rec(inline).element, "expr.typeNotAssignable", []);
       }
       return inline;
     }
@@ -547,7 +547,7 @@ export class Operations<C extends Context> {
         continue;
       }
       const t = this.ctx.held().types.get(x)!;
-      this.ctx.coerceAs(x, t, element, "type ", " is not assignable to type ", ", the type of the spread's elements");
+      this.ctx.coerceAs(x, t, element, "expr.spreadElementNotAssignable", []);
     }
     return this.ctx.tables().typing.arrayType(element);
   }
@@ -562,13 +562,13 @@ export class Operations<C extends Context> {
     const boxed = typeof t !== "string" && ((this.typing().kindOf(t) === "closure" && callable !== undefined) || (this.typing().kindOf(t) === "future" && promise !== undefined));
     if (boxed) {
       const into = (callable ?? promise)!;
-      this.ctx.coerceAs(x, t, into, "type ", " is not assignable to type ", "");
+      this.ctx.coerceAs(x, t, into, "expr.typeNotAssignable", []);
       return into;
     }
     if (typeof t !== "string" && this.typing().kindOf(t) === "closure") throw unsupported("arrays of functions", x);
     // A borrow where an owned element is wanted is read through, as one assigned to a variable is.
     if (want !== undefined && isRefType(this.typing(), t) && !this.typing().holdsRef(want)) {
-      this.ctx.coerceAs(x, t, want, "type ", " is not assignable to type ", "");
+      this.ctx.coerceAs(x, t, want, "expr.typeNotAssignable", []);
       return want;
     }
     const widened = this.typing().widenLet(t);
@@ -617,7 +617,7 @@ export class Operations<C extends Context> {
     if (op === "=" && paramName !== undefined && kindOf(this.typing(), target) === "param" && !this.ctx.tables().typing.fits(type, target)) {
       throw catalogued("E0101", "expr.implicitParameterAssign", [paramName, this.typing().show(target), this.typing().show(type)], e.start, e.end);
     }
-    this.ctx.coerceAs(e.value, type, target, "type ", " is not assignable to type ", "");
+    this.ctx.coerceAs(e.value, type, target, "expr.typeNotAssignable", []);
     // A handle's property is written in JS, with the value converted.
     if (this.ctx.view().jsMembers.has(place)) {
       this.interop().givenToJs(e.value, assigned);
@@ -778,13 +778,13 @@ export class Operations<C extends Context> {
       const to = holdsNull(this.ctx.tables().typing, resolved) ? option : inner;
       this.ctx.expect(e.right, to);
       const fallback = this.ctx.value(e.right);
-      this.ctx.coerceAs(e.right, fallback, to, "a default of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.right, fallback, to, "expr.defaultNotAssignable", []);
       return to;
     }
     const fallback = this.ctx.value(e.right);
     // An Option of a reference takes a place to lend as its fallback.
     const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
-    this.ctx.coerce(e.right, fallback, to, `type '${this.typing().show(fallback)}' is not assignable to type '${this.typing().show(to)}', what '${this.typing().show(option)}' holds`);
+    this.ctx.coerceAs(e.right, fallback, to, "expr.optionHoldsNotAssignable", [this.typing().show(option)]);
     return to;
   }
 

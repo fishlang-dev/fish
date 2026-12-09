@@ -84,7 +84,7 @@ export class Receivers<C extends Context> {
       const declared = this.ctx.resolveWith(written.params[i]!.type!, joinedScope(scope, bindings));
       // An optional parameter is an Option, as a call may leave it empty.
       const want = written.params[i]!.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : declared;
-      this.ctx.coerceAs(e.args[i]!, argTypes[i]!, want, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, argTypes[i]!, want, "expr.argumentNotAssignable", []);
     }
     const returns = this.ctx.resolveWith(written.returns, joinedScope(scope, bindings));
     const throws = written.throws !== undefined ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings)) : undefined;
@@ -379,7 +379,7 @@ export class Receivers<C extends Context> {
     }
     for (let i: usize = 0; i < e.args.length; i++) {
       const type = this.ctx.value(e.args[i]!);
-      this.ctx.coerceAs(e.args[i]!, type, found.params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, type, found.params[i]!, "expr.argumentNotAssignable", []);
     }
     // A reference an interface's method returns borrows from its receiver, as may the future a
     // `Promise<T>` describes, which in the definition is checked as one borrowing it.

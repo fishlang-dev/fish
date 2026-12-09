@@ -585,7 +585,7 @@ export class Builtins<C extends Context> {
     // A value that fits the element type, a literal of a sized number too, is one.
     if (this.ctx.tables().typing.fits(t, element) || (isNumeric(this.typing().widenLet(t)) && isNumeric(element) && isFloat(this.typing().widenLet(t)) === isFloat(element))) {
       if (e.args.length > 1) this.argument(e.args[1]!, "i64");
-      this.ctx.coerceAs(sought, t, element, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(sought, t, element, "expr.argumentNotAssignable", []);
       const gives: Type = name === "includes" ? "boolean" : "i64";
       return { type: gives, what: `'${name}'` };
     }
@@ -601,7 +601,7 @@ export class Builtins<C extends Context> {
   argument(this: Mut<this>, a: Ref<Expr>, want: Type): void {
     this.ctx.expect(a, want);
     const t = this.ctx.value(a);
-    this.ctx.coerceAs(a, t, want, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(a, t, want, "expr.argumentNotAssignable", []);
   }
 
   // A raw pointer's methods, all inside `unsafe`: reading and writing what it points at, which
@@ -627,7 +627,7 @@ export class Builtins<C extends Context> {
     if (writes && !this.typing().rec(p).mutable) throw catalogued("E1006", "expr.pointerNeedsMut", [callee.name], callee.start, callee.end);
     this.ctx.expect(e.args[0]!, want);
     const t = this.ctx.value(e.args[0]!);
-    this.ctx.coerceAs(e.args[0]!, t, want, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(e.args[0]!, t, want, "expr.argumentNotAssignable", []);
     return { type: writes ? "void" : p, what: `'${callee.name}'` };
   }
 
@@ -643,7 +643,7 @@ export class Builtins<C extends Context> {
     if (given !== undefined) this.ctx.expect(list[0]!, given);
     const t = this.ctx.value(list[0]!);
     const of = given !== undefined ? given : this.heldWidened(t);
-    this.ctx.coerceAs(list[0]!, t, of, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(list[0]!, t, of, "expr.argumentNotAssignable", []);
     return interior(this.ctx.tables().typing, which, of, e);
   }
 
@@ -677,7 +677,7 @@ export class Builtins<C extends Context> {
     if (given !== undefined) this.ctx.expect(list[0]!, given);
     const t = this.ctx.value(list[0]!);
     const of = given !== undefined ? given : this.heldWidened(t);
-    this.ctx.coerceAs(list[0]!, t, of, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(list[0]!, t, of, "expr.argumentNotAssignable", []);
     return counted(this.ctx.tables().typing, of, which, e);
   }
 
@@ -702,7 +702,7 @@ export class Builtins<C extends Context> {
     for (const a of e.args) {
       this.ctx.expect(a, of);
       const given = this.ctx.value(a);
-      this.ctx.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(a, given, of, "expr.argumentNotAssignable", []);
     }
     return { type: callee.name === "store" ? "void" : of, what: `'${callee.name}'` };
   }
@@ -760,7 +760,7 @@ export class Builtins<C extends Context> {
     for (const a of e.args) {
       this.ctx.expect(a, of);
       const given = this.ctx.value(a);
-      this.ctx.coerceAs(a, given, of, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(a, given, of, "expr.argumentNotAssignable", []);
     }
     return { type: callee.name === "set" ? "void" : of, what: `'${callee.name}'` };
   }
@@ -806,7 +806,7 @@ export class Builtins<C extends Context> {
     if (list.length !== 1 || e.typeArgs.length > (which === "Channel" ? 1 : 0)) throw catalogued("E0504", which === "Semaphore" ? "expr.semaphoreArgs" : "expr.channelArgs", [], e.start, e.end);
     this.ctx.expect(list[0]!, "i64");
     const t = this.ctx.value(list[0]!);
-    this.ctx.coerceAs(list[0]!, t, "i64", "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(list[0]!, t, "i64", "expr.argumentNotAssignable", []);
     if (which === "Semaphore") return this.ctx.tables().typing.blockType("Semaphore");
     const expected = this.ctx.exprsState.wanted.get(e);
     const r = recOf(this.typing(), expected);
@@ -949,8 +949,6 @@ export class Builtins<C extends Context> {
   // else by the array's elements.
   /** @throws {CompileError} */
   private mapNewFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, set: boolean, from: Ref<Expr>, made: MapType | undefined, entries: Type | undefined): Type {
-    const name = set ? "Set" : "Map";
-    const shape = set ? "an array of members, as in 'new Set([\"a\", \"b\"])'" : "an array of key and value pairs, as in 'new Map([[\"a\", 1]])'";
     if (entries !== undefined) {
       const wanted = this.ctx.tables().typing.arrayType(entries);
       this.ctx.expect(from, wanted);
@@ -958,8 +956,7 @@ export class Builtins<C extends Context> {
     const t = this.ctx.value(from);
     if (made !== undefined && entries !== undefined) {
       const wants = this.ctx.tables().typing.arrayType(entries);
-      const arg4800_1 = `'new ${name}' takes ${shape}, not '${this.typing().show(t)}'`;
-      this.ctx.coerce(from, t, wants, arg4800_1);
+      this.ctx.coerceAs(from, t, wants, set ? "expr.newSetFrom" : "expr.newMapFrom", []);
       return made;
     }
     let element: Type | undefined = undefined;
@@ -983,7 +980,7 @@ export class Builtins<C extends Context> {
     const result = collection(this.ctx.tables().typing, key, value, set, e);
     const listed = this.entriesOf(result, set);
     const wants = this.ctx.tables().typing.arrayType(listed);
-    this.ctx.coerceAs(from, t, wants, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(from, t, wants, "expr.argumentNotAssignable", []);
     return result;
   }
 
@@ -1056,7 +1053,7 @@ export class Builtins<C extends Context> {
       const of = this.ctx.tables().typing.lowerKeepingBrands(held);
       this.ctx.expect(e.args[0]!, of);
       const given = this.ctx.value(e.args[0]!);
-      this.ctx.coerceAs(e.args[0]!, given, of, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[0]!, given, of, "expr.argumentNotAssignable", []);
     }
     if (callee.name === "available") return { type: "i64", what: "'available'" };
     // The tries never wait: 'tryAcquire' gives a Permit or null when no slot is free,
@@ -1088,8 +1085,7 @@ export class Builtins<C extends Context> {
       for (const arg of e.args) {
         this.ctx.expect(arg, "string");
         const given = this.ctx.value(arg);
-        const arg4915_1 = `'${callee.name}' takes strings, not '${this.typing().show(given)}'`;
-        this.ctx.coerce(arg, given, "string", arg4915_1);
+        this.ctx.coerceAs(arg, given, "string", "expr.takesStrings", [callee.name]);
       }
       return { type: "string", what: `'${callee.name}'` };
     }
@@ -1103,8 +1099,7 @@ export class Builtins<C extends Context> {
       const want = callee.name === "read" ? "i64" : this.ctx.tables().typing.arrayType("u8");
       this.ctx.expect(e.args[0]!, want);
       const given = this.ctx.value(e.args[0]!);
-      const arg4934_1 = callee.name === "read" ? `'read' takes the most bytes to read as an 'i64', not '${this.typing().show(given)}'` : `'write' takes the bytes to send as a 'u8[]', like 'new TextEncoder().encode(text)', not '${this.typing().show(given)}'`;
-      this.ctx.coerce(e.args[0]!, given, want, arg4934_1);
+      this.ctx.coerceAs(e.args[0]!, given, want, callee.name === "read" ? "expr.readTakesCount" : "expr.writeTakesBytes", []);
       const error = this.interop().socketError(signalled);
       return { type: this.ctx.tables().typing.leafFuture(callee.name === "read" ? "read" : "write", "void", error, signalled), what: `'${callee.name}'` };
     }
@@ -1172,19 +1167,16 @@ export class Builtins<C extends Context> {
       const bytes = this.ctx.tables().typing.arrayType("u8");
       this.ctx.expect(e.args[0]!, bytes);
       const given = this.ctx.value(e.args[0]!);
-      const arg4956_1 = `${what} takes the bytes to send as a 'u8[]', like 'new TextEncoder().encode(text)', not '${this.typing().show(given)}'`;
-      this.ctx.coerce(e.args[0]!, given, bytes, arg4956_1);
+      this.ctx.coerceAs(e.args[0]!, given, bytes, "expr.sendTakesBytes", [what]);
     }
     if (name === "sendTo" || name === "connect") {
       const at: usize = name === "sendTo" ? 1 : 0;
       this.ctx.expect(e.args[at]!, "string");
       const host = this.ctx.value(e.args[at]!);
-      const arg4972_1 = `the host is a 'string' like "127.0.0.1", not '${this.typing().show(host)}'`;
-      this.ctx.coerce(e.args[at]!, host, "string", arg4972_1);
+      this.ctx.coerceAs(e.args[at]!, host, "string", "expr.hostString", []);
       this.ctx.expect(e.args[at + 1]!, "i64");
       const port = this.ctx.value(e.args[at + 1]!);
-      const arg4981_1 = `the port is an 'i64', not '${this.typing().show(port)}'`;
-      this.ctx.coerce(e.args[at + 1]!, port, "i64", arg4981_1);
+      this.ctx.coerceAs(e.args[at + 1]!, port, "i64", "expr.portI64", []);
     }
     const method: "sendTo" | "udpConnect" | "receiveFrom" = sends ? "sendTo" : name === "connect" ? "udpConnect" : "receiveFrom";
     const gives = name === "receive" ? this.ctx.tables().typing.arrayType("u8") : "void";
@@ -1258,8 +1250,7 @@ export class Builtins<C extends Context> {
     if (e.args.length !== 1) throw catalogued("E0504", "expr.abortSignalTimeoutArgs", [], e.start, e.end);
     this.ctx.expect(e.args[0]!, "i64");
     const t = this.ctx.value(e.args[0]!);
-    const arg4962_1 = `'AbortSignal.timeout' takes milliseconds as an 'i64', not '${this.typing().show(t)}'`;
-    this.ctx.coerce(e.args[0]!, t, "i64", arg4962_1);
+    this.ctx.coerceAs(e.args[0]!, t, "i64", "expr.abortTimeoutMillis", []);
     return { type: this.ctx.tables().typing.blockType("AbortSignal"), what: "'AbortSignal.timeout'" };
   }
 
@@ -1317,8 +1308,7 @@ export class Builtins<C extends Context> {
       const given = this.ctx.value(list);
       const signals = this.ctx.tables().typing.arrayType(signal);
       const wanted = this.ctx.tables().typing.refType(signals, false);
-      const arg5009_1 = `'AbortSignal.any' takes a list of 'AbortSignal's, not '${this.typing().show(given)}'`;
-      this.ctx.coerce(list, given, wanted, arg5009_1);
+      this.ctx.coerceAs(list, given, wanted, "expr.abortAnySignals", []);
     }
     return { type: signal, what: "'AbortSignal.any'" };
   }
@@ -1352,9 +1342,7 @@ export class Builtins<C extends Context> {
     for (const x of e.elements) {
       if (x === undefined) continue;
       this.ctx.coercions().delete(x);
-      const arg8628_1 = this.ctx.held().types.get(x)!;
-      const arg8628_2 = `type '${this.typing().show(this.ctx.held().types.get(x)!)}' is not assignable to type '${this.typing().show(element)}'`;
-      this.ctx.coerce(x, arg8628_1, element, arg8628_2);
+      this.ctx.coerceAs(x, this.ctx.held().types.get(x)!, element, "expr.typeNotAssignable", []);
     }
     this.ctx.types().set(e, to);
     return true;

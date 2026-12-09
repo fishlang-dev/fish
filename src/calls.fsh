@@ -22,7 +22,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { ARGUMENT_MISMATCH, type Call, type Context, arity, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { type Call, type Context, arity, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -736,8 +736,7 @@ export class Calls<C extends Context> {
         category = "AstExpr";
       }
       const wanted = category === "AstExpr" ? astExpr : category === "AstStmt" ? astStmt : astType;
-      const arg2317_1 = `a splice where ${category === "AstExpr" ? "an expression" : category === "AstStmt" ? "a statement" : "a type"} goes takes an '${category}', not '${this.typing().show(t)}'`;
-      this.ctx.coerce(q.holes[i]!, t, wanted, arg2317_1);
+      this.ctx.coerceAs(q.holes[i]!, t, wanted, category === "AstExpr" ? "expr.spliceExpression" : category === "AstStmt" ? "expr.spliceStatement" : "expr.spliceType", [category]);
     }
     const given = q.category === "AstExpr" ? astExpr : q.category === "AstStmt" ? astStmt : astType;
     const tables = this.ctx.tables();
@@ -1146,7 +1145,7 @@ export class Calls<C extends Context> {
     for (let i: usize = 0; i < e.args.length; i++) {
       const given = this.ctx.value(e.args[i]!);
       const wanted = this.ctx.tables().typing.replaced(found.params[i]!, swap);
-      this.ctx.coerceAs(e.args[i]!, given, wanted, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, given, wanted, "expr.argumentNotAssignable", []);
     }
     const returns = this.ctx.tables().typing.replaced(found.returns, swap);
     const throws = found.throws !== undefined ? this.ctx.tables().typing.replaced(found.throws, swap) : undefined;
@@ -1223,17 +1222,9 @@ export class Calls<C extends Context> {
     return { type: "void", what: "'assert'" };
   }
 
-  // The message names both types, and rendering them on every argument was a large share of
-  // checking natively, so it is made only when the argument doesn't fit.
   /** @throws {CompileError} */
   coerceArg(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type): void {
-    try {
-      this.ctx.coerce(a, type, to, ARGUMENT_MISMATCH);
-    } catch (err) {
-      if (!(err instanceof CompileError) || !err.message.includes(ARGUMENT_MISMATCH)) throw err;
-      const said = `argument of type '${this.typing().show(type)}' is not assignable to parameter of type '${this.typing().show(shown)}'`;
-      throw new CompileError(err.code, err.message.replace(ARGUMENT_MISMATCH, said), err.start, err.end, err.note === undefined ? undefined : { ...err.note! });
-    }
+    this.ctx.coerceShown(a, type, to, shown, "expr.argumentNotAssignable", []);
   }
 
   // A parameter with a default takes a value of its declared type, which this gives: leaving the

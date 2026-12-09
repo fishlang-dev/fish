@@ -87,6 +87,17 @@ test("builtin messages choose between whole messages", () => {
   same(message("expr.bufferAllocArgs", ["allocUnsafe"]), "'Buffer.allocUnsafe' takes a size and an optional number to fill it with", "a Buffer's alloc");
 });
 
+test("coercion messages choose between whole messages", () => {
+  same(message("expr.argumentNotAssignable", ["string", "i64"]), "argument of type 'string' is not assignable to parameter of type 'i64'", "an argument that doesn't fit");
+  same(message("expr.returnNotAssignableInherited", ["B", "A", "B"]), "type 'B' is not assignable to return type 'A': 'B' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'", "an inherited 'this' return");
+  same(message("expr.spliceStatement", ["i64", "AstStmt", "AstStmt"]), "a splice where a statement goes takes an 'AstStmt', not 'i64'", "a statement splice");
+  same(message("expr.changeRc", ["assign to", "c.n", "c"]), "cannot assign to 'c.n' because 'c' is an 'Rc', whose value every clone of it reads; change it inside 'c.update(...)'", "a field below an Rc");
+  same(message("expr.crossesCounted", ["Dyn<Job>", "Rc<i64>"]), "a 'Dyn<Job>' may cross to another thread, so it can't hold a 'Rc<i64>', which counts its owners without atomics, so only one thread may use it; use a 'shared' value instead", "an Rc crossing threads");
+  same(message("expr.dynUndeclaredMut", ["Counter", "Dyn<Count>", "bump", "Count"]), "'Counter' can't be a 'Dyn<Count>': its method 'bump' changes its object, which 'Count' doesn't declare; declare 'this: Mut<this>' on it in the interface", "a mutating method a Dyn calls");
+  same(message("expr.optionalFunctionCall", []), "'this function' may be missing, since its type is optional; call it as 'this function?.()', or check it first", "an optional function");
+  same(message("expr.changeBelowReadOnly", ["assign to", "p.at.x", "at"]), "cannot assign to 'p.at.x' because 'at' is a read-only property", "a field below a read-only one");
+});
+
 test("every catalog's messages are English's, with the same arguments", () => {
   for (const [lang, catalog] of Object.entries(CATALOGS)) {
     for (const [key, text] of Object.entries(catalog)) {

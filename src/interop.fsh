@@ -302,7 +302,7 @@ export class Interop<C extends Context> {
   argumentTo(this: Mut<this>, x: Ref<Expr>, to: Type): void {
     this.ctx.expect(x, to);
     const got = this.ctx.value(x);
-    this.ctx.coerceAs(x, got, to, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(x, got, to, "expr.argumentNotAssignable", []);
   }
 
   // A `spawn` of a Promise: the task runs on any thread, so it must own all it uses.
@@ -412,13 +412,11 @@ export class Interop<C extends Context> {
     if (signalled) this.signalArgument(e.args[most]!, name);
     this.ctx.expect(e.args[0]!, "string");
     const h = this.ctx.value(e.args[0]!);
-    const arg5065_1 = unix ? `the socket path is a 'string' like "/tmp/app.sock", not '${this.typing().show(h)}'` : `the host is a 'string' like "127.0.0.1", not '${this.typing().show(h)}'`;
-    this.ctx.coerce(e.args[0]!, h, "string", arg5065_1);
+    this.ctx.coerceAs(e.args[0]!, h, "string", unix ? "expr.socketPathString" : "expr.hostString", []);
     if (!unix) {
       this.ctx.expect(e.args[1]!, "i64");
       const p = this.ctx.value(e.args[1]!);
-      const arg5081_1 = `the port is an 'i64', not '${this.typing().show(p)}'`;
-      this.ctx.coerce(e.args[1]!, p, "i64", arg5081_1);
+      this.ctx.coerceAs(e.args[1]!, p, "i64", "expr.portI64", []);
     }
     const gives: Type = unix || which === "UdpSocket" ? this.ctx.tables().typing.blockType(which) : "void";
     const error = this.socketError(signalled);
@@ -444,8 +442,7 @@ export class Interop<C extends Context> {
     const signal = this.ctx.tables().typing.blockType("AbortSignal");
     const given = this.ctx.value(a);
     const lent = this.ctx.tables().typing.refType(signal, false);
-    const arg5071_1 = `${what} takes an 'AbortSignal' to stop waiting early, not '${this.typing().show(given)}'`;
-    this.ctx.coerce(a, given, lent, arg5071_1);
+    this.ctx.coerceAs(a, given, lent, "expr.signalArgument", [what]);
   }
 
   // `new Promise<T>(executor)`, rewritten as the prelude's cell its executor settles, awaited.
@@ -1603,7 +1600,7 @@ export class Interop<C extends Context> {
     if (a.kind === "spread") throw catalogued("E1005", "expr.jsSpread", [], a.start, a.end);
     this.ctx.expect(a, param);
     const given = this.ctx.value(a);
-    this.ctx.coerceAs(a, given, param, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(a, given, param, "expr.argumentNotAssignable", []);
     this.givenToJs(a, given);
   }
 
@@ -1760,7 +1757,7 @@ export class Interop<C extends Context> {
       const widened = this.typing().widenLet(t);
       of = this.ctx.tables().typing.heldArgument(widened);
     }
-    this.ctx.coerceAs(e.args[0]!, t, of, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(e.args[0]!, t, of, "expr.argumentNotAssignable", []);
     return { type: shareable(this.ctx.tables().typing, of, e), what: "'shared'" };
   }
 
@@ -2086,7 +2083,7 @@ export class Interop<C extends Context> {
       this.ctx.expect(e.args[0]!, sends);
       const t = this.ctx.value(e.args[0]!);
       if (this.typing().holdsRef(t)) throw unsupported("references sent into generators", e.args[0]!);
-      this.ctx.coerceAs(e.args[0]!, t, sends, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[0]!, t, sends, "expr.argumentNotAssignable", []);
     }
     const held = this.ctx.held().types.get(callee.object)!;
     if (isRefType(this.typing(), held)) this.ctx.coercions().set(callee.object, generator);
@@ -2140,7 +2137,7 @@ export class Interop<C extends Context> {
     this.ctx.expect(e.args[0]!, type);
     const t = this.ctx.value(e.args[0]!);
     if (this.typing().holdsRef(t)) throw unsupported("references passed into generators", e.args[0]!);
-    this.ctx.coerceAs(e.args[0]!, t, type, "argument of type ", " is not assignable to parameter of type ", "");
+    this.ctx.coerceAs(e.args[0]!, t, type, "expr.argumentNotAssignable", []);
   }
 
   // `return()` and `throw()` run the generator, so it is a place this code may change.
@@ -2287,7 +2284,7 @@ export class Interop<C extends Context> {
       const want = this.typing().rec(fn).params[i]!;
       this.ctx.expect(e.args[i]!, want);
       const given = this.ctx.value(e.args[i]!);
-      this.ctx.coerceAs(e.args[i]!, given, want, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, given, want, "expr.argumentNotAssignable", []);
     }
     if (this.typing().holdsRef(this.typing().rec(fn).returns)) this.expecting().borrowsAt(e, [cloneExpr(callee)]);
     const tables = this.ctx.tables();
