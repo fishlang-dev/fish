@@ -5662,13 +5662,19 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (holdsNode({ of: "stmts", node: fn.body }, (n) => n.of === "expr" && n.node.kind === "this")) {
       throw new CompileError("E0409", `${who} is ${kind === "generic" ? "generic, so it is made anew for each call" : `${kind}, so it is made apart from the function around it`} and can't use 'this'; pass what it needs as a parameter`, fn.start, fn.end);
     }
-    const around = new Set([...declaredIn(this.f()), ...this.scopeNames(), ...this.scopeList().flatMap((s) => [...s.keys()])]);
+    // Names are added one by one: a call spread into a literal in this generic method is left
+    // untyped, and codegen can't compile it.
+    let around = new Set<string>();
+    for (const n of declaredIn(this.f())) around.add(n);
+    for (const n of this.scopeNames()) around.add(n);
+    for (const scope of this.scopeList()) for (const n of scope.keys()) around.add(n);
     let env: string[] = [];
     let siblings = new Map<string, { symbol: string; env: string[] }>();
     // A name it declares in an inner block, a loop's variable say, may still mean a local in
     // sight elsewhere in it, so only one with none in sight is its own.
     const ownNames = declaredIn(fn);
-    let uses: string[] = [...freeNames(fn.params, fn.body)];
+    let uses: string[] = [];
+    for (const n of freeNames(fn.params, fn.body)) uses.push(n);
     for (let k: usize = 0; k < uses.length; k++) {
       const n = uses[k]!;
       if (n === name || n === implName || group.includes(n) || env.includes(n) || siblings.has(n)) continue;
