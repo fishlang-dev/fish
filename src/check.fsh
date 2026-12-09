@@ -2865,6 +2865,10 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       this.rustSignature(id);
       return;
     }
+    if (f.probe === true) {
+      this.probeSignature(id);
+      return;
+    }
     if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("generic C functions", { start: f.start, end: f.end });
     if (f.generator === true) throw new CompileError("E1002", "a C function can't be a generator; drop the '*'", f.start, f.end);
     if (f.async === true) throw new CompileError("E1002", "a C function can't be async; C calls return when they finish", f.start, f.end);
@@ -2894,6 +2898,34 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     {
       let record = this.tables.arenas.instanceMut(id);
       record.returns = returns;
+    }
+    this.done.add(id);
+  }
+
+  // A probe's signature: what DTrace and stapsdt carry, integers and strings, at most the ten
+  // arguments DTrace names, and nothing given back.
+  /** @throws {CompileError} */
+  private probeSignature(this: Mut<this>, id: InstanceId): void {
+    const f = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
+    const at = { start: f.start, end: f.end };
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(f.name)) throw new CompileError("E1104", `a probe's name is what tracers attach to, so it is letters, digits and '_', unlike '${f.name}'`, f.start, f.end);
+    if ((f.typeParams !== undefined && f.typeParams.length > 0) || f.generator === true || f.async === true || f.throws !== undefined) throw new CompileError("E1104", "a probe is a plain declaration: not generic, async, a generator or throwing", f.start, f.end);
+    if (f.params.length > 10) throw new CompileError("E1104", `a probe takes at most 10 arguments, as DTrace's arg0 to arg9, not ${f.params.length}`, f.start, f.end);
+    const scope = this.instancing().scopeOf(id);
+    const params = this.instancing().paramTypes(id, scope);
+    for (let i: usize = 0; i < f.params.length; i++) {
+      const p: Ref<Param> = f.params[i]!;
+      if (p.rest || p.optional || p.default !== undefined) throw new CompileError("E1104", "a probe's parameters are plain: no rest, optional or default ones", p.start, p.end);
+      const t = params[i]!;
+      const word = isInteger(t) && t !== "i128" && t !== "u128";
+      if (!word && t !== "boolean" && t !== "string") throw new CompileError("E1104", `a probe's argument is an integer of up to 64 bits, a boolean or a string, which tracers read, not a '${this.tables.typing.show(t)}'`, p.start, p.end);
+    }
+    const returns = f.returnType === undefined ? "void" : this.resolver().resolveType(f.returnType);
+    if (returns !== "void") throw new CompileError("E1104", "a probe gives nothing back, so its return type is 'void'", at.start, at.end);
+    {
+      let record = this.tables.arenas.instanceMut(id);
+      record.signature = [...params];
+      record.returns = "void";
     }
     this.done.add(id);
   }

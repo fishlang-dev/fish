@@ -1891,12 +1891,14 @@ class Printer {
       case "declare": {
         // A line break after `declare` would end the statement, so the body's leading comments
         // print before `declare`.
-        // `@blocking declare function` prints its mark before `declare`.
+        // `@blocking declare function` and `@probe declare function` print their marks before `declare`.
         const blocking = s.body.kind === "function" && s.body.blocking === true;
+        const probe = s.body.kind === "function" && s.body.probe === true;
         let bare: Stmt | undefined = undefined;
-        if (s.body.kind === "function" && blocking) {
+        if (s.body.kind === "function" && (blocking || probe)) {
           let f = cloneFunc(s.body);
           f.blocking = undefined;
+          f.probe = undefined;
           bare = f;
         }
         const declaredNode: Ref<Stmt> = bare !== undefined ? bare : s.body;
@@ -1905,7 +1907,7 @@ class Printer {
         let leading: Doc[] = [];
         for (const p of list) if (p.placement === "leading") leading.push(leadingComment(p, src, this.printComment(p)));
         const doc = this.statementDoc(declared, src);
-        return [leading, blocking ? ["@blocking", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
+        return [leading, blocking ? ["@blocking", newHardline()] : "", probe ? ["@probe", newHardline()] : "", "declare ", this.commented(s.body.id, doc, src, false)];
       }
       case "import":
         return this.importDoc(s, path, src);

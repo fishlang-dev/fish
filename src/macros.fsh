@@ -620,7 +620,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
   if (callee.kind !== "ident") throw new CompileError("E1104", "a decorator names a macro, as in '@name' or '@name(args)'", d.start, d.end);
   const macro = macros.get(callee.name);
   if (macro === undefined) {
-    const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "blocking"]));
+    const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "blocking", "probe"]));
     throw new CompileError("E1104", `'${written(callee.name)}' isn't a macro${hint !== "" ? hint : `; a decorator applies a 'macro function ${written(callee.name)}(input: Ast): Ast'`}`, callee.start, callee.end);
   }
   return macro;

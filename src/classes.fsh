@@ -1174,6 +1174,7 @@ function copied(f: Ref<Body>, statements: boolean): Body {
   if (f.async !== undefined) out.async = f.async;
   if (f.foreign !== undefined) out.foreign = f.foreign;
   if (f.variadic !== undefined) out.variadic = f.variadic;
+  if (f.probe !== undefined) out.probe = f.probe;
   if (f.js !== undefined) out.js = cloneJsName(f.js);
   if (f.rust !== undefined) out.rust = { crate: f.rust.crate, path: f.rust.path, symbol: f.rust.symbol };
   if (f.exported !== undefined) out.exported = f.exported;
