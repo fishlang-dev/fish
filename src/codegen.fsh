@@ -2356,6 +2356,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (converted === made && this.needsDrop(get2)) {
         this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
         this.pending.push({ v: made, type: get2, slot, home: true });
+      } else if (this.tables.typing.holdsPart(to, (t) => this.kindOf(t) === "recursive") && this.transfers().keepsAll(get2, to)) {
+        // Converted whole into a type with a recursive type's block inside, as `{ parent: Up }`
+        // lent as `{ parent: Up | undefined }`, it may have moved parts into blocks made for them,
+        // so it is released as what it became, those blocks with it, from its slot as above.
+        this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
+        this.pending.push({ v: converted, type: to, slot, home: true });
       } else this.pending.push({ v: made, type: get2 });
     }
     const line = `store ${this.llvm(to)} ${converted}, ptr ${slot}`;

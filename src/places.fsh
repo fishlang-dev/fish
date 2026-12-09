@@ -113,6 +113,9 @@ export function keepsAll(typing: Mut<Typing>, from: Type, to: Type): boolean {
   const toAll = membersOf(typing, to);
   if (fromAll.every((m) => toAll.includes(m)) || fromAll.includes(to)) return true;
   for (const m of fromAll) {
+    // A member both hold stays as it is, as `string[]` does from an unfolded `E | string[]` into
+    // one holding `E`'s block.
+    if (toAll.includes(m)) continue;
     let kept = false;
     for (const t of toAll) {
       if (!keepsPart(typing, m, t)) continue;
