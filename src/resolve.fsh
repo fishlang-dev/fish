@@ -49,6 +49,17 @@ export function paramName(p: Ref<Param>): string {
   return p.pattern.name;
 }
 
+// Whether a signature's last parameter gathers the rest of a call's arguments, refusing one
+// written anywhere else.
+/** @throws {CompileError} */
+export function restLast(params: Ref<Param[]>): boolean {
+  for (let i: usize = 0; i + 1 < params.length; i++) {
+    const p: Ref<Param> = params[i]!;
+    if (p.rest) throw new CompileError("E0408", "a rest parameter has to be the last one, since it takes every argument after those before it", p.start, p.end);
+  }
+  return params.length > 0 && params[params.length - 1]!.rest;
+}
+
 // The classes every program's prelude declares.
 const STD_CLASSES = new Set(["AbortError", "IoError", "TextEncoder", "TextDecoder"]);
 
@@ -880,8 +891,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (t.kind === "infer") throw new CompileError("E0114", `'infer ${t.name}' declares a type only inside a conditional type's 'extends' clause, like 'T extends (infer U)[] ? U : never'`, t.start, t.end);
     if (t.kind === "function") {
       if (t.construct) throw unsupported("constructor types", t);
-      const rest = t.params.find((p) => p.rest);
-      if (rest !== undefined) throw unsupported("rest parameters in function types", rest);
+      const rest = restLast(t.params);
+      if (rest && t.typeParams.length > 0) throw unsupported("rest parameters in generic function types", t.params[t.params.length - 1]!);
       // A generic one is shown and compared with its own parameters standing for themselves.
       if (t.typeParams.length > 0) {
         if (t.throws !== undefined) throw unsupported("generic function types that throw", t.throws);
@@ -920,7 +931,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
       const thrown = this.thrownBy(t, returns);
-      const fn = this.host.tables.typing.functionType(names, params, returns, thrown);
+      const fn = this.host.tables.typing.functionType(names, params, returns, thrown, rest);
       if ([this.host.tables.typing.rec(fn).returns, ...this.host.tables.typing.rec(fn).params].some((t) => this.host.tables.typing.holdsPattern(t))) throw unsupported("template literal pattern types in function types", t);
       return fn;
     }
@@ -1834,7 +1845,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (m.returns === undefined) throw new CompileError("E0104", `method '${m.name}' implicitly returns 'any'; add a return type`, m.start, m.end);
       this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
-      for (const p of m.params) if (p.rest) throw unsupported("rest parameters in interface methods", p);
+      const rest = restLast(m.params);
+      if (rest && m.typeParams.length > 0) throw unsupported("rest parameters in generic interface methods", m.params[m.params.length - 1]!);
       // A generic method's own type parameters stand for themselves in its signature.
       const around = this.scopeCopy();
       const own = m.typeParams.length > 0 ? placeholders(this.host, m.typeParams, scopes(around, new Map<string, Type>()), undefined) : new Map<string, Type>();
@@ -1856,6 +1868,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       let method: Method = { name: m.name, params, returns: result, mutable: self ? mutates(m.params[0]!) : false, owned: self ? owns(m.params[0]!) : false };
       if (throws !== undefined) method.throws = throws;
       if (m.optional) method.omittable = true;
+      if (rest) method.rest = true;
       if (i.js !== undefined) {
         let optional: boolean[] = [];
         for (let k: usize = self ? 1 : 0; k < m.params.length; k++) optional.push(m.params[k]!.optional);

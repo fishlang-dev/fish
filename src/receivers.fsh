@@ -374,6 +374,10 @@ export class Receivers<C extends Context> {
       return { type: typed.type, what };
     }
     if (e.typeArgs.length > 0) throw new CompileError("E0106", "expected 0 type arguments", e.start, e.end);
+    if (found.rest === true) {
+      const packed = this.expecting().packRestOf(e, found.params.length);
+      if (packed !== undefined && packed.kind === "call" && packed.callee.kind === "member") return this.traitCall(packed, packed.callee, receiver);
+    }
     if (e.args.length !== found.params.length) {
       throw new CompileError("E0501", `expected ${found.params.length} argument${found.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
     }

@@ -1443,6 +1443,10 @@ export class Coercion<C extends Context> {
       throw new CompileError("E0115", `'${m.name}' returns the interface type '${mr.name}', which each type implementing '${this.typing().rec(this.typing().rec(t).of).name}' gives its own way, so a Dyn can't call it; have it return 'Dyn<${mr.name}>'`, callee.start, callee.end);
     }
     if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${m.name}' takes no type arguments`, e.start, e.end);
+    if (m.rest === true) {
+      const packed = this.expecting().packRestOf(e, m.params.length);
+      if (packed !== undefined && packed.kind === "call" && packed.callee.kind === "member") return this.dynCall(packed, packed.callee, t);
+    }
     if (e.args.length !== m.params.length) throw new CompileError("E0501", `expected ${m.params.length} argument${m.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
     // A reference it gives borrows the Dyn, unless the call frees the Dyn's block.
     if (this.typing().holdsRef(m.returns)) {
