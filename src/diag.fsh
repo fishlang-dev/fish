@@ -43,8 +43,18 @@ export function written(text: string, names: Ref<Names>): string {
   return text.replace(/([\w$]+)@m?\d+/g, (m, name: string) => (names.local.has(m) ? name : m));
 }
 
-// A second location an error refers to, like where a value was moved.
-export type Note = { message: string; start: usize; end: usize };
+// A second location an error refers to, like where a value was moved. One raised by key carries
+// the catalog's `key` and its `args`, as an error raised through `catalogued` does.
+export type Note = { message: string; start: usize; end: usize; key?: string; args?: string[] };
+
+// A note whose message is the catalog's `key` with `args`, raised with its English text.
+export function noted(key: string, args: string[], start: usize, end: usize): Note {
+  return { message: message(key, args), start, end, key, args };
+}
+
+export function copyNote(n: Ref<Note>): Note {
+  return n.key === undefined ? { message: n.message, start: n.start, end: n.end } : { message: n.message, start: n.start, end: n.end, key: n.key!, args: [...n.args!] };
+}
 
 // One source-range replacement in program offset space, resolved to a file via `sourceOf`.
 export type TextEdit = { start: usize; end: usize; text: string };
@@ -115,7 +125,7 @@ export class CompileError extends Error {
       this.message,
       this.start,
       this.end,
-      this.note === undefined ? undefined : { start: this.note!.start, end: this.note!.end, message: this.note!.message },
+      this.note === undefined ? undefined : copyNote(this.note!),
     );
     let sources: Source[] = [];
     for (const s of this.sources) sources.push(s.moves !== undefined ? { base: s.base, src: s.src, file: s.file, moves: [...s.moves!] } : { base: s.base, src: s.src, file: s.file });
@@ -160,6 +170,15 @@ export function said(e: Ref<CompileError>, names: Ref<Names>): string {
   return shown(text === undefined ? e.message : written(text!, names), names);
 }
 
+// A note's message as shown, in the language `FISH_LANG` names when it was raised by key and that
+// language's catalog has it, as `said` shows an error's.
+export function noteSaid(n: Ref<Note>, names: Ref<Names>): string {
+  const lang = process.env.FISH_LANG ?? "";
+  if (n.key === undefined || lang === "") return shown(n.message, names);
+  const text = translated(n.key!, n.args!, lang, CATALOGS);
+  return shown(text === undefined ? n.message : written(text!, names), names);
+}
+
 export function copyFixes(fixes: Ref<Fix[]>): Fix[] {
   let out: Fix[] = [];
   for (const f of fixes) {
@@ -180,7 +199,7 @@ export function withFixes(e: CompileError, fixes: Fix[]): CompileError {
 // is looked at.
 export class CompileErrors extends CompileError {
   constructor(errors: CompileError[]) {
-    super(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : { ...errors[0]!.note! });
+    super(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : copyNote(errors[0]!.note!));
     this.fixes = copyFixes(errors[0]!.fixes);
     this.key = errors[0]!.key;
     this.args = [...errors[0]!.args];
@@ -191,7 +210,7 @@ export class CompileErrors extends CompileError {
 }
 
 export function compileErrors(errors: CompileError[]): CompileError {
-  let out = new CompileError(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : { ...errors[0]!.note! });
+  let out = new CompileError(errors[0]!.code, errors[0]!.message, errors[0]!.start, errors[0]!.end, errors[0]!.note === undefined ? undefined : copyNote(errors[0]!.note!));
   out.fixes = copyFixes(errors[0]!.fixes);
   out.key = errors[0]!.key;
   out.args = [...errors[0]!.args];
@@ -221,7 +240,11 @@ export function copyNames(names: Ref<Names>): Names {
 // `e`'s messages with the hoisted names in them as written.
 function rename(e: Mut<CompileError>, names: Ref<Names>): void {
   e.message = written(e.message, names);
-  if (e.note !== undefined) e.note = { start: e.note!.start, end: e.note!.end, message: written(e.note!.message, names) };
+  if (e.note !== undefined) {
+    let n = copyNote(e.note!);
+    n.message = written(n.message, names);
+    e.note = n;
+  }
 }
 
 // Which source an offset is in: the entry file's, or another file's from `sources`, which ends
@@ -301,7 +324,7 @@ function rendered(e: Ref<CompileError>, group: Ref<CompileError>, path: string, 
   const tone = as === "error" ? RED : as === "warning" ? YELLOW : BOLD;
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
   const out = noteLines(head, said(e, group.names), e, tone, path, program, sources, colour, lines);
-  return (e.note === undefined ? out : out.concat(noteLines("note", shown(e.note!.message, group.names), e.note!, BOLD, path, program, sources, colour, lines))).join("\n");
+  return (e.note === undefined ? out : out.concat(noteLines("note", noteSaid(e.note!, group.names), e.note!, BOLD, path, program, sources, colour, lines))).join("\n");
 }
 
 // A note's location line, saying `message`, its source line and its caret line.
@@ -337,7 +360,7 @@ function diagnosticJson(e: Ref<CompileError>, group: Ref<CompileError>, severity
   const sources: Ref<Source[]> = e.sources.length > 0 ? e.sources : group.sources;
   const head = `"severity":${JSON.stringify(e.code === NOTE ? "note" : severity)},"code":${JSON.stringify(e.code)},${rangeJson(said(e, group.names), e, path, program, sources)}`;
   if (e.note === undefined) return `{${head}}`;
-  return `{${head},"note":{${rangeJson(shown(e.note!.message, group.names), e.note!, path, program, sources)}}}`;
+  return `{${head},"note":{${rangeJson(noteSaid(e.note!, group.names), e.note!, path, program, sources)}}}`;
 }
 
 // `message` and where it is, as JSON members.
@@ -380,7 +403,7 @@ function annotation(e: Ref<CompileError>, group: Ref<CompileError>, path: string
   if (e.note !== undefined) {
     const n = sourceOf(program, path, e.note!.start, sources);
     const at = lines.locate(n.file, n.src, Math.min(n.offset, n.src.length));
-    message += `\nnote: ${n.file}:${at.line}:${at.col}: ${shown(e.note!.message, group.names)}`;
+    message += `\nnote: ${n.file}:${at.line}:${at.col}: ${noteSaid(e.note!, group.names)}`;
   }
   return `::${level} file=${property(file)},line=${from.line},col=${from.col},endLine=${to.line},endColumn=${to.col},title=${property(`${level}[${e.code}]`)}::${escapedData(message)}`;
 }

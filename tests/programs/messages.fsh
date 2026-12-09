@@ -293,3 +293,42 @@ function main() {
   let b: Box<i64, i64> = new Box(1);
   console.log(b.value);
 }
+// case: messages_moves_part_moved
+// error: error[E0201]: 'a.length' can't be used here because 'a' was moved
+// error: note: 'a' moved here: 'b' owns it now; use 'a.clone()' to keep a copy
+function main() {
+  const a = [1, 2];
+  const b = a;
+  console.log(a.length, b.length);
+}
+// case: messages_moves_earlier_pass
+// error: error[E0201]: 'xs' was moved, so it can't be used here (in an earlier pass through this loop)
+// error: note: 'xs' moved here: 'ys' owns it now; use 'xs.clone()' to keep a copy
+function main() {
+  let xs = [1, 2];
+  for (let i = 0; i < 2; i++) {
+    const ys = xs;
+    console.log(ys.length);
+  }
+}
+// case: messages_moves_lent_to_loop
+// error: error[E0203]: cannot change 'xs' while a 'for...of' loop is reading 'xs'
+// error: note: 'xs' is lent here, so it can't change or move until the loop ends
+function main() {
+  let xs = [1, 2];
+  for (const x of xs) {
+    xs.push(x);
+  }
+  console.log(xs.length);
+}
+// case: messages_match_uncovered
+// error: error[E0607]: this match doesn't cover Color.Blue; add 'case Color.Blue =>', or 'case _ =>' for the rest
+enum Color { Red, Green, Blue }
+function main() {
+  const c: Color = Color.Red;
+  const n = match (c) {
+    case Color.Red => 1,
+    case Color.Green => 2,
+  };
+  console.log(n);
+}
