@@ -203,8 +203,8 @@ export const STD_MODULES: Record<string, string> = {
   s3: readText("src/std/modules/s3.fsh"),
   // What a build is for, made per build from its target, release mode and flags by the loader.
   build: "",
-  // Node's assert and assert.ok, whose calls the checker gives the global assert's meaning, so
-  // they panic where they are made.
+  // Node's assert, its ok, comparisons and throws, whose calls the checker turns into the global
+  // assert's meaning, so they panic where they are made.
   assert: readText("src/std/modules/assert.fsh"),
   // Rust's std::mem: take, replace and swap, which move values through the places they lend.
   mem: readText("src/std/modules/mem.fsh"),

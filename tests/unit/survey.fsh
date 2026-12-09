@@ -1070,16 +1070,17 @@ test("randomBytes gives a Buffer, so Buffer methods called on it port", () => {
   done(dir);
 });
 
-test("node:assert ports for its default export and ok, and its other names wait on nothing planned", () => {
+test("node:assert ports for its default export, ok and its comparisons, and its other names wait on nothing planned", () => {
   const dir = project([
     ["a.ts", 'import assert from "node:assert";\nassert(1 < 2);\nassert.ok(true, "fine");\n'],
     ["b.ts", 'import { ok } from "assert";\nok(1 < 2);\n'],
     ["c.ts", 'import { ok, strictEqual } from "node:assert";\nok(true);\nstrictEqual(1, 1);\n'],
     ["d.ts", 'import assert from "assert";\nassert.deepStrictEqual([1], [1]);\n'],
+    ["e.ts", 'import { notStrictEqual } from "node:assert";\nnotStrictEqual(1, 2);\n'],
   ]);
-  same(features(dir), '[[],[],["Node built-ins"],["Node built-ins"]]', "the features");
+  same(features(dir), '[[],[],[],[],["Node built-ins"]]', "the features");
   const all = survey(dir).builtins;
-  same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "assert std:assert, for the default export and ok", "the built-ins");
+  same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "assert std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws", "the built-ins");
   done(dir);
 });
 
