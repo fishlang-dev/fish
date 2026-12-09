@@ -94,6 +94,22 @@ function main() {
   console.log(add(1), add(1, 2));
   console.log(first(["x" + 1, "y"]), first(["x", "y" + 2], 1));
 }
+// case: default_property
+// expect: 1 a 2
+// expect: 5 b 6
+// expect: 3 x 4
+// Parameter properties with defaults: the field gets the default when the argument is left out,
+// in a class extending nothing and in a derived one, where a default may feed 'super(...)'.
+class A { constructor(public n: i64 = 1, readonly s: string = "a") {} }
+class B extends A { constructor(public m: i64 = 2, s: string = "a") { super(m - 1, s); } }
+class D { k: i64; constructor(public n = 3, private t: string = "x") { this.k = n + 1; } show(): string { return `${this.n} ${this.t} ${this.k}`; } }
+function main() {
+  const b = new B();
+  console.log(b.n, b.s, b.m);
+  const c = new B(6, "b");
+  console.log(c.n, c.s, c.m);
+  console.log(new D().show());
+}
 // case: default_setter
 // error: a setter's parameter can't have a default; an assignment always gives it a value
 class C { set v(x: i64 = 5) {} } function main() {}

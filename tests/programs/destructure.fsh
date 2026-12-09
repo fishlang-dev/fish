@@ -130,8 +130,28 @@ function main() {
 // error: '{ ... }' destructures an object or an instance, not 'i64'
 function main() { const { a } = 5; }
 // case: destructure_param_default
-// error: a destructured parameter can't have a default yet; give the default to the parts
-type Point = { x: i64 }; function f({ x }: Point = { x: 1 }): i64 { return x; } function main() {}
+// expect: 1 2
+// expect: 5 6
+// expect: 7 0
+// expect: 3 a
+// expect: 9
+// A destructured parameter's default runs when the argument is left out, after the parameters
+// before it, and the parts are bound from whichever value it gets.
+type Point = { x: i64; y: i64 };
+function f({ x, y }: Point = { x: 1, y: 2 }): string { return `${x} ${y}`; }
+function g(n: i64, { x, y = 0 }: { x: i64; y?: i64 } = { x: n }): string { return `${x} ${y}`; }
+function h([a, b]: [i64, string] = [3, "a"]): string { return `${a} ${b}`; }
+class C { sum({ x, y }: Point = { x: 4, y: 5 }): i64 { return x + y; } }
+function main() {
+  console.log(f());
+  console.log(f({ x: 5, y: 6 }));
+  console.log(g(7));
+  console.log(h());
+  console.log(new C().sum());
+}
+// case: destructure_param_default_untyped
+// error: a destructured parameter with a default needs its type written, as in '{ a, b }: T = ...'
+function f({ x } = { x: 1 }): i64 { return x; } function main() {}
 // case: destructure_params
 // expect: 25 a1
 // expect: 2 7 2

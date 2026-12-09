@@ -196,6 +196,7 @@ test("forms that look alike are told apart", () => {
   countsAre("for (const [k, v] of m) {}\nfor (const { x, y: z } of ps) {}\nfor (const [a = 1, [b], ...c] of q) {}\nfor await (const { d: { e } = f, ...g } of r) {}\n", []);
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
+  countsAre("type P = { x: number };\nfunction f({ x }: P = { x: 1 }) {}\nclass C { constructor(public n: number = 1, readonly s = \"a\") {} }\nfunction g({ y } = { y: 1 }) {}\n", ["defaults: 1"]);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
   countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", ["G9: 1"]);
   countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", ["classForms: 1"]);

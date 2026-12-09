@@ -71,7 +71,7 @@ const RULES: Rule[] = [
   { id: "pathAliases", action: "unsupported", title: "imports through path aliases such as '@/lib' or '~/lib'", feature: "Path aliases" },
   { id: "bunModules", action: "unsupported", title: "imports of Bun's own modules such as bun:test", feature: "Bun's own modules" },
   { id: "nodeBuiltins", action: "unsupported", title: "imports of Node built-in modules such as node:fs", feature: "Node built-ins" },
-  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time, or a default on a whole destructured parameter; name the parts, or destructure in the body" },
+  { id: "destructuring", action: "guided", title: "destructuring Fish can't take as written: computed keys known only at run time; name the parts" },
   { id: "localCaptures", action: "guided", title: "a class or enum declared inside a function that uses the function's variables: pass them to its constructor" },
   { id: "destructuringAssignment", action: "guided", title: "a destructuring assignment used as a value or as a for update: write it as a statement of its own" },
   { id: "nullishAssignment", action: "guided", title: "a '??=' assignment used as a value: write it as a statement of its own" },
@@ -907,7 +907,6 @@ function genericFunctionType(t: Ref<TypeNode>): boolean {
 // Whether Fish takes a parameter's default as written: trailing, on a type without null, and
 // typed or a literal that says its type.
 function takesDefault(p: Ref<Param>, d: Ref<Expr>, list: Ref<Param[]>, after: usize): boolean {
-  if (p.modifiers.length > 0) return false;
   for (let i = after; i < list.length; i++) if (list[i]!.default === undefined && !list[i]!.optional && !list[i]!.rest) return false;
   const type: Ref<TypeNode | undefined> = p.type;
   if (type === undefined) return literalDefault(d);
@@ -937,7 +936,7 @@ function params(s: Mut<Scan>, list: Ref<Param[]>, arrow: boolean) {
     const d: Ref<Expr | undefined> = p.default;
     if (d !== undefined && !takesDefault(p, d, list, i + 1)) note(s, "defaults", d.start);
     if (p.rest && arrow) note(s, "spread", p.start);
-    if (p.pattern.kind !== "ident" && (d !== undefined || !fishPattern(p.pattern))) note(s, "destructuring", p.pattern.start);
+    if (p.pattern.kind !== "ident" && !fishPattern(p.pattern)) note(s, "destructuring", p.pattern.start);
     if (p.optional) note(s, "A2", p.start);
   }
 }
