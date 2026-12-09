@@ -6,6 +6,7 @@ import { hoistLocals } from "./locals.fsh";
 import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
+import { routeSites } from "./routes.fsh";
 import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
 import { findTypings } from "./typings.fsh";
 import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
@@ -64,6 +65,7 @@ const RULES: Rule[] = [
   { id: "A8", action: "auto", title: "JSON.parse(s) as T: JSON.parse<T>(s)" },
   { id: "A9", action: "auto", title: "function expressions: arrow functions" },
   { id: "structuredClone", action: "auto", title: "structuredClone(x): a deep x.clone()" },
+  { id: "routes", action: "auto", title: "Hono, Express and Fastify route registrations: Router handlers taking a Request and giving a Response, written by fishc port --skeleton" },
   { id: "constMutation", action: "auto", title: "a const array, Map, Set or object changed later: let, since a Fish const is deeply immutable" },
   { id: "parse", action: "unsupported", title: "files Fish's parser can't read", feature: "parser gaps" },
   { id: "unreadable", action: "unsupported", title: "files that couldn't be opened" },
@@ -204,6 +206,7 @@ function scanFile(path: string, file: string): FileScan {
     // The reject and guided rules, A1, A3 and A8 come from the migration lint's detector. Its A2, A4 and A9
     // find only what they can fix, so the survey counts those its own wider way.
     for (const hit of surveyHits(program)) findings.push([hit.rule, example(file, src, hit.start, undefined)]);
+    for (const offset of routeSites(src, program)) findings.push(["routes", example(file, src, offset, undefined)]);
     for (const offset of captures(program, ids.last)) findings.push(["localCaptures", example(file, src, offset, undefined)]);
   } catch (e) {
     // A file the parser can't read, or too deeply nested to walk, adds none of its findings or

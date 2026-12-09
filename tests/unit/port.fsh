@@ -67,3 +67,65 @@ test("fishc port --skeleton writes .fsh files that check, with the fixes, borrow
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const HONO = `import { Hono } from "hono";
+
+const app = new Hono();
+
+app.get("/users/:id", (c) => c.json({ id: c.req.param("id") }));
+app.post("/echo", async (c) => {
+  const body = await c.req.text();
+  return c.text(body, 201);
+});
+`;
+
+const EXPRESS = `import express from "express";
+
+export function make() {
+  const app = express();
+  app.get("/items/:id", (req, res) => {
+    res.status(404).json({ missing: req.params.id });
+  });
+  return app;
+}
+`;
+
+const FASTIFY = `import Fastify from "fastify";
+
+export function make() {
+  const f = Fastify({ logger: true });
+  f.get("/", async (request, reply) => ({ hello: request.query.name }));
+  return f;
+}
+`;
+
+test("fishc port --skeleton writes Hono, Express and Fastify routes as Router handlers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "port-routes-"));
+  writeFileSync(join(dir, "hono.ts"), HONO);
+  writeFileSync(join(dir, "express.ts"), EXPRESS);
+  writeFileSync(join(dir, "fastify.ts"), FASTIFY);
+  try {
+    const p = skeleton(dir, undefined);
+    const report = formatPort(p);
+    assert(p.unparsed.length === 0 && p.skeletons.length === 3, report);
+    for (const s of p.skeletons) assert(s.unchecked === undefined && s.stubbed.length === 0, `${s.file}: ${report}`);
+    const hono = readFileSync(join(dir, "hono.fsh"), "utf8");
+    assert(!hono.includes(`from "hono"`), hono);
+    assert(hono.includes("function app(): Router {\n  let app = new Router();\n"), hono);
+    assert(hono.includes(`app.get("/users/:id", async (req) => Response.json({ id: req.param("id") }));`), hono);
+    assert(hono.includes("const body = await req.text();") && hono.includes("return new Response(body, { status: 201 });"), hono);
+    const express = readFileSync(join(dir, "express.fsh"), "utf8");
+    assert(express.includes("let app = new Router();"), express);
+    assert(express.includes(`return Response.json({ missing: req.param("id") }, { status: 404 });`), express);
+    const fastify = readFileSync(join(dir, "fastify.fsh"), "utf8");
+    assert(fastify.includes(`f.get("/", async (request) => Response.json({ hello: new URL(request.url).searchParams.get("name") }));`), fastify);
+    for (const name of ["hono.fsh", "express.fsh", "fastify.fsh"]) {
+      const checked = fishc(root(), ["check", join(dir, name)]);
+      assert(checked.code === 0, checked.err);
+    }
+  } catch (e) {
+    assert(false, `port throws ${e.message}`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
