@@ -992,6 +992,8 @@ class Response {
   #stream: Lock<Dyn<AsyncGenerator<string>>[]>;
   // 1 once text() has read a streamed body, which no copy can then have.
   #read: Atomic<i64> = new Atomic(0);
+  // Set by __drop: serve closes the connection, or resets the HTTP/2 stream, without answering.
+  #dropped: boolean = false;
   // What takes the connection over once a 101 is sent: a WebSocket route's session, at most one.
   #upgrade: Lock<__wsUpgrade[]>;
   // The URL fetch got it from, or "" for one the program built.
@@ -1091,6 +1093,18 @@ class Response {
   // A network error, as Fetch's: status 0 and no body. serve answers it with a 500.
   static error(): Response {
     return new Response(null, { status: 0 });
+  }
+
+  // A network error serve answers by dropping the connection, as std:faults injects; a host that
+  // can't drop one answers it with a 500, as Response.error().
+  static __drop(): Response {
+    let res = new Response(null, { status: 0 });
+    res.#dropped = true;
+    return res;
+  }
+
+  __dropped(): boolean {
+    return this.#dropped;
   }
 
   get ok(): boolean {
@@ -1680,6 +1694,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         return;
       }
       const spent = Http1.budgetSpent(budget);
+      if (res.__dropped() && spent === 0) {
+        if (traced.length > 0) __traceServed(traced, 0);
+        done.abort();
+        await watching;
+        return;
+      }
       if (spent > 0) res = Http1.overBudget(spent);
       Http1.identify(res, limits.server);
       Http1.ranged(res, range, ifRange);
