@@ -55,7 +55,7 @@ function main() {
   for (const m of ["", "db", "db.pool", "dbx", "http", "noisy", "cache"]) {
     let on: string[] = [];
     for (const l of levels) if (enabled(l, m)) on.push(l);
-    console.log(JSON.stringify(m), on.join(" "));
+    console.log(on.length > 0 ? `${JSON.stringify(m)} ${on.join(" ")}` : JSON.stringify(m));
   }
 }
 // case: log_module_lines

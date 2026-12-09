@@ -700,7 +700,8 @@ function linkedFrom(found: Output, prepared: Prepared, caches: Caches, release: 
 // The IR's lines `nativesOf` chooses the runtime's units and libraries from, each once.
 function runtimeMarks(ir: Ref<string[]>): string {
   const shim = linesWith(ir, "; fsh.c ").filter((l) => l.startsWith("; fsh.c "));
-  return [...linesWith(ir, "fsh_rt_").filter((l) => !l.startsWith("; fsh.c ")), ...shim].join("\n");
+  const rest = [...linesWith(ir, "fsh_uni_"), ...linesWith(ir, "fsh_build_")].filter((l) => !l.startsWith("; fsh.c "));
+  return [...linesWith(ir, "fsh_rt_").filter((l) => !l.startsWith("; fsh.c ")), ...rest, ...shim].join("\n");
 }
 
 // The session a check's tables hold, the rest of what was kept dropped as this returns.

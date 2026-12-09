@@ -2,8 +2,9 @@ import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
+import { sourceOf, type Source } from "./diag.fsh";
 import { TypeSet, literalText, type ClassRecord, type FixedType, integerInfo, type ArrayType, type MapType, type DynType, type Field, isFloat, isInteger, type ClassType, type Integer, type ObjectType, type UnionType, type LiteralType, type VariantType, type BrandType, type Refinement, refinementWants, type Type } from "./typing.fsh";
-import { type CodegenHost, FARG, FARG_KINDS, JsonField, floatConstant, keyAt, quoted, typeOwner } from "./emit.fsh";
+import { type CodegenHost, FARG, FARG_KINDS, BUILT_IN, JsonField, floatConstant, keyAt, quoted, typeOwner } from "./emit.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Arrays } from "./arrays.fsh";
 import { Cells } from "./cells.fsh";
@@ -424,7 +425,10 @@ export class Rendering<H extends CodegenHost> {
     };
     // std's Date prints as its ISO string at any depth, as Node prints one, and a std class with
     // `__inspect` (Secret) as what that gives.
-    const iso = r.kind === "class" ? this.host.instances.find((i) => (this.host.bodyAt(i).name === `${r.name}.toISOString` || this.host.bodyAt(i).name === `${r.name}.__inspect`) && this.host.bodyAt(i).start >= STD_BASE) : undefined;
+    const iso = r.kind === "class" ? this.host.instances.find((i) => {
+      const at = this.host.bodyAt(i).start;
+      return (this.host.bodyAt(i).name === `${r.name}.toISOString` || this.host.bodyAt(i).name === `${r.name}.__inspect`) && inStd(this.host.src, this.host.file, this.host.sources, at);
+    }) : undefined;
     if (iso !== undefined) {
       const [self, text, node] = [this.host.alloca(this.host.llvm(t)), this.host.temp(), this.host.temp()];
       this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${self}`);
@@ -1646,4 +1650,9 @@ export class Rendering<H extends CodegenHost> {
     }
     this.host.startBlock(done);
   }
+}
+
+// Whether an offset is in std: its prelude, or one of its modules a program imported.
+function inStd(src: string, file: string, sources: Ref<Source[]>, offset: usize): boolean {
+  return offset >= STD_BASE || BUILT_IN.test(sourceOf(src, file, offset, sources).file);
 }

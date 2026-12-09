@@ -58,7 +58,7 @@ function main(): void {
 }
 
 // case: bits_float_refused
-// error: 'countOnes' takes an integer, not 'f64'
+// error: 'countOnes' takes an integer, not 'number'
 import { countOnes } from "std:math";
 
 function main(): void {

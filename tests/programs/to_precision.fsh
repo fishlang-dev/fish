@@ -40,7 +40,7 @@ function main(): void {
 }
 
 // case: to_precision_digits_type
-// error: 'toPrecision' takes its digits as an 'i64', not 'f64'
+// error: 'toPrecision' takes its digits as an 'i64', not 'number'
 function main(): void {
   console.log((1.5).toPrecision(2.5));
 }
