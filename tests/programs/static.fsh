@@ -338,3 +338,97 @@ function main() {
   print(C.x())
 }
 // error: 'x' is a static field of 'C', not a method; read it as 'C.x'
+// case: static_block_table
+class Squares {
+  static readonly table: i64[];
+  static readonly count: i64;
+  static {
+    let t: i64[] = [];
+    for (let i = 0; i < 5; i++) t.push(i * i);
+    this.table = t;
+    Squares.count = this.table.length as i64;
+  }
+}
+
+function main() {
+  console.log(Squares.table.join(","));
+  console.log(Squares.count);
+}
+// expect: 0,1,4,9,16
+// expect: 5
+// case: static_block_reads_fields
+class Config {
+  static readonly base: i64 = 10;
+  static readonly doubled: i64;
+  static {
+    Config.doubled = Config.base * 2;
+  }
+  static readonly tripled: i64 = Config.base * 3;
+}
+
+function main() {
+  console.log(Config.doubled + Config.tripled);
+}
+// expect: 50
+// case: static_block_several
+class Names {
+  static readonly first: string;
+  static readonly second: string;
+  static {
+    this.first = "a";
+  }
+  static {
+    this.second = this.first + "b";
+  }
+}
+
+function main() {
+  console.log(Names.second);
+}
+// expect: ab
+// case: static_block_check_only
+class Limits {
+  static readonly max: i64 = 3;
+  static {
+    const twice = Limits.max * 2;
+  }
+}
+
+function main() {
+  console.log(Limits.max);
+}
+// expect: 3
+// case: static_block_unassigned
+class Missing {
+  static readonly value: i64;
+  static {
+  }
+}
+
+function main() {}
+// error: a 'static readonly' field needs its value where it is declared, as in 'static readonly value = ...', or assigned in a static block
+// case: static_block_runs_once
+class Loud {
+  static readonly n: i64;
+  static {
+    console.log("computing n");
+    this.n = 1;
+  }
+}
+
+function main() {
+  console.log(Loud.n);
+  console.log(Loud.n + 1);
+}
+// expect: 1
+// expect: 2
+// case: static_block_generic
+class Box<T> {
+  static {
+  }
+}
+
+function main() {
+  const b = new Box<i64>();
+}
+// error: static blocks in generic classes are not supported yet

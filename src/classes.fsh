@@ -1,7 +1,7 @@
 import assert from "node:assert";
 import type { Tables } from "./compilation.fsh";
 import { CompileError } from "./diag.fsh";
-import type { ClassMember, ClassNode, Expr, Modifier, Param, Pattern, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
+import type { ClassMember, ClassNode, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
 import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
@@ -84,10 +84,14 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
       accessor(tables, node, d, m);
       continue;
     }
+    if (m.kind === "staticBlock") {
+      if (node.typeParams.length > 0) throw unsupported("static blocks in generic classes", { start: m.start, end: m.end });
+      continue;
+    }
     if (m.kind !== "field") throw unsupported(memberForm(m.kind), { start: m.start, end: m.end });
     if (typeof m.name !== "string") throw symbolKey(m.name);
     if (m.modifiers.includes("static")) {
-      staticField(node, d, m, m.name);
+      staticField(tables, node, d, m, m.name);
       continue;
     }
     const access = modifiers(m.modifiers, { start: m.start, end: m.end }, m.name);
@@ -251,16 +255,20 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
 
 // A static field can't change, as a top-level `let` can't, so only `static readonly` is one.
 /** @throws {CompileError} */
-function staticField(node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>, field: string) {
+function staticField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>, field: string) {
   const at = { start: m.start, end: m.end };
   if (node.typeParams.length > 0) throw unsupported("static fields in generic classes", at);
   if (!m.modifiers.includes("readonly")) throw new CompileError("E0706", `a static field that isn't 'readonly' would be a global that changes; declare it 'static readonly ${field}', whose value is computed while compiling, or hold an Atomic or a Lock in one`, m.start, m.end);
   if (m.optional) throw unsupported("optional static fields", at);
   if (m.definite) throw unsupported("definite assignment assertions", at);
-  if (m.init === undefined) throw new CompileError("E0706", `a 'static readonly' field needs its value where it is declared, as in 'static readonly ${field} = ...'`, m.start, m.end);
+  const blocks = node.members.some((x) => x.kind === "staticBlock");
+  if (m.init === undefined && !blocks) throw new CompileError("E0706", `a 'static readonly' field needs its value where it is declared, as in 'static readonly ${field} = ...'`, m.start, m.end);
+  if (m.init === undefined && m.type === undefined) throw new CompileError("E0706", `a 'static readonly' field a static block assigns needs its type written, as in 'static readonly ${field}: T;'`, m.start, m.end);
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, field);
   if (d.staticFields.has(field)) throw new CompileError("E0402", `duplicate property '${field}'`, m.start, m.end);
-  d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init: cloneExpr(m.init), access, readonly: true, start: m.start, end: m.end });
+  // A field a static block assigns reads its value from what the blocks give.
+  const init: Expr = m.init !== undefined ? cloneExpr(m.init) : { id: nextId(tables.ids), kind: "member", object: { id: nextId(tables.ids), kind: "ident", name: staticBlockConst(node.name!), start: m.start, end: m.end }, name: field, optional: false, start: m.start, end: m.end };
+  d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init, access, readonly: true, start: m.start, end: m.end });
 }
 
 // TypeScript's rules: only an abstract class has abstract members, which are methods or
@@ -1421,4 +1429,74 @@ export function spellsUndefined(t: Ref<TypeNode>): boolean {
   let undefineds: usize = 0;
   for (const u of t.types) if (u.kind === "ref" && u.name === "undefined" && u.args.length === 0) undefineds++;
   return undefineds > 0 && undefineds < t.types.length;
+}
+
+// The name of the const a class's static blocks compute its block-assigned static fields into,
+// which no source name can be.
+export function staticBlockConst(className: string): string {
+  return `${className}.{static}`;
+}
+
+// The static fields a static block gives their values: `static readonly` fields written with
+// no initializer.
+function blockAssigned(node: Ref<ClassNode>): { name: string; type: TypeNode | undefined; start: usize; end: usize }[] {
+  let out: { name: string; type: TypeNode | undefined; start: usize; end: usize }[] = [];
+  for (const m of node.members) {
+    if (m.kind !== "field" || !m.modifiers.includes("static") || m.init !== undefined) continue;
+    const name: Ref<PropertyName> = m.name;
+    if (typeof name === "string") out.push({ name: `${name}`, type: m.type === undefined ? undefined : cloneTypeNode(m.type!), start: m.start, end: m.end });
+  }
+  return out;
+}
+
+// A class's static blocks, in order, as one function run once while compiling, under the
+// comptime rules. `this` in a block is the class. Each static field a block assigns is a local
+// of the function, named as a read of the field is rewritten, so reads and writes in the blocks
+// reach it; the function gives them as one object, which each field's const reads its field of,
+// and gives nothing when no field is assigned. Undefined when the class has no static block.
+/** @throws {CompileError} */
+export function staticBlocks(ids: Mut<Ids>, node: Ref<ClassNode>, className: string): { body: Stmt[]; gives: boolean } | undefined {
+  let blocks: Stmt[] = [];
+  for (const m of node.members) {
+    if (m.kind !== "staticBlock") continue;
+    blocks.push({ id: nextId(ids), kind: "block", body: renumberStmts(m.body.map((s) => cloneStmt(s)), () => nextId(ids)), start: m.start, end: m.end });
+  }
+  if (blocks.length === 0) return undefined;
+  const fields = blockAssigned(node);
+  const names = new Set<string>(fields.map((f) => f.name));
+  let rewrites = new Rewrites();
+  let assigned = new Set<string>();
+  // `this` and `C.x` mean the class only in the blocks' own code and their arrows, not inside
+  // a function or class written in them.
+  walkWhile({ of: "stmts", node: blocks }, (n) => {
+    if (n.of === "stmt" && (n.node.kind === "function" || n.node.kind === "class")) return false;
+    if (n.of === "classMember") return false;
+    if (n.of !== "expr") return true;
+    const e = n.node;
+    if (e.kind === "function" || e.kind === "class") return false;
+    if (e.kind === "assign" && e.target.kind === "member" && names.has(e.target.name) && (e.target.object.kind === "this" || (e.target.object.kind === "ident" && e.target.object.name === className))) assigned.add(e.target.name);
+    if (e.kind === "member" && names.has(e.name) && (e.object.kind === "this" || (e.object.kind === "ident" && e.object.name === className))) {
+      rewrites.replace(e, { id: 0, kind: "ident", name: `${className}.${e.name}`, start: e.start, end: e.end });
+      return false;
+    }
+    if (e.kind === "this") rewrites.replace(e, { id: 0, kind: "ident", name: className, start: e.start, end: e.end });
+    return true;
+  });
+  rebuiltStmts(blocks, rewrites);
+  for (const f of fields) {
+    if (!assigned.has(f.name)) throw new CompileError("E0706", `a 'static readonly' field needs its value where it is declared, as in 'static readonly ${f.name} = ...', or assigned in a static block`, f.start, f.end);
+  }
+  const at = { start: node.start, end: node.end };
+  let body: Stmt[] = [];
+  let props: ObjectProp[] = [];
+  for (const f of fields) {
+    const local = `${className}.${f.name}`;
+    const target: Pattern = { id: nextId(ids), kind: "ident", name: local, start: f.start, end: f.end };
+    body.push({ id: nextId(ids), kind: "let", keyword: "let", declarations: [{ id: nextId(ids), target, type: cloneTypeNode(f.type!), init: undefined, start: f.start, end: f.end }], start: f.start, end: f.end });
+    props.push({ id: nextId(ids), kind: "property", key: f.name, value: { id: nextId(ids), kind: "ident", name: local, ...at }, ...at });
+  }
+  for (const b of blocks) body.push(cloneStmt(b));
+  if (fields.length === 0) return { body, gives: false };
+  body.push({ id: nextId(ids), kind: "return", value: { id: nextId(ids), kind: "object", props, ...at }, ...at });
+  return { body, gives: true };
 }

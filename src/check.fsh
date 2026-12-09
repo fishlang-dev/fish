@@ -1,6 +1,6 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { copyNames, CompileError, compileErrors, named, withFixes, type Fix } from "./diag.fsh";
@@ -535,6 +535,20 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
           const giving: Stmt = { id: nextId(tables.ids), kind: "return", value: f.init, start, end };
           const made: Func & { comptime: "const"; owner: ClassType } = { id: nextId(tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name: `const ${s.name}.${f.name}`, returnType: f.type, body: [giving], start: f.start, end: f.end, comptime: "const", owner: type };
           top.funcs.push(addBodyTo(tables, made));
+        }
+        // The static blocks run once while compiling, as a `comptime { }` block does, giving the
+        // fields they assign as one const the fields read.
+        const blocks = staticBlocks(tables.ids, s, s.name);
+        if (blocks !== undefined) {
+          const gives = blocks.gives;
+          const name = gives ? `const ${staticBlockConst(s.name)}` : `comptime ${s.start}`;
+          if (gives) {
+            const made: Func & { comptime: "const"; owner: ClassType } = { id: nextId(tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name, returnType: undefined, body: blocks.body, start: s.start, end: s.end, comptime: "const", owner: type };
+            top.funcs.push(addBodyTo(tables, made));
+          } else {
+            const made: Func & { comptime: "block"; owner: ClassType } = { id: nextId(tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name, returnType: undefined, body: blocks.body, start: s.start, end: s.end, comptime: "block", owner: type };
+            top.funcs.push(addBodyTo(tables, made));
+          }
         }
         continue;
       }
