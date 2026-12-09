@@ -2033,6 +2033,40 @@ export class Interop<C extends Context> {
     return { type, what: name };
   }
 
+  // `select([a.receive(), b.receive(), signal])`: a race whose value is `{ index, value }`, the
+  // index the winner's position in the list. An AbortSignal there is waited on as a sleep with no
+  // end given that signal, so its abort throws its AbortError and it never wins.
+  /** @throws {CompileError} */
+  select(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const name = "'select'";
+    if (!this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", `${name} is awaited where it is called, as in 'await select([a.receive(), b.receive()])'`, e.start, e.end);
+    const list: Ref<Expr> | undefined = e.args.length === 1 ? e.args[0]! : undefined;
+    if (list === undefined || list.kind !== "array") throw new CompileError("E0305", `${name} takes a list of Promises written in place, as in 'select([a.receive(), b.receive(), signal])'`, e.start, e.end);
+    const signal = this.ctx.tables().typing.blockType("AbortSignal");
+    let futures: (FutureType | HandleType | DynType)[] = [];
+    let signals: boolean[] = [];
+    for (const x of list.elements) {
+      if (x === undefined || x.kind === "spread") throw new CompileError("E0305", `${name} takes each Promise written in the list`, list.start, list.end);
+      const t = this.ctx.value(x);
+      const r = recOf(this.typing(), t);
+      if (t === signal || (r !== undefined && r.kind === "ref" && r.to === signal)) {
+        const lent = this.ctx.tables().typing.refType(signal, false);
+        const wrong = `${name} takes an 'AbortSignal' to stop waiting early, not '${this.typing().show(t)}'`;
+        this.ctx.coerce(x, t, lent, wrong);
+        const abort = this.abortError();
+        futures.push(this.ctx.tables().typing.leafFuture("sleep", "void", abort, true));
+        signals.push(true);
+        continue;
+      }
+      futures.push(this.futureIn(x, t, name));
+      signals.push(false);
+    }
+    if (!signals.includes(false)) throw new CompileError("E0305", `${name} needs a Promise to wait for besides an AbortSignal`, list.start, list.end);
+    const type = this.ctx.tables().typing.combinedFuture({ kind: "select", futures, signals, at: { start: e.start, end: e.end } });
+    this.ctx.tables().combinedCalls.addId(e.id);
+    return { type, what: name };
+  }
+
   // One Promise written in the list `Promise.all` and the others take.
   /** @throws {CompileError} */
   private combinedPart(this: Mut<this>, x: Ref<Expr>, name: string): FutureType | HandleType | DynType {
@@ -2040,7 +2074,14 @@ export class Interop<C extends Context> {
     if (x.kind === "call" && x.callee.kind === "member" && x.callee.object.kind === "ident" && x.callee.object.name === "Promise" && COMBINERS.includes(x.callee.name) && (this.ctx.lookup("Promise", undefined) === undefined) && !this.ctx.classes().has("Promise")) {
       throw new CompileError("E0305", `'Promise.${x.callee.name}' can't be in another Promise's list; give it an async function of its own, as in 'async function both() { return await Promise.all([...]); }', and put its call in the list`, x.start, x.end);
     }
-    let t = this.ctx.value(x);
+    const t = this.ctx.value(x);
+    return this.futureIn(x, t, name);
+  }
+
+  // The future a list's Promise of type `given` is.
+  /** @throws {CompileError} */
+  private futureIn(this: Mut<this>, x: Ref<Expr>, given: Type, name: string): FutureType | HandleType | DynType {
+    let t = given;
     const p = recOf(this.typing(), t);
     if (p !== undefined && p.kind === "param" && p.concrete !== undefined) t = p.concrete;
     const r = recOf(this.typing(), t);

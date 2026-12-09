@@ -585,6 +585,7 @@ export class Expressions<C extends Context> implements Union<C> {
       }
       return { type: this.ctx.tables().typing.blockType("TaskGroup"), what: "'taskGroup'" };
     }
+    if (callee.kind === "ident" && callee.name === "select" && !this.ctx.byName().has("select") && this.ctx.lookup("select", undefined) === undefined) return this.interop().select(e);
     // `sleep(ms)`: a future done once that many milliseconds have passed, holding no thread.
     if (callee.kind === "ident" && callee.name === "sleep" && (!this.ctx.byName().has("sleep") || inStd)) {
       if (e.args.length !== 1 && e.args.length !== 2) throw new CompileError("E0504", "'sleep' takes how many milliseconds to wait, like 'sleep(250)', and may take an AbortSignal", e.start, e.end);
