@@ -290,6 +290,8 @@ test("a test's errors are raised by key", () => {
     raised = `${e.key} | ${e.message}`;
   }
   same(raised, `tests.shape | ${message("tests.shape", [])}`, "a test whose name isn't a string literal");
+});
+
 test("warning, route and analysis messages choose between whole messages", () => {
   same(message("warnings.unusedParameter", ["x"]), "unused parameter 'x'; if it's intentional, name it '_x'", "an unused parameter");
   same(message("warnings.unreachableAfterJump", ["return"]), "unreachable code after 'return'", "code after a jump");
