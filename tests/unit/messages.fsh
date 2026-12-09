@@ -5,7 +5,7 @@ import { NAME_RULE, readManifest } from "../../src/manifest.fsh";
 import { componentOf } from "../../src/component.fsh";
 import { checkQuery, parseSchema } from "../../src/sql.fsh";
 import { testOf } from "../../src/tests.fsh";
-import { editionOf, migrations } from "../../src/migrate.fsh";
+import { editionOf, migrations, type Hit } from "../../src/migrate.fsh";
 import { unsupported } from "../../src/unsupported.fsh";
 import { same } from "./support.fsh";
 
@@ -105,7 +105,7 @@ test("coercion messages choose between whole messages", () => {
 });
 
 test("std method messages choose between whole messages", () => {
-  same(message("expr.takesArgOr", ["slice", "1", "2"]), "'slice' takes 1 or 2 arguments", "a range of arguments");
+  same(message("expr.takesArgsOr", ["slice", "1", "2"]), "'slice' takes 1 or 2 arguments", "a range of arguments");
   same(message("expr.takesArg", ["repeat", "1", "1"]), "'repeat' takes 1 argument", "one argument");
   same(message("expr.tupleRangeElements", ["[i64, string?]", "1", "2", "3"]), "type '[i64, string?]' has 1 to 2 elements, but this literal has 3", "a tuple with optional elements");
   same(message("expr.tupleAtLeastElement", ["[i64, ...string[]]", "1", "1", "0"]), "type '[i64, ...string[]]' has at least 1 element, but this literal has 0", "a tuple with a rest");
@@ -190,7 +190,7 @@ test("a note raised by key keeps its key and arguments, and is shown in English 
   const n = noted("expr.usedHere", ["f"], 3, 5);
   same(n.message, "'f' is used here", "its message");
   same(`${n.key!} ${n.args!.join(",")}`, "expr.usedHere f", "its key and arguments");
-  if ((process.env.FISH_LANG ?? "") === "") same(noteSaid(n, { local: new Set(), madeUp: new Map() }), n.message, "shown as raised");
+  if ((process.env.FISH_LANG ?? "") === "") same(noteSaid(n, { local: new Set<string>(), madeUp: new Map<string, string>() }), n.message, "shown as raised");
 });
 
 test("loader and manifest messages choose between whole messages", () => {
@@ -343,13 +343,19 @@ test("clone refusals, lint texts and comptime's refusals choose between whole me
 
 test("a lint hit carries its message's key and arguments", () => {
   const src = "var a = 1;\n";
-  const hits = migrations(parseWithComments(src, { last: 0 }), src);
+  let hits: Hit[] = [];
+  try {
+    hits = migrations(parseWithComments(src, { last: 0 }), src);
+  } catch (e) {
+    assert(false, e.message);
+  }
   const said = hits.filter((h) => h.rule === "A1").map((h) => `${h.key ?? ""} | ${h.message ?? ""}`).join("\n");
   same(said, `migrate.varBecomesConst | ${message("migrate.varBecomesConst", [])}`, "a var nothing assigns again");
 });
 
 test("a form not supported yet is refused by key", () => {
-  const e = unsupported("unsupported.modifiers", { start: 3, end: 11 }, ["abstract"]);
+  const at: Span = { start: 3, end: 11 };
+  const e = unsupported("unsupported.modifiers", at, ["abstract"]);
   same(`${e.code} ${e.key} ${e.args.join(",")} ${e.start}-${e.end} | ${e.message}`, "E0801 unsupported.modifiers abstract 3-11 | 'abstract' modifiers are not supported yet", "a modifier");
 });
 
@@ -364,7 +370,10 @@ test("every catalog's messages are English's, with the same arguments", () => {
 });
 
 function placeholders(text: string): string {
-  return (text.match(/\{\d+\}/g) ?? []).sort().join(",");
+  const none: string[] = [];
+  let found = text.match(/\{\d+\}/g) ?? none;
+  found.sort();
+  return found.join(",");
 }
 
 // The key and arguments of the error parsing `src` throws, what it found, and its message.

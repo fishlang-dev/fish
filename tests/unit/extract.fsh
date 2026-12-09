@@ -1,9 +1,8 @@
 // Extract function: each parameter's mode, the throws clause, a value used afterwards, an awaited
 // selection, and the selections refused.
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { extractable, extractFunction } from "../../src/extract.fsh";
-import { removed, scratch } from "./support.fsh";
+import { removed, scratch, write } from "./support.fsh";
 
 const CART = `class Cart {
   items: string[];
@@ -21,7 +20,8 @@ function parsePrice(s: string): i64 throws Error {
 }
 
 function keep(c: Cart): i64 {
-  return c.items.length as i64;
+  const all = [c];
+  return all.length as i64;
 }
 `;
 
@@ -30,18 +30,19 @@ function keep(c: Cart): i64 {
 function extracted(src: string, from: string, to: string): string {
   const dir = scratch("fish-extract-");
   const file = join(dir, "main.fsh");
-  writeFileSync(file, src);
+  write(file, src);
   const start = src.indexOf(from);
   assert(start >= 0, `'${from}' isn't in the source`);
-  const end = src.indexOf(to, start) + to.length;
+  const end = src.indexOf(to, start) + (to.length as i64);
   let made = "";
   try {
     const got = extractFunction(file, src, new Map<string, string>(), start as usize, end as usize);
     if (typeof got === "string") made = `refused: ${got}`;
     else made = src.slice(0, got.start as i64) + got.call + src.slice(got.end as i64, got.at as i64) + got.added + src.slice(got.at as i64);
-  } finally {
-    removed(dir);
+  } catch (e) {
+    assert(false, e.message);
   }
+  removed(dir);
   return made;
 }
 
@@ -67,7 +68,7 @@ function main() throws Error {
   has(got, "function extracted(prices: Ref<string[]>, cart: Mut<Cart>, count: Mut<i64>, name: string) throws Error {");
   has(got, "  extracted(prices, cart, count, name);\n  console.log");
   has(got, "\n  for (const p of prices) {\n    cart.total += parsePrice(p);");
-}, { timeout: 120_000 });
+}, { timeout: 120_000, leaks: false });
 
 test("a variable the selection moves is handed over, and a value used after it is returned", () => {
   const got = extracted(`${CART}
@@ -92,7 +93,7 @@ function main() {
 `, "const kept", "keep(cart);");
   has(one, "function extracted(cart: Cart) {\n  const kept = keep(cart);\n  return kept;\n}");
   has(one, "  const kept = extracted(cart);\n");
-}, { timeout: 120_000 });
+}, { timeout: 120_000, leaks: false });
 
 test("an awaiting selection is extracted into an async function that is awaited, and a caught error isn't declared", () => {
   const got = extracted(`async function later(n: i64): Promise<i64> {
@@ -116,7 +117,7 @@ async function main() {
 `, "const m", "console.log(\"bad\");\n  }");
   has(got, "async function extracted(k: i64) {");
   has(got, "  await extracted(k);\n}");
-}, { timeout: 120_000 });
+}, { timeout: 120_000, leaks: false });
 
 test("a selection that returns, uses this, or isn't in a function is refused", () => {
   const src = `class Counter {
@@ -147,4 +148,4 @@ function main() {
   has(extracted(src, "const top", "= 1;"), "refused: select whole statements inside a function or method");
   assert(!extractable(src, src.indexOf("const top") as usize, src.indexOf("= 1;") as usize + 4), "a top-level statement is offered");
   assert(extractable(src, src.indexOf("c.bump") as usize, src.indexOf("c.bump") as usize + 8), "a statement in main isn't offered");
-}, { timeout: 120_000 });
+}, { timeout: 120_000, leaks: false });

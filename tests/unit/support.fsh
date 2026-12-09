@@ -20,6 +20,15 @@ export function read(path: string): string {
   }
 }
 
+// Writes `text` to `path`, failing the test rather than throwing.
+export function write(path: string, text: string): void {
+  try {
+    writeFileSync(path, text);
+  } catch (e) {
+    assert(false, `can't write ${path}: ${e.message}`);
+  }
+}
+
 // The fishc the CLI tests run: FISHC, else `fishc` on PATH, as tests/run.fsh picks its compiler.
 export function fishcPath(): string {
   return process.env.FISHC ?? "fishc";

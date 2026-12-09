@@ -35,23 +35,27 @@ test("each database's column types read as what std's clients give back", () => 
 
 test("fishc db pull reads a SQLite file's tables and views, and writes them with -o", async () => {
   const dir = scratch("fish-dbpull-");
-  const file = join(dir, "app.db");
-  const db = await Database.open(file);
-  await db.exec(`create table person (id integer primary key, name text not null, age int, pic blob, born date);
+  try {
+    const file = join(dir, "app.db");
+    const db = await Database.open(file);
+    await db.exec(`create table person (id integer primary key, name text not null, age int, pic blob, born date);
 create table tag (person integer not null, label text, primary key (person, label));
 create view named as select name from person;`);
-  await db.close();
-  const want = [
-    "// Written by `fishc db pull` from a SQLite database; run it again when the schema changes.",
-    "export type Named = { name: string | null };",
-    "export type Person = { id: i64; name: string; age: i64 | null; pic: u8[] | null; born: string | null };",
-    "export type Tag = { person: i64; label: string | null };",
-    "export type DB = { named: Named; person: Person; tag: Tag };",
-    "",
-  ].join("\n");
-  ran(fishc(dir, ["db", "pull", "app.db"]), 0, want, "", "pulling to stdout");
-  ran(fishc(dir, ["db", "pull", "app.db", "-o", "db.fsh"]), 0, "", "", "pulling to a file");
-  same(readFileSync(join(dir, "db.fsh"), "utf8"), want, "the file written");
+    await db.close();
+    const want = [
+      "// Written by `fishc db pull` from a SQLite database; run it again when the schema changes.",
+      "export type Named = { name: string | null };",
+      "export type Person = { id: i64; name: string; age: i64 | null; pic: u8[] | null; born: string | null };",
+      "export type Tag = { person: i64; label: string | null };",
+      "export type DB = { named: Named; person: Person; tag: Tag };",
+      "",
+    ].join("\n");
+    ran(fishc(dir, ["db", "pull", "app.db"]), 0, want, "", "pulling to stdout");
+    ran(fishc(dir, ["db", "pull", "app.db", "-o", "db.fsh"]), 0, "", "", "pulling to a file");
+    same(readFileSync(join(dir, "db.fsh"), "utf8"), want, "the file written");
+  } catch (e) {
+    assert(false, e.message);
+  }
   removed(dir);
 }, { timeout: 300_000 });
 
@@ -147,14 +151,18 @@ async function fakePostgres(listener: TcpListener, rows: string[][]): Promise<vo
 }
 
 test("fishc db pull reads a Postgres server's columns through std:postgres", async () => {
-  const listener = await TcpListener.bind("127.0.0.1", 0);
-  const url = `postgres://fish@127.0.0.1:${listener.port}/app`;
-  spawn(fakePostgres(listener, [["person", "id", "int8", "0"], ["person", "nick", "varchar", "1"], ["person", "active", "bool", "0"]]));
-  const child = Bun.spawn([fishcPath(), "db", "pull", url], { stdout: "pipe", stderr: "pipe" });
-  const stdout = new Response(child.stdout);
-  const stderr = new Response(child.stderr);
-  const [code, out, err] = await Promise.all([child.exited, stdout.text(), stderr.text()]);
-  ran({ code, out, err }, 0, "// Written by `fishc db pull` from a Postgres database; run it again when the schema changes.\nexport type Person = { id: i64; nick: string | null; active: boolean };\nexport type DB = { person: Person };\n", "", "pulling from the fake server");
+  try {
+    const listener = await TcpListener.bind("127.0.0.1", 0);
+    const url = `postgres://fish@127.0.0.1:${listener.port}/app`;
+    spawn(fakePostgres(listener, [["person", "id", "int8", "0"], ["person", "nick", "varchar", "1"], ["person", "active", "bool", "0"]]));
+    const child = Bun.spawn([fishcPath(), "db", "pull", url], { stdout: "pipe", stderr: "pipe" });
+    const stdout = new Response(child.stdout);
+    const stderr = new Response(child.stderr);
+    const [code, out, err] = await Promise.all([child.exited, stdout.text(), stderr.text()]);
+    ran({ code, out, err }, 0, "// Written by `fishc db pull` from a Postgres database; run it again when the schema changes.\nexport type Person = { id: i64; nick: string | null; active: boolean };\nexport type DB = { person: Person };\n", "", "pulling from the fake server");
+  } catch (e) {
+    assert(false, e.message);
+  }
 }, { timeout: 300_000 });
 
 test("fishc db pull against a real Postgres: tables, views and their types", () => {

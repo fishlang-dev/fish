@@ -124,7 +124,7 @@ function builds(root: string): void {
   same(readFileSync(join(root, "sample.pyi"), "utf8"), sampleModule().pyi, "the stub beside it");
   writeFileSync(join(root, "calls.py"), CALLS);
   const ran = Bun.spawnSync(["python3", "calls.py"], { cwd: root });
-  same(`${ran.exitCode} ${new TextDecoder().decode(ran.stdout)}${new TextDecoder().decode(ran.stderr)}`, "0 ok\n", "python3 importing it");
+  same(`${ran.exitCode ?? -1} ${new TextDecoder().decode(ran.stdout)}${new TextDecoder().decode(ran.stderr)}`, "0 ok\n", "python3 importing it");
   const named = fishc(root, ["build", "--python", "sample.fsh", "-o", "not-a-name.abi3.so"]);
   assert(named.code === 1 && named.err.includes("a Python module's name is an identifier"), `a module name that isn't an identifier: ${named.err}`);
 }

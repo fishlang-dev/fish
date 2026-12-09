@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { componentOf, importSource, witName, type Component } from "../../src/component.fsh";
-import { parse } from "../../src/parser.fsh";
+import { parse, type Stmt } from "../../src/parser.fsh";
 import { resolveTarget } from "../../src/target.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
@@ -105,8 +105,13 @@ test("the glue exports each function under its component name and imports the ho
 });
 
 test("an imported interface becomes a class of static methods over the imports", () => {
-  const program = parse("type P = { x: i32 };\n@component.import declare interface Host { scale(n: i32): i32; ping(): void; echo(s: string): string; moved(p: P): P throws string }", { last: 0 });
-  const s = program[1]!;
+  let program: Stmt[] = [];
+  try {
+    program = parse("type P = { x: i32 };\n@component.import declare interface Host { scale(n: i32): i32; ping(): void; echo(s: string): string; moved(p: P): P throws string }", { last: 0 });
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const s: Ref<Stmt> = program[1]!;
   assert(s.kind === "declare", "a declare statement");
   if (s.kind !== "declare") return;
   let source = "";
@@ -264,8 +269,13 @@ function ready(): boolean {
 }
 
 function invoked(dir: string, call: string): string {
-  const run = Bun.spawnSync(["wasmtime", "run", "--invoke", call, "composed.wasm"], { cwd: dir });
-  return `${run.exitCode} ${new TextDecoder().decode(run.stdout).trim()}`;
+  try {
+    const run = Bun.spawnSync(["wasmtime", "run", "--invoke", call, "composed.wasm"], { cwd: dir });
+    return `${run.exitCode ?? -1} ${new TextDecoder().decode(run.stdout).trim()}`;
+  } catch (e) {
+    assert(false, `can't run wasmtime: ${e.message}`);
+    return "";
+  }
 }
 
 test("a component built from Fish runs composed with a Fish provider of its import", () => {
@@ -283,7 +293,7 @@ test("a component built from Fish runs composed with a Fish provider of its impo
     same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
     same(fishc(dir, ["wit", "app.fsh"]).out, made(CALC, "app").wit, "fishc wit");
     const composed = Bun.spawnSync(["wasm-tools", "compose", "app.wasm", "-d", "provider.wasm", "-o", "composed.wasm"], { cwd: dir });
-    same(`${composed.exitCode}`, "0", new TextDecoder().decode(composed.stderr));
+    same(`${composed.exitCode ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
     same(invoked(dir, "add(2, 3)"), "0 50", "add");
     same(invoked(dir, 'greet("héllo")'), '0 "hello, héllo!"', "greet");
     same(invoked(dir, 'greet("")'), '0 "hello, !"', "an empty string");
@@ -411,7 +421,7 @@ test("records, lists, options, results, enums and variants cross a composition, 
     const provided = fishc(join(dir, "other"), ["build", "provider.fsh", "--target", "wasm32-wasip2"]);
     same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
     const composed = Bun.spawnSync(["wasm-tools", "compose", "app.wasm", "-d", "other/provider.wasm", "-o", "composed.wasm"], { cwd: dir });
-    same(`${composed.exitCode}`, "0", new TextDecoder().decode(composed.stderr));
+    same(`${composed.exitCode ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
     same(invoked(dir, 'move({x: 1, y: 2.5, label: "a"}, 3)'), '0 {x: 4, y: 5, label: "a!"}', "a record");
     same(invoked(dir, 'names([{x: 1, y: 0.0, label: "p"}, {x: 2, y: 0.0, label: "q"}])'), '0 ["p", "q"]', "lists");
     same(invoked(dir, 'find(["a", "b"], "b")'), "0 some(1)", "an option");

@@ -27,7 +27,7 @@ test("the greeting is ZMTP 3.0 with the NULL mechanism, and READY names the sock
   const r = ready("ROUTER");
   assert(r[0] === 4 && (r[1] as usize) === r.length - 2, "READY is a short command frame");
   same(new TextDecoder().decode(r.slice(3, 8)), "READY", "the command's name");
-  same(new TextDecoder().decode(r.slice(r.length - 6)), "ROUTER", "the socket type");
+  same(new TextDecoder().decode(r.slice((r.length - 6) as i64)), "ROUTER", "the socket type");
 });
 
 test("messages are signed with HMAC-SHA256 over their four parts, and an empty key turns signing off", () => {
@@ -40,16 +40,17 @@ test("a message sent reads back, and one with a wrong signature or no delimiter 
   const frames = sent(KEY, "s", "kernel_info_request", "{}", "{}", "");
   const got = received(KEY, frames);
   assert(got !== null, "a signed message reads back");
-  if (got !== null) {
-    same(got.type, "kernel_info_request", "its type");
-    same(got.parent, "{}", "its parent");
-  }
-  assert(received("other key", frames) === null, "a message signed with another key");
+  same(got.type, "kernel_info_request", "its type");
+  same(got.parent, "{}", "its parent");
+  const wrong = received("other key", frames);
+  assert(wrong === null, "a message signed with another key");
   const topped = sent(KEY, "s", "status", "{}", `{"execution_state":"idle"}`, "kernel.status");
   same(new TextDecoder().decode(topped[0]), "kernel.status", "an iopub topic comes first");
-  assert(received(KEY, topped) !== null, "a topic before the delimiter is skipped");
+  const topic = received(KEY, topped);
+  assert(topic !== null, "a topic before the delimiter is skipped");
   const bare: u8[][] = [new TextEncoder().encode("{}")];
-  assert(received(KEY, bare) === null, "no delimiter");
+  const undelimited = received(KEY, bare);
+  assert(undelimited === null, "no delimiter");
 });
 
 test("requests that need nothing of the session are answered from their content alone", () => {

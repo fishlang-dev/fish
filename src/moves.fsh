@@ -1972,7 +1972,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (!copies) this.consumed.add(e.id);
     const parts = consume!.replaceAll(PLACE, this.text(cx, e)).split(ARG);
     const note = consumer(this.hinted(cx, type, parts[0]!), parts.slice(1));
-    if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: e.start, end: e.end, text: moveNote(note, e.start, e.end).message });
+    if (cx.tables.session.borrows !== undefined) cx.tables.session.borrows.push({ kind: "move", start: e.start, end: e.end, text: note === "" ? "" : moveNote(note, e.start, e.end).message });
     if (this.state !== null) this.state.moves.set(place, { start: e.start, end: e.end, note, passes: copyPasses(this.passes), fix: moveInfo });
   }
 

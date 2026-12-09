@@ -119,10 +119,16 @@ function trimmed(text: string, start: usize, end: usize): Span {
 
 // The statements the selection covers in `text`, or why there are none.
 function runOf(program: Ref<Stmt[]>, text: string, start: usize, end: usize): Run | string {
-  const at = trimmed(text, start, end);
+  let at = trimmed(text, start, end);
+  // A statement's span ends before its `;`, so a selection through the `;` is the statement, and
+  // the run takes the `;` along.
+  if (at.end > at.start && text.slice((at.end as i64) - 1, at.end as i64) === ";") at.end -= 1;
   if (at.end <= at.start) return REFUSED_SELECTION;
   const found = runIn(program, at.start, at.end, undefined);
-  return found === undefined ? REFUSED_SELECTION : found!;
+  if (found === undefined) return REFUSED_SELECTION;
+  let run: Run = found!;
+  if (text.slice(run.end as i64, (run.end as i64) + 1) === ";") run.end += 1;
+  return run;
 }
 
 // Whether a selection covers statements a function could be extracted from, read from the parse
