@@ -356,3 +356,51 @@ const STACK = comptime new Error("made while compiling").stack;
 function main() {
   console.log(STACK);
 }
+// case: error_is_error
+// expect: true true true true true
+// expect: false false false false
+// expect: true false
+// expect: failed: boom
+// expect: got: fine
+class NotFound extends Error {
+  constructor(what: string) {
+    super(`${what} not found`);
+    this.name = "NotFound";
+  }
+}
+
+function describe(v: Error | string): string {
+  if (Error.isError(v)) return `failed: ${v.message}`;
+  return `got: ${v}`;
+}
+
+function main() {
+  const failure: Error | string = new Error("x");
+  const plain: Error | string = "y";
+  console.log(Error.isError(new Error("a")), Error.isError(new TypeError("b")), Error.isError(new NotFound("c")), Error.isError(new AggregateError([1])), Error.isError(failure));
+  console.log(Error.isError(1), Error.isError("Error"), Error.isError({ name: "Error", message: "m" }), Error.isError(plain));
+  const maybe: NotFound | null = new NotFound("d");
+  const none: NotFound | null = null;
+  console.log(Error.isError(maybe), Error.isError(none));
+  console.log(describe(new Error("boom")));
+  console.log(describe("fine"));
+}
+// case: error_is_error_arity
+// error: 'Error.isError' takes the value to test
+function main() {
+  console.log(Error.isError());
+}
+// case: error_is_error_dyn
+// error: keeps no record of its value's class, so 'Error.isError' can't test it
+interface Named {
+  name: string;
+}
+
+class Thing {
+  name = "thing";
+}
+
+function main() {
+  const d: Dyn<Named> = new Thing();
+  console.log(Error.isError(d));
+}

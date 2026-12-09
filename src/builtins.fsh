@@ -46,6 +46,42 @@ export class Builtins<C extends Context> {
     return { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name, start: at.start, end: at.end }, args, typeArgs: [], optional: false, start: at.start, end: at.end };
   }
 
+  // `Error.isError(v)`: whether v holds an Error, decided by its type or a union's tag, which
+  // narrows a union to its Error members as `Array.isArray` does to its arrays.
+  /** @throws {CompileError} */
+  errorIsError(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (callee.optional || e.optional) throw catalogued("E0505", "expr.alwaysThere", ["Error.isError"], e.start, e.end);
+    if (e.typeArgs.length > 0 || e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.errorIsErrorArgs", [], e.start, e.end);
+    const v: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(v);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "dyn" || this.typing().holdsPlainJs(held)) throw catalogued("E0109", "expr.errorIsErrorUnknown", [this.typing().show(held)], v.start, v.end);
+    if (held !== t && r?.kind === "union") throw unsupported("unsupported.errorIsErrorThroughReferences", v);
+    this.ctx.tables().kindTests.setId(e.id, "Error");
+    return { type: "boolean", what: "'Error.isError'" };
+  }
+
+  // `Iterator.from(xs)`: a generator over what `for...of` reads from xs. A named array is lent, as
+  // its `values()` is; a reference is read through, each value cloned; anything else moves in.
+  /** @throws {CompileError} */
+  iteratorFrom(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (callee.optional || e.optional) throw catalogued("E0505", "expr.alwaysThere", ["Iterator.from"], e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["Iterator.from"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.iteratorFromArgs", [], e.start, e.end);
+    const source: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    const t = this.ctx.value(source);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const ref = held !== t;
+    if (this.ctx.tables().typing.iteratedBy(held) === undefined && recOf(this.typing(), held)?.kind !== "class") throw catalogued("E0119", "expr.iteratorFromSource", [this.typing().show(t)], source.start, source.end);
+    let made: Expr;
+    if (isArray(this.typing(), held) && namedPlace(source)) made = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "values", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+    else made = this.interop().stdHelper("Iterator.from", ref ? "iterator from ref" : "iterator from", [cloneExpr(source)], at);
+    const replaced = this.ctx.tables().rewrites.replace(e, made);
+    return this.receivers().callMade(replaced);
+  }
+
   /** @throws {CompileError} */
   arrayStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const at = { start: callee.start, end: callee.end };
