@@ -213,7 +213,7 @@ test("forms that look alike are told apart", () => {
   countsAre('declare let d: number;\ndeclare global { var g: number; }\ndeclare module "m" { export const x: number; }\n', ["namespaces: 2", "R7: 2"]);
   countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", ["classForms: 1"]);
   countsAre("function main(): void {}\nmain();\nmain().catch(report);\n", []);
-  countsAre('const a = String.raw`\\d+${x}`;\nconst b = sql`select ${x}`;\nconst c = String.raw({ raw: ["a"] });\n', ["tagged: 1"]);
+  countsAre('const a = String.raw`\\d+${x}`;\nconst b = sql`select ${x}`;\nconst c = String.raw({ raw: ["a"] });\nconst d = db.query`select ${x}`;\n', ["tagged: 1"]);
 });
 
 test("each file names the planned features it waits on", () => {
