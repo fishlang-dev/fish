@@ -323,6 +323,22 @@ test("a test calling skip is reported as skipped with its reason, counted apart,
   removed(root);
 }, { timeout: 60_000 });
 
+test("test.skip and test.todo are reported and never run, and a test.only leaves its file's other tests skipped", () => {
+  const root = scratch("fish-test-");
+  const marked = pkg(root, "marked", [["src/main.fsh", 'function main() {}\ntest("runs", () => {});\ntest.skip("skipped", () => {\n  assert(false);\n});\ntest.todo("to write");\ntest("fails", () => {\n  assert(false);\n});\n']]);
+  const got = fishcTest(marked, ["--fail-on-skip"]);
+  assert(got.code === 1, `only the failing test fails the run, a written skip not counting for --fail-on-skip: ${shown(got)}`);
+  assert(got.out.startsWith("ok src/main.fsh > runs\nskip src/main.fsh > skipped\ntodo src/main.fsh > to write\nFAIL src/main.fsh > fails\n"), `each test's line, in order:\n${shown(got)}`);
+  assert(got.out.endsWith("1 passed, 1 failed, 1 skipped, 1 todo\n"), `the counts:\n${shown(got)}`);
+  const repeated = fishcTest(marked, ["--repeat", "2"]);
+  assert(repeated.out.includes("skip src/main.fsh > skipped\ntodo src/main.fsh > to write\n"), `a marked test is one line under --repeat:\n${shown(repeated)}`);
+  const focused = pkg(root, "focused", [["src/a.fsh", 'test("a runs", () => {});\ntest.only("a focused", () => {});\ntest.skip("a skipped", () => {});\n'], ["src/b.fsh", 'test("b runs", () => {});\n']]);
+  const ran = fishcTest(focused, []);
+  assert(ran.code === 0, `the focused run passes: ${shown(ran)}`);
+  for (const line of ["skip src/a.fsh > a runs\n", "ok src/a.fsh > a focused\n", "skip src/a.fsh > a skipped\n", "ok src/b.fsh > b runs\n", "2 passed, 0 failed, 2 skipped\n"]) assert(ran.out.includes(line), `'${line.trimEnd()}':\n${shown(ran)}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 test("a failing test with no output is told by its exit code or signal", () => {
   const root = scratch("fish-test-");
   const dir = pkg(root, "silent", [["src/main.fsh", `${system()}test("exits", () => {\n  process.exit(3);\n});\ntest("is killed", () => {\n  unsafe { system(cString("kill -9 $PPID")); }\n});\n`]]);
