@@ -216,6 +216,26 @@ export function lowerNamespaces(ids: Mut<Ids>, statements: Mut<Stmt[]>): Lowered
   return { spaces, exported };
 }
 
+// The global Intl's members, which std declares under their paths in a namespace of its own.
+export const INTL_MEMBERS = ["NumberFormat", "NumberFormatOptions"];
+
+// Rewrites a file's `Intl.NumberFormat` to std's member, as a namespace's members are reached,
+// unless the file has an Intl of its own, as `spaced` says one of its namespaces is. Gives whether
+// it walked the file.
+/** @throws {CompileError} */
+export function qualifyIntl(ids: Mut<Ids>, statements: Mut<Stmt[]>, spaced: boolean): boolean {
+  if (spaced || statements.some((s) => declaresIntl(s))) return false;
+  let spaces: Spaces = new Map<string, Space>();
+  spaces.set("Intl", { members: new Set<string>([...INTL_MEMBERS]), exported: new Set<string>([...INTL_MEMBERS]) });
+  qualify(ids, statements, spaces);
+  return true;
+}
+
+function declaresIntl(s: Ref<Stmt>): boolean {
+  if (s.kind === "import") return s.default === "Intl" || s.namespace === "Intl" || (s.named !== undefined && s.named!.some((n) => (n.alias ?? n.name) === "Intl"));
+  return namesOf(s.kind === "export" || s.kind === "declare" ? s.body : s).includes("Intl");
+}
+
 // Whether each namespace on the way to `path` exports the next.
 function reachable(spaces: Ref<Spaces>, path: string): boolean {
   const parts = path.split("::");
