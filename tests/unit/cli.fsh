@@ -520,6 +520,9 @@ test("fishc help lists the commands, and help, --help and -h show one's usage", 
   ran(fishcIn(root, ["help", "nope"]), 2, "", "fishc help: 'nope' isn't a command; run 'fishc help' for the list\n", "help for no command");
   ran(fishcIn(root, ["nope"]), 2, "", "fishc: 'nope' isn't a command; run 'fishc help' for the list\n", "no such command");
   ran(fishcIn(root, ["check", "--release", "x.fsh"]), 2, "", `${usageOf("check")}\n`, "check with a flag it doesn't take");
+  ran(fishcIn(root, ["buidl", "x.fsh"]), 2, "", "fishc: 'buidl' isn't a command; did you mean 'build'?\n", "a misspelled command");
+  ran(fishcIn(root, ["help", "tset"]), 2, "", "fishc help: 'tset' isn't a command; did you mean 'test'?\n", "help for a misspelled command");
+  ran(fishcIn(root, ["build", "--relase", "x.fsh"]), 2, "", "fishc: unknown option '--relase'; did you mean '--release'?\n", "a misspelled flag");
   removed(root);
 }, { timeout: 120_000 });
 

@@ -38,6 +38,14 @@ function main() {}
 // error: std has no module named 'nope'; it has 'amqp', 'assert', 'async', 'async_hooks', 'auth', 'buffer', 'build', 'cache', 'child_process', 'cli', 'collections', 'compress', 'comptime', 'cors', 'crypto', 'csrf', 'csv', 'date', 'db', 'decimal', 'durable', 'email', 'encoding', 'env', 'etag', 'ffi', 'fs', 'fs/promises', 'grpc', 'health', 'idempotency', 'inspect', 'io', 'jobs', 'jsonrpc', 'kafka', 'log', 'markdown', 'math', 'mcu', 'mem', 'metrics', 'migrations', 'mmap', 'mongodb', 'mqtt', 'mysql', 'nats', 'net', 'oauth', 'os', 'path', 'peg', 'pool', 'postgres', 'pprof', 'problem', 'process', 'proxy', 'query', 'random', 'ratelimit', 'redis', 's3', 'sanitize', 'secret', 'security', 'sentry', 'services', 'session', 'sim', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'text', 'timeout', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'webauthn', 'webhook', 'xml', 'zip', 'zlib'
 import { x } from "std:nope";
 function main() {}
+// case: std_names_unknown_near_one
+// error: std has no module named 'crypt'; did you mean 'std:crypto'?
+import { x } from "std:crypt";
+function main() {}
+// case: std_names_node_name_near_one
+// error: 'node:crypt' isn't a Node module; did you mean 'node:crypto'?
+import { x } from "node:crypt";
+function main() {}
 // case: std_names_bun_has_no_std_name
 // error: std has no module named 'bun'
 import { which } from "std:bun";

@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { didYouMean } from "./suggest.fsh";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { didYouMean, nearest } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
@@ -297,7 +297,11 @@ class Loader {
       const now = stdModule(`std:${moved}`) !== undefined ? `; this one is 'std:${moved}'` : "";
       throw new CompileError("E0902", `'${specifier}' names no module: std's modules are named 'std:'${now}`, s.start, s.end);
     }
-    if (specifier.startsWith("std:")) throw new CompileError("E0902", `std has no module named '${specifier.slice("std:".length as i64)}'; it has ${stdModuleNames().map((n) => `'${n}'`).join(", ")}`, s.start, s.end);
+    if (specifier.startsWith("std:")) {
+      const name = specifier.slice("std:".length as i64);
+      const near = nearest(name, stdModuleNames());
+      throw new CompileError("E0902", `std has no module named '${name}'; ${near !== undefined ? `did you mean 'std:${near}'?` : `it has ${stdModuleNames().map((n) => `'${n}'`).join(", ")}`}`, s.start, s.end);
+    }
     if (path.startsWith(MEMORY)) throw new CompileError("E0901", `'${specifier}' can't be imported here: this program is one file, which may import std's modules, as 'std:fs'`, s.start, s.end);
     if (!/^\.\.?(\/|$)/.test(specifier)) return this.packageModule(cx, path, specifier, s, importing);
     // A dependency builds from its own files, which its checksum covers, and reaches others by name,
@@ -785,10 +789,13 @@ function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: str
   // A name a Node module has is that module, unless an npm package of that name is installed, as
   // a bundler takes it.
   const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
+  const node = specifier.startsWith("node:");
+  const near = node || found === undefined || "missing" in found ? nearest(node ? specifier.slice("node:".length as i64) : specifier, [...STD_NAMES].filter((n) => n !== "Bun")) : undefined;
+  const meant = near === undefined ? "" : `; did you mean '${node ? "node:" : ""}${near}'?`;
   if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
-    throw new CompileError("E0908", `'${specifier}' is a Node module Fish's std doesn't have yet`, s.start, s.end);
+    throw new CompileError("E0908", node && !NODE_MODULES.has(specifier.slice("node:".length as i64).split("/")[0]!) && near !== undefined ? `'${specifier}' isn't a Node module${meant}` : `'${specifier}' is a Node module Fish's std doesn't have yet`, s.start, s.end);
   }
-  if ("missing" in found) throw new CompileError("E0902", found.missing, s.start, s.end);
+  if ("missing" in found) throw new CompileError("E0902", `${found.missing}${found.missing.startsWith("can't find the package") ? meant : ""}`, s.start, s.end);
   const exports = reader.exportsOf(ids, found.file, specifier);
   if (typeof exports === "string") throw new CompileError("E0902", exports, s.start, s.end);
   let names: string[] = [];
@@ -876,7 +883,25 @@ export function resolveSpecifier(from: string, specifier: string, at: Ref<Span>,
   for (const c of candidates) if (existsSync(c) && statSync(c).isFile()) return c;
   for (const c of candidates) looked.push(resolve(c));
   const tried = candidates.map((c) => `'${relative(dirname(from), c)}'`).join(" and ");
-  throw new CompileError("E0901", `can't find the file '${specifier}' imports from; looked for ${tried}`, at.start, at.end);
+  throw new CompileError("E0901", `can't find the file '${specifier}' imports from; looked for ${tried}${nearFile(path, specifier)}`, at.start, at.end);
+}
+
+// "; did you mean './x'?" for the importable file or directory beside the one `path` names whose
+// name is closest to it, written as `specifier` was, or nothing.
+/** @throws {IoError} */
+function nearFile(path: string, specifier: string): string {
+  const dir = dirname(path);
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return "";
+  const stem = (name: string): string => name.replace(/\.(fsh|ts|js|mts|mjs)$/, "");
+  let names: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (entry.endsWith(".fsh") ? statSync(full).isFile() : existsSync(join(full, "index.fsh"))) names.push(stem(entry));
+  }
+  const written = basename(specifier);
+  const near = specifier.endsWith(written) ? nearest(stem(written), names) : undefined;
+  if (near === undefined) return "";
+  return `; did you mean '${specifier.slice(0, (specifier.length - written.length) as i64)}${near}${written.slice(stem(written).length as i64)}'?`;
 }
 
 // A top-level declaration, under the name it has program-wide. A `fixed` one keeps its name: a C
