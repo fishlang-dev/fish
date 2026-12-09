@@ -2349,10 +2349,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const slot = this.alloca(this.llvm(to));
     const made = this.evaluate(e);
     const get2 = this.cur().types.get(e)!;
-    const converted = this.convert(made, get2, to);
+    const fresh = this.arrays().fresh(e);
+    // A place's value that the conversion boxes into a recursive type's blocks, as an element lent
+    // as `vs[i]!`, is copied first, so the blocks it makes belong to a copy released after the loan.
+    const copying = !fresh && this.needsDrop(get2) && this.boxes(get2, to);
+    const lent = copying ? this.copied(made, get2) : made;
+    const converted = this.convert(lent, get2, to);
+    if (copying) {
+      this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
+      this.pending.push({ v: converted, type: to, slot, home: true });
+    }
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
-    if (this.arrays().fresh(e)) {
+    if (fresh) {
       if (converted === made && this.needsDrop(get2)) {
         this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
         this.pending.push({ v: made, type: get2, slot, home: true });
