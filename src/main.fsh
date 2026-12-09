@@ -2351,7 +2351,7 @@ function unsuppressedHits(src: string, found: Hit[]): Hit[] {
   while (allows.length > 0) sups.push(allows.pop()!);
   const { kept, unused } = suppressed(found, (h) => h.rule, sups, (n) => RULES.includes(n));
   let out = kept;
-  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, message: w.message });
+  for (const w of unused) out.push({ rule: "W0009", action: "guided", start: w.start, end: w.end, key: w.key, args: [...w.args] });
   return out;
 }
 
@@ -4857,8 +4857,8 @@ async function main(): Promise<void> {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "top" && k !== "json")) fail(usageOf("allocs"));
     allocsReport(named!, values.release === true, values.top, values.json === true);
   }
-  if (command === "db") {
-    if (positionals.length !== 3 || positionals[1] !== "check" || flags.some((k) => k !== "panic" && k !== "url" && k !== "strict")) fail(usageOf("db"));
+  if (command === "db" && positionals[1] === "check") {
+    if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "url" && k !== "strict")) fail(usageOf("db"));
     const code = await dbCheck(positionals[2]!, values.url ?? process.env.DATABASE_URL, values.strict === true);
     process.exit(code);
   }

@@ -690,7 +690,7 @@ function pkg(extra: string): string {
 
 test("dependencies are sorted into std, planned, native, pure and not installed", () => {
   const dir = project([
-    ["app/package.json", '{"dependencies":{"express":"^4","gyp":"1","flagged":"1","built":"1","prebuilt":"1","compiled":"1","plain":"1","@scope/plain":"1","hoisted":"1","missing":"1"},"devDependencies":{"prompts":"^2"}}'],
+    ["app/package.json", '{"dependencies":{"express":"^4","gyp":"1","flagged":"1","built":"1","prebuilt":"1","compiled":"1","plain":"1","@scope/plain":"1","hoisted":"1","missing":"1"},"devDependencies":{"chokidar":"^3"}}'],
     ["app/a.ts", "const x = 1;\n"],
     ["app/node_modules/express/package.json", pkg("")],
     ["app/node_modules/gyp/package.json", pkg("")], ["app/node_modules/gyp/binding.gyp", "{}"],
@@ -706,16 +706,16 @@ test("dependencies are sorted into std, planned, native, pure and not installed"
   const d = depsOf(app);
   list(sorted(d.list.map((x) => `${x.name}: ${x.group}`)), sorted([
     "express: std", "gyp: native", "flagged: native", "built: native", "prebuilt: native", "compiled: native",
-    "plain: pure", "@scope/plain: pure", "hoisted: pure", "missing: unknown", "prompts: planned",
+    "plain: pure", "@scope/plain: pure", "hoisted: pure", "missing: unknown", "chokidar: planned",
   ]), "the groups");
   same(countsOf(d), "std 1, planned 1, native 5, pure 3, unknown 1", "the counts");
-  let prompts = "none";
+  let watcher = "none";
   for (const x of d.list) {
-    if (x.name !== "prompts") continue;
+    if (x.name !== "chokidar") continue;
     const e: Ref<{ name: string; planned: boolean } | undefined> = x.equivalent;
-    prompts = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
+    watcher = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
   }
-  same(prompts, "true unknown Interactive prompts true", "prompts");
+  same(watcher, "true unknown File watching true", "chokidar");
   const r = survey(app);
   same(JSON.stringify(r.dependencies), JSON.stringify(d), "the report's dependencies");
   const text = formatReport(r);
