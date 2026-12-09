@@ -24,6 +24,7 @@ import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
 import { pythonOf } from "./python.fsh";
+import { componentOf } from "./component.fsh";
 import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
@@ -3620,6 +3621,90 @@ function buildPython(session: BuildSession, file: string, out: string | undefine
   }
 }
 
+// `fishc build --target wasm32-wasip2`: the file's `@component.export` classes as a WebAssembly
+// component, importing its `@component.import` interfaces, `<name>.wasm` unless `out` says where,
+// with the WIT it is typed by beside it, `.wit` in place of `.wasm`. The file's exports are a
+// library of a generated entry, linked with its C glue as a WASI reactor, then embedded with the
+// WIT and made a component by wasm-tools. Gives the exit code.
+/** @throws {IoError} */
+function buildComponent(session: BuildSession, file: string, out: string | undefined, release: boolean, debug: boolean, sysroot: string | undefined): i64 {
+  const src = readFileSync(file, "utf8");
+  const output = out ?? `${basename(file, ".fsh")}.wasm`;
+  const dir = mkdtempSync(join(tmpdir(), "fishc-component-"));
+  const entry = join(dir, "component.fsh");
+  try {
+    const target = resolveTarget("wasm32-wasip2", sysroot);
+    const from = relative(dir, resolve(file));
+    const made = componentOf(src, from.startsWith(".") ? from : `./${from}`, packageName(file), basename(file, ".fsh"));
+    writeFileSync(entry, made.fish);
+    const glue = join(dir, "glue.c");
+    writeFileSync(glue, made.glue);
+    const wit = join(dir, "world.wit");
+    writeFileSync(wit, made.wit);
+    const core = join(dir, "core.wasm");
+    const embedded = join(dir, "embedded.wasm");
+    const warnings = linkedReactor(session, entry, core, glue, release, target, debug);
+    run(["wasm-tools", "component", "embed", wit, "--world", made.world, core, "-o", embedded]);
+    run(["wasm-tools", "component", "new", embedded, "-o", output]);
+    writeFileSync(`${output.endsWith(".wasm") ? output.slice(0, -5) : output}.wit`, made.wit);
+    for (const w of warnings) console.error(painted(w, file, src, "warning"));
+    return 0;
+  } catch (e) {
+    if (e instanceof CompileError) console.error(existsSync(entry) ? painted(e, entry, readFileSync(entry, "utf8")) : painted(e, file, src));
+    else console.error((e as { message: string }).message);
+    return 1;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// A library of `file` linked with the C `glue` into the core module of a component, `out`: a WASI
+// reactor, whose `_initialize` sets the program's constants up and whose exports the glue names.
+/** @throws {CompileError | Error | IoError | JsonError} */
+function linkedReactor(session: BuildSession, file: string, out: string, glue: string, release: boolean, target: Target, debug: boolean): CompileError[] {
+  const src = readFileSync(file, "utf8");
+  let { core, caches } = apart(session);
+  core.build = buildFor(core.build, target.triple, release);
+  let looked: string[] = [];
+  const made = compiledIn(newCompilation(core), src, file, release, "abort", true, false, debug, looked);
+  const pieces: Ref<string[]> = made.ir;
+  if (rustShim(made.loaded.rust, made.checked) !== undefined) refuseForeignRust(target);
+  let building = together(newSession(), caches);
+  let objects: string[] = [];
+  for (const o of cachedObjects(building, runtimeUnits(pieces, release, false, copyTarget(target)))) objects.push(o);
+  for (const o of mathObjects(building, [...target.compile])) objects.push(o);
+  const g: string[] = debug ? ["-g"] : [];
+  run([target.cc ?? "clang", ...target.compile, ...target.link, "-mexec-model=reactor", "-x", "ir", "-", "-x", "c", glue, "-x", "none", ...objects, "-o", out, ...optimization(release, target), ...g, "-lm", ...runtimeLinks(pieces, target)], pieces.join("\n"));
+  return made.checked.warnings;
+}
+
+// The name of the package holding `file`, or the file's own name when it is in none.
+function packageName(file: string): string {
+  const manifest = findManifest(dirname(resolve(file)));
+  if (manifest === undefined) return basename(file, ".fsh");
+  try {
+    return loadManifest(manifest).name;
+  } catch (_e) {
+    return basename(file, ".fsh");
+  }
+}
+
+// `fishc wit`: the WIT a wasm32-wasip2 build of `file` writes beside the component.
+function witFile(file: string): never {
+  if (!file.endsWith(".fsh")) fail(`fishc wit: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc wit: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    process.stdout.write(componentOf(src, file, packageName(file), basename(file, ".fsh")).wit);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc wit: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // The include flags `python3-config` gives for Python's headers.
 /** @throws {Error | IoError} */
 function pythonIncludes(): string[] {
@@ -4184,6 +4269,10 @@ async function main(): Promise<void> {
     const port = values.port ?? "3000";
     if (!/^\d{1,5}$/.test(port) || (parseInt(port) ?? 0) > 65535) fail(`fishc site: '--port ${port}' isn't a port; give one from 0 to 65535, 0 for any free one`);
     await watchSite(root, siteOut, port, siteBinary);
+  }
+  if (command === "wit") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("wit"));
+    witFile(named!);
   }
   if (command === "bind") {
     if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
@@ -4877,6 +4966,11 @@ async function main(): Promise<void> {
     if (profile !== false) fail(`${what}, and WASI has no signals to sample or report a profile with; leave out '${profilingFlag(profile)}'`);
     // --panic defaults to unwind, so only one written out is refused.
     if (panicName === "unwind" && Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic="))) fail(`${what}, which can't unwind, so a panic in it prints its message and exits with 101; leave out '--panic=unwind'`);
+  }
+  if (values.target === "wasm32-wasip2") {
+    if (llvm || leaks || links.length > 0 || values.timings === true || values.sbom === true || asJson) fail("fishc build: a wasm32-wasip2 build is a component made from the file's exports, which '--emit-llvm', '--leaks', '--link', '--timings', '--sbom' and '--json' don't apply to yet; leave them out");
+    const fromEnv = process.env.FISH_SYSROOT ?? "";
+    process.exit(buildComponent(sessionFor(), target!, out, release, values.debug === true, values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined)));
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
   if (values.arena !== undefined && !bare) fail("fishc build: '--arena' declares a microcontroller build's heap; build with '--target thumbv7em-none-eabihf' or '--target riscv32imc-unknown-none-elf'");
