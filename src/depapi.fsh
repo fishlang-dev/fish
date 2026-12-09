@@ -1,5 +1,6 @@
 // `fishc survey --deps`: each dependency's exports, as its declarations give them, sorted into
 // those Fish can type through a package's declarations and those it refuses, with why.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { analyze } from "./analysis.fsh";
 import type { Checked } from "./check.fsh";
@@ -36,9 +37,10 @@ function refusals(entry: string, specifier: string, names: string[], into: Mut<M
   let checked: Checked | undefined = undefined;
   let failed = "";
   try {
+    writeFileSync(entry, src);
     checked = analyze(newSession(), src, entry).checked;
   } catch (e) {
-    failed = e instanceof CompileError ? e.message : `fishc failed checking it: ${e instanceof Error ? e.message : "an internal error"}`;
+    failed = e instanceof CompileError ? e.message : `fishc failed checking it: ${e instanceof Error || e instanceof IoError ? e.message : "an internal error"}`;
   }
   if (checked === undefined) {
     if (names.length === 1) {
@@ -102,7 +104,19 @@ function surveyed(dir: string, name: string, dev: boolean): DependencyApi {
       why.set(n, e.message);
     }
   }
-  refusals(join(resolve(dir), "fish-survey-deps.fsh"), name, checking, why);
+  // Loading finds a program's packages from where its entry is on disk, so the program importing
+  // them is written to a directory of its own inside the project while it is checked.
+  let probe = "";
+  try {
+    probe = mkdtempSync(join(resolve(dir), ".fish-survey-deps-"));
+  } catch (e) {
+    out.problem = `can't make a directory to check the imports in: ${e.message}`;
+    return out;
+  }
+  refusals(join(probe, "deps.fsh"), name, checking, why);
+  try {
+    rmSync(probe, { recursive: true, force: true });
+  } catch (_e) {}
   out.exports.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   for (let i: usize = 0; i < out.exports.length; i++) {
     const r = why.get(out.exports[i]!.name);
