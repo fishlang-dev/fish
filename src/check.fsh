@@ -403,6 +403,10 @@ const MEMBERS = new Set(["field", "method", "constructor", "get", "set", "index"
 // A macro takes the declaration it is applied to, and no type parameters.
 /** @throws {CompileError} */
 function macroShape(f: Ref<Declared>) {
+  if (f.lint === true) {
+    lintShape(f);
+    return;
+  }
   const shape = `as in 'macro function ${f.name.replace(/-fsh\d+$/, "")}(input: Ast): Ast'`;
   if (f.typeParams.length > 0) throw new CompileError("E1103", `a macro takes no type parameters, ${shape}`, f.typeParams[0]!.start, f.typeParams[0]!.end);
   if (f.params.length === 0 || f.params.some((p) => p.rest)) throw new CompileError("E1103", `a macro takes the declaration it is applied to, then any arguments, ${shape}`, f.start, f.end);
@@ -411,6 +415,19 @@ function macroShape(f: Ref<Declared>) {
     throw new CompileError("E1103", "a macro's parameter takes the declaration it is applied to, so its type is 'Ast' or 'AstStmt'", f.params[0]!.start, f.params[0]!.end);
   }
   if (f.returnType === undefined) throw new CompileError("E1103", `a macro gives the declarations it makes, so it says so, ${shape}`, f.start, f.end);
+}
+
+// A `lint function` takes one declaration and gives what it finds there.
+/** @throws {CompileError} */
+function lintShape(f: Ref<Declared>) {
+  const shape = `as in 'lint function ${f.name.replace(/-fsh\d+$/, "")}(input: AstStmt): AstLint[]'`;
+  if (f.typeParams.length > 0) throw new CompileError("E1103", `a lint takes no type parameters, ${shape}`, f.typeParams[0]!.start, f.typeParams[0]!.end);
+  if (f.params.length !== 1 || f.params[0]!.rest) throw new CompileError("E1103", `a lint takes the declaration it reads and nothing else, ${shape}`, f.start, f.end);
+  const t = cloneParam(f.params[0]!).type;
+  if (t?.kind !== "ref" || (t.name !== "Ast" && t.name !== "AstStmt") || t.args.length > 0) {
+    throw new CompileError("E1103", "a lint's parameter takes the declaration it reads, so its type is 'Ast' or 'AstStmt'", f.params[0]!.start, f.params[0]!.end);
+  }
+  if (f.returnType === undefined) throw new CompileError("E1103", `a lint gives what it finds, so it says so, ${shape}`, f.start, f.end);
 }
 
 // A library is checked with `exportsToC` holding the names C and the Fish runtime already use,

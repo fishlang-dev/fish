@@ -132,6 +132,108 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
   }
 }
 
+// Runs the project's `lint function`s over each of its top-level declarations, once its macros
+// are expanded, and gives what they find as warnings at the spans they name, each under its lint's
+// name, which `// fish-ignore-next-line` and `@allow` take as they take a warning's. A project's
+// lints are those its own files declare; they read its own files, never a dependency's or std's,
+// and nothing a macro made, which its author can't change.
+/** @throws {CompileError | Error} */
+export function runLints(compilation: Mut<Compilation>, loaded: Mut<Loaded>, library: boolean, checkLints: MacroCheck): CompileError[] {
+  const own = loaded.modules.length > 0 ? loaded.modules[0]!.pkg : undefined;
+  const ours = (m: Ref<Module>) => m.pkg === own && !m.path.startsWith("std:");
+  // The lints, by where each is written in the project's files.
+  let starts = new Set<usize>();
+  for (const m of loaded.modules) {
+    if (!ours(m)) continue;
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (d.kind === "function" && d.lint === true) starts.add(d.start);
+    }
+  }
+  let found: CompileError[] = [];
+  if (starts.size === 0) return found;
+  const none: Site[] = [];
+  let { loaded: copy } = copied(compilation.ids, loaded, none);
+  const program = flatten(compilation, copy, library, true);
+  let lints = new Map<string, Func>();
+  for (const s of program) {
+    const d = declOf(s);
+    if (d.kind === "function" && d.lint === true && starts.has(d.start)) lints.set(d.name, cloneFunc(d));
+  }
+  const empty = new Set<usize>();
+  const made = checkLints(macroCompilation(compilation), macroProgram(program, lints, empty, []));
+  compilation.ids.last = made.tables.ids.last;
+  compilation.counts = { enums: made.tables.counts.enums, expansions: made.tables.counts.expansions, constants: made.tables.counts.constants, checks: made.tables.counts.checks };
+  let host = new MacroHost(made);
+  let members = new Set<string>();
+  let files = new Map<usize, Set<string>>();
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const m: Ref<Module> = loaded.modules[i]!;
+    files.set(i, namesIn(m));
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (d.kind === "enum") for (const x of d.members) members.add(x.name);
+    }
+  }
+  let hygiene: Hygiene = { declared: new Map(), namesIn: files, pins: new Set(), members, suffix: `@m${compilation.counts.expansions++}`, made: new Set() };
+  host.tables.hygienes.push(hygiene);
+  try {
+    for (const lint of lints.values()) lintAll(host, lint, loaded, compilation, ours, found);
+  } finally {
+    host.tables.hygienes.pop();
+  }
+  return found;
+}
+
+// Runs one lint over every declaration of the project's files, adding what it finds to `found`.
+/** @throws {CompileError | Error} */
+function lintAll(host: Mut<MacroHost>, lint: Ref<Func>, loaded: Ref<Loaded>, compilation: Ref<Compilation>, ours: (m: Ref<Module>) => boolean, found: Mut<CompileError[]>) {
+  const id = macroInstance(host, lint);
+  if (id === undefined) throw new CompileError("E1103", "a lint's parameter can't be an object type or an interface, which makes it generic; use 'Ast' or 'AstStmt'", lint.start, lint.end);
+  const returns = host.tables.arenas.instanceOf(id).returns;
+  if (typeof returns === "string" || host.tables.typing.kindOf(returns) === "literal") throw new CompileError("E1103", `a lint gives what it finds, as an 'AstLint[]', not '${host.tables.typing.show(returns)}'`, lint.start, lint.end);
+  const input = localType(host, id, lint.params[0]!);
+  const name = written(lint.name);
+  for (const m of loaded.modules) {
+    if (!ours(m)) continue;
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (!TOP_LEVEL.has(d.kind) || compilation.generated.has(d) || (d.kind === "function" && d.macro)) continue;
+      const value = inputValue(host.tables, cloneStmt(d), input, lint.params[0]!);
+      const result = comptimeCall(host, id, [value], { start: d.start, end: d.end });
+      for (const v of givenValues(result)) found.push(linted(v, name, d));
+    }
+  }
+}
+
+// A warning for one thing a lint found: its message, at the node it names, or at the declaration
+// it read when that node is one the lint made, with no place in the source.
+/** @throws {Error} */
+function linted(v: Ref<Value>, name: string, d: Ref<Stmt>): CompileError {
+  if (v !== null && typeof v === "object" && v.kind === "member") return linted(v.value, name, d);
+  if (v === null || typeof v !== "object" || v.kind !== "record") throw new Error("internal error: a lint gave something other than an AstLint");
+  const message = textIn(v.fields.get("message"));
+  const held = v.fields.get("at");
+  const at = nodeIn(held);
+  let start = d.start;
+  let end = d.end;
+  if (at !== null && typeof at === "object" && at.kind === "record") {
+    const from = at.fields.get("start");
+    const to = at.fields.get("end");
+    if (typeof from === "bigint" && typeof to === "bigint" && to > from) {
+      start = Number(from.toString())! as usize;
+      end = Number(to.toString())! as usize;
+    }
+  }
+  return new CompileError(name, message !== undefined ? message : "", start, end);
+}
+
+// The node a value holds, through an enum member.
+function nodeIn(v: Ref<Value | undefined>): Ref<Value | undefined> {
+  if (v !== null && typeof v === "object" && v.kind === "member") return nodeIn(v.value);
+  return v;
+}
+
 // The expansion takes the decorated statement's place, its statements in order.
 function placeExpansion(statements: Mut<Stmt[]>, at: i64, out: Stmt[]) {
   statements.splice(at, 1);
@@ -151,7 +253,7 @@ function builtinOnly(loaded: Ref<Loaded>, sites: Ref<Site[]>): boolean {
     if (m.path.startsWith("std:")) continue;
     for (const s of m.statements) {
       const d = declOf(s);
-      if (d.kind === "function" && d.macro) return false;
+      if (d.kind === "function" && d.macro && d.lint !== true) return false;
     }
   }
   for (const site of sites) {
@@ -705,7 +807,7 @@ function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
   let found = new Map<string, Func>();
   for (const s of program) {
     const d = declOf(s);
-    if (d.kind === "function" && d.macro) found.set(d.name, cloneFunc(d));
+    if (d.kind === "function" && d.macro && d.lint !== true) found.set(d.name, cloneFunc(d));
   }
   return found;
 }
