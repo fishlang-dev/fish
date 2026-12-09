@@ -590,7 +590,8 @@ export class Glue<H extends CodegenHost> {
         cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${rest!.i}`);
         return x;
       };
-      if (rest !== undefined && order.length === 0) {
+      const tail = this.host.tupleTailOrder(object);
+      if (rest !== undefined && order.length === 0 && tail.length === 0) {
         const many2 = many(this.host);
         this.jsonElements(w, many2, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element);
         return;
@@ -609,7 +610,14 @@ export class Glue<H extends CodegenHost> {
       }
       if (rest !== undefined) {
         const many3 = many(this.host);
-        this.jsonElements(w, many3, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, true);
+        this.jsonElements(w, many3, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, true, order.length > 0);
+        for (let k: usize = 0; k < tail.length; k++) {
+          if (k === 0) this.invocation().afterRest(many3, order.length, (cg) => new Glue(cg).jsonRaw(w, ","));
+          else this.jsonRaw(w, ",");
+          const x = this.host.temp();
+          this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`);
+          this.jsonWrite(w, x, as[tail[k]!.i]!.type);
+        }
       }
       this.jsonRaw(w, "]");
       return;
@@ -671,7 +679,9 @@ export class Glue<H extends CodegenHost> {
   }
 
   // `bare` writes the elements alone, each after a comma, as a rest tuple's follow its fixed ones.
-  jsonElements(this: Mut<this>, w: string, v: string, t: ArrayType | FixedType, written: Type, bare = false) {
+  // `bare` writes the elements without brackets, each after a comma unless `leading` is false,
+  // when the first has none.
+  jsonElements(this: Mut<this>, w: string, v: string, t: ArrayType | FixedType, written: Type, bare = false, leading = true) {
     const lower2 = this.host.tables.typing.lower(this.host.tables.typing.rec(t).element);
     const element = this.host.llvm(lower2);
     const [length, data] = [this.host.temp(), this.host.temp()];
@@ -695,8 +705,8 @@ export class Glue<H extends CodegenHost> {
     this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
     this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
     this.host.startBlock(loop);
-    const first = bare ? "false" : this.host.temp();
-    if (!bare) this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
+    const first = bare && leading ? "false" : this.host.temp();
+    if (!(bare && leading)) this.host.emit(`${first} = icmp eq i64 ${i}, 0`);
     this.host.emit(`br i1 ${first}, label %${item}, label %${comma}`);
     this.host.startBlock(comma);
     this.jsonRaw(w, ",");

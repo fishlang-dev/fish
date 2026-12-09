@@ -1032,6 +1032,34 @@ export class Calls<C extends Context> {
     return now !== undefined ? this.untupleNow(now) : this.untupleNow(given);
   }
 
+  // `t.at(k)` on a tuple, k a number written in place: the element at k, counted from the end
+  // when negative, as JavaScript's `at` counts. Anything else is left to the method call.
+  /** @throws {CompileError} */
+  tupleAt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } | undefined {
+    if (e.args.length !== 1 || e.typeArgs.length > 0 || callee.optional || e.optional) return undefined;
+    const a: Ref<Expr> = e.args[0]!;
+    const k = a.kind === "int" ? a.value : a.kind === "unary" && a.op === "-" && a.operand.kind === "int" ? -a.operand.value : undefined;
+    if (k === undefined) return undefined;
+    if (callee.object.kind === "ident") this.ctx.exprsState.objects.add(callee.object.id);
+    const through = this.ctx.value(callee.object);
+    this.ctx.exprsState.once.add(callee.object.id);
+    const held = isRefType(this.typing(), through) ? this.typing().rec(through).to : through;
+    if (!this.typing().isTuple(held) || this.typing().rec(held as ObjectType).match === true) return undefined;
+    const tuple = held as ObjectType;
+    const r = this.typing().rec(tuple);
+    const head = BigInt(this.typing().elementsOf(tuple).length);
+    const tail = BigInt(this.typing().tailOf(tuple).length);
+    let name: string | undefined = undefined;
+    const required = r.required !== undefined ? BigInt(r.required) : head;
+    if (k >= 0n && k < required) name = String(k);
+    else if (k < 0n && -k <= tail) name = String(k);
+    else if (k < 0n && r.rest === undefined && r.required === undefined && -k <= head) name = String(head + k);
+    if (name === undefined) throw new CompileError("E0117", `'${this.typing().show(tuple)}' has no element known to be at ${k}`, a.start, a.end);
+    const at = { start: e.start, end: e.end };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "member", object: cloneExpr(callee.object), name, optional: false, ...at });
+    return this.receivers().callMade(made);
+  }
+
   /** @throws {CompileError} */
   private untupleNow(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind !== "index") return false;
@@ -1050,6 +1078,9 @@ export class Calls<C extends Context> {
     const count = this.typing().elementsOf(object as ObjectType).length;
     if (e.index.kind !== "int") throw new CompileError("E0117", `a tuple's element is named by a number written in place, like '[0]'; '${this.typing().show(object)}' has no element for a computed index`, e.index.start, e.index.end);
     const n = e.index.value;
+    // Past the elements before a rest that more elements follow, an index may land in either.
+    const tail = this.typing().tailOf(object as ObjectType).length;
+    if (n >= BigInt(count) && tail > 0) throw new CompileError("E0117", `an element of '${this.typing().show(object)}' past its first ${count} is read from the end, as '.at(-1)' reads the last`, e.index.start, e.index.end);
     // Past a rest tuple's fixed elements, an index reads its array, panicking past the end.
     if (n >= BigInt(count) && this.typing().rec(object as ObjectType).rest !== undefined) {
       const at = { start: e.index.start, end: e.index.end };

@@ -1314,7 +1314,7 @@ class Interpreter<H extends ComptimeHost> {
     let length = this.host.tables.typing.rec(type).required ?? count;
     for (let i = length; i < count; i++) if (this.unwrap(t.fields.get(String(i))) !== null) length = i + 1;
     const rest = t.fields.get("...");
-    return BigInt(length + (isItems(rest) ? rest.items.length : 0));
+    return BigInt(length + (isItems(rest) ? rest.items.length : 0) + this.host.tables.typing.tailOf(type).length);
   }
 
   /** @throws {CompileError | Jump | Stop | Thrown} */

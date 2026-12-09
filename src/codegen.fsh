@@ -1896,11 +1896,21 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const fields = this.tables.typing.rec(t).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f = copyField(fields[i]!);
-      if (f.name !== "...") fixed.push({ f, i });
-      else if (rest === undefined) rest = { f, i };
+      if (f.name === "...") {
+        if (rest === undefined) rest = { f, i };
+      } else if (!f.name.startsWith("-")) fixed.push({ f, i });
     }
     fixed.sort((a, b) => parseInt(a.f.name)! - parseInt(b.f.name)!);
     return [fixed, rest];
+  }
+
+  // The elements after a tuple's rest, in order, with where each is in its fields.
+  tupleTailOrder(t: ObjectType): { f: Field; i: usize }[] {
+    let tail: { f: Field; i: usize }[] = [];
+    const fields = this.tables.typing.rec(t).fields;
+    for (let i: usize = 0; i < fields.length; i++) if (fields[i]!.name.startsWith("-")) tail.push({ f: copyField(fields[i]!), i });
+    tail.sort((a, b) => parseInt(a.f.name)! - parseInt(b.f.name)!);
+    return tail;
   }
 
   // Whether an expression is an Option a link of an optional chain reads through.

@@ -260,6 +260,7 @@ export interface CodegenHost extends PrintHost {
   placeOf(at: Ref<Span>): string;
   // A tuple's fixed elements in order, with where each is in its fields, and its rest array's.
   tupleOrder(t: ObjectType): [{ f: Field; i: usize }[], { f: Field; i: usize } | undefined];
+  tupleTailOrder(t: ObjectType): { f: Field; i: usize }[];
   // Whether an expression is an Option a link of an optional chain reads through.
   unwraps(object: Ref<Expr>): boolean;
   throwing(returns: Type, throws: Type): string;

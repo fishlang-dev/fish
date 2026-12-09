@@ -3763,7 +3763,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // A rest tuple's array is its elements from where its fixed ones end, as `t[1...]`.
     const lowered = local !== undefined ? cx.tables.typing.lower(cx.tables.arenas.localOf(local).type) : undefined;
     const held = this.record(cx, lowered);
-    const start = held?.kind === "object" && held.rest !== undefined ? held.fields.length - 1 : undefined;
+    const start = held?.kind === "object" && held.rest !== undefined ? held.fields.filter((f) => /^\d+$/.test(f.name)).length : undefined;
     // The collection a class extending Map or Set embeds reads as the object itself.
     const named = fields.filter((part) => part !== EMBEDDED).map((part, i) => (part === "..." ? (i === 0 && start !== undefined ? `[${start}...]` : "[...]") : part === "[]" ? "[...]" : part));
     return [name, ...named].join(".").replaceAll(".[", "[").replace(/\.(\d+)(?=\.|\[|$)/g, "[$1]");

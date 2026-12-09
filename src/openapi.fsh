@@ -10,7 +10,7 @@ import {
   copyField,
   isFloat,
   literalText,
-  tupleElements,
+  tupleElements, tupleTail,
   type ClassType,
   type Field,
   type Type,
@@ -207,8 +207,11 @@ function shapeOf(
             required !== undefined && i >= required,
           ),
         );
-      const least = required !== undefined ? required : items.length;
-      return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${rest !== undefined ? schemaOf(typing, rest, components) : "false"}}`;
+      // JSON Schema has no items after the rest's, so they are among what the rest may hold.
+      const tail = tupleTail(typing.rec(t).fields);
+      const least = (required !== undefined ? required : items.length) + tail.length;
+      const after = rest !== undefined && tail.length > 0 ? `{"anyOf":[${[rest, ...tail].map((u) => schemaOf(typing, u, components)).join(",")}]}` : rest !== undefined ? schemaOf(typing, rest, components) : "false";
+      return `{"type":"array","prefixItems":[${items.join(",")}],"minItems":${least},"items":${after}}`;
     }
     case "variant": {
       // A data enum's member is its name alone, or an object of its name and what it holds.
