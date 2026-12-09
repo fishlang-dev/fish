@@ -1,7 +1,8 @@
 import { abstractIn, cloneSignature, inherited, instantiated, shownName } from "./classes.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt } from "./parser.fsh";
+import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
+import { JSON_VALUE_NAME } from "./std.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -1653,5 +1654,32 @@ export class Expecting<C extends Context> {
   lends(this: Mut<this>, a: Ref<Expr>): boolean {
     const arg9271_1 = this.ctx.held().coercions.get(a) ?? this.ctx.held().types.get(a)!;
     return this.typing().holdsRef(arg9271_1);
+  }
+
+  // Whether `t` is the dynamic `Json` value, or a reference to one: its union, or a union holding
+  // it, as a Map's `get` gives `Json | null`.
+  /** @throws {CompileError} */
+  jsonValue(this: Mut<this>, t: Type): boolean {
+    if (!this.ctx.decls().aliases.has(JSON_VALUE_NAME)) return false;
+    const r = recOf(this.typing(), t);
+    const held = r !== undefined && r.kind === "ref" ? r.to : t;
+    const named: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: 0, end: 0 };
+    const json = this.ctx.resolveType(named);
+    const want = this.unionParts(json);
+    const got = this.unionParts(held);
+    return got.length === want.length && got.every((m) => want.includes(m));
+  }
+
+  // A union's members, a member standing for a union taken apart too.
+  private unionParts(this: Mut<this>, t: Type): Type[] {
+    const r = recOf(this.typing(), this.typing().unfold(t));
+    if (r === undefined || r.kind !== "union") return [t];
+    let parts: Type[] = [];
+    for (const m of r.members) {
+      const inner = recOf(this.typing(), this.typing().unfold(m));
+      const members = inner !== undefined && inner.kind === "union" ? inner.members : [m];
+      for (const x of members) if (!parts.includes(x)) parts.push(x);
+    }
+    return parts;
   }
 }

@@ -344,7 +344,7 @@ export class Operations<C extends Context> {
       const lowered = this.ctx.tables().typing.lower(object);
       return this.library().regexMember(e, rx, lowered !== rx);
     }
-    if (orKind === "union" && !this.receivers().linked(e) && this.library().jsonValue(through)) return this.library().jsonField(e);
+    if (orKind === "union" && !this.receivers().linked(e) && this.expecting().jsonValue(through)) return this.library().jsonField(e);
     const shared = orKind === "union" ? unionField(this.ctx.tables().typing, object as UnionType, e.name, e) : undefined;
     if (shared !== undefined) {
       this.loadThrough(e, object, through);

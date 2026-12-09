@@ -784,6 +784,10 @@ export class Coercion<C extends Context> {
     if (target.kind === "ident" && this.ctx.lookup(target.name, undefined) === undefined && this.ctx.tables().cGlobals.has(target.name)) return this.ctx.cGlobal(target, true);
     if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
+    const over = target.kind === "member" ? this.ctx.held().types.get(target.object) : undefined;
+    if (target.kind === "member" && over !== undefined && this.expecting().jsonValue(over)) {
+      throw new CompileError("E0502", `a 'Json' value's properties are read, not written; narrow it with 'instanceof Map' and call 'set', as in 'if (v instanceof Map) v.set("${target.name}", x)'`, target.start, target.end);
+    }
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     intoMember(tb.typing, target, tb.arenas.instanceOf(checking).types);
