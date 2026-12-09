@@ -56,6 +56,7 @@ export const COMMANDS: Command[] = [
   { name: "parse", summary: "print a file's syntax tree", usage: ["fishc parse <file.fsh>"] },
   { name: "expand", summary: "print a file with its macros, decorators and derives expanded", usage: ["fishc expand <file.fsh>"] },
   { name: "type", summary: "print the type and declaration site at a position in a file", usage: ["fishc type <file.fsh>:<line>:<col>"] },
+  { name: "dts", summary: "write a fish.d.ts of Fish's built-ins and std, so tsc and editors check .fsh files", usage: ["fishc dts [-o <out>]"] },
   { name: "lsp", summary: "serve the language server over stdio", usage: ["fishc lsp [--log <path>]"] },
   { name: "mcp", summary: "serve checks, types, borrow explanations, surveys and fixes to coding agents over MCP on stdio", usage: ["fishc mcp"] },
   { name: "daemon", summary: "keep builds warm in the background for later builds and checks", usage: ["fishc daemon"] },

@@ -64,6 +64,7 @@ import { compareRuns } from "./compare.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
+import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
 import { infoOf, jsonSchemaOf, openapiOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
@@ -4163,6 +4164,17 @@ async function main(): Promise<void> {
     if (positionals.length !== 1 || flags.some((k) => k !== "panic" && k !== "sysroot")) fail(usageOf("doctor"));
     const sysroot = values.sysroot ?? process.env.FISH_SYSROOT;
     process.exit(doctor(sysroot !== undefined && sysroot !== "" ? sysroot : undefined));
+  }
+  if (command === "dts") {
+    if (positionals.length !== 1 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("dts"));
+    try {
+      const text = fishDeclarations();
+      if (values.out !== undefined) writeFileSync(values.out!, text);
+      else process.stdout.write(text);
+    } catch (e) {
+      fail(`fishc dts: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
   }
   if (command === "completions") {
     const script = named === undefined ? undefined : completionScript(named!);
