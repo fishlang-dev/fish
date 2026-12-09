@@ -655,7 +655,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
   const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
-  // The libraries a program gets by naming them; JsError also comes with any package.
+  // The libraries a program gets by naming them; JsError also comes with any package, and with
+  // any JsValue, whose call throws one.
   // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
   const fuzzed = httpUsed && (fuzzBuild || uses(compilation, seen, fuzzing, ["__fuzzRoutes"]));
   if (fuzzed) {
@@ -665,7 +666,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const jsonUsed = fuzzed || forwarded || uses(compilation, seen, json, ["Json", "JSON"]);
   const jsonNameUsed = uses(compilation, seen, jsonName, ["Json"]);
   const astUsed = uses(compilation, seen, ast, [...astNames, "quote", "quoteType"]);
-  const jsUsed = uses(compilation, seen, js, ["JsError"]) || packages;
+  const jsUsed = uses(compilation, seen, js, ["JsError", "JsValue"]) || packages;
   const dataViewUsed = uses(compilation, seen, dataView, ["DataView"]);
   const bufferUsed = seen.names.has("Buffer") || seen.names.has("BufferEncoding");
   const btoaUsed = uses(compilation, seen, btoa, ["btoa"]);

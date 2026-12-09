@@ -190,6 +190,8 @@ export const RUNTIME = [
   "declare i32 @fsh_rt_js_has(ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_export(ptr, i64, ptr, ptr)",
   "declare ptr @fsh_rt_js_call(ptr, ptr, i64, ptr, ptr)",
+  "declare ptr @fsh_rt_js_apply(ptr, i64, ptr, ptr, ptr)",
+  "declare ptr @fsh_rt_js_invoke(ptr, ptr, i64, ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_of_string(ptr)",
   "declare ptr @fsh_rt_js_of_number(double)",
   "declare ptr @fsh_rt_js_of_boolean(i32)",

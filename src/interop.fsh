@@ -1174,7 +1174,7 @@ export class Interop<C extends Context> {
   private jsProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): Type {
     if (this.typing().rec(t).of === "void") {
       if (this.ctx.exprsState.writing === e.id) throw new CompileError("E1005", "writing a JS value's properties isn't supported yet; a 'JsValue' is read with 'get'", e.start, e.end);
-      if (["get", "at", "has"].includes(e.name)) throw new CompileError("E1005", `'${e.name}' is a method of a 'JsValue'; call it, as in '${this.receivers().placeText(e)}(...)'`, e.start, e.end);
+      if (["get", "at", "has", "call", "invoke"].includes(e.name)) throw new CompileError("E1005", `'${e.name}' is a method of a 'JsValue'; call it, as in '${this.receivers().placeText(e)}(...)'`, e.start, e.end);
       throw new CompileError("E1005", `a 'JsValue' could be anything, as an 'unknown' could, so it has no property '${e.name}' to use; read one with '${this.receivers().placeText(e.object)}.get("${e.name}")'`, e.start, e.end);
     }
     const shape = this.typing().jsShape(t);
@@ -1218,8 +1218,9 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   private jsAccessor(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
+    if (name === "call" || name === "invoke") return this.jsInvoke(e, name);
     const takes: Type | undefined = name === "get" || name === "has" ? "string" : name === "at" ? "i64" : undefined;
-    if (takes === undefined) throw new CompileError("E1005", `a 'JsValue' has no method '${name}': its own are 'get', 'at' and 'has', and it is narrowed with 'typeof' to read it`, callee.start, callee.end);
+    if (takes === undefined) throw new CompileError("E1005", `a 'JsValue' has no method '${name}': its own are 'get', 'at', 'has', 'call' and 'invoke', and it is narrowed with 'typeof' to read it`, callee.start, callee.end);
     const what = takes === "i64" ? "an index, as an 'i64'" : "a key, as a 'string'";
     if (e.args.length !== 1) throw new CompileError("E0504", `'${name}' takes ${what}`, e.start, e.end);
     this.ctx.expect(e.args[0]!, takes);
@@ -1228,6 +1229,29 @@ export class Interop<C extends Context> {
     this.ctx.coerce(e.args[0]!, given, takes, message);
     this.ctx.tables().jsAccessors.addId(e.id);
     return { type: name === "has" ? "boolean" : this.ctx.tables().typing.blockType("JsValue"), what: `'${name}'` };
+  }
+
+  // `v.call(...args)` calls a JsValue, and `v.invoke("m", ...args)` its method `m` with it as
+  // `this`: each argument goes to JS as a package's `any` parameter takes it, the call gives a
+  // JsValue, and what JS throws is a JsError.
+  /** @throws {CompileError} */
+  private jsInvoke(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
+    const js = this.ctx.tables().typing.blockType("JsValue");
+    let first: usize = 0;
+    if (name === "invoke") {
+      const usage = "'invoke' takes the method's name, as a 'string', then its arguments, as in 'v.invoke(\"push\", 1)'";
+      if (e.args.length === 0 || e.args[0]!.kind === "spread") throw new CompileError("E0504", usage, e.start, e.end);
+      this.ctx.expect(e.args[0]!, "string");
+      const given = this.ctx.value(e.args[0]!);
+      this.ctx.coerce(e.args[0]!, given, "string", `'invoke' takes the method's name, as a 'string', not '${this.typing().show(given)}'`);
+      first = 1;
+    }
+    for (let i = first; i < e.args.length; i++) this.jsArg(e.args[i]!, js);
+    this.ctx.tables().jsCrossings.addId(e.id);
+    this.ctx.tables().jsAccessors.addId(e.id);
+    const error = this.ctx.view().arenas.classOf(this.ctx.classes().get("JsError")!).type;
+    this.ctx.raise(e, error, `'${name}'`);
+    return { type: js, what: `'${name}'` };
   }
 
   // A JS handle's method, called with its declared parameters.

@@ -39,6 +39,7 @@ export class Dynamic<H extends CodegenHost> {
       const get2 = this.host.cur().types.get(e);
       return this.host.jsMethod(handle, callee.name, e.args, get2, `'${callee.name}' of '${this.host.tables.typing.show(t)}' gave`, e);
     }
+    if (this.host.tables.jsAccessors.has(e) && (callee.name === "call" || callee.name === "invoke")) return this.host.jsInvoke(e, handle, callee.name === "invoke");
     if (this.host.tables.jsAccessors.has(e)) {
       const [made, has] = [this.host.temp(), this.host.temp()];
       const at = callee.name === "at" ? `i64 ${this.host.value(e.args[0]!, false)}` : `ptr ${this.host.value(e.args[0]!, false)}`;

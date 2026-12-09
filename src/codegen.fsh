@@ -2604,6 +2604,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.jsValues().jsMethod(object, name, args, gives, what, at);
   }
 
+  jsInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, handle: string, invoking: boolean): string {
+    return this.jsValues().jsInvoke(e, handle, invoking);
+  }
+
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string {
     return this.jsValues().fromJs(box, type, what, at);
   }
