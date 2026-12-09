@@ -46,7 +46,7 @@ export const COMMANDS: Command[] = [
   { name: "routes", summary: "list the routes a program's routers serve, in the order each tries them", usage: ["fishc routes <file.fsh>"] },
   { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
   { name: "site", summary: "render a site's Markdown pages through its JSX layout, or serve it reloading as it changes", usage: ["fishc site build [<dir>] [-o <out>]", "fishc site serve [<dir>] [-o <out>] [--port <n>]"] },
-  { name: "db", summary: "write Fish types for a database's tables", usage: ["fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]"] },
+  { name: "db", summary: "write Fish types for a database's tables, or the SQL migrating one set of tables to another", usage: ["fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]", "fishc db diff <from> <to> [--dialect postgres|sqlite] [-o <out.sql>]"] },
   { name: "wit", summary: "print the WIT a wasm32-wasip2 build of a file exports and imports", usage: ["fishc wit <file.fsh>"] },
   { name: "bind", summary: "write Fish declarations for a C header", usage: ["fishc bind c <header.h> [-o <out.fsh>] [-- <clang flags>...]"] },
   { name: "bloat", summary: "list a program's functions and generic instances by code size", usage: ["fishc bloat <file.fsh> [--release] [--top <n>] [--json]", "fishc bloat <binary> [--top <n>] [--json]", "fishc bloat --diff <before.json> <after.json> [--top <n>]"] },

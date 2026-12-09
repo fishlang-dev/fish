@@ -46,10 +46,12 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["@opentelemetry/api", "@opentelemetry/sdk-node", "@opentelemetry/sdk-trace-node", "@opentelemetry/sdk-trace-base", "@opentelemetry/exporter-trace-otlp-http", "@opentelemetry/instrumentation-http", "@opentelemetry/instrumentation-undici", "@opentelemetry/instrumentation-pg"], IN_STD("the std:trace module"));
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
+  add(m, ["lmdb", "node-lmdb", "level", "classic-level", "leveldown"], IN_STD("std:kv's KvStore"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
   m.set("kysely-codegen", IN_STD("fishc db pull, writing a DB type from a live Postgres or SQLite schema"));
+  m.set("drizzle-kit", IN_STD("fishc db diff, writing SQL migrations from changed table types"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));

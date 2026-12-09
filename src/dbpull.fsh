@@ -9,30 +9,37 @@ export type DbColumn = { table: string; column: string; type: string; nullable: 
 
 export type Dialect = "postgres" | "sqlite";
 
-// The program fishc builds to read a database's columns: it prints them as JSON, or why they
-// can't be read on stderr, exiting 1. A SQLite file is opened read-only, so nothing is made or
-// changed; an INTEGER PRIMARY KEY alone in its table is the rowid, which is never null.
+// The program fishc builds to read a database's columns, or with a second argument `views` the
+// names of its views: it prints them as JSON, or why they can't be read on stderr, exiting 1. A
+// SQLite file is opened read-only, so nothing is made or changed; an INTEGER PRIMARY KEY alone in
+// its table is the rowid, which is never null.
 export const PULL_PROGRAM = `import { Pool } from "std:postgres";
 import { Database } from "std:sqlite";
 
 type Column = { table: string; column: string; type: string; nullable: i64 };
+type View = { name: string };
 
 const POSTGRES = "select c.table_name as \\"table\\", c.column_name as \\"column\\", c.udt_name as \\"type\\", case when c.is_nullable = 'YES' then 1 else 0 end as nullable from information_schema.columns c where c.table_schema = current_schema() order by c.table_name, c.ordinal_position";
 
 const SQLITE = "select m.name as \\"table\\", p.name as \\"column\\", p.type as \\"type\\", case when p.\\"notnull\\" = 1 or (p.pk = 1 and upper(p.type) = 'INTEGER' and (select count(*) from pragma_table_info(m.name) k where k.pk > 0) = 1) then 0 else 1 end as nullable from sqlite_master m join pragma_table_info(m.name) p where m.type in ('table', 'view') and m.name not like 'sqlite_%' order by m.name, p.cid";
 
+const POSTGRES_VIEWS = "select table_name as name from information_schema.views where table_schema = current_schema()";
+
+const SQLITE_VIEWS = "select name from sqlite_master where type = 'view'";
+
 async function main(): Promise<void> {
   const url = process.argv.length > 2 ? process.argv[2] : "";
+  const views = process.argv.length > 3 && process.argv[3] === "views";
   try {
-    let found: Column[] = [];
     if (url.startsWith("postgres://") || url.startsWith("postgresql://")) {
       const pool = await Pool.connect(url);
-      found = await pool.query<Column>(POSTGRES);
+      if (views) console.log(JSON.stringify(await pool.query<View>(POSTGRES_VIEWS)));
+      else console.log(JSON.stringify(await pool.query<Column>(POSTGRES)));
     } else {
       const db = await Database.open(url, { readonly: true });
-      found = await db.query<Column>(SQLITE);
+      if (views) console.log(JSON.stringify(await db.query<View>(SQLITE_VIEWS)));
+      else console.log(JSON.stringify(await db.query<Column>(SQLITE)));
     }
-    console.log(JSON.stringify(found));
   } catch (e) {
     console.error(e.message);
     process.exit(1);

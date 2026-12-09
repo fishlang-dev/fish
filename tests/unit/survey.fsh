@@ -799,6 +799,14 @@ test("better-sqlite3 and sqlite3 are replaced by std:sqlite", () => {
   done(dir);
 });
 
+test("lmdb and level are replaced by std:kv", () => {
+  const dir = project([["package.json", '{"dependencies":{"lmdb":"3","level":"8"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:kv's KvStore false", "std:kv's KvStore false"], "the equivalents");
+  done(dir);
+});
+
 test("the AWS SDK's S3 packages are replaced by std:s3", () => {
   const dir = project([["package.json", '{"dependencies":{"@aws-sdk/client-s3":"3","@aws-sdk/s3-request-presigner":"3"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
@@ -820,6 +828,14 @@ test("kysely-codegen is replaced by fishc db pull", () => {
   const d = depsOf(dir);
   same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
   list(equivalents(d), ["fishc db pull, writing a DB type from a live Postgres or SQLite schema false"], "the equivalents");
+  done(dir);
+});
+
+test("drizzle-kit is replaced by fishc db diff", () => {
+  const dir = project([["package.json", '{"dependencies":{"drizzle-kit":"0.30"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db diff, writing SQL migrations from changed table types false"], "the equivalents");
   done(dir);
 });
 
