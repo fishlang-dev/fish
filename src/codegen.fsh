@@ -20,6 +20,7 @@ import { fileEnd, fileStart, partEnd, partStart, tookNotes, type SqlSchemaFile, 
 import { readStylesheet, shaken } from "./css.fsh";
 import { allWords, byteSize } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
+import { dtraceSymbols, probeKind, semaphoreGlobal } from "./probes.fsh";
 import { isDyn } from "./context.fsh";
 import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, CLOSING, THROWING, declared, definesIn, escaped, lazyState, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
@@ -560,6 +561,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           this.out.push("");
           continue;
         }
+        if (this.bodyAt(instance).probe === true) {
+          this.declareProbe(instance);
+          continue;
+        }
         if (shimmed(this.tables.typing, this.inst(instance))) {
           this.transfers().declareShim(instance);
           continue;
@@ -635,6 +640,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
           for (const j of [i, i + 1, ...more]) field(this, `%loop${j}`, j);
         }
         for (const i of this.inst(instance).frame!.awaits.values()) field(this, `%await${i}`, i);
+        for (const [e, i] of this.inst(instance).frame!.matches) {
+          field(this, `%match${i}`, i);
+          const gives = this.inst(instance).types.get(e);
+          if (gives !== undefined && gives !== "void" && gives !== "never") field(this, `%match${i + 1}`, i + 1);
+        }
+        for (const i of this.inst(instance).frame!.copies.values()) field(this, `%copy${i}`, i);
         const frameFields = this.tables.typing.rec(machine!).frame;
         for (let i: usize = 0; i < frameFields.length; i++) {
           if (frameFields[i]!.name === GIVEN_RETURN) field(this, "%given.return", i);
@@ -1055,6 +1066,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.pointed.set(i, { result, any: result !== undefined || params.some((p) => p !== "") || lent.some((l) => l), params, lent });
     }
     return this.pointed.get(i)!.clone();
+  }
+
+  // What a probe's call sites refer to: DTrace's two symbols, or the semaphore stapsdt reads.
+  declareProbe(this: Mut<this>, instance: InstanceId): void {
+    const name = this.bodyAt(instance).name;
+    const params = this.inst(instance).signature!;
+    const kind = probeKind(this.tables.session.build?.triple ?? "", process.platform);
+    if (kind === "dtrace") {
+      const symbols = dtraceSymbols(name, params);
+      this.out.push(`declare void ${symbols.probe}(${params.map((t) => (t === "string" ? "ptr" : "i64")).join(", ")})`);
+      this.out.push(`declare i32 ${symbols.enabled}()`);
+      this.out.push("");
+    } else if (kind === "stapsdt") this.globals.push(semaphoreGlobal(name));
   }
 
   // The parameters a body borrows from its caller: a string or bigint it never assigns, by name

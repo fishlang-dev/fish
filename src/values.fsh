@@ -430,7 +430,23 @@ export class Expressions<C extends Context> implements Union<C> {
     let lifted: BodyId | undefined = undefined;
     if (callee.kind === "ident") {
       const local = this.expecting().localGeneric(callee.name);
+      // One taking locals of the body around it is passed them after the call's own arguments,
+      // once: they are written at the callee, where no argument of the call's own can be.
+      const env: string[] = local !== undefined && local.env !== undefined ? local.env.slice() : [];
       if (local !== undefined) lifted = local.bodyId;
+      const enough = e.args.length >= env.length;
+      const from = enough ? e.args.length - env.length : 0;
+      const passed = enough && env.every((n, i) => {
+        const a: Ref<Expr> = e.args[from + (i as usize)]!;
+        return a.kind === "ident" && a.name === n && a.start === callee.start;
+      });
+      if (lifted !== undefined && env.length > 0 && !passed) {
+        let args: Expr[] = e.args.slice();
+        for (const n of env) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: callee.start, end: callee.end });
+        const tb = this.ctx.tables();
+        const made = tb.rewrites.replace(e, withArgs(e, args));
+        if (made.kind === "call") return this.calls().calleeFound(made, lifted);
+      }
     }
     if (lifted === undefined) {
       const target = this.calls().genericTarget(callee, receiver);
