@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Tables, Kind, Verdict } from "./compilation.fsh";
 import type { InstanceId } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -207,8 +207,7 @@ function intoMemberAt(typing: Mut<Typing>, e: Ref<Expr>, target: Ref<Expr>, type
     const o = object === undefined || typeof object === "string" ? undefined : typing.rec(object);
     // A union of string literals is a string, which the string rules reject writing to.
     if (o !== undefined && o.kind === "union" && !o.members.every((m) => textLiteral(typing, m))) {
-      const what = action === "assign to" ? `assign to '${e.name}'` : `${action} '${e.name}'`;
-      throw new CompileError("E0109", `can't ${what} through '${typing.show(object!)}'; narrow it to one member first`, target.start, target.end);
+      throw action === "assign to" ? catalogued("E0109", "expr.assignThroughUnion", [e.name, typing.show(object!)], target.start, target.end) : catalogued("E0109", "unions.throughUnion", [action, e.name, typing.show(object!)], target.start, target.end);
     }
     intoMemberAt(typing, e.object, target, types, action);
   }
@@ -254,13 +253,13 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: R
   const held = l !== undefined && l.kind === "ref" ? l.to : left;
   const h = typeof held === "string" ? undefined : host.ctx.tables().typing.rec(held);
   if (h !== undefined && h.kind === "dyn") {
-    throw new CompileError("E0109", `a '${host.ctx.tables().typing.show(held)}' keeps no record of its value's class, so 'instanceof' can't test it; add a method to the interface that says`, e.start, e.end);
+    throw catalogued("E0109", "unions.instanceofDyn", [host.ctx.tables().typing.show(held)], e.start, e.end);
   }
   const c = e.right.kind === "ident" ? host.classNamed(e.right.name) : undefined;
   // `Map`, `Set` and `Array` aren't classes in Fish; testing for one picks a union's member.
   if (c === undefined && e.right.kind === "ident" && (e.right.name === "Map" || e.right.name === "Set" || e.right.name === "Array")) {
     if (h === undefined || h.kind === "literal" || h.kind === "pattern") {
-      throw new CompileError("E0109", `'instanceof' tests an object, and a '${host.ctx.tables().typing.show(held)}' is never a ${e.right.name}`, e.start, e.end);
+      throw catalogued("E0109", "unions.instanceofNever", [host.ctx.tables().typing.show(held), e.right.name], e.start, e.end);
     }
     const kind: Kind = e.right.name === "Map" ? "Map" : e.right.name === "Set" ? "Set" : "Array";
     host.ctx.tables().kindTests.set(cloneExpr(e), kind);
@@ -287,9 +286,9 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: R
     }
   }
   const found = [...instances];
-  if (found.length > 1) throw new CompileError("E0109", `'${name!}' is generic, and this value may be more than one instance of it, which 'instanceof' can't tell apart; test a field that says which`, e.right.start, e.right.end);
+  if (found.length > 1) throw catalogued("E0109", "unions.instanceofGeneric", [name!], e.right.start, e.right.end);
   const tested = c !== undefined ? c : found.length > 0 ? found[0] : undefined;
-  if (tested === undefined) throw new CompileError("E0109", "the right side of 'instanceof' must be a class, or a generic class this value may be an instance of", e.right.start, e.right.end);
+  if (tested === undefined) throw catalogued("E0109", "unions.instanceofRight", [], e.right.start, e.right.end);
   host.ctx.types().set(e.right, tested);
   return "boolean";
 }
@@ -300,7 +299,7 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: R
 /** @throws {CompileError} */
 export function keyCheck<B extends UnionContext, H extends Union<B>>(e: Ref<Extract<Expr, { kind: "binary" }>>, host: Mut<H>): Type {
   if (e.left.kind !== "string") {
-    throw new CompileError("E0801", "'in' tests a key written as a string literal, as in '\"name\" in v'; for a key known only at run time, keep the keys in a Set or the values in a Map", e.left.start, e.left.end);
+    throw catalogued("E0801", "unions.inLiteralKey", [], e.left.start, e.left.end);
   }
   host.read(e.left);
   const key = e.left.value;
@@ -341,10 +340,10 @@ function keyVerdict<B extends UnionContext, H extends Union<B>>(host: Mut<H>, e:
     const method = !key.startsWith("#") && r.kind === "class" && !host.ctx.tables().ownKeyTests.has(e) && host.declares(t as ClassType, key);
     found = field !== undefined && field.optional !== undefined && r.kind === "object" ? "both" : field !== undefined || method ? "yes" : "no";
   } else if (r !== undefined && r.kind === "dyn") {
-    throw new CompileError("E0109", `a '${host.ctx.tables().typing.show(t)}' keeps no record of its value's class, so 'in' can't test it; add a method to the interface that says`, e.start, e.end);
+    throw catalogued("E0109", "unions.inDyn", [host.ctx.tables().typing.show(t)], e.start, e.end);
   } else {
     const shown = host.ctx.tables().typing.show(t);
-    throw new CompileError("E0109", `'in' tests an object or a class instance for a key, and ${/^[aeiou]/.test(shown) ? "an" : "a"} '${shown}' has none to test; narrow the value to an object first`, e.right.start, e.right.end);
+    throw catalogued("E0109", /^[aeiou]/.test(shown) ? "unions.inNoKeysAn" : "unions.inNoKeys", [shown], e.right.start, e.right.end);
   }
   visiting.delete(t);
   verdicts.set(t, found);
@@ -390,7 +389,7 @@ export function bothSides<B extends UnionContext, H extends Union<B>>(host: Mut<
   if (kinds.includes("closure") && kinds.includes("null")) return optionalClosure<B, H>(host, e, then, otherwise);
   if (kinds.includes("closure")) throw unsupported("unions holding functions", { start: e.start, end: e.end });
   if (kinds.includes("void") || kinds.includes("interface") || kinds.includes("param")) {
-    throw new CompileError("E0101", `both sides of '?:' must have the same type, not '${host.ctx.tables().typing.show(then)}' and '${host.ctx.tables().typing.show(otherwise)}'`, e.start, e.end);
+    throw catalogued("E0101", "unions.conditionalSides", [host.ctx.tables().typing.show(then), host.ctx.tables().typing.show(otherwise)], e.start, e.end);
   }
   const union = host.ctx.tables().typing.unionType([then, otherwise]);
   host.coerceAs(e.then, then, union, "expr.typeNotAssignable", []);
@@ -468,7 +467,7 @@ export function intoUnion<B extends UnionContext, H extends Union<B>>(e: Ref<Exp
     }
     if (into.length === 0) throw new CompileError("E0101", message, e.start, e.end);
     if (into.length > 1) {
-      throw new CompileError("E0109", `type '${host.ctx.tables().typing.show(source)}' fits more than one member of '${host.ctx.tables().typing.show(to)}': ${into.map((m) => `'${host.ctx.tables().typing.show(m)}'`).join(" and ")}`, e.start, e.end);
+      throw catalogued("E0109", "unions.fitsSeveral", [host.ctx.tables().typing.show(source), host.ctx.tables().typing.show(to), into.map((m) => `'${host.ctx.tables().typing.show(m)}'`).join(" and ")], e.start, e.end);
     }
     if (sources.length === 1) host.excess(e, into[0]!);
   }
@@ -503,10 +502,10 @@ export function typeofComparison<B extends UnionContext, H extends Union<B>>(e: 
   const t = typeof tested === "string" ? undefined : host.ctx.tables().typing.rec(tested);
   const held = t !== undefined && t.kind === "ref" ? t.to : tested;
   const h = typeof held === "string" ? undefined : host.ctx.tables().typing.rec(held);
-  if (h !== undefined && h.kind === "union" && h.members.some((m) => host.ctx.tables().typing.isPlainJs(m))) throw new CompileError("E1005", `'typeof' can't tell what a 'JsValue' in a union holds yet; test the 'JsValue' on its own`, test.operand.start, test.operand.end);
+  if (h !== undefined && h.kind === "union" && h.members.some((m) => host.ctx.tables().typing.isPlainJs(m))) throw catalogued("E1005", "unions.typeofJsValue", [], test.operand.start, test.operand.end);
   const names = host.ctx.tables().typing.isPlainJs(held) ? JS_TYPEOF : TYPEOF;
   if (test.name.kind !== "string" || !names.has(test.name.value)) {
-    throw new CompileError("E0109", `'typeof' can only be compared with ${[...names].map((n) => `"${n}"`).join(", ")} here`, test.name.start, test.name.end);
+    throw catalogued("E0109", "unions.typeofNames", [[...names].map((n) => `"${n}"`).join(", ")], test.name.start, test.name.end);
   }
   return "boolean";
 }
@@ -542,7 +541,7 @@ export function unionComparison<B extends UnionContext, H extends Union<B>>(e: R
   if (objectsMeet(host.ctx.tables().typing, left, right)) throw unsupported("comparisons of objects", { start: e.start, end: e.end });
   // A type parameter's argument may miss a value its bound has, which the definition compared.
   if (!comparable(host.ctx.tables().typing, left, right) && !paramRead<B, H>(host, e.left) && !paramRead<B, H>(host, e.right)) {
-    throw new CompileError("E0112", `this comparison appears to be unintentional because the types '${host.ctx.tables().typing.show(left)}' and '${host.ctx.tables().typing.show(right)}' have no overlap`, e.start, e.end);
+    throw catalogued("E0112", "expr.noOverlap", [host.ctx.tables().typing.show(left), host.ctx.tables().typing.show(right)], e.start, e.end);
   }
   return "boolean";
 }

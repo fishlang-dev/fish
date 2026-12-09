@@ -4,7 +4,8 @@ import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { rustClassOf } from "./rust.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { unsatisfied, type Members } from "./interfaces.fsh";
 import type { ClassNode, Param, Span, TypeNode } from "./parser.fsh";
@@ -121,7 +122,7 @@ export class Registry<H extends RegistryHost> {
       this.host.registryState.linked.add(type);
       return;
     }
-    if (path.has(type)) throw new CompileError("E0704", `class '${this.host.tables.typing.rec(type).name}' embeds itself through 'extends'`, at.start, at.end);
+    if (path.has(type)) throw catalogued("E0704", "registry.embedsItself", [this.host.tables.typing.rec(type).name], at.start, at.end);
     if ((baseName === "Map" || baseName === "Set") && !this.host.classes.has(baseName) && !this.host.templates.has(baseName)) {
       embed(this.host.tables, c, baseName === "Map" ? "Map" : "Set");
       checkOverrideModifiers(this.host.tables.arenas, this.host.tables.typing, this.host.tables.arenas.classOf(c));
@@ -134,7 +135,7 @@ export class Registry<H extends RegistryHost> {
     const extendsAt = this.extendsSpan(c);
     // A Rust type's value is Rust's, behind its handle, with no fields to embed.
     const rust = rustClassOf(this.host.tables.typing, this.host.tables.arenas.classOf(base).type);
-    if (rust !== undefined) throw new CompileError("E1004", `a class can't extend the Rust type '${rust.name}'; hold one in a field instead`, extendsAt.start, extendsAt.end);
+    if (rust !== undefined) throw catalogued("E1004", "registry.extendsRust", [rust.name], extendsAt.start, extendsAt.end);
     path.add(type);
     this.link(base, path);
     // What each name of the class's scope means as one of the program's types.
@@ -296,19 +297,19 @@ export class Registry<H extends RegistryHost> {
       const at = { start: p.start, end: p.end };
       if (i >= replaced.params.length) {
         if (p.optional) continue;
-        throw new CompileError("E0704", `'${member}' overrides '${replaced.name}', which takes ${replaced.params.length} parameter${replaced.params.length === 1 ? "" : "s"}, so its parameter '${name}' must be optional`, at.start, at.end);
+        throw catalogued("E0704", replaced.params.length === 1 ? "registry.overrideOptionalParam" : "registry.overrideOptionalParams", [member, replaced.name, `${replaced.params.length}`, name], at.start, at.end);
       }
       const want = replaced.params[i];
       const got = p.type !== undefined ? this.resolveIn(own, p.type) : undefined;
       if (want === undefined || got === undefined || this.related(want, got)) continue;
-      if (!this.host.tables.typing.fits(want, got)) throw new CompileError("E0704", `'${member}' overrides '${replaced.name}', so its parameter '${name}' takes '${this.host.tables.typing.show(want)}' as that one does, not '${this.host.tables.typing.show(got)}'`, at.start, at.end);
+      if (!this.host.tables.typing.fits(want, got)) throw catalogued("E0704", "registry.overrideParamType", [member, replaced.name, name, this.host.tables.typing.show(want), this.host.tables.typing.show(got)], at.start, at.end);
     }
     const returnType = this.host.tables.arenas.bodyOf(own).returnType;
     if (returnType === undefined) return;
     const at = { start: returnType.start, end: returnType.end };
     const got = this.resolveIn(own, cloneTypeNode(returnType));
     if (replaced.returns === undefined || got === undefined || this.related(replaced.returns, got)) return;
-    if (!this.host.tables.typing.fits(got, replaced.returns)) throw new CompileError("E0704", `'${member}' overrides '${replaced.name}', so it gives '${this.host.tables.typing.show(replaced.returns)}' as that one does, not '${this.host.tables.typing.show(got)}'`, at.start, at.end);
+    if (!this.host.tables.typing.fits(got, replaced.returns)) throw catalogued("E0704", "registry.overrideReturnType", [member, replaced.name, this.host.tables.typing.show(replaced.returns), this.host.tables.typing.show(got)], at.start, at.end);
   }
 
   // The class `extends` names, a generic one made from the type arguments it is written with,
@@ -316,7 +317,7 @@ export class Registry<H extends RegistryHost> {
   /** @throws {CompileError} */
   private baseOf(this: Mut<this>, c: ClassId, name: string): ClassId {
     const at = this.extendsSpan(c);
-    if (!this.host.classes.has(name) && !this.host.templates.has(name)) throw new CompileError("E0401", `cannot find class '${name}'${didYouMean(name, this.host.classNames(at.start))}`, at.start, at.end);
+    if (!this.host.classes.has(name) && !this.host.templates.has(name)) throw catalogued("E0401", "registry.cannotFindClass", [name, didYouMean(name, this.host.classNames(at.start))], at.start, at.end);
     const written = this.host.tables.arenas.classOf(c).node.extends;
     let args: TypeNode[] = [];
     const instantiated = written !== undefined && written.kind === "instantiation";
@@ -362,7 +363,7 @@ export class Registry<H extends RegistryHost> {
       const fields = this.host.tables.typing.rec(type).fields;
       for (let i: usize = 0; i < fields.length; i++) {
         const t = fields[i]!.type;
-        if (!this.inC(t)) throw new CompileError("E1007", `a '@c' struct's field can't be a '${this.host.tables.typing.show(t)}'; C structs hold numbers, booleans, raw pointers, fixed-size arrays of those and other '@c' structs`, spans[i]!.start, spans[i]!.end);
+        if (!this.inC(t)) throw catalogued("E1007", "registry.cStructField", [this.host.tables.typing.show(t)], spans[i]!.start, spans[i]!.end);
       }
     }
     if (this.host.tables.typing.rec(type).copy === true && this.host.tables.typing.rec(type).generic === undefined) this.copyable(c, type, spans);
@@ -380,13 +381,13 @@ export class Registry<H extends RegistryHost> {
     const base = this.host.tables.typing.rec(type).base;
     if (base !== undefined && !this.host.tables.typing.isCopy(base)) {
       const at = this.host.tables.arenas.classOf(c).node.extends!;
-      throw new CompileError("E1104", `'derive(Copy)' needs the base class to copy, and '${this.host.tables.typing.show(base)}' doesn't; derive 'Copy' on it too`, at.start, at.end);
+      throw catalogued("E1104", "registry.copyBase", [this.host.tables.typing.show(base)], at.start, at.end);
     }
     const fields = this.host.tables.typing.rec(type).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f: Ref<Field> = fields[i]!;
-      if (this.host.tables.typing.holdsMut(f.type)) throw new CompileError("E1104", `'derive(Copy)' can't copy field '${f.name}': it holds a mutable reference, and a copy would be a second one`, spans[i]!.start, spans[i]!.end);
-      if (!this.host.tables.typing.isCopy(f.type)) throw new CompileError("E1104", `'derive(Copy)' can't copy field '${f.name}' of type '${this.host.tables.typing.show(f.type)}', which moves; give it a type that copies, or use '.clone()' where a copy is wanted`, spans[i]!.start, spans[i]!.end);
+      if (this.host.tables.typing.holdsMut(f.type)) throw catalogued("E1104", "registry.copyMutField", [f.name], spans[i]!.start, spans[i]!.end);
+      if (!this.host.tables.typing.isCopy(f.type)) throw catalogued("E1104", "registry.copyField", [f.name, this.host.tables.typing.show(f.type)], spans[i]!.start, spans[i]!.end);
     }
   }
 
@@ -478,11 +479,11 @@ export class Registry<H extends RegistryHost> {
       const name = this.host.tables.typing.rec(type).name;
       let members = this.host.members();
       const reason = named !== undefined && named.kind === "interface" ? unsatisfied(type, trait as InterfaceType, members, { start: node.start, end: node.end })
-        : this.host.tables.typing.fits(type, trait) ? undefined : `type '${name}' doesn't fit '${this.host.tables.typing.show(trait)}'`;
+        : this.host.tables.typing.fits(type, trait) ? undefined : message("registry.doesntFit", [name, this.host.tables.typing.show(trait)]);
       if (reason === undefined) continue;
       let refused = members.refused();
       refused.push({ type: this.host.tables.typing.show(type), trait: this.host.tables.typing.show(trait), reason });
-      throw new CompileError("E0702", `class '${name}' incorrectly implements '${this.host.tables.typing.show(trait)}': ${reason}`, node.start, node.end);
+      throw catalogued("E0702", "registry.incorrectlyImplements", [name, this.host.tables.typing.show(trait), reason], node.start, node.end);
     }
   }
 
@@ -497,22 +498,22 @@ export class Registry<H extends RegistryHost> {
     const scope = this.scopeOf(c);
     for (const node of this.implementsOf(c)) {
       if (node.kind !== "ref" || node.name !== "From") continue;
-      if (node.args.length !== 1) throw new CompileError("E0702", "'From' takes the type it wraps, like 'From<DbError>'", node.start, node.end);
+      if (node.args.length !== 1) throw catalogued("E0702", "registry.fromArgs", [], node.start, node.end);
       const x = this.host.resolveIn(scope, node.args[0]!);
       const from = this.host.tables.arenas.classOf(c).statics.get("from");
       const name = this.host.tables.typing.rec(type).name;
-      const wanted = `class '${name}' implements 'From<${this.host.tables.typing.show(x)}>', so it needs 'static from(e: ${this.host.tables.typing.show(x)}): ${name}'`;
-      if (from === undefined) throw new CompileError("E0702", wanted, node.start, node.end);
+      const wanted = [name, this.host.tables.typing.show(x)];
+      if (from === undefined) throw catalogued("E0702", "registry.fromNeeded", wanted, node.start, node.end);
       const f = this.host.tables.arenas.bodyOf(from);
-      if (f.params.length !== 1 || f.params[0]!.type === undefined || f.returnType === undefined) throw new CompileError("E0702", wanted, node.start, node.end);
+      if (f.params.length !== 1 || f.params[0]!.type === undefined || f.returnType === undefined) throw catalogued("E0702", "registry.fromNeeded", wanted, node.start, node.end);
       const paramNode = cloneTypeNode(f.params[0]!.type!);
       const returnNode = cloneTypeNode(f.returnType!);
       const param = this.host.resolveIn(scope, paramNode);
       const returns = this.host.resolveIn(scope, returnNode);
       const g = this.host.tables.arenas.bodyOf(from);
-      if (!this.host.tables.typing.fits(x, param) || returns !== type) throw new CompileError("E0702", wanted, g.start, g.end);
-      if (g.throws !== undefined) throw new CompileError("E0702", `'${name}.from' wraps an error, so it can't throw one itself`, g.throws.start, g.throws.end);
-      if (g.params[0]!.comptime) throw new CompileError("E1102", `'${name}.from' wraps errors as they are raised at run time, so it can't take a comptime parameter`, g.params[0]!.start, g.params[0]!.end);
+      if (!this.host.tables.typing.fits(x, param) || returns !== type) throw catalogued("E0702", "registry.fromNeeded", wanted, g.start, g.end);
+      if (g.throws !== undefined) throw catalogued("E0702", "registry.fromThrows", [name], g.throws.start, g.throws.end);
+      if (g.params[0]!.comptime) throw catalogued("E1102", "registry.fromComptime", [name], g.params[0]!.start, g.params[0]!.end);
       let info = this.host.tables.arenas.classMut(c);
       info.wraps.push([x, from, param]);
     }

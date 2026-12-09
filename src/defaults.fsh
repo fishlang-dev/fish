@@ -1,6 +1,6 @@
 import type { Tables } from "./compilation.fsh";
 import { nextId, Rewrites, walk, type Ids } from "./nodes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Expr, Param, Stmt, TypeNode } from "./parser.fsh";
 import { cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import type { Type, Typing } from "./typing.fsh";
@@ -70,9 +70,9 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
   let firsts: Stmt[] = [];
   for (let i: usize = 0; i < params.length; i++) {
     const p: Ref<Param> = params[i]!;
-    if (p.rest && i !== params.length - 1) throw new CompileError("E0408", "a rest parameter has to be the last one, since it takes every argument after those before it", p.start, p.end);
+    if (p.rest && i !== params.length - 1) throw catalogued("E0408", "defaults.restLast", [], p.start, p.end);
     // A destructured parameter is a plain one under a hidden name, destructured as the body starts.
-    if ((p.pattern.kind === "object" || p.pattern.kind === "array") && p.modifiers.length > 0) throw new CompileError("E0408", "a parameter property can't be destructured; it names one field", p.start, p.end);
+    if ((p.pattern.kind === "object" || p.pattern.kind === "array") && p.modifiers.length > 0) throw catalogued("E0408", "defaults.propertyDestructured", [], p.start, p.end);
     if ((p.pattern.kind === "object" || p.pattern.kind === "array") && p.default === undefined && !p.rest) {
       const at = { start: p.pattern.start, end: p.pattern.end };
       const hidden = `argument ${i}`;
@@ -84,19 +84,19 @@ function lowered(tables: Mut<Tables>, rewrites: Mut<Rewrites>, kind: string, par
       continue;
     }
     if (p.default === undefined) continue;
-    if (p.pattern.kind !== "ident") throw new CompileError("E0801", "a destructured parameter can't have a default yet; give the default to the parts, as in '{ a = 1 }: T'", p.start, p.end);
+    if (p.pattern.kind !== "ident") throw catalogued("E0801", "defaults.destructuredDefault", [], p.start, p.end);
     for (let j = i + 1; j < params.length; j++) {
       const q: Ref<Param> = params[j]!;
-      if (q.default === undefined && !q.optional && !q.rest) throw new CompileError("E0408", "a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments", p.start, p.end);
+      if (q.default === undefined && !q.optional && !q.rest) throw catalogued("E0408", "defaults.afterRequired", [], p.start, p.end);
     }
-    if (p.optional) throw new CompileError("E0408", "a parameter can't be both optional and have a default; the default already lets callers leave it out", p.start, p.end);
-    if (kind === "set") throw new CompileError("E0408", "a setter's parameter can't have a default; an assignment always gives it a value", p.start, p.end);
-    if (p.modifiers.length > 0) throw new CompileError("E0801", "defaults on parameter properties are not supported yet", p.start, p.end);
-    if (p.rest) throw new CompileError("E0408", "a rest parameter can't have a default; it is an empty array when nothing is passed", p.start, p.end);
-    if (p.comptime) throw new CompileError("E0801", "comptime parameters can't have defaults yet", p.start, p.end);
+    if (p.optional) throw catalogued("E0408", "defaults.optionalDefault", [], p.start, p.end);
+    if (kind === "set") throw catalogued("E0408", "defaults.setterDefault", [], p.start, p.end);
+    if (p.modifiers.length > 0) throw catalogued("E0801", "defaults.propertyDefault", [], p.start, p.end);
+    if (p.rest) throw catalogued("E0408", "defaults.restDefault", [], p.start, p.end);
+    if (p.comptime) throw catalogued("E0801", "defaults.comptimeDefault", [], p.start, p.end);
     const type = p.type !== undefined ? cloneTypeNode(p.type) : literalType(tables.ids, p.default);
     const name = p.pattern.name;
-    if (type === undefined) throw new CompileError("E0408", `parameter '${name}' needs a type: its default isn't a literal that says one, so write it, as in '${name}: T = ...'`, p.start, p.end);
+    if (type === undefined) throw catalogued("E0408", "defaults.needsType", [name], p.start, p.end);
     const empty = p.default.kind === "null" || (p.default.kind === "ident" && p.default.name === "undefined");
     const at = { start: p.start, end: p.end };
     const hidden = `${name} given`;

@@ -1,6 +1,6 @@
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, emptyTables, type Instance, type Body, type ClassInfo } from "./arenas.fsh";
 import { cloneSignature, declareClass, inherited, isApart, isLifetime } from "./classes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Declarations, Tables } from "./compilation.fsh";
 import { literalValue } from "./narrow.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -202,7 +202,7 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
       return;
     }
     if (earlier !== undefined && !(tables.typing.sameLowered(earlier, arg) && tables.typing.sameLowered(arg, earlier))) {
-      throw new CompileError("E0104", `the type argument for '${node.name}' can't be both '${tables.typing.show(earlier)}' and '${tables.typing.show(arg)}'`, at.start, at.end);
+      throw catalogued("E0104", "generics.conflictingArgument", [node.name, tables.typing.show(earlier), tables.typing.show(arg)], at.start, at.end);
     }
     bindings.set(node.name, arg);
     return;
@@ -452,7 +452,7 @@ export function checkBound(type: Type, bound: Type, members: Mut<Members>, at: R
   const reason = interfaced ? unsatisfied(type, bound as InterfaceType, members, { start: at.start, end: at.end })
     : members.typing().fits(type, bound) ? undefined : "";
   if (reason === undefined) return;
-  throw new CompileError("E0107", `type '${members.typingView().show(type)}' does not satisfy the constraint '${members.typingView().show(bound)}'${reason !== "" ? `: ${reason}` : ""}`, at.start, at.end);
+  throw reason !== "" ? catalogued("E0107", "generics.constraintBecause", [members.typingView().show(type), members.typingView().show(bound), reason], at.start, at.end) : catalogued("E0107", "generics.constraint", [members.typingView().show(type), members.typingView().show(bound)], at.start, at.end);
 }
 
 // std:mmap's `PlainData` bound holds a type argument to a type any bytes are a valid value of,
@@ -461,7 +461,7 @@ export function checkBound(type: Type, bound: Type, members: Mut<Members>, at: R
 /** @throws {CompileError} */
 function checkPlainData(tables: Ref<Tables>, constraint: Ref<TypeNode>, type: Type, at: Ref<Span>) {
   if (constraint.kind !== "ref" || constraint.name.replace(/-fsh\d+$/, "") !== "PlainData" || stdModuleAt(tables.files, constraint.start) !== "std:mmap") return;
-  if (!plainData(tables.typing, type)) throw new CompileError("E0107", `a memory-mapped view reads a file's bytes as its elements, so they must be plain data: a number, a '@c' struct or a fixed array of those, not '${tables.typing.show(type)}'`, at.start, at.end);
+  if (!plainData(tables.typing, type)) throw catalogued("E0107", "generics.mmapPlainData", [tables.typing.show(type)], at.start, at.end);
 }
 
 function plainData(typing: Ref<Typing>, t: Type): boolean {
@@ -727,13 +727,13 @@ export class Instancing<H extends InstancingHost> {
       if (p.asserts) throw unsupported("assertion signatures", p);
       if (p.name === "this") throw unsupported("'this' type predicates", p);
       const param = f.params.find((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
-      if (param === undefined) throw new CompileError("E0114", `a type predicate names one of the function's parameters, and '${p.name}' isn't one`, p.start, p.end);
+      if (param === undefined) throw catalogued("E0114", "generics.predicateParam", [p.name], p.start, p.end);
       const narrowed = p.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, p.type) : undefined;
       const declared = param.type !== undefined ? this.host.resolveSigned(f.bodyId, scope, param.type) : undefined;
       // A predicate on a borrowed parameter says what the value it points to is.
       const ref = declared !== undefined && typeof declared !== "string" ? this.host.tables.typing.rec(declared) : undefined;
       const held = ref?.kind === "ref" ? ref.to : declared;
-      if (narrowed !== undefined && held !== undefined && !this.host.tables.typing.fits(narrowed, held)) throw new CompileError("E0101", `a type predicate's type must be assignable to its parameter's type, and '${this.host.tables.typing.show(narrowed)}' isn't a '${this.host.tables.typing.show(held)}'`, p.type!.start, p.type!.end);
+      if (narrowed !== undefined && held !== undefined && !this.host.tables.typing.fits(narrowed, held)) throw catalogued("E0101", "generics.predicateType", [this.host.tables.typing.show(narrowed), this.host.tables.typing.show(held)], p.type!.start, p.type!.end);
       return "boolean";
     }
     // A function type returned is a stored callable, and a `Promise<T>` a boxed future, except
@@ -876,14 +876,14 @@ export class Instancing<H extends InstancingHost> {
     const least = params.filter((p) => p.default === undefined).length;
     if (typeArgs.length > 0 && (typeArgs.length < least || typeArgs.length > params.length)) {
       const expected = least === params.length ? `${least}` : `${least}-${params.length}`;
-      throw new CompileError("E0106", `expected ${expected} type argument${expected === "1" ? "" : "s"}, but got ${typeArgs.length}`, at.start, at.end);
+      throw catalogued("E0106", expected === "1" ? "expr.expectedOneTypeArg" : "expr.expectedTypeArgs", [expected, `${typeArgs.length}`], at.start, at.end);
     }
     if (!this.generic(f.bodyId)) return this.instanceOf(f);
     // Optional parameters may be left out at the end.
     const required = f.params.filter((p) => !p.optional).length;
     if (args.length < required || args.length > f.params.length) {
       const expected = required === f.params.length ? `${required}` : `${required}-${f.params.length}`;
-      throw new CompileError("E0501", `expected ${expected} argument${expected === "1" ? "" : "s"}, but got ${args.length}`, at.start, at.end);
+      throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${args.length}`], at.start, at.end);
     }
     let bindings = new Map<string, Type>();
     if (typeArgs.length > 0) {
@@ -931,10 +931,10 @@ export class Instancing<H extends InstancingHost> {
     }
     for (const p of params) {
       const type = bindings.get(p.name);
-      if (type === undefined) throw new CompileError("E0104", `can't infer a type for '${p.name}'; pass the type arguments explicitly`, at.start, at.end);
+      if (type === undefined) throw catalogued("E0104", "generics.cantInfer", [p.name], at.start, at.end);
       const r = typeof type === "string" ? undefined : this.host.tables.typing.rec(type);
       if (r?.kind === "interface") {
-        throw new CompileError("E0115", `an interface can't be a type argument, since it describes values without being one`, at.start, at.end);
+        throw catalogued("E0115", "generics.interfaceArgument", [], at.start, at.end);
       }
       if (r !== undefined && r.kind === "function" && r.generic !== undefined) throw unsupported("generic function types as type arguments", at);
       // A closure inferred for T is the closure's own type, compiled for it, unless the body holds
@@ -973,7 +973,7 @@ export class Instancing<H extends InstancingHost> {
       if (!open.has(t)) continue;
       let held = false;
       for (let i: usize = 0; i < args.length && i < argTypes.length; i++) if (!held && args[i]!.kind !== "arrow" && holdsPlaceholder(this.host.tables.typing, argTypes[i]!, t)) held = true;
-      if (!held) throw new CompileError("E0104", `can't infer a type for '${p.name}'; pass the type arguments explicitly`, at.start, at.end);
+      if (!held) throw catalogued("E0104", "generics.cantInfer", [p.name], at.start, at.end);
     }
     readOnlyKept(this.host, f.params, params, bindings, argTypes, args, f.name);
     // An argument from inside another instance may be one of its type parameters; the instance
@@ -1008,9 +1008,9 @@ export class Instancing<H extends InstancingHost> {
       const held = r?.kind === "ref" ? r.to : given;
       const ref = this.host.instancingState.lent.get(f.bodyId)!.get(i);
       const unlocked = ref !== undefined && this.host.tables.typing.rec(ref).mutable ? this.host.tables.typing.unlocks(held, meant) : undefined;
-      if (unlocked !== undefined) throw new CompileError("E0206", `'${unlocked}' is read-only here, but '${f.name}' takes it mutably as '${this.host.tables.typing.show(meant)}', which could change it`, args[i]!.start, args[i]!.end);
+      if (unlocked !== undefined) throw catalogued("E0206", "generics.readOnlyLent", [unlocked, f.name, this.host.tables.typing.show(meant)], args[i]!.start, args[i]!.end);
       if (r !== undefined && r.kind === "closure" && r.once !== undefined && r.once !== "" && repeats(this.host.tables.arenas.bodyOf(f.bodyId), paramName(f.params[i]!))) {
-        throw new CompileError("E0210", `'${f.name}' may call '${paramName(f.params[i]!)}' more than once, but this closure moves '${r.once}' out, so it can run only once`, args[i]!.start, args[i]!.end);
+        throw catalogued("E0210", "generics.calledOnce", [f.name, paramName(f.params[i]!), r.once], args[i]!.start, args[i]!.end);
       }
     }
     // Each value a comptime parameter is given makes an instance of its own.
@@ -1026,8 +1026,8 @@ export class Instancing<H extends InstancingHost> {
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
     if (this.host.tables.arenas.instanceOf(id).depth > 64) {
       const comptime = f.params.some((p) => p.comptime);
-      const why = comptime && typeParamsOf(f).length === 0 && this.implicitOf(f.bodyId).size === 0 ? "a different comptime value" : comptime ? "a different comptime value or larger type arguments" : "larger type arguments";
-      throw new CompileError("E0113", `instantiating '${f.name}' never ends: each instance needs another with ${why}`, at.start, at.end);
+      const why = comptime && typeParamsOf(f).length === 0 && this.implicitOf(f.bodyId).size === 0 ? "generics.neverEndsComptime" : comptime ? "generics.neverEndsComptimeOrLarger" : "generics.neverEnds";
+      throw catalogued("E0113", why, [f.name], at.start, at.end);
     }
     return this.host.tables.arenas.instanceOf(id);
   }
@@ -1237,7 +1237,7 @@ export class Instancing<H extends InstancingHost> {
       const t = this.host.tables.typing.rec(type);
       if (p.modifiers.length > 0 && t.kind !== "function") continue;
       if (f.accessor === true && t.kind === "interface") {
-        throw new CompileError("E0705", `a setter's parameter can't have the interface type '${t.name}'`, p.start, p.end);
+        throw catalogued("E0705", "generics.setterInterface", [t.name], p.start, p.end);
       }
       // A tuple's elements are inferred like any other type's parts, so it is no bound of its own.
       // A package's function or object parameter is a callback JS keeps or a JS object, its type
@@ -1363,7 +1363,7 @@ function readOnlyKept<H extends InstancingHost>(host: Mut<H>, written: Ref<Param
     const held = r !== undefined && r.kind === "ref" ? r.to : given;
     const bound = host.resolveIn(bindings, constraint);
     const unlocked = host.tables.typing.unlocks(held, bound);
-    if (unlocked !== undefined) throw new CompileError("E0206", `'${unlocked}' is read-only here, but '${name}' takes it mutably as '${host.tables.typing.show(bound)}', which could change it`, args[i]!.start, args[i]!.end);
+    if (unlocked !== undefined) throw catalogued("E0206", "generics.readOnlyLent", [unlocked, name, host.tables.typing.show(bound)], args[i]!.start, args[i]!.end);
   }
 }
 
@@ -1420,18 +1420,18 @@ function implicitArgument<H extends InstancingHost>(host: Mut<H>, arg: Ref<Expr>
   // Looping over a generator advances it, which a shared reference to one can't.
   const referred = given?.kind === "ref" ? given.to : type;
   if (lent !== undefined && !host.tables.typing.rec(lent).mutable && host.tables.typing.iterableElement(bound) !== undefined && generatorLike(host.tables.typing, referred)) {
-    throw new CompileError("E0206", `an 'Iterable' parameter is looped over, which advances a generator, so a generator passed by reference needs a 'Mut' parameter, not a 'Ref'`, arg.start, arg.end);
+    throw catalogued("E0206", "generics.iterableGeneratorRef", [], arg.start, arg.end);
   }
   if (borrowed && given?.kind === "ref") type = given.to;
   else if (given?.kind === "ref") {
-    throw new CompileError("E0202", "can't move a value out of a reference to it, which only borrows it; use '.clone()' to hand over a copy", arg.start, arg.end);
+    throw catalogued("E0202", "expr.moveOutOfReference", [], arg.start, arg.end);
   }
   // A recursive type's value stands for the type it stands for.
   type = host.tables.typing.unfold(type);
   // Only an instance where an optional interface parameter was left out holds a 'never', and
   // that code never runs, so it stands in for any bound.
   if (host.tables.typing.lower(type) === "never") return "never";
-  const message = `argument of type '${host.tables.typing.show(type)}' is not assignable to parameter of type '${host.tables.typing.show(bound)}'`;
+  const said = [host.tables.typing.show(type), host.tables.typing.show(bound)];
   const t = typeof type === "string" ? undefined : host.tables.typing.rec(type);
   const b = host.tables.typing.rec(bound);
   // A generic function type takes a generic function value, whose calls each instantiate it.
@@ -1447,29 +1447,29 @@ function implicitArgument<H extends InstancingHost>(host: Mut<H>, arg: Ref<Expr>
     if (h !== undefined && h.kind === "closure" && h.generic !== undefined) {
       const f = host.members().bodyIdNamed(h.generic);
       const reason = f !== undefined ? familyMismatch(f, bound as FunctionType, host.members(), { start: arg.start, end: arg.end }) : undefined;
-      if (reason !== undefined && reason !== "") throw new CompileError("E0101", `${message}: ${reason}`, arg.start, arg.end);
+      if (reason !== undefined && reason !== "") throw catalogued("E0101", "generics.argumentBecause", [...said, reason], arg.start, arg.end);
       return type;
     }
-    throw new CompileError("E0101", `${message}: it takes a generic function, one that works for every type, as '<T>(x: T) => T'`, arg.start, arg.end);
+    throw catalogued("E0101", "generics.argumentGenericFunction", said, arg.start, arg.end);
   }
   if (b.kind === "function") {
-    if (!host.tables.typing.fits(type, bound)) throw new CompileError("E0101", message, arg.start, arg.end);
+    if (!host.tables.typing.fits(type, bound)) throw catalogued("E0101", "expr.argumentNotAssignable", said, arg.start, arg.end);
     return type;
   }
   if (b.kind === "interface") {
     const reason = unsatisfied(t !== undefined && t.kind === "param" && t.concrete !== undefined ? host.tables.typing.lower(type) : type, bound as InterfaceType, host.members(), { start: arg.start, end: arg.end });
-    if (reason !== undefined && reason !== "") throw new CompileError("E0101", `${message}: ${reason}`, arg.start, arg.end);
+    if (reason !== undefined && reason !== "") throw catalogued("E0101", "generics.argumentBecause", [...said, reason], arg.start, arg.end);
     return type;
   }
   // A fresh object literal is checked against the parameter's type when it meets it, as its
   // nested literals then take their shapes from it.
   if (arg.kind === "object" && (host.tables.typing.holdsRef(bound) || !host.tables.typing.fits(type, bound))) return bound;
-  if (!host.tables.typing.fits(type, bound)) throw new CompileError("E0101", message, arg.start, arg.end);
+  if (!host.tables.typing.fits(type, bound)) throw catalogued("E0101", "expr.argumentNotAssignable", said, arg.start, arg.end);
   // A value leaving out an optional field is copied into the parameter's type, which fills
   // it in empty; a written reference can't be, but an inferred one reads a filled-in copy, as
   // the owned parameter it stands for took one.
   const missing = lacks(host.tables.typing, type, bound);
-  if (missing !== undefined && missing !== "" && borrowed && !inferred) throw new CompileError("E0101", `${message}: it has no '${missing}', which a reference can't fill in; pass one that has it`, arg.start, arg.end);
+  if (missing !== undefined && missing !== "" && borrowed && !inferred) throw catalogued("E0101", "generics.argumentReferenceMissing", [...said, missing], arg.start, arg.end);
   return arg.kind === "object" || (missing !== undefined && missing !== "") ? bound : type;
 }
 
@@ -1538,7 +1538,7 @@ export class GenericClasses<H extends GenericClassesHost> {
   /** @throws {CompileError} */
   classNamed(this: Mut<this>, name: string, args: Type[], at: Span, derived = false): ClassType | undefined {
     const c = this.host.tables.arenas.classOf(this.host.classes.get(name));
-    if (c !== undefined && args.length > 0) throw new CompileError("E0106", `type '${name}' is not generic`, at.start, at.end);
+    if (c !== undefined && args.length > 0) throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
     if (c !== undefined) return c.type;
     const template = this.host.templates.get(name);
     if (template === undefined) return undefined;
@@ -1561,7 +1561,7 @@ export class GenericClasses<H extends GenericClassesHost> {
     const args = withDefaults(this.host, template.typeParams, held, undefined);
     const count = template.typeParams.length;
     if (args.length !== count) {
-      throw new CompileError("E0106", `type '${template.name}' expects ${count} type argument${count === 1 ? "" : "s"}, but got ${args.length}`, at.start, at.end);
+      throw catalogued("E0106", count === 1 ? "generics.expectsTypeArg" : "generics.expectsTypeArgs", [template.name, `${count}`, `${args.length}`], at.start, at.end);
     }
     if (!this.host.genericClassesState.instancesOf.has(template.id)) this.host.genericClassesState.instancesOf.set(template.id, new Map<string, ClassId>());
     let keys: string[] = [];
@@ -1575,8 +1575,8 @@ export class GenericClasses<H extends GenericClassesHost> {
     for (const t of args) shapes.push(this.host.tables.typing.shapeKey(t));
     const shape = shapes.join(",");
     const seen = this.host.genericClassesState.shapesOf.get(template.id)!;
-    if (!seen.has(shape) && seen.size > 64) throw new CompileError("E0113", `instantiating '${template.name}' never ends: each instance needs another with larger type arguments`, at.start, at.end);
-    for (const a of args) if (typeof a !== "string" && this.host.tables.typing.kindOf(a) === "interface") throw new CompileError("E0115", "an interface can't be a type argument, since it describes values without being one", at.start, at.end);
+    if (!seen.has(shape) && seen.size > 64) throw catalogued("E0113", "generics.neverEnds", [template.name], at.start, at.end);
+    for (const a of args) if (typeof a !== "string" && this.host.tables.typing.kindOf(a) === "interface") throw catalogued("E0115", "generics.interfaceArgument", [], at.start, at.end);
     let scope = new Map<string, Type>();
     for (let i: usize = 0; i < count; i++) scope.set(template.typeParams[i]!.name, args[i]!);
     let shown: string[] = [];
@@ -1636,7 +1636,7 @@ export class GenericClasses<H extends GenericClassesHost> {
   /** @throws {CompileError} */
   construct(this: Mut<this>, name: string, typeArgs: Ref<TypeNode[]>, argTypes: Type[], at: Ref<Span>): Ref<ClassInfo> | undefined {
     const c = this.host.tables.arenas.classOf(this.host.classes.get(name));
-    if (c !== undefined && typeArgs.length > 0) throw new CompileError("E0106", `type '${name}' is not generic`, at.start, at.end);
+    if (c !== undefined && typeArgs.length > 0) throw catalogued("E0106", "resolve.notGeneric", [name], at.start, at.end);
     const template = this.host.templates.get(name);
     if (template === undefined) return c;
     if (typeArgs.length > 0) {
@@ -1653,7 +1653,7 @@ export class GenericClasses<H extends GenericClassesHost> {
         bindings.set(p.name, this.host.tables.typing.heldArgument(d));
       }
       const type = bindings.get(p.name);
-      if (type === undefined) throw new CompileError("E0104", `can't infer a type for '${p.name}'; pass the type arguments explicitly`, at.start, at.end);
+      if (type === undefined) throw catalogued("E0104", "generics.cantInfer", [p.name], at.start, at.end);
       args.push(type);
     }
     const made = this.classInstance(template, args, { start: at.start, end: at.end }, false);
