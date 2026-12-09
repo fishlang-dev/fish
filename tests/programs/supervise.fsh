@@ -15,7 +15,8 @@ async function work(state: shared<Count>) {
 }
 async function main(): Promise<void> throws TaskPanic {
   const state = shared<Count>({ runs: 0 });
-  await supervise(() => work(state.clone()), { maxRestarts: 5 });
+  const handle = state.clone();
+  await supervise(() => work(handle.clone()), { maxRestarts: 5 });
   console.log("done after", state.update((s) => s.runs), "runs");
 }
 // case: supervise_max_restarts
@@ -32,7 +33,8 @@ type Count = { runs: i64 };
 async function main() {
   const state = shared<Count>({ runs: 0 });
   try {
-    await supervise(() => crash(state.clone()), { maxRestarts: 2, backoff: { initial: 1, max: 4 } });
+    const handle = state.clone();
+    await supervise(() => crash(handle.clone()), { maxRestarts: 2, backoff: { initial: 1, max: 4 } });
   } catch (e) {
     console.log("runs", state.update((s) => s.runs));
     console.log("gave up:", e.message);

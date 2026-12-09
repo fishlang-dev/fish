@@ -58,7 +58,7 @@ function last(xs: Ref<i64[]>): i64 {
 @noPanic
 function rises(xs: Ref<i64[]>): i64 {
   let n = 0;
-  for (let i = 0; i + 1 < xs.length; i++) {
+  for (let i: usize = 0; i + 1 < xs.length; i++) {
     if (xs[i] < xs[i + 1]) n++;
   }
   return n;
@@ -73,7 +73,7 @@ function digit(c: u8): i64 {
 @noPanic
 function lookup(table: Ref<i64[]>, k: Slot): i64 {
   if (table.length < 16) return 0;
-  return table[k as i64];
+  return table[k as usize];
 }
 
 @noPanic
@@ -111,7 +111,9 @@ function main() {
   console.log(rises(xs), firstOr(xs, 0) + 6, each([5]));
   console.log(lookup(table, 6), small(99) - 1);
   const empty: u8[] = [];
-  console.log(hash(empty), hash([1]) !== hash([2]));
+  const one: u8[] = [1];
+  const two: u8[] = [2];
+  console.log(hash(empty), hash(one) !== hash(two));
 }
 // case: nopanic_overflow
 // error: '@noPanic' function 'addU8' may panic here: adding may overflow u8: its result may be from 0 to 510

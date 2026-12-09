@@ -165,7 +165,7 @@ function main() { console.log(count<number>([0.5, -0.0, 0.0, 0.5])); }
 class P {} function main() { const m = new Map<P, i64>(); }
 // case: map_key_class_hash
 // expect: 2 10 30 true false
-// expect: 1 none
+// expect: 1 -1
 // expect: 2
 @derive(Hash, Eq)
 class Point {
@@ -182,7 +182,7 @@ function main() {
   m.set(new Point(2, 1), 30);
   console.log(m.size, m.get(new Point(1, 2)) ?? 0, m.get(new Point(2, 1)) ?? 0, m.has(new Point(1, 2)), m.has(new Point(3, 3)));
   m.delete(new Point(2, 1));
-  console.log(m.size, m.get(new Point(2, 1)) ?? "none");
+  console.log(m.size, m.get(new Point(2, 1)) ?? -1);
   let s = new Set<Named>();
   s.add(new Named("a", new Point(0, 0)));
   s.add(new Named("a", new Point(0, 0)));
@@ -190,7 +190,7 @@ function main() {
   console.log(s.size);
 }
 // case: map_key_tuple
-// expect: 2 3 none
+// expect: 2 3 -1
 // expect: x,1 y,2
 // expect: 2 2
 function main() {
@@ -198,7 +198,7 @@ function main() {
   m.set(["x", 1], 1);
   m.set(["y", 2], 2);
   m.set(["x", 1], 3);
-  console.log(m.size, m.get(["x", 1]) ?? 0, m.get(["x", 2]) ?? "none");
+  console.log(m.size, m.get(["x", 1]) ?? 0, m.get(["x", 2]) ?? -1);
   console.log([...m.keys()].map((k) => `${k[0]},${k[1]}`).join(" "));
   const copy = m.clone();
   let s = new Set<[i64, boolean]>([[1, true], [1, false], [1, true]]);
@@ -229,7 +229,7 @@ function main() {}
 class P { x: i64 = 1; }
 function main() { const m = new Map<P, i64>(); }
 // case: map_key_tuple_float
-// error: a 'Set' holds strings or numbers, or unions of their literals, not '[i64, f64]'
+// error: a 'Set' holds strings or numbers, or unions of their literals, not '[i64, number]'
 function main() { const s = new Set<[i64, f64]>(); }
 // case: map_key_enum_without_hash
 // error: a 'Map' is keyed by strings or numbers, or unions of their literals, not 'Cmd'

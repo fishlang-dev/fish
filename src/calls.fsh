@@ -1093,12 +1093,16 @@ export class Calls<C extends Context> {
   typeDefault(this: Mut<this>, e: Ref<Call>, t: Type): { type: Type; what: string } {
     const what = "'default()'";
     if (e.args.length > 0 || e.optional) throw catalogued("E0504", "expr.defaultArgs", [], e.start, e.end);
-    if (recOf(this.typing(), t)?.kind === "param") return { type: t, what };
+    // Each instance rewrites the call into its own type's default, so the body is checked and
+    // compiled per instance, from a copy of its own, rather than once with a placeholder.
+    const r = recOf(this.typing(), t);
+    if (r !== undefined && r.kind === "param" && r.concrete === undefined) throw catalogued("E0114", "typefns.typeParamNotYet", [what, r.name], e.start, e.end);
     const found = this.defaultOf(t, { start: e.start, end: e.end });
     if (found === undefined) throw catalogued("E0504", "expr.noDefault", [this.typing().show(t)], e.start, e.end);
     const at = { start: e.start, end: e.end };
-    // A literal takes the type asked for, as `0 as u8` and `null as string | null` do.
-    const typed: Expr = found.kind === "call" ? found : { id: nextId(this.ctx.tables().ids), kind: "as", expr: found, type: this.interop().presetNode(t, at), ...at };
+    // A literal takes the type asked for, as `0 as u8` and `null as string | null` do. An empty
+    // array goes where it is wanted as `[]` does, since `as` refuses 'never[]'.
+    const typed: Expr = found.kind === "call" || found.kind === "array" ? found : { id: nextId(this.ctx.tables().ids), kind: "as", expr: found, type: this.interop().presetNode(t, at), ...at };
     const made = this.ctx.tables().rewrites.replace(e, typed);
     return { type: this.ctx.value(made), what };
   }
