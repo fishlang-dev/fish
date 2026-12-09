@@ -378,6 +378,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_insp_buffer(ptr, i64)",
   "declare ptr @fsh_rt_insp_node_buffer(ptr, i64)",
   "declare ptr @fsh_rt_insp_done(ptr)",
+  "declare ptr @fsh_rt_console_table(ptr)",
   "declare void @fsh_rt_sleep_cancel(ptr, ptr)",
   "declare ptr @fsh_rt_array_zeroed(i64)",
   "declare ptr @fsh_rt_text_new()",
@@ -553,7 +554,7 @@ const escape = (text: string) => text.replaceAll("%", "%%");
 
 // Whether a value prints as text folded into the format: a primitive, a literal, a pattern, or
 // a union of those.
-function plain(typing: Ref<Typing>, t: Type): boolean {
+export function plain(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return true;
   const r = typing.rec(t);
   if (r.kind === "literal" || r.kind === "pattern") return true;

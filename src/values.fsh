@@ -177,6 +177,7 @@ export class Expressions<C extends Context> implements Union<C> {
         if (e.args.length === 0 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.consoleAssertArgs", [], e.start, e.end);
         this.condition(e.args[0]!);
       }
+      if (callee.kind === "member" && callee.name === "table" && (e.args.length !== 1 || e.args[0]!.kind === "spread")) throw catalogued("E0504", "expr.consoleTableArgs", [], e.start, e.end);
       this.ctx.tables().printCalls.addId(e.id);
       if (callee.kind === "member" && callee.name === "group") this.ctx.tables().consoleGroups.addId(e.id);
       this.calls().shown(e.args, asserting ? 1 : 0);

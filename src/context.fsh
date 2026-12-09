@@ -77,8 +77,8 @@ export const LITERAL_OPERATORS = new Set<string>(["+", "-", "*", "/", "%", "**",
 export const BITWISE_OPERATORS = new Set<string>(["&", "|", "^", "<<", ">>", ">>>"]);
 
 // The console methods that print their arguments as `console.log` does, and those writing to stdout.
-const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace"]);
-const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace", "table"]);
+const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group", "table"]);
 // The console methods taking a label, or nothing: what they print the runtime writes.
 export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
 
