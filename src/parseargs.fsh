@@ -422,12 +422,8 @@ export function typedParseArgs(ids: Mut<Ids>, e: Ref<Call>, cli: Ref<Cli>, files
   let call: Expr = respanExpr(parseExpression(`commands(${JSON.stringify(usage)}, [${names}], ${scriptsSource(cliScripts(shapes, about))}, (i: i64, rest: string[]): Placeholder => 0)`, ids), e);
   if (call.kind === "call" && call.callee.kind === "ident") {
     call.callee.name = parsed.replace("parseArgs", "__typedCommand");
-    let arrow = call.args.pop()!;
-    if (arrow.kind === "arrow") {
-      arrow.returnType = cloneTypeNode(written);
-      arrow.body = chain;
-    }
-    call.args.push(arrow);
+    const arrow = call.args.pop()!;
+    call.args.push(arrow.kind === "arrow" ? { ...arrow, returnType: cloneTypeNode(written), body: chain } : arrow);
   }
   return { call, inners };
 }
