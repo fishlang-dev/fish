@@ -160,6 +160,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const constructor = base.constructor;
       const baseType = base.type;
       this.ctx.types().set(callee, baseType);
+      this.interop().constructorOverload(e, e.args, baseType, undefined);
       const params = this.ctx.view().arenas.bodyOf(constructor).params;
       if (params.length > 0 && params[params.length - 1]!.rest) {
         const packed = this.builtins().packRest(e, e.args, params);

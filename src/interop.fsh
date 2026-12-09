@@ -18,7 +18,7 @@ import type { Route } from "./compilation.fsh";
 import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
-import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type HandlerRole, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
+import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type HandlerRole, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, joinedScope, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
@@ -1655,6 +1655,79 @@ export class Interop<C extends Context> {
       else args.push(t === undefined ? "a function" : this.typing().show(t));
     }
     throw catalogued("E0507", "expr.noOverload", [writtenAs(impl.name), args.join(", "), shown.join(", ")], e.start, e.end);
+  }
+
+  // A class's constructor overload signatures, its nearest base's where it declares no constructor:
+  // a `new` or `super(...)` passes for the first it can in the order declared, as a call of an
+  // overloaded function does, and runs the implementation whichever it is. `valued` are the
+  // arguments' types where they were already checked.
+  /** @throws {CompileError} */
+  constructorOverload(this: Mut<this>, at: Ref<Span>, args: Ref<Expr[]>, made: ClassType, valued: Type[] | undefined): void {
+    let t: ClassType | undefined = made;
+    let signatures: Param[][] = [];
+    let scope = new Map<string, Type>();
+    let name = "";
+    while (t !== undefined) {
+      const c = this.expecting().cls(t!);
+      let own = false;
+      for (const m of c.node.members) {
+        if (m.kind !== "constructor") continue;
+        own = true;
+        if (m.body !== undefined) continue;
+        let params: Param[] = [];
+        for (const p of m.params) params.push(cloneParam(p));
+        signatures.push(params);
+      }
+      scope = joinedScope(c.scope, new Map<string, Type>());
+      name = this.typing().rec(t!).name;
+      t = own ? undefined : this.typing().rec(t!).base;
+    }
+    if (signatures.length === 0) return;
+    let given: (Type | undefined)[] = [];
+    for (let i: usize = 0; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
+      given.push(a.kind === "arrow" ? undefined : valued !== undefined ? valued[i]! : a.kind === "spread" ? this.spreadElement(a.value) : this.tried(a));
+    }
+    let shown: string[] = [];
+    for (const params of signatures) {
+      let types: Type[] = [];
+      let parts: string[] = [];
+      for (const p of params) {
+        if (p.type === undefined) throw catalogued("E0104", "resolve.paramImplicitAny", [patternName(p.pattern)], p.start, p.end);
+        const declared = this.ctx.resolveWith(p.type!, joinedScope(scope, new Map<string, Type>()));
+        const lowered = this.ctx.tables().typing.lower(declared);
+        const r = recOf(this.typing(), lowered);
+        types.push(p.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : p.rest && r !== undefined && r.kind === "array" ? r.element : declared);
+        parts.push(`${p.rest ? "..." : ""}${patternName(p.pattern)}${p.optional ? "?" : ""}: ${this.typing().show(declared)}`);
+      }
+      if (this.constructorFits(args, given, params, types)) return;
+      shown.push(`(${parts.join(", ")})`);
+    }
+    let shownArgs: string[] = [];
+    for (let i: usize = 0; i < given.length; i++) {
+      const g = given[i];
+      if (args[i]!.kind === "spread" && g !== undefined) {
+        const array = this.ctx.tables().typing.arrayType(g);
+        shownArgs.push(`...${this.typing().show(array)}`);
+      } else if (args[i]!.kind === "spread") shownArgs.push("a spread");
+      else shownArgs.push(g === undefined ? "a function" : this.typing().show(g));
+    }
+    throw catalogued("E0507", "expr.noOverload", [`new ${name}`, shownArgs.join(", "), shown.join(", ")], at.start, at.end);
+  }
+
+  // Whether a constructor signature's parameters, of these types, take a `new`'s arguments.
+  /** @throws {CompileError} */
+  private constructorFits(this: Mut<this>, args: Ref<Expr[]>, given: Ref<(Type | undefined)[]>, params: Ref<Param[]>, types: Ref<Type[]>): boolean {
+    let required: usize = 0;
+    for (const p of params) if (!p.optional && !p.rest) required++;
+    const restLast = params.length > 0 && params[params.length - 1]!.rest;
+    if (args.length < required || (args.length > params.length && !restLast)) return false;
+    for (let i: usize = 0; i < args.length; i++) {
+      if (args[i]!.kind === "spread" && (!restLast || i + 1 < params.length)) return false;
+      const k = i < types.length - 1 ? i : types.length - 1;
+      if (!this.passes(args[i]!, given[i], types[k]!)) return false;
+    }
+    return true;
   }
 
   // The overload a call of an interface's method declared with several signatures takes, named

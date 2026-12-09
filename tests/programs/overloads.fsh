@@ -227,8 +227,137 @@ function main() {}
 class A { static m(x: i64): i64; m(x: i64 | string): i64 { return 1; } }
 function main() {}
 // case: overload_constructor
-// error: constructor overloads are not supported yet
-class A { constructor(x: i64); constructor(x: i64 | string) {} }
+// expect: 3 3
+// expect: 7 0
+// expect: 1 2
+// A class's constructor signatures choose at each `new`; the implementation runs for every one.
+class Point {
+  x: i64;
+  y: i64;
+  constructor(text: string);
+  constructor(x: i64, y: i64);
+  constructor(a: string | i64, b?: i64) {
+    if (typeof a === "string") {
+      this.x = a.length;
+      this.y = a.length;
+    } else {
+      this.x = a;
+      this.y = b ?? 0;
+    }
+  }
+}
+function main() {
+  const p = new Point("abc");
+  console.log(p.x, p.y);
+  const q = new Point(7, 0);
+  console.log(q.x, q.y);
+  const r = new Point(1, 2);
+  console.log(r.x, r.y);
+}
+// case: overload_constructor_generic
+// expect: 5
+// expect: 9
+class Box<T> {
+  value: T;
+  constructor(value: T);
+  constructor(value: T, again: T);
+  constructor(value: T, again?: T) {
+    this.value = again ?? value;
+  }
+}
+function main() {
+  console.log(new Box(5).value);
+  console.log(new Box<i64>(1, 9).value);
+}
+// case: overload_constructor_super
+// expect: named 3
+// expect: plain 0
+// expect: named 5
+// A derived class's `super(...)`, and `new` of one with no constructor, take the base's signatures.
+class Base {
+  label: string;
+  n: i64;
+  constructor();
+  constructor(label: string, n: i64);
+  constructor(label?: string, n?: i64) {
+    this.label = label ?? "plain";
+    this.n = n ?? 0;
+  }
+}
+class Named extends Base {
+  constructor(n: i64) {
+    super("named", n);
+  }
+}
+class Plain extends Base {}
+function main() {
+  const a = new Named(3);
+  console.log(a.label, a.n);
+  const b = new Plain();
+  console.log(b.label, b.n);
+  const c = new Plain("named", 5);
+  console.log(c.label, c.n);
+}
+// case: overload_constructor_no_match
+// error: no overload of 'new A' takes (boolean); its overloads are (x: i64), (x: string)
+class A {
+  constructor(x: i64);
+  constructor(x: string);
+  constructor(x: i64 | string | boolean) {}
+}
+function main() { new A(true); }
+// case: overload_constructor_implementation_hidden
+// error: no overload of 'new A' takes (); its overloads are (x: i64)
+class A {
+  constructor(x: i64);
+  constructor(x?: i64) {}
+}
+function main() { new A(); }
+// case: overload_constructor_super_no_match
+// error: no overload of 'new A' takes (string); its overloads are (x: i64)
+class A {
+  constructor(x: i64);
+  constructor(x: i64 | string) {}
+}
+class B extends A {
+  constructor() { super("no"); }
+}
+function main() { new B(); }
+// case: overload_constructor_derived_no_match
+// error: no overload of 'new A' takes (string); its overloads are (x: i64)
+class A {
+  constructor(x: i64);
+  constructor(x: i64 | string) {}
+}
+class B extends A {}
+function main() { new B("no"); }
+// case: overload_constructor_after
+// error: a constructor overload signature comes before the implementation, not after it
+class A {
+  constructor(x: i64 | string) {}
+  constructor(x: i64);
+}
+function main() {}
+// case: overload_constructor_missing
+// error: constructor overload signatures need an implementation after them
+class A {
+  constructor(x: i64);
+  constructor(x: string);
+}
+function main() {}
+// case: overload_constructor_property
+// error: a parameter property belongs in the constructor's implementation, not an overload signature
+class A {
+  constructor(private x: i64);
+  constructor(x: i64) {}
+}
+function main() {}
+// case: overload_constructor_default
+// error: an overload signature can't give a parameter a default; give it in the implementation
+class A {
+  constructor(x: i64 = 1);
+  constructor(x: i64) {}
+}
 function main() {}
 // case: overload_interface
 // expect: 3 a! 5 b! 7 c!

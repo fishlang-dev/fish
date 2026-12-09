@@ -46,14 +46,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   if (node.extends !== undefined && node.extends.kind !== "ident" && !(node.extends.kind === "instantiation" && node.extends.expr.kind === "ident")) {
     throw unsupported("unsupported.baseClassExpressions", { start: node.extends.start, end: node.extends.end });
   }
-  let constructors: Extract<ClassMember, { kind: "constructor" }>[] = [];
-  for (const m of node.members) if (m.kind === "constructor") constructors.push({ ...m });
-  const count = constructors.length;
-  const second = count > 1 ? { start: constructors[1]!.start, end: constructors[1]!.end } : undefined;
-  const ctor = constructors.shift();
-  if (ctor !== undefined && ctor.body === undefined && count > 1) throw unsupported("unsupported.constructorOverloads", { start: ctor.start, end: ctor.end });
-  if (second !== undefined) throw catalogued("E0703", "classes.oneConstructor", [], second.start, second.end);
-  if (ctor !== undefined && ctor.body === undefined) throw unsupported("unsupported.constructorOverloads", { start: ctor.start, end: ctor.end });
+  const ctor = implementation(node.members);
 
   const type = tables.typing.classType(name, scope.size > 0 ? { name: node.name, args: [...scope.values()] } : undefined);
   if (node.abstract) {
@@ -209,6 +202,30 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   }
   const baseName = node.extends !== undefined ? extendedName(node.extends) : undefined;
   return tables.arenas.addClass({ type, abstracts: d.abstracts, copies: new Map<BodyId, BodyId>(), fields: d.fields, constructor, required, initializers: new NodeSet(initializers), scope, overrides, methods: d.methods, statics: d.statics, staticFields: d.staticFields, getters: d.getters, setters: d.setters, baseName, prelude, node: cloneClassNode(node), wraps: [] }).classId;
+}
+
+// The constructor a class runs: the one written with a body. Bodyless ones before it are its
+// overload signatures, which each `new` is checked against.
+/** @throws {CompileError} */
+function implementation(members: Ref<ClassMember[]>): Extract<ClassMember, { kind: "constructor" }> | undefined {
+  let ctor: Extract<ClassMember, { kind: "constructor" }> | undefined = undefined;
+  let signature: Span | undefined = undefined;
+  for (const m of members) {
+    if (m.kind !== "constructor") continue;
+    if (m.body !== undefined) {
+      if (ctor !== undefined) throw catalogued("E0703", "classes.oneConstructor", [], m.start, m.end);
+      ctor = { ...m };
+      continue;
+    }
+    if (ctor !== undefined) throw catalogued("E0410", "overloads.constructorAfter", [], m.start, m.end);
+    for (const p of m.params) {
+      if (p.default !== undefined) throw catalogued("E0410", "overloads.noDefault", [], p.default.start, p.default.end);
+      if (p.modifiers.length > 0) throw catalogued("E0410", "overloads.constructorProperty", [], p.start, p.end);
+    }
+    signature = { start: m.start, end: m.end };
+  }
+  if (signature !== undefined && ctor === undefined) throw catalogued("E0410", "overloads.constructorMissing", [], signature.start, signature.end);
+  return ctor;
 }
 
 // A field as declared, from a field or a parameter property: an optional one is an Option.

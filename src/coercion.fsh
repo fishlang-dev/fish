@@ -1345,6 +1345,7 @@ export class Coercion<C extends Context> {
     if (stdModuleAt(this.ctx.tables().files, c.node.start) === "std:async_hooks") this.storable(c.scope.get("T"), e);
     const made = c.type;
     const madeBody = c.constructor;
+    this.interop().constructorOverload(e, list, made, argTypes.slice());
     const rust = rustClassOf(this.ctx.tables().typing, made);
     const native = this.ctx.view().arenas.bodyOf(madeBody).rust !== undefined;
     if (rust !== undefined && !native) throw catalogued("E1004", "expr.rustNoConstructor", [rust.name], e.start, e.end);
