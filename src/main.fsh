@@ -51,7 +51,7 @@ import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh
 import { explainRule, ruleList } from "./lintrules.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
-import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
+import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, testsListedIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { testReport } from "./testreport.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
@@ -1303,6 +1303,47 @@ async function testPackage(session: BuildSession, dir: string, filter: string | 
   }
   rmSync(dirname(out), { recursive: true, force: true });
   return code;
+}
+
+// `fishc test --list`: the tests a run of the package at `dir` with `arg` and `shard` would run,
+// each printed as `<file> > <name>` in run order, named from the files' parse and nothing built.
+/** @throws {IoError} */
+function listTests(dir: string, arg: string | undefined, shard: { index: usize; count: usize } | undefined, docs: boolean): i64 {
+  let problems: string[] = [];
+  const all = fishFiles(dir, problems);
+  for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
+  const picked = testFilesFor(all, arg);
+  if (typeof picked === "string") {
+    console.error(picked);
+    return 1;
+  }
+  const files = shard === undefined ? picked.files.clone() : shardFiles(dir, picked.files, shard!.index, shard!.count);
+  const wanted = picked.filter;
+  let found = 0;
+  let shown = 0;
+  for (const f of files) {
+    const file = relative(dir, f);
+    const src = readFileSync(f, "utf8");
+    let names: string[] = [];
+    try {
+      names = testsListedIn(src, file, docs);
+    } catch (e) {
+      console.error(painted(e, relative(process.cwd(), f), src));
+      return 1;
+    }
+    found += names.length;
+    for (const name of names) {
+      if (wanted !== undefined && !name.includes(wanted!)) continue;
+      console.log(`${file} > ${name}`);
+      shown++;
+    }
+  }
+  if (found === 0) console.log(shard === undefined ? "no tests found" : `shard ${shard!.index}/${shard!.count} has no test files`);
+  else if (shown === 0) {
+    console.error(`fishc test: no test's name contains '${wanted ?? ""}'`);
+    return 1;
+  }
+  return 0;
 }
 
 // A whole number above 0 written in decimal, as `--timeout` and `--jobs` take, or undefined.
@@ -4448,7 +4489,13 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth" && k !== "target" && k !== "sysroot") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "reporter" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth" && k !== "target" && k !== "sysroot" && k !== "list") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    if (values.list === true) {
+      if (flags.some((k) => k !== "panic" && k !== "list" && k !== "shard" && k !== "no-doc")) fail("fishc test: --list names the tests from their files without building them; it takes a file or a filter, --shard and --no-doc");
+      const shard = values.shard === undefined ? undefined : parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
+      const found = findManifest(process.cwd()) ?? fail(`fishc test: no ${MANIFEST} here or in any directory above; tests run inside a package`);
+      process.exit(listTests(dirname(found!), file, shard, values["no-doc"] !== true));
+    }
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);

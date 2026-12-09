@@ -150,6 +150,25 @@ test("a file runs only its own tests, a filter builds only the files it can matc
   removed(root);
 }, { timeout: 60_000 });
 
+test("--list names the tests a run would pick, in run order, without building them", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "listing", [
+    ["src/main.fsh", passing()],
+    ["src/other.fsh", '/**\n * ```fsh\n * assert(1 === 1);\n * ```\n */\nexport const n: i64 = 1;\ntest.each([[1], [2]])("other %i", (k: i64) => {});\ntest.todo("other later");\n'],
+    ["src/broken.fsh", 'test("never built", () => {\n  const n: i64 = "two";\n});\n'],
+  ]);
+  equal(fishcTest(dir, ["--list"]), { code: 0, out: "src/broken.fsh > never built\nsrc/main.fsh > adds\nsrc/main.fsh > adds again\nsrc/main.fsh > subtracts\nsrc/other.fsh > other 1\nsrc/other.fsh > other 2\nsrc/other.fsh > other later\nsrc/other.fsh > doc example at src/other.fsh:2\n", err: "" }, "fishc test --list");
+  equal(fishcTest(dir, ["adds", "--list"]), { code: 0, out: "src/main.fsh > adds\nsrc/main.fsh > adds again\n", err: "" }, "fishc test adds --list");
+  equal(fishcTest(dir, ["src/other.fsh", "--list", "--no-doc"]), { code: 0, out: "src/other.fsh > other 1\nsrc/other.fsh > other 2\nsrc/other.fsh > other later\n", err: "" }, "fishc test src/other.fsh --list --no-doc");
+  equal(fishcTest(dir, ["divides", "--list"]), { code: 1, out: "", err: "fishc test: no test's name contains 'divides'\n" }, "fishc test divides --list");
+  const refused = fishcTest(dir, ["--list", "--release"]);
+  assert(refused.code === 2 && refused.err.includes("--list names the tests"), `--list with --release is refused: ${shown(refused)}`);
+  write(join(dir, "src/bad.fsh"), 'test(name, () => {});\n');
+  const bad = fishcTest(dir, ["--list"]);
+  assert(bad.code === 1 && bad.err.includes("src/bad.fsh:1:1"), `a malformed test is reported where it is: ${shown(bad)}`);
+  removed(root);
+}, { timeout: 30_000 });
+
 // A directory holding a clang that runs the real one, then does `then` with the path it linked,
 // `$out`, when that is a test program.
 function clangShim(root: string, then: string): string {
