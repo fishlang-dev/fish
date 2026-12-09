@@ -1273,7 +1273,7 @@ function interpreted(host: Mut<ReplHost>, instances: Ref<InstanceId[]>, tests: R
   for (const id of instances) ids.set(host.tables.arenas.instanceOf(id).symbol, id);
   let ran = new Map<usize, Outcome>();
   for (const t of tests) {
-    if (wanted !== undefined && !t.name.includes(wanted)) continue;
+    if (t.mark !== undefined || (wanted !== undefined && !t.name.includes(wanted))) continue;
     // Linking keeps a test function's spelling, as no other file can write it.
     const id = ids.get(functions[t.index]!.replace(/-fsh\d+$/, ""));
     if (id === undefined) continue;

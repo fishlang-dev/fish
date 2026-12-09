@@ -77,6 +77,26 @@ function main() {}
 // error: a parameterized test's parameter can't be a rest parameter
 test.each([[1, 2]])("%#", (...ns: i64[]) => {});
 function main() {}
+// case: test_marks_left_out
+// expect: 3
+test.skip("never built", () => {
+  const n: i64 = "no";
+});
+test.only("focused", async () => {
+  missing();
+});
+test.todo("still to write");
+function main() {
+  console.log(1 + 2);
+}
+// case: test_todo_with_a_body
+// error: test_todo_with_a_body.fsh:2:1: error[E1106]: a test still to write is 'test.todo("name")', its name a string literal and nothing else
+test.todo("later", () => {});
+function main() {}
+// case: test_skip_without_a_body
+// error: test_skip_without_a_body.fsh:2:1: error[E1106]: a test is written as 'test("name", () => { ... })'
+test.skip("a");
+function main() {}
 // case: hooks_left_out
 // expect: 3
 beforeAll(() => {
