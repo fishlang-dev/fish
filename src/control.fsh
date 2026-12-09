@@ -4,7 +4,7 @@ import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { nextId, renumberExpr } from "./nodes.fsh";
-import { cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
+import { cloneDeclarator, cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 import { caseKey, covered, either, isPath, meet, type Facts } from "./narrow.fsh";
 import { comparable, numberMembers, objectsMeet } from "./unions.fsh";
 import { unsatisfied } from "./interfaces.fsh";
@@ -363,7 +363,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined);
         if (isUsing(s.keyword)) this.host.usingBound(s, d.target.name, d.init);
         const candidate = this.host.locals().get(s);
-        if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneStmt(s));
+        if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneDeclarator(d));
         const number = s.keyword === "const" ? numberKey(d.init) : undefined;
         const numbered = this.host.locals().get(s);
         if (number !== undefined) this.host.cx.tables.numberKeys.set(numbered!, number);

@@ -94,3 +94,21 @@ function main() {
 }
 // expect: three
 // expect: 1
+// case: infer_split_declarators
+// expect: 3
+function mid(xs: i64[]): usize {
+  let lo = 0, hi = xs.length;
+  return lo + hi;
+}
+function main() {
+  console.log(mid([1, 2, 3]));
+}
+// case: infer_split_declarators_error
+// error: type 'usize' is not assignable to return type 'i64'
+function mid(xs: i64[]): i64 {
+  let lo = 0, hi = xs.length;
+  return lo + hi;
+}
+function main() {
+  console.log(mid([1, 2, 3]));
+}

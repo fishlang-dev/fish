@@ -24,10 +24,10 @@ import { ContextState, ExpressionsState, type Context } from "./context.fsh";
 export interface CheckerHost extends RegistryHost {
   broken: NodeSet<Stmt>;
   byName: Map<string, BodyId>;
-  candidates: Map<LocalId, Stmt>;
+  candidates: Map<LocalId, Declarator>;
   closureBodies: TypeMap<ClosureType, InstanceId>;
   continued: NodeSet<Stmt>;
-  demands: NodeMap<Stmt, Integer>;
+  demands: NodeMap<Declarator, Integer>;
   exhaustive: NodeSet<Stmt>;
   tryCallees: [CompileError, BodyId[]][];
 }

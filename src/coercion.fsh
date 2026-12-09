@@ -1622,6 +1622,11 @@ export class Coercion<C extends Context> {
     const to = this.ctx.tables().typing.stored(written);
     if (to !== written) this.ctx.expect(e.expr, to);
     const from = this.ctx.operand(e.expr);
+    // A conversion the compiler wrote for a function taking a number checks nothing at run time:
+    // a union that can be absent is refused here rather than failing as the program runs.
+    if (this.ctx.tables().numericAs.has(e) && kindOf(this.typing(), from) === "union" && this.typing().rec(from as UnionType).members.includes("null")) {
+      throw new CompileError("E0101", `expected a number, but this can be '${this.typing().show(from)}'; narrow it first, as with '!== null'`, e.expr.start, e.expr.end);
+    }
     // A raw pointer converts to another, or to and from an address, only inside `unsafe`.
     const toPointer = typeof to !== "string" && this.typing().kindOf(to) === "pointer";
     const fromPointer = typeof from !== "string" && this.typing().kindOf(from) === "pointer";

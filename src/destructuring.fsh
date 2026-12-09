@@ -334,7 +334,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     }
     // A value held for a `return` while disposers are awaited is the function's result.
     if (d.target.kind === "ident" && d.target.name.startsWith("returned ")) return this.host.state.declared;
-    const demanded = this.host.cx.demands.get(s);
+    const demanded = this.host.cx.demands.get(d);
     return demanded !== undefined ? demanded : this.partType(s);
   }
 

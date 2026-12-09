@@ -164,7 +164,7 @@ function main() {
   E0201: {
     title: "use of a moved value",
     long: {
-      text: `Assigning an array, an object or a string to another variable, or passing it to a function that takes it owned, moves it: the new owner has it, and the old name can't be used any more. Numbers and booleans are copied instead.
+      text: `Assigning an array, an object or a class instance to another variable, or passing it to a function that takes it owned, moves it: the new owner has it, and the old name can't be used any more. Numbers, booleans and strings are copied instead, strings cheaply, since they share their text until one is changed.
 
 In TypeScript, both names would refer to the same object, and a change through one would show through the other. Fish gives each value one owner, which is how it frees memory without a garbage collector.
 
@@ -927,6 +927,23 @@ class Node {
       fixed: `// @fish-edition rc
 class Node {
   next: Weak<Node> = new Weak<Node>();
+}`,
+    },
+  },
+  W0011: {
+    title: "a parameter typed like Rust's '&T'",
+    long: {
+      text: `A parameter's type starts with '&', as Rust writes a borrow. In TypeScript a leading '&' starts
+an intersection, and an intersection of one type is that type, so the parameter takes its argument
+owned: the caller's value moves into the call and can't be used after it. It is a warning, so the
+program still builds.
+
+To fix it, write the borrow Fish's way: 'Ref<T>' for Rust's '&T', 'Mut<T>' for '&mut T'.`,
+      example: `function len(xs: &string[]): usize {
+  return xs.length;
+}`,
+      fixed: `function len(xs: Ref<string[]>): usize {
+  return xs.length;
 }`,
     },
   },

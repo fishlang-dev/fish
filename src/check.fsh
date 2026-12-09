@@ -849,7 +849,7 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
 }
 
 // What a checker holds besides its tables: what the next check of the same program starts from.
-export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Stmt, Integer>; candidates: Map<LocalId, Stmt>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
+export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Declarator, Integer>; candidates: Map<LocalId, Declarator>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
 
 // A finished checker taken apart into its tables, which codegen takes, and the rest.
 function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
@@ -891,8 +891,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   views: Map<InstanceId, Type>;
   // Each unannotated `let` of integer literals a use needs as another integer type, as Rust
   // infers it, and the variables still open to that in the pass being checked.
-  demands: NodeMap<Stmt, Integer>;
-  candidates: Map<LocalId, Stmt>;
+  demands: NodeMap<Declarator, Integer>;
+  candidates: Map<LocalId, Declarator>;
   // How many new demands the body being checked made itself, not counting its callees'.
   demanded: usize;
   instancingState: InstancingState;
@@ -974,8 +974,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.done = new Set<InstanceId>();
     this.rustTypes = new Map<string, string>();
     this.views = new Map<InstanceId, Type>();
-    this.demands = new NodeMap<Stmt, Integer>();
-    this.candidates = new Map<LocalId, Stmt>();
+    this.demands = new NodeMap<Declarator, Integer>();
+    this.candidates = new Map<LocalId, Declarator>();
     this.demanded = 0;
     this.instancingState = new InstancingState();
     this.querying = new Set<string>();

@@ -476,3 +476,14 @@ function main() {
   console.log(lit(k));
   console.log(shade(Color.Green), shade(0.5));
 }
+// case: number_predicate_option
+// error: expected a number, but this can be
+function main() {
+  console.log(Number.isNaN(Number("x")));
+}
+// case: number_predicate_narrowed
+// expect: false
+function main() {
+  const n = Number("4");
+  if (n !== null) console.log(Number.isNaN(n));
+}

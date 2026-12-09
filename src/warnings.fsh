@@ -73,6 +73,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
+  all = all.concat(rustBorrows(tables, compiled));
   all.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return all;
 }
@@ -318,6 +319,25 @@ function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: M
   const { name, note } = b.deprecated;
   const message = `'${name}' is deprecated${note !== "" ? `: ${note}` : ""}`;
   out.set(at.start, new CompileError("W0006", message, at.start, at.end, { message: `'${name}' is marked deprecated here`, start: b.start, end: b.end }));
+}
+
+// A parameter typed like Rust's `&T`: TypeScript reads the leading '&' as an intersection of one
+// type, so the parameter takes its argument owned, which shows only at the caller's next use.
+function rustBorrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(id));
+    if (inStd(tables, b.start) || tables.generated.has(b)) continue;
+    for (const p of b.params) {
+      if (p.type === undefined || out.has(p.type.start)) continue;
+      const before = textAt(tables.files, { start: p.pattern.end, end: p.type.start });
+      if (!before.trimEnd().endsWith("&")) continue;
+      const amp = p.pattern.end + (before.lastIndexOf("&") as usize);
+      const written = textAt(tables.files, { start: p.type.start, end: p.type.end });
+      out.set(p.type.start, new CompileError("W0011", `'&${written}' is an intersection of one type, so this parameter takes '${written}' owned; to borrow it, write 'Ref<${written}>', or 'Mut<${written}>' for Rust's '&mut'`, amp, p.type.end));
+    }
+  }
+  return [...out.values()];
 }
 
 // Whether an offset is in std: its prelude, or one of its modules.

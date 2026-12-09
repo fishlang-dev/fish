@@ -1412,6 +1412,8 @@ class Interpreter<H extends ComptimeHost> {
         return this.integerValue(callee.name, bigOfValue(held), by, integer, type, e);
       }
       if (typeof held === "string") {
+        // A regex is held as its text here, so a string method given one would read it as a string.
+        for (const a of e.args) if (this.host.tables.typing.kindOf(this.typeOf(f, a)) === "regex") this.unsupported(`'${callee.name}' with a regex`, a);
         let args: Value[] = [];
         for (const a of e.args) args.push(this.valueOf(f, a));
         return this.stringMethod(callee.name, held, args, e);

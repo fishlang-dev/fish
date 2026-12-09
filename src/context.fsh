@@ -79,6 +79,18 @@ const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
 // The console methods taking a label, or nothing: what they print the runtime writes.
 export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
 
+// Globals every program has, reached only through their members.
+const MEMBER_GLOBALS = new Set(["console", "process", "JSON", "Number", "Promise", "Math", "Reflect", "Intl", "Symbol", "BigInt", "Atomics"]);
+
+// A member a built-in global doesn't have, reported at the member: left alone, reading the global
+// as a value fails first and says the global itself can't be found.
+export function missingMember(e: Ref<Expr>, err: CompileError): CompileError {
+  if (e.kind !== "member" || e.object.kind !== "ident" || err.code !== "E0401" || err.start !== e.object.start || !MEMBER_GLOBALS.has(e.object.name)) return err;
+  const object = e.object.name;
+  const has = object === "console" ? `; it has ${[...CONSOLE_PRINTS, ...CONSOLE_LABELS].map((m) => `'${m}'`).join(", ")}` : "";
+  return new CompileError("E0502", `'${object}' has no member '${e.name}'${has}`, e.start, e.end);
+}
+
 export function isPrint(callee: Ref<Expr>): boolean {
   if (callee.kind === "ident") return callee.name === "print";
   return callee.kind === "member" && CONSOLE_PRINTS.has(callee.name) && callee.object.kind === "ident" && callee.object.name === "console";

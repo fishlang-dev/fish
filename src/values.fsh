@@ -20,7 +20,7 @@ import { bothSides, objectsMeet, instanceofCheck, intoUnion, keyCheck, applyShap
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneObjectProp, cloneParam, idOfExpr, idOfObjectProp, cloneTypeMember } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, typedNamed } from "./typing.fsh";
-import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
+import { BYTE_DECODERS, COMBINERS, type Call, type Context, CONSOLE_LABELS, I64_MAX, MISMATCH, NUMBER_PREDICATES, TIMER_CALLS, arity, binaryWith, cloneTypeNodes, combinerNamed, computesKeys, constAssertion, enumText, expressionForm, holdsRefArray, integerMethod, isArray, isClassType, isDyn, isFixed, isInterface, isJsValueType, isObjectType, isPrint, isRefType, missingMember, isUnionType, kindOf, paramBound, recOf, ruledOut, shownPath, socketNamed, stringLike, syncFileSignatures, templateWith, unformattable, unionHolds, withArgs, withKey, integerNamed } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -133,9 +133,14 @@ export class Expressions<C extends Context> implements Union<C> {
   // an optional chain gives an Option.
   /** @throws {CompileError} */
   call(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
-    const spread = this.builtins().spreadTuples(given);
-    if (spread !== undefined && spread.kind === "call") return this.calls().callSpread(spread);
-    return this.calls().callSpread(given);
+    try {
+      const spread = this.builtins().spreadTuples(given);
+      if (spread !== undefined && spread.kind === "call") return this.calls().callSpread(spread);
+      return this.calls().callSpread(given);
+    } catch (err) {
+      if (!(err instanceof CompileError)) throw err;
+      throw missingMember(given.callee, err);
+    }
   }
 
   /** @throws {CompileError} */
@@ -1026,7 +1031,12 @@ export class Expressions<C extends Context> implements Union<C> {
         }
         return "string";
       case "member":
-        return this.operations().memberValue(e);
+        try {
+          return this.operations().memberValue(e);
+        } catch (err) {
+          if (!(err instanceof CompileError)) throw err;
+          throw missingMember(e, err);
+        }
       case "object": {
         const tuple = this.ctx.exprsState.tuples.get(e);
         if (tuple !== undefined) return this.library().tupleLiteral(e, tuple);
