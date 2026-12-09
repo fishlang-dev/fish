@@ -250,14 +250,15 @@ export class Calls<C extends Context> {
       const made = this.ctx.tables().rewrites.replace(e, typed.call);
       return { type: this.ctx.value(made), what: "'parseArgs'" };
     }
-    // std:env's `loadEnv<T>()` reads each field of T from the variable of its name.
-    if (target !== undefined && target.name.replace(/-fsh\d+$/, "") === "loadEnv" && stdModuleAt(this.ctx.tables().files, target.start) === "std:env") {
-      if (e.optional) throw new CompileError("E0505", "'loadEnv' is always there, so it is called without '?.'", e.start, e.end);
-      if (e.typeArgs.length !== 1) throw new CompileError("E0504", "'loadEnv' takes the type to read as its type argument, as in loadEnv<Config>()", e.start, e.end);
-      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), "'loadEnv<T>()'");
+    // std:env's `loadEnv<T>()` and `liveEnv<T>()` read each field of T from the variable of its name.
+    const env: string = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:env" ? target.name.replace(/-fsh\d+$/, "") : "";
+    if (env === "loadEnv" || env === "liveEnv") {
+      if (e.optional) throw new CompileError("E0505", `'${env}' is always there, so it is called without '?.'`, e.start, e.end);
+      if (e.typeArgs.length !== 1) throw new CompileError("E0504", `'${env}' takes the type to read as its type argument, as in ${env}<Config>()`, e.start, e.end);
+      const members = writtenFields(e.typeArgs[0]!, this.ctx.decls(), `'${env}<T>()'`);
       const tb = this.ctx.tables();
-      const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target.name));
-      return { type: this.ctx.value(made), what: "'loadEnv'" };
+      const made = tb.rewrites.replace(e, loadEnvCall(tb.ids, e, members, target!.name, env));
+      return { type: this.ctx.value(made), what: `'${env}'` };
     }
     // std:csv's `parseCsv<Row>(text)` and `toCsv(rows)` read and write by the fields of the rows' type.
     const csv = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:csv" ? target.name.replace(/-fsh\d+$/, "") : undefined;

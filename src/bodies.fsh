@@ -61,7 +61,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // Nested functions go right after the declarations of the variables they use, as early as
   // that allows, so a call before a function's own statement still finds it, as JavaScript's
   // hoisting does. A function using another goes after it.
-  hoist(list: Mut<Stmt[]>): void;
+  hoist(this: Mut<this>, list: Mut<Stmt[]>): void;
   // A `using` declaration's own rules, checked before its value is: it binds one plain name, to a
   // value given where it is declared. `usingBound` holds the rule on that value's type; the move
   // check (`use` in `src/moves.fsh`), `closure` here and `changesLocal` in `src/values.fsh` keep
@@ -153,9 +153,11 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   /** @throws {CompileError} */
   declare(this: Mut<this>, name: string, type: Type, mutable: boolean, param: boolean, node: Stmt | Param | Expr, constAt: usize | undefined): void;
   // A generic function written in a body, or a generic arrow a const holds, is a generic
-  // function of its own, instantiated per call, so it can use nothing of the body around it.
+  // function of its own, instantiated per call, taking what it uses of the body around it.
   /** @throws {CompileError} */
   lift(this: Mut<this>, s: Ref<Stmt>, name: string, fn: Func, overloaded: boolean): undefined;
+  /** @throws {CompileError} */
+  liftGroup(this: Mut<this>, s: Ref<Stmt>): undefined;
   /** @throws {CompileError} */
   liftSignature(this: Mut<this>, s: Ref<Stmt>, fn: Func): undefined;
   /** @throws {CompileError} */
@@ -190,6 +192,9 @@ export class BodyState {
   // A generator's declared `Generator<T>`, or an async one's `AsyncGenerator<T>`, says what it
   // yields; calling it gives its own type.
   generatorType: GeneratorType | undefined;
+  // The nested functions of the statement lists checked so far that call one another, by each
+  // one's statement, with the statements of its group, lifted together.
+  groups = new Map<usize, Stmt[]>();
   generatorName: string;
   yielded: Type | undefined;
   // What `next(x)` sends, which a `yield` whose value is used gives.

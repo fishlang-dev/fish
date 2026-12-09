@@ -24,7 +24,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // which std:query's `sql` templates are checked against.
 // `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
 // classes are checked against and `Html.stylesheet()` shakes.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; unstable?: string[]; dir: string };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -61,7 +61,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -135,7 +135,27 @@ export function readManifest(src: string, dir: string): Manifest {
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
+  const unstable = featureList(pkg.keys);
+  if (unstable !== undefined) made.unstable = unstable;
   return made;
+}
+
+// `unstable = ["fast-io", ...]` under [package]: the features whose `@unstable` APIs of other
+// packages, std's included, the package may use.
+/** @throws {CompileError} */
+function featureList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("unstable");
+  if (found === undefined) return undefined;
+  const form = `'unstable' is a list of the features the package uses unstable APIs of, as in unstable = ["fast-io"]`;
+  const list = found.value.value;
+  if (!Array.isArray(list)) throw new CompileError("E0905", form, found.value.start, found.value.end);
+  let out: string[] = [];
+  for (const f of list) {
+    const feature: Ref<TomlValue> = f.value;
+    if (typeof feature !== "string" || !/^[\w.-]+$/.test(feature)) throw new CompileError("E0905", form, f.start, f.end);
+    out.push(feature);
+  }
+  return out;
 }
 
 // `[sql] schema = "schema.sql"` or `[jsx] stylesheet = "styles.css"`: a file inside the package,

@@ -116,7 +116,7 @@ async function main(): Promise<void> throws IoError | AbortError {
     const stderr = await spawnBlocking(() => new TextDecoder().decode(spawnSync("sh", ["-c", command, me]).stderr));
     let seen: string[] = [];
     for (const line of stderr.split("\n")) {
-      const m = line.match(/"module":"http","msg":"request","requestId":"[^"]+","method":"(\w+)","path":"([^"]+)","status":(\d+),"durationMs":[0-9.]+\}$/);
+      const m = line.match(/"module":"http","msg":"request","requestId":"[^"]+","method":"(\w+)","path":"([^"]+)","status":(\d+),"durationMs":[0-9.]+,"cpuMs":[0-9.]+,"allocations":\d+,"allocatedBytes":\d+,"tasks":\d+\}$/);
       if (m !== null) seen.push(m[1]! + " " + m[2]! + " " + m[3]!);
     }
     console.log(what + ": " + (seen.length === 0 ? "0 lines" : seen.join(", ")));

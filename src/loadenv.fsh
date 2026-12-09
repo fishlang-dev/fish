@@ -53,22 +53,23 @@ export function typedField(m: Ref<TypeMember>, who: string, at: string): { spec:
   };
 }
 
-// `loadEnv<T>()`: a call of std's `__loadEnv` with a spec per field of T, the variable of the
-// field's name, and a builder reading each as T types it. `loadEnv` is the name std's stub goes
-// by in the program, which names the helper too.
+// `loadEnv<T>()` or `liveEnv<T>()`, as `which` says: a call of std's `__loadEnv` or `__liveEnv`
+// with a spec per field of T, the variable of the field's name, and a builder reading each as T
+// types it. `loadEnv` is the name std's stub goes by in the program, which names the helper too.
 /** @throws {CompileError} */
-export function loadEnvCall(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, loadEnv: string): Expr {
-  if (e.args.length > 0) throw new CompileError("E0504", `${WHO} takes no arguments; it reads the process's environment and .env`, e.args[0]!.start, e.args[e.args.length - 1]!.end);
+export function loadEnvCall(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, loadEnv: string, which: string): Expr {
+  const who = `'${which}<T>()'`;
+  if (e.args.length > 0) throw new CompileError("E0504", `${who} takes no arguments; it reads the process's environment and .env`, e.args[0]!.start, e.args[e.args.length - 1]!.end);
   let specs: string[] = [];
   let reads: string[] = [];
   for (const m of members) {
-    const f = typedField(m, WHO, "");
+    const f = typedField(m, who, "");
     specs.push(f.spec);
     reads.push(`${f.key}: ${f.value}`);
   }
-  let call: Expr = respanExpr(parseExpression(`__loadEnv([${specs.join(", ")}], (v): Placeholder => ({ ${reads.join(", ")} }))`, ids), e);
+  let call: Expr = respanExpr(parseExpression(`__${which}([${specs.join(", ")}], (v): Placeholder => ({ ${reads.join(", ")} }))`, ids), e);
   if (call.kind === "call" && call.callee.kind === "ident") {
-    call.callee.name = loadEnv.replace("loadEnv", "__loadEnv");
+    call.callee.name = loadEnv.replace(which, `__${which}`);
     // The builder's type is T as written, put in place of the placeholder once parsed.
     let builder = call.args.pop()!;
     if (builder.kind === "arrow") builder.returnType = cloneTypeNode(e.typeArgs[0]!);
