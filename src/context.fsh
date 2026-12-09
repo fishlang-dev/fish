@@ -293,6 +293,9 @@ export interface Context {
   // Declares a name a pattern binds, read-only, in the arm's scope.
   /** @throws {CompileError} */
   bind(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): LocalId;
+  // Makes a name a later alternative of a pattern binds the binding the first one declared.
+  /** @throws {CompileError} */
+  alias(this: Mut<this>, name: string, type: Type, node: Ref<Expr>): void;
   narrowed(this: Mut<this>, l: LocalId): Type | undefined;
   forget(this: Mut<this>, l: LocalId, at: Ref<Span>): void;
   /** @throws {CompileError} */
@@ -907,7 +910,7 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
     case "or":
       return { type, kind: "or", alternatives: test.alternatives };
     case "object":
-      return { type, kind: "object", shapes: test.shapes, fields: test.fields };
+      return test.rest !== undefined ? { type, kind: "object", shapes: test.shapes, fields: test.fields, rest: test.rest } : { type, kind: "object", shapes: test.shapes, fields: test.fields };
     case "array":
       return { type, kind: "array", element: test.element, items: test.items };
     case "range":
