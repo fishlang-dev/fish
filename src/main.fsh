@@ -81,7 +81,8 @@ import { jsModule, type JsModule } from "./jsgen.fsh";
 import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
 import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
-import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn } from "./dbpull.fsh";
+import { databaseTables, diffSql, typeTables, type Table } from "./dbdiff.fsh";
+import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn, type Dialect } from "./dbpull.fsh";
 import { buildSiteOnce, notSite, watchSite } from "./site.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
@@ -3951,31 +3952,109 @@ function siteBinary(script: string): string | undefined {
   }
 }
 
-// `fishc db pull`: the tables of the database `url` names as Fish types, printed or written to
-// `out`. The program reading them is kept under the cache, so only the first pull builds it.
+// What `fishc db <command>`'s program prints reading the database `url`: its columns, or with
+// `views` its views' names. The program is kept under the cache, so only the first read builds it.
 /** @throws {IoError} */
-function dbPull(url: string, out: string | undefined): never {
-  const dialect = dialectOf(url);
-  if (dialect === "sqlite" && !existsSync(url)) fail(`fishc db pull: there's no SQLite database at '${url}'; give the path of one, or a postgres:// URL`);
+function dbRead(command: string, url: string, views: boolean): string {
+  if (dialectOf(url) === "sqlite" && !existsSync(url)) fail(`fishc db ${command}: there's no SQLite database at '${url}'; give the path of one, or a postgres:// URL`);
   const script = join(cacheDir(), "db", "pull.fsh");
   try {
     mkdirSync(dirname(script), { recursive: true });
     if (!existsSync(script) || readFileSync(script, "utf8") !== PULL_PROGRAM) writeFileSync(script, PULL_PROGRAM);
   } catch (e) {
-    fail(`fishc db pull: can't write the program that reads the database: ${(e as { message: string }).message}`);
+    fail(`fishc db ${command}: can't write the program that reads the database: ${(e as { message: string }).message}`);
   }
   const binary = scriptBinary(script);
-  if (binary === undefined) fail("fishc db pull: the program that reads the database didn't build");
-  const ran = Bun.spawnSync([binary!, url], { stdout: "pipe", stderr: "pipe" });
+  if (binary === undefined) fail(`fishc db ${command}: the program that reads the database didn't build`);
+  const ran = Bun.spawnSync(views ? [binary!, url, "views"] : [binary!, url], { stdout: "pipe", stderr: "pipe" });
   const decoder = new TextDecoder();
-  if (ran.exitCode !== 0) fail(`fishc db pull: ${decoder.decode(ran.stderr).trim()}`);
+  if (ran.exitCode !== 0) fail(`fishc db ${command}: ${decoder.decode(ran.stderr).trim()}`);
+  return decoder.decode(ran.stdout);
+}
+
+// `fishc db pull`: the tables of the database `url` names as Fish types, printed or written to `out`.
+/** @throws {IoError} */
+function dbPull(url: string, out: string | undefined): never {
+  const read = dbRead("pull", url, false);
   let source = "";
   try {
-    source = tableTypes(dialect, JSON.parse<DbColumn[]>(decoder.decode(ran.stdout)));
+    source = tableTypes(dialectOf(url), JSON.parse<DbColumn[]>(read));
     if (out === undefined) process.stdout.write(source);
     else writeFileSync(out!, source);
   } catch (e) {
     fail(`fishc db pull: ${(e as { message: string }).message}`);
+  }
+  return process.exit(0);
+}
+
+// One side of `fishc db diff`: a file of Fish table types when it ends in .fsh, else a database.
+function diffSide(dialect: Dialect, side: string): Table[] {
+  try {
+    if (side.endsWith(".fsh")) return typeTables(dialect, side, readFileSync(side, "utf8"));
+    let views: string[] = [];
+    for (const v of JSON.parse<{ name: string }[]>(dbRead("diff", side, true))) views.push(v.name.clone());
+    return databaseTables(JSON.parse<DbColumn[]>(dbRead("diff", side, false)), views);
+  } catch (e) {
+    return fail(`fishc db diff: ${(e as { message: string }).message}`);
+  }
+}
+
+// A yes or no to `question`, asked on stderr and answered by a line of stdin, asked again until
+// the answer is one; with no input left the diff stops, since guessing could drop a table's rows.
+function answer(question: string): boolean {
+  while (true) {
+    process.stderr.write(`fishc db diff: ${question} [y/n] `);
+    let line: u8[] = [];
+    let byte = new Uint8Array(1);
+    let ended = false;
+    while (true) {
+      let n: i64 = 0;
+      try {
+        n = readSync(0, byte, 0, 1, null);
+      } catch (e) {
+        n = 0;
+      }
+      if (n <= 0) {
+        ended = true;
+        break;
+      }
+      if (byte[0]! === 10) break;
+      line.push(byte[0]!);
+    }
+    const said = new TextDecoder().decode(line).trim().toLowerCase();
+    if (said === "y" || said === "yes") return true;
+    if (said === "n" || said === "no") return false;
+    if (ended) {
+      process.stderr.write("\n");
+      return fail(`fishc db diff: ${question} answer y or n on standard input`);
+    }
+  }
+}
+
+// `fishc db diff`: the SQL migrating a database from `from`'s tables to `to`'s, printed or written
+// to `out`. The dialect is the databases' when either side is one, else `dialect`, Postgres unless given.
+/** @throws {IoError} */
+function dbDiff(from: string, to: string, dialect: string | undefined, out: string | undefined): never {
+  if (dialect !== undefined && dialect !== "postgres" && dialect !== "sqlite") fail(`fishc db diff: '${dialect}' isn't a dialect; give postgres or sqlite`);
+  let chosen: Dialect = dialect === "sqlite" ? "sqlite" : "postgres";
+  let databases: string[] = [];
+  for (const side of [from, to]) if (!side.endsWith(".fsh")) databases.push(side);
+  if (databases.length > 0) {
+    const found = dialectOf(databases[0]!);
+    for (const d of databases) if (dialectOf(d) !== found) fail("fishc db diff: one side is a Postgres database and the other a SQLite one; compare a database with table types, or two of one kind");
+    if (dialect !== undefined && dialect !== found) fail(`fishc db diff: --dialect ${dialect} doesn't match the ${found} database given`);
+    chosen = found;
+  }
+  const sql = diffSql(chosen, diffSide(chosen, from), diffSide(chosen, to), answer);
+  if (sql === "") {
+    console.error("fishc db diff: no changes");
+    return process.exit(0);
+  }
+  try {
+    if (out === undefined) process.stdout.write(sql);
+    else writeFileSync(out!, sql);
+  } catch (e) {
+    fail(`fishc db diff: ${(e as { message: string }).message}`);
   }
   return process.exit(0);
 }
@@ -4067,6 +4146,7 @@ async function main(): Promise<void> {
           git: { type: "string" },
           rev: { type: "string" },
           "dry-run": { type: "boolean" },
+          dialect: { type: "string" },
           since: { type: "string" },
           "allow-dirty": { type: "boolean" },
           submit: { type: "boolean" },
@@ -4325,6 +4405,7 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "db") {
+    if (positionals.length === 4 && positionals[1] === "diff" && !flags.some((k) => k !== "panic" && k !== "out" && k !== "dialect")) dbDiff(positionals[2]!, positionals[3]!, values.dialect, values.out);
     if (positionals.length !== 3 || positionals[1] !== "pull" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("db"));
     dbPull(positionals[2]!, values.out);
   }
