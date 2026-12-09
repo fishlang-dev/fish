@@ -774,6 +774,7 @@ export class Interop<C extends Context> {
       return undefined;
     }
     const where: Ref<Expr> = e.args[e.args.length - 2]!;
+    const patterns = where.kind === "string" ? this.routePatterns(where.value, where, added) : undefined;
     const reading = where.kind === "string" ? this.paramsRead(given, where.value) : undefined;
     const rewrote = reading !== undefined;
     const handler: Expr = reading ?? cloneExpr(given);
@@ -783,10 +784,11 @@ export class Interop<C extends Context> {
     const verb = added ? callee.name : first.kind === "string" ? first.value.toLowerCase() : undefined;
     if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: verb === undefined ? undefined : verb.toUpperCase(), path: where.kind === "string" ? where.value : undefined, router, body: typed?.reads, response: into ? undefined : typed?.gives });
     if (typed === undefined) {
-      if (!rewrote) return undefined;
+      if (!rewrote && patterns === undefined) return undefined;
       let plain: Expr[] = [];
       for (let i: usize = 0; i + 1 < e.args.length; i++) plain.push(cloneExpr(e.args[i]!));
       plain.push(handler);
+      if (patterns !== undefined) plain.push(patterns!);
       return plain;
     }
     const stated = state !== undefined;
@@ -862,7 +864,26 @@ export class Interop<C extends Context> {
     let args: Expr[] = [];
     for (let i: usize = 0; i + 1 < e.args.length; i++) args.push(cloneExpr(e.args[i]!));
     args.push(wrapped);
+    if (patterns !== undefined) args.push(patterns!);
     return args;
+  }
+
+  // The ':name{pattern}' segments of a route's literal path as the array of regexes std's Router
+  // takes after the handler, each matching a whole segment, in the order they are written. Each is
+  // a `new RegExp` of a string literal at the path, so it is compiled, and refused, while
+  // compiling. Undefined when the path has none.
+  /** @throws {CompileError} */
+  private routePatterns(this: Mut<this>, path: string, at: Ref<Expr>, added: boolean): Expr | undefined throws CompileError {
+    let made: string[] = [];
+    for (const s of path.split("/")) {
+      const brace = s.indexOf("{");
+      if (!s.startsWith(":") || brace < 0) continue;
+      if (!s.endsWith("}")) throw catalogued("E0508", "expr.routePatternSlash", [s.slice(1, brace)], at.start, at.end);
+      made.push(`new RegExp(${JSON.stringify(`^(?:${s.slice(brace + 1, -1)})$`)})`);
+    }
+    if (made.length === 0) return undefined;
+    if (!added) throw catalogued("E0508", "expr.routePatternMethod", [], at.start, at.end);
+    return respanExpr(parseExpression(`[${made.join(", ")}]`, this.ctx.tables().ids), { start: at.start, end: at.end });
   }
 
   // `api.version(name, router, converters?)`, recorded as a mount under `/<name>` and checked
@@ -1019,7 +1040,10 @@ export class Interop<C extends Context> {
     });
     if (reads.length === 0) return undefined;
     let names: string[] = [];
-    for (const s of path.split("/")) if (s.startsWith(":") && !names.includes(s.slice(1))) names.push(s.slice(1));
+    for (const s of path.split("/")) {
+      const name = s.includes("{") ? s.slice(1, s.indexOf("{")) : s.slice(1);
+      if (s.startsWith(":") && !names.includes(name)) names.push(name);
+    }
     const props = names.map((n) => `${JSON.stringify(n)}: ${req}.param(${JSON.stringify(n)})`).join(", ");
     const text = `(() => { const fsh_params: RouteParams<${JSON.stringify(path)}> = { ${props} }; return fsh_value; })`;
     const at: Span = { start: handler.start, end: handler.end };

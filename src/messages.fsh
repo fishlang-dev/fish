@@ -692,6 +692,8 @@ export const ENGLISH: Record<string, string> = {
   "expr.resolveVoid": "a 'Promise<void>' gives nothing, so 'Promise.resolve' takes no value for it",
   "expr.returnNotAssignable": "type '{0}' is not assignable to return type '{1}'",
   "expr.returnNotAssignableInherited": "type '{0}' is not assignable to return type '{1}': '{2}' inherits this method, and its 'this' return type is the receiver's own class, so return 'this'",
+  "expr.routePatternMethod": "a route parameter's pattern is taken by 'get', 'post', 'put', 'patch', 'delete' and 'all'; add this route with one of them",
+  "expr.routePatternSlash": "the pattern of ':{0}' matches within one segment of the path, so it can't hold '/'",
   "expr.runtimeKeeps": "'{0}' is read-only: the runtime keeps it",
   "expr.rustNoConstructor": "the Rust type '{0}' declares no constructor; declare one, as in 'constructor(x: i64);', or make it with a static function",
   "expr.rwLockNoMethod": "'{0}' has no method '{1}'; 'read' runs a callback with a read-only view of what it holds, 'update' with a mutable one, and 'tryLock' as 'update' does unless it would wait",
