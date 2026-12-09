@@ -652,7 +652,8 @@ export class Operations<C extends Context> {
       if (untyped === undefined || this.ctx.tables().typing.fits(type, target) || !(err instanceof CompileError)) throw err;
       // Every assignment agrees with the first, which gave the type.
       const shown = this.typing().show(target);
-      throw new CompileError(err.code, `type '${this.typing().show(type)}' is not assignable to type '${shown}', which '${placeName(place)}' took from its first assignment; to hold both, declare it as 'let ${placeName(place)}: ${shown} | ${this.typing().show(type)}'`, err.start, err.end);
+      const given = this.typing().show(this.typing().widenLet(type));
+      throw new CompileError(err.code, `type '${given}' is not assignable to type '${shown}', which '${placeName(place)}' took from its first assignment; to hold both, declare it as 'let ${placeName(place)}: ${shown} | ${given}'`, err.start, err.end);
     }
     // A handle's property is written in JS, with the value converted.
     if (op === "=" && this.ctx.view().jsMembers.has(place)) {

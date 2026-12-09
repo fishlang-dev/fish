@@ -180,6 +180,11 @@ export function emptyTables(plain: boolean): Pick<Instance, "types" | "locals" |
 
 // One compiled function: a body checked with concrete types, and the tables codegen reads
 // to lower it. `symbol` names it in the IR.
+// What a type predicate's call proves of the argument at `index`. A `this is T` method called
+// in one arm of a union call knows the member its receiver holds: whether it is a T, and how the
+// receiver and the member are written, for the panic a wrong answer raises.
+export type Narrowing = { index: usize; type: Type; yes: boolean; no: boolean; receiver?: { holds: boolean; place: string; held: string } };
+
 export type Instance = {
   // Its place in the compilation's arena, which tables of instances key on.
   id: InstanceId;
@@ -269,7 +274,7 @@ export type Instance = {
   made?: NodeMap<Expr, { of: InstanceId; env: LocalId[] }[]>;
   // Each call of a type predicate that narrows its argument: the predicate's type, and whether
   // its true and its false answers narrow, which codegen checks against the argument's tag.
-  predicates?: NodeMap<Expr, { index: usize; type: Type; yes: boolean; no: boolean }>;
+  predicates?: NodeMap<Expr, Narrowing>;
   // Each field read a check narrowed, and the type it reads as declared. Narrowed to one member,
   // its place is inside its union's payload; to several, its value is a copy.
   narrowedFields?: NodeMap<Expr, Type>;

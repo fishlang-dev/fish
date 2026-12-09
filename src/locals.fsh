@@ -782,7 +782,9 @@ class ObjectClasses {
         const target: Expr = { id: nextId(this.ids), kind: "member", object: { id: nextId(this.ids), kind: "this", start: at.start, end: at.end }, name: key, optional: false, start: at.start, end: at.end };
         const value = this.ident(v, at);
         assigns.push({ id: nextId(this.ids), kind: "expr", expr: { id: nextId(this.ids), kind: "assign", op: "=", target, value, start: at.start, end: at.end }, start: at.start, end: at.end });
-        args.push(p.kind === "property" ? cloneExpr(p.value) : this.ident(p.name, at));
+        // The object stores its fields, so an arrow written as one owns what it captures.
+        const given = p.kind === "property" ? cloneExpr(p.value) : this.ident(p.name, at);
+        args.push(given.kind === "arrow" ? { ...given, move: true } : given);
         continue;
       }
       if (p.kind !== "method" && p.kind !== "get" && p.kind !== "set") continue;

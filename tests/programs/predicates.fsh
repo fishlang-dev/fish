@@ -361,3 +361,111 @@ function main(): void {
   if (isText(v)) console.log(v.length);
 }
 // expect: 4
+// case: predicates_this_on_a_union
+class Fish {
+  fins: i64;
+  constructor(fins: i64) { this.fins = fins; }
+  isFish(): this is Fish { return true; }
+}
+class Bird {
+  wings: i64;
+  constructor(wings: i64) { this.wings = wings; }
+  isFish(): this is Fish { return false; }
+}
+function describe(pet: Fish | Bird): string {
+  if (pet.isFish()) return `fish with ${pet.fins} fins`;
+  return `bird with ${pet.wings} wings`;
+}
+function main(): void {
+  console.log(describe(new Fish(4)), describe(new Bird(2)));
+  const pet: Fish | Bird = new Bird(3);
+  if (!pet.isFish()) console.log(pet.wings);
+  console.log(pet.isFish() ? pet.fins : pet.wings);
+  if (pet.isFish() && pet.fins > 1) console.log("many fins");
+  else console.log("no fins");
+}
+// expect: fish with 4 fins bird with 2 wings
+// expect: 3
+// expect: 3
+// expect: no fins
+// case: predicates_this_on_a_field
+class Fish {
+  fins: i64;
+  constructor(fins: i64) { this.fins = fins; }
+  isFish(): this is Fish { return true; }
+}
+class Bird {
+  wings: i64;
+  constructor(wings: i64) { this.wings = wings; }
+  isFish(): this is Fish { return false; }
+}
+class Tank {
+  pet: Fish | Bird;
+  constructor(pet: Fish | Bird) { this.pet = pet; }
+}
+function main(): void {
+  const tank = new Tank(new Fish(6));
+  if (tank.pet.isFish()) console.log(tank.pet.fins);
+}
+// expect: 6
+// case: predicates_this_lying_true
+class Fish {
+  fins: i64;
+  constructor(fins: i64) { this.fins = fins; }
+  isFish(): this is Fish { return true; }
+}
+class Bird {
+  wings: i64;
+  constructor(wings: i64) { this.wings = wings; }
+  isFish(): this is Fish { return true; }
+}
+function main(): void {
+  const pet: Fish | Bird = new Bird(3);
+  if (pet.isFish()) console.log(pet.fins);
+}
+// panic: the type predicate 'isFish' said 'pet' is 'Fish', but it holds a 'Bird'
+// case: predicates_this_lying_false
+class Fish {
+  fins: i64;
+  constructor(fins: i64) { this.fins = fins; }
+  isFish(): this is Fish { return false; }
+}
+class Bird {
+  wings: i64;
+  constructor(wings: i64) { this.wings = wings; }
+  isFish(): this is Fish { return false; }
+}
+function main(): void {
+  const pet: Fish | Bird = new Fish(3);
+  if (!pet.isFish()) console.log(pet.wings);
+}
+// panic: the type predicate 'isFish' said 'pet' is not 'Fish', but it holds a 'Fish'
+// case: predicates_this_disagreeing
+// Members that don't all say `this is T` give a plain boolean.
+class Fish {
+  isFish(): this is Fish { return true; }
+}
+class Bird {
+  isFish(): boolean { return false; }
+}
+function main(): void {
+  const pet: Fish | Bird = new Bird();
+  console.log(pet.isFish());
+}
+// expect: false
+// case: predicates_this_on_a_function
+function bad(x: i64): this is string {
+  return x > 0;
+}
+function main(): void {
+  console.log(bad(1));
+}
+// error: a 'this' type predicate is written on a method, which has a 'this'
+// case: predicates_asserts_this
+class Fish {
+  check(): asserts this is Fish {}
+}
+function main(): void {
+  new Fish().check();
+}
+// error: 'asserts this' type predicates are not supported yet

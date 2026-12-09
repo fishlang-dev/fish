@@ -1,9 +1,9 @@
 import { rustClassOf } from "./rust.fsh";
 import { copyFor, inheritedId, selfTyped, shownName } from "./classes.fsh";
-import { unsatisfied } from "./interfaces.fsh";
+import { same as sameType, unsatisfied } from "./interfaces.fsh";
 import { CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { Expr, MatchArm, Span, TypeNode } from "./parser.fsh";
+import type { Expr, MatchArm, Pattern, Span, TypeNode } from "./parser.fsh";
 import { bindings, made, missing } from "./match.fsh";
 import { fields, counted } from "./resolve.fsh";
 import { infer } from "./generics.fsh";
@@ -17,7 +17,7 @@ import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
-import { type Call, type Context, article, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
+import { type Call, type Context, article, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, genericIn, renumbered, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 
 // Members reached through a value: enum variants, copies and clones, receivers and the classes
@@ -811,6 +811,74 @@ export class Receivers<C extends Context> {
     if (owned) this.takesOver(callee.object, name);
     else if (mutable) this.mutates(callee.object, name);
     return this.ctx.view().arenas.bodyOf(found);
+  }
+
+  // `pet.m(args)` on a union of classes that each have `m` taking the same parameters: a match on
+  // the union's tag calling the member's own `m`, so the call gives what the arms give. The arms
+  // see a place's member borrowed, so a method changing or taking over `this` is refused.
+  /** @throws {CompileError} */
+  unionCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: Type | undefined): { type: Type; what: string } | undefined {
+    const r = recOf(this.typing(), receiver);
+    if (r === undefined || r.kind !== "union" || e.optional || this.linked(callee)) return undefined;
+    const members = r.members.slice();
+    for (const m of members) if (!isClassType(this.typing(), m)) return undefined;
+    const name = callee.name;
+    const shown = this.typing().show(receiver!);
+    let params: Type[] | undefined = undefined;
+    let first = "";
+    let gives: Type[] = [];
+    // The T every member's method says `this is T` of, when they agree.
+    let proves: Type | undefined = undefined;
+    let agreeing = true;
+    for (const m of members) {
+      const member = this.typing().show(m);
+      const found = this.expecting().inheritedOf(m as ClassType, "methods", name);
+      if (found === undefined) throw new CompileError("E0502", `'${shown}' has no method '${name}': '${member}' doesn't declare it, and every member must`, callee.start, callee.end);
+      if (genericIn(found)) throw unsupported(`generic methods called on a union, as '${member}.${name}'`, callee);
+      const changes = found.self!.mutable || found.self!.owned === true;
+      if (changes) throw unsupported(`methods changing or taking over 'this' called on a union, as '${member}.${name}'`, callee);
+      const bodyId = found.bodyId;
+      const own = this.ctx.members().paramTypesOf(bodyId);
+      const said = this.ctx.members().thisPredicateOf(bodyId);
+      if (said === undefined || (proves !== undefined && said !== proves)) agreeing = false;
+      else proves = said;
+      gives.push(this.ctx.members().returnOf(bodyId, { start: callee.start, end: callee.end }));
+      if (params === undefined) {
+        params = own;
+        first = member;
+        continue;
+      }
+      let agree = own.length === params!.length;
+      for (let i: usize = 0; agree && i < own.length; i++) if (!sameType(this.ctx.tables().typing, own[i]!, params![i]!)) agree = false;
+      if (!agree) throw new CompileError("E0502", `'${name}' takes different parameters in '${first}' and '${member}', so it can't be called on '${shown}'; narrow the value to one of them first`, callee.start, callee.end);
+    }
+    // The receiver was checked for its type already; the match reads it as checked.
+    this.ctx.exprsState.once.add(callee.object.id);
+    const at = { start: e.start, end: e.end };
+    const bound = "union receiver";
+    let arms: MatchArm[] = [];
+    for (const m of members) {
+      const memberName = this.typing().show(m);
+      const tb = this.ctx.tables();
+      const written: TypeNode = { id: nextId(tb.ids), kind: "ref", name: memberName, args: [], ...at };
+      const target: Pattern = { id: nextId(tb.ids), kind: "ident", name: bound, ...at };
+      const pattern: Pattern = { id: nextId(tb.ids), kind: "typed", target, type: written, ...at };
+      tb.unionArms.set(pattern.id, m);
+      const object: Expr = { id: nextId(tb.ids), kind: "ident", name: bound, start: callee.object.start, end: callee.object.end };
+      const method: Expr = { id: nextId(tb.ids), kind: "member", object, name, optional: false, start: callee.start, end: callee.end };
+      let args: Expr[] = [];
+      for (const a of e.args) args.push(renumbered(cloneExpr(a), tb.ids));
+      const body: Expr = { id: nextId(tb.ids), kind: "call", callee: method, args, typeArgs: cloneTypeNodes(e.typeArgs), optional: false, ...at };
+      arms.push({ id: nextId(tb.ids), pattern, guard: undefined, body, ...at });
+    }
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "match", subject: cloneExpr(callee.object), arms, ...at };
+    const made = this.expecting().become(e, read);
+    if (agreeing && proves !== undefined) this.ctx.tables().thisPredicates.set(made.id, proves);
+    if (made.kind === "match" && gives.every((t) => t === "void")) {
+      this.expecting().match(made, false);
+      return { type: "void", what: `'${name}'` };
+    }
+    return { type: this.ctx.typeOf(made), what: `'${name}'` };
   }
 
   // The class a name in code names: one declared at the top, or one defined here.

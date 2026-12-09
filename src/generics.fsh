@@ -725,7 +725,17 @@ export class Instancing<H extends InstancingHost> {
     if (f.returnType.kind === "predicate") {
       const p = cloneTypeNode(f.returnType);
       if (p.kind !== "predicate") return undefined;
-      if (p.name === "this") throw unsupported("'this' type predicates", p);
+      // `this is T` tells a condition calling the method on a union of classes which member it
+      // holds, so T names a member rather than fitting the declaring class.
+      if (p.name === "this") {
+        if (p.asserts || p.type === undefined) throw unsupported("'asserts this' type predicates", p);
+        if (f.self === undefined || f.self.constructor) throw new CompileError("E0114", "a 'this' type predicate is written on a method, which has a 'this'", p.start, p.end);
+        let self = new Map<string, Type>();
+        for (const [n, t] of scope) self.set(n, t);
+        self.set("this", f.self.type);
+        this.host.resolveSigned(f.bodyId, self, p.type!);
+        return "boolean";
+      }
       const param = f.params.find((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
       if (param === undefined) throw new CompileError("E0114", `a type predicate names one of the function's parameters, and '${p.name}' isn't one`, p.start, p.end);
       if (p.asserts && (f.async === true || f.generator === true)) throw new CompileError("E0101", "an assertion function can't be async or a generator, since its caller must know it returned; return normally or throw", p.start, p.end);

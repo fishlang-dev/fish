@@ -213,7 +213,8 @@ export class Calls<C extends Context> {
     }
     const asserting = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:assert" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     if (asserting === "ok") return this.assertion(e);
-    if (asserting !== undefined) return this.assertionOf(e, asserting, target!.name);
+    // `__threw`, the helper `throws` is lowered to, is an ordinary call.
+    if (asserting !== undefined && asserting !== "__threw") return this.assertionOf(e, asserting, target!.name);
     const memName = target !== undefined && stdModuleAt(this.ctx.tables().files, target.start) === "std:mem" ? target.name.replace(/-fsh\d+$/, "") : undefined;
     const mem = memName === "take" ? "take" : memName === "replace" ? "replace" : memName === "swap" ? "swap" : undefined;
     if (mem === "take" && e.args.length === 1 && e.typeArgs.length === 0) return this.take(e, foundId);
@@ -1309,7 +1310,7 @@ export class Calls<C extends Context> {
       for (let i: usize = 0; i < specs.length; i++) {
         const a: Ref<Expr> = args[from + 1 + i]!;
         if (specs[i] !== "j" || a.kind === "string") continue;
-        const t = this.ctx.held().types.get(a)!;
+        const t = this.printedType(a);
         this.interop().jsonable(t, { start: a.start, end: a.end }, "written as");
       }
       return;
@@ -1317,10 +1318,16 @@ export class Calls<C extends Context> {
     for (let i = from + 1; i < args.length; i++) {
       const a: Ref<Expr> = args[i]!;
       if (a.kind === "string") continue;
-      // `shown` checked every argument; checking one again would retype a constant it folded.
-      const t = this.ctx.held().types.get(a)!;
+      const t = this.printedType(a);
       if (this.interop().writable(t)) this.ctx.tables().jsonArgs.addId(a.id);
     }
+  }
+
+  // The type `shown` read for a printed argument. Reading it again would check it a second time,
+  // without the expected types its first check had.
+  private printedType(this: Mut<this>, a: Ref<Expr>): Type {
+    const t = this.ctx.held().types.get(a)!;
+    return isRefType(this.typing(), t) ? this.typing().rec(t as RefType).to : t;
   }
 
   // Values printed, or formatted as util.format does: what isn't a scalar is shown as Node's

@@ -90,6 +90,8 @@ export interface GuardHost {
   predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type | undefined; asserts: boolean } | undefined;
   // Notes whether a type predicate's true and false answers narrow, which codegen then checks.
   predicateNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>, index: usize, type: Type, yes: boolean, no: boolean): void;
+  // The same for a `this is T` method called on a union of classes, noted on each arm's call.
+  receiverNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "match" }>>, type: Type, yes: boolean, no: boolean): void;
 }
 
 // What a condition proves when it is true and when it is false.
@@ -105,6 +107,14 @@ export function guard<H extends GuardHost>(host: Mut<H>, written: Ref<Expr>): Gu
     const facts = split(host, e.args[proved.index]!, { kind: "fits", type: proved.type! }, true, proved.type!);
     host.predicateNarrows(e, proved.index, proved.type!, facts.yes.size > 0, !proved.asserts && facts.no.size > 0);
     return proved.asserts ? { yes: facts.yes, no: new Map() } : facts;
+  }
+  // `pet.isFish()` on a union of classes whose methods say `this is Fish` is a match on pet, and
+  // narrows it as `isFish(pet)` would.
+  const onThis = e.kind === "match" ? host.tables().thisPredicates.get(e.id) : undefined;
+  if (onThis !== undefined && e.kind === "match") {
+    const facts = split(host, e.subject, { kind: "fits", type: onThis }, true, onThis);
+    host.receiverNarrows(e, onThis, facts.yes.size > 0, facts.no.size > 0);
+    return facts;
   }
   // `s matches T` leaves s's members that are a T, a plain string becoming one, and when false the
   // members that aren't.
