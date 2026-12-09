@@ -849,3 +849,52 @@ function main() {
     console.log(e.message);
   }
 }
+// case: json_parse_reviver
+// expect: "a" 1
+// expect: "0" 2
+// expect: "1" "x"
+// expect: "0" null
+// expect: "2" [null]
+// expect: "b" [20,"x",[null]]
+// expect: "d" true
+// expect: "c" {"d":true}
+// expect: "e" null
+// expect: "" {"a":10,"b":[20,"x",[null]],"c":{"d":true},"e":null}
+// expect: {"a":10,"b":[20,"x",[null]],"c":{"d":true},"e":null}
+// expect: ""
+function main() throws JsonError {
+  const v = JSON.parse("{\"a\":1,\"b\":[2,\"x\",[null]],\"c\":{\"d\":true},\"e\":null}", (k, v) => {
+    console.log(`${JSON.stringify(k)} ${JSON.stringify(v)}`);
+    if (typeof v === "number") return v * 10;
+    return v;
+  });
+  console.log(JSON.stringify(v));
+  console.log(JSON.stringify(JSON.parse("7", (k, _v) => k)));
+}
+// case: json_parse_reviver_typed
+// expect: 2 20 [2,4]
+// expect: caught JsonError
+type Pair = { x: i64; y: i64 };
+function doubled(_key: string, value: Json): Json {
+  return typeof value === "number" ? value * 2 : value;
+}
+function main() throws JsonError {
+  const p = JSON.parse<Pair>("{\"x\":1,\"y\":10}", doubled);
+  const xs = JSON.parse<i64[]>("[1,2]", (_k, v) => typeof v === "number" ? v * 2 : v);
+  console.log(p.x, p.y, JSON.stringify(xs));
+  try {
+    JSON.parse<Pair>("{\"x\":1,\"y\":2}", (k, v) => k === "y" ? "two" : v);
+  } catch (_e) {
+    console.log("caught JsonError");
+  }
+}
+// case: json_parse_reviver_type
+// error: is not assignable to
+function main() throws JsonError {
+  console.log(JSON.stringify(JSON.parse("1", (k: string, v: i64) => v)));
+}
+// case: json_parse_reviver_arity
+// error: 'JSON.parse' takes the text to read and a reviver
+function main() throws JsonError {
+  console.log(JSON.stringify(JSON.parse("1", (k, v) => v, 2)));
+}

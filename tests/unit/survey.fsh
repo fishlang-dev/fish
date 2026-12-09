@@ -170,7 +170,7 @@ test("forms that look alike are told apart", () => {
   countsAre("const a = JSON.parse(s);\nconst b = JSON.stringify(a, null, 2);\nconst c = JSON.stringify(a, [\"k\"]);\n", []);
   countsAre("const b = JSON.stringify(a, (k, v) => v);\n", ["json: 1"]);
   countsAre("const b = structuredClone(a);\n", ["structuredClone: 1"]);
-  countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1", "json: 1"]);
+  countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1"]);
   countsAre('import os from "node:os";\nimport { hostname } from "os";\nimport { networkInterfaces } from "os";\n', ["nodeBuiltins: 1"]);
   countsAre('export { hostname } from "node:os";\nexport * from "os";\n', []);
   countsAre('export * as system from "os";\n', ["nodeBuiltins: 1"]);
