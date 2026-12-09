@@ -128,6 +128,7 @@ function assignsOwnNode(item: AnyNode, name: string): boolean {
     if (s.kind === "function" && s.params.some((p) => patternNames(p.pattern).includes(name))) return false;
     if (s.kind === "for" && s.init !== undefined && declaresStmt(s.init, name)) return false;
     if (s.kind === "forOf" && s.left.kind === "let" && declaresStmt(s.left, name)) return false;
+    if (s.kind === "forOf" && (s.left.kind === "ident" || s.left.kind === "array" || s.left.kind === "object") && patternNames(s.left).includes(name)) return true;
     if (s.kind === "forIn" && s.left.kind === "let" && declaresStmt(s.left, name)) return false;
     if (s.kind === "try" && s.param !== undefined && patternNames(s.param).includes(name)) {
       if (!declares(s.block, name) && s.block.some((b) => assignsOwnNode({ of: "stmt", node: b }, name))) return true;
