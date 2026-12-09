@@ -16,6 +16,7 @@ import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
+import { CODES, explain, explainShort } from "./codes.fsh";
 import { catalogued, CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
@@ -29,7 +30,7 @@ import { findingsIn, type Action } from "./survey.fsh";
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; positions?: Position[]; context?: { includeDeclaration?: boolean }; name?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; positions?: Position[]; context?: { includeDeclaration?: boolean }; name?: string; code?: string;
   initializationOptions?: Options; settings?: { fsh?: Settings };
   capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
   // A code action being resolved, as `textDocument/codeAction` gave it.
@@ -374,19 +375,20 @@ function wordAt(text: string, offset: usize): { word: string; start: usize } | u
   return { word: text.slice(start as i64, end as i64), start };
 }
 
-// What hovering at `offset` shows: the type of the expression there, as `name: type` for a name,
-// where the name is declared and how its type is laid out; or, on a type's name, its layout.
+// What hovering at `offset` shows, in markdown, and where: the type of the expression there, as
+// `name: type` for a name, where the name is declared and how its type is laid out; or, on a
+// type's name, its layout.
 /** @throws {TypeError} */
-export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): string {
+export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): { value: string; range: Range } | undefined {
   const typed = index.typedAt(offset);
   let lines = new Lines();
   if (typed === undefined) {
     const w = wordAt(text, offset);
-    if (w === undefined) return "null";
+    if (w === undefined) return undefined;
     const block = layoutBlock(path, text, w!.word);
-    if (block === "") return "null";
+    if (block === "") return undefined;
     const range = { start: position(lines, path, text, w!.start), end: position(lines, path, text, w!.start + w!.word.length) };
-    return JSON.stringify({ contents: { kind: "markdown", value: "```fsh\ntype " + w!.word + "\n```" + block }, range });
+    return { value: "```fsh\ntype " + w!.word + "\n```" + block, range };
   }
   const t = named(checked, typed!.type);
   let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```";
@@ -397,7 +399,7 @@ export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, te
   }
   value += layoutBlock(path, text, t);
   const range = { start: position(lines, path, text, typed!.start), end: position(lines, path, text, typed!.end) };
-  return JSON.stringify({ contents: { kind: "markdown", value }, range });
+  return { value, range };
 }
 
 // The places naming the declaration at `offset`, with the declaration itself when `withDecl`;
@@ -777,12 +779,14 @@ const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
   foldingRangeProvider: true, selectionRangeProvider: true,
-  codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
+  codeActionProvider: { codeActionKinds: ["quickfix", "refactor.extract"], resolveProvider: true },
   semanticTokensProvider: { legend: { tokenTypes: ["variable", "parameter"], tokenModifiers: ["declaration", "readonly", "mutable", "mutableBorrow"] }, full: true },
 };
 
 const EXTRACT = "Extract function";
 const EXTRACT_KIND = "refactor.extract.function";
+// The client's command opening a code's whole explanation, which it reads with `fish/explain`.
+const EXPLAIN = "fsh.explain";
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
 // the open documents leaves one alone while they read the same, whether or not its check is held.
@@ -809,6 +813,8 @@ class Server {
   held: Held[];
   settled: Map<string, Settled>;
   broken: Map<string, Broken>;
+  // The diagnostics last published for each Fish document, and the text they were for.
+  published: Map<string, { text: string; diagnostics: Diagnostic[] }>;
   completed: Completed[];
   changed: boolean;
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
@@ -827,6 +833,7 @@ class Server {
     this.held = [];
     this.settled = new Map<string, Settled>();
     this.broken = new Map<string, Broken>();
+    this.published = new Map<string, { text: string; diagnostics: Diagnostic[] }>();
     this.completed = [];
     this.changed = false;
     this.inlayHints = true;
@@ -920,7 +927,8 @@ class Server {
       this.settled.delete(uri);
       let kept = this.taken(uri);
       const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
-      notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
+      notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics.clone() }));
+      this.published.set(uri, { text: now, diagnostics: found.diagnostics });
       this.broken.delete(uri);
       if (found.kept === undefined) this.broken.set(uri, { text: now, moves: found.moves });
       if (found.kept !== undefined) {
@@ -962,6 +970,7 @@ class Server {
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
       this.broken.delete(uri);
+      this.published.delete(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.
@@ -994,17 +1003,52 @@ class Server {
     return at;
   }
 
+  // The diagnostics published for the document at `uri`, while it reads as it did then, that touch
+  // `from` to `to` and whose code `fishc explain` knows, one per code.
+  explainable(uri: string, from: Ref<Position>, to: Ref<Position>): Diagnostic[] {
+    const p = this.published.get(uri);
+    const written = this.documents.get(uri);
+    let out: Diagnostic[] = [];
+    if (p === undefined || written === undefined || p!.text !== written!) return out;
+    for (const d of p!.diagnostics) {
+      if (!before(d.range.start, to) || !before(from, d.range.end) || CODES[d.code] === undefined || out.some((o) => o.code === d.code)) continue;
+      out.push({ ...d });
+    }
+    return out;
+  }
+
+  // Hover at `at`: the explanation of each diagnostic there, then the type there when the document
+  // checked cleanly. A failed check has no types, so its errors are explained alone.
+  hovered(this: Mut<this>, uri: string, at: Ref<Position>): string {
+    let typed: { value: string; range: Range } | undefined = undefined;
+    if (this.current(uri)) {
+      const held: Ref<Held> = this.held[this.indexed(uri)]!;
+      const index: Ref<Index> = held.index[0]!;
+      try {
+        typed = hover(held.kept.checked, index, fileURLToPath(uri), held.text, offsetOf(held.text, at));
+      } catch (e) {
+        typed = undefined;
+      }
+    }
+    const notes = this.explainable(uri, at, at);
+    if (notes.length === 0) return typed === undefined ? "null" : JSON.stringify({ contents: { kind: "markdown", value: typed!.value }, range: typed!.range });
+    let parts = notes.map((d) => explainShort(d.code)!);
+    if (typed !== undefined) parts.push(typed!.value);
+    const range = typed === undefined ? notes[0]!.range.clone() : typed!.range;
+    return JSON.stringify({ contents: { kind: "markdown", value: parts.join("\n\n---\n\n") }, range });
+  }
+
   // Hover, definition and references, at the request's position in the held check's document.
   navigate(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const at: Ref<Position | undefined> = params.position;
+    if (at !== undefined && method === "textDocument/hover") return this.hovered(uri, at!);
     if (at === undefined || !this.current(uri)) return method === "textDocument/references" ? "[]" : "null";
     const held: Ref<Held> = this.held[this.indexed(uri)]!;
     const index: Ref<Index> = held.index[0]!;
     let path = "";
     try {
       path = fileURLToPath(uri);
-      if (method === "textDocument/hover") return hover(held.kept.checked, index, path, held.text, offsetOf(held.text, at!));
     } catch (e) {
       return "null";
     }
@@ -1074,20 +1118,31 @@ class Server {
     }
   }
 
-  // "Extract function" for a selection of statements. Making its edit checks the program twice, so
-  // a client that resolves actions is given the action alone, and the edit once it is picked.
+  // "Explain" for each diagnostic in the range whose code `fishc explain` knows, opening its whole
+  // explanation, then "Extract function" for a selection of statements. Making that edit checks the
+  // program twice, so a client that resolves actions is given the action alone, and the edit once
+  // it is picked.
   actions(params: Ref<Params>): Reply {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
     const range: Ref<Range | undefined> = params.range;
     if (text === undefined || range === undefined || !uri.startsWith("file:")) return { result: "[]" };
+    let out: string[] = [];
+    for (const d of this.explainable(uri, range!.start, range!.end)) {
+      const title = `Explain ${d.code}: ${CODES[d.code]!.title}`;
+      out.push(JSON.stringify({ title, kind: "quickfix", diagnostics: [d.clone()], command: { title, command: EXPLAIN, arguments: [d.code] } }));
+    }
     const start = offsetOf(text!, range!.start);
     const end = offsetOf(text!, range!.end);
-    if (end <= start || !extractable(text!, start, end)) return { result: "[]" };
-    if (this.resolvesEdits) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }]) };
-    const made = this.extracted(uri, start, end);
-    if ("reason" in made) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }]) };
-    return { result: `[{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}]` };
+    if (end > start && extractable(text!, start, end)) {
+      if (this.resolvesEdits) out.push(JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }));
+      else {
+        const made = this.extracted(uri, start, end);
+        if ("reason" in made) out.push(JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }));
+        else out.push(`{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}`);
+      }
+    }
+    return { result: `[${out.join(",")}]` };
   }
 
   // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
@@ -1144,6 +1199,12 @@ class Server {
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "textDocument/foldingRange" || method === "textDocument/selectionRange") return { result: this.edited(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
+    if (method === "fish/explain") {
+      const code = params.code ?? "";
+      const text = explain(code);
+      if (text === undefined) return { code: -32602, message: `'${code}' isn't a code fishc explains; 'fishc explain' lists them` };
+      return { result: JSON.stringify({ text: text! }) };
+    }
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
     if (method === "initialize") {
