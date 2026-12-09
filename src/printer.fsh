@@ -1863,7 +1863,8 @@ class Printer {
         const doc = body !== undefined
           ? this.functionDoc(head, s.id, s.typeParams, s.params, s.returnType, s.throws, body, true, path, src, opts)
           : this.functionDoc(head, s.id, s.typeParams, s.params, s.returnType, s.throws, none, false, path, src, opts);
-        const marked: Doc = s.blocking === true ? ["@blocking", newHardline(), s.macro ? "macro " : "", doc] : [s.macro ? "macro " : "", doc];
+        const marks: Doc = [s.blocking === true ? ["@blocking", newHardline()] : "", s.noPanic === true ? ["@noPanic", newHardline()] : ""];
+        const marked: Doc = [marks, s.macro ? "macro " : "", doc];
         return this.macroDecorators(s.decorators, marked, path, src);
       }
       case "typeAlias":
