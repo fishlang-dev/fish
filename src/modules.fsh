@@ -24,6 +24,7 @@ import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
+import { buildScriptSource } from "./buildscript.fsh";
 
 // A program spread over files: the entry and every file it imports, each parsed once with its own
 // offset range, so a position anywhere in the program says which file it is in.
@@ -67,6 +68,12 @@ function readWith(read: Ref<Reader>, path: string): string {
 // An entry named `memory:<name>` is only the text given for it, with no file or package around
 // it, as a program written in the playground is: it may import std's modules and nothing else.
 export const MEMORY = "memory:";
+
+// The module a program's build script gives the source of, and the script: `build.fsh` in the
+// directory of the entry package's fish.toml, whose `export function build(): string` runs while
+// compiling, as in `import { VERSION } from "build:"`.
+export const BUILD_MODULE = "build:";
+export const BUILD_SCRIPT = "build.fsh";
 
 // Loads `entry`, given as `src` when it is already read, and every file it imports, each read by
 // `read`, before the disk: an editor's unsaved text is newer than the disk's. The program's files are noted in the
@@ -172,7 +179,7 @@ class Loader {
   /** @throws {CompileError | Error | IoError} */
   visit(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, text: string, file: string): Module {
     const std = path.startsWith("std:");
-    const memory = path.startsWith(MEMORY);
+    const memory = path.startsWith(MEMORY) || path === BUILD_MODULE;
     if (!std && !memory) cx.looked.push(resolve(path));
     const key = std || memory ? path : realpathSync(path);
     const known = this.byPath.get(key);
@@ -211,7 +218,7 @@ class Loader {
     }
     if (!std && blocks.length > 0) this.rustScopes.set(key, rustScopeOf(statements));
     if (!std) this.rustBlocks.set(key, blocks);
-    const pkg = this.fish !== undefined && !std ? packageOf(this.fish, key)?.dir : undefined;
+    const pkg = this.fish !== undefined && !std && !memory ? packageOf(this.fish, key)?.dir : undefined;
     // The module is known before its imports are, so a cycle of imports finds it; its imports
     // and globals are filled in once they are loaded.
     let made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
@@ -269,6 +276,8 @@ class Loader {
       if (!cx.session.engineHook) throw new CompileError("E0903", "'std:engine' is the compiler's own test hook, which a program can't import; JS runs only as a package's code", s.start, s.end);
       return this.visit(cx, read, "std:engine", ENGINE_HOOK, "std:engine");
     }
+    if (path === BUILD_MODULE && stdModule(specifier) === undefined) throw new CompileError("E0911", `the code a build script gives may import std's modules, not '${specifier}'`, s.start, s.end);
+    if (specifier === BUILD_MODULE) return this.buildScript(cx, read, path, s);
     if (specifier.startsWith("rust:")) return this.rustModule(cx, read, key, specifier.slice("rust:".length as i64), s);
     // A bare name the importing file's own fish.toml depends on is that Fish package, even one
     // Node also has; `std:` and `node:` always mean the built-in, and any other bare name is npm's.
@@ -323,6 +332,25 @@ class Loader {
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
   }
 
+  // The module `build:`, the Fish source the entry package's build script gives, run the first
+  // time a file imports it. Only that package's own files may, and the script's files may not.
+  /** @throws {CompileError | Error | IoError} */
+  buildScript(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, s: Ref<Stmt>): Module {
+    const known = this.byPath.get(BUILD_MODULE);
+    if (known !== undefined) return known;
+    const add = `add a '${BUILD_SCRIPT}' beside fish.toml exporting 'function build(): string'`;
+    if (this.fish === undefined || this.fish!.length === 0) throw new CompileError("E0911", `'${BUILD_MODULE}' is the module a build script gives, and this program has no fish.toml; ${add}`, s.start, s.end);
+    if (dependencyOf(this.fish!, path) !== undefined) throw new CompileError("E0911", `a dependency can't import '${BUILD_MODULE}': it is the module the program's own build script gives`, s.start, s.end);
+    const script = join(this.fish![0]!.dir, BUILD_SCRIPT);
+    cx.looked.push(script);
+    if (!existsSync(script)) throw new CompileError("E0911", `'${BUILD_MODULE}' is the module a build script gives, and this package has none; ${add}`, s.start, s.end);
+    if (realpathSync(this.entry) === realpathSync(script)) throw new CompileError("E0911", `a build script can't import '${BUILD_MODULE}', the module it gives`, s.start, s.end);
+    const made = buildScriptSource(cx.session, script, { start: s.start, end: s.end });
+    for (const f of made.looked) cx.looked.push(f);
+    if (made.text === undefined) throw made.error!;
+    return this.visit(cx, read, BUILD_MODULE, made.text!, BUILD_MODULE);
+  }
+
   // The edition a file is in, by its directive or its package's.
   /** @throws {CompileError | IoError} */
   editionAt(this: Ref<this>, key: string, text: string): Edition {
@@ -333,6 +361,7 @@ class Loader {
   // package says, or else its package's.
   /** @throws {IoError} */
   packaged(this: Ref<this>, key: string): Edition | undefined {
+    if (key === BUILD_MODULE) return undefined;
     if (key.endsWith(".ts")) return "ts-compat";
     return this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined;
   }

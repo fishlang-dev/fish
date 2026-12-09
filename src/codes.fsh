@@ -871,6 +871,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0908: { title: "a Node built-in Fish doesn't have, or uses differently" },
   E0909: { title: "a source file larger than the compiler takes" },
   E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
+  E0911: { title: "an import of 'build:' with no build script, or a build script that failed" },
   E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
 
   E1001: { title: "an operation that needs 'unsafe'" },

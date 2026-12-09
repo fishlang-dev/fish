@@ -27,7 +27,8 @@ export type Kept = { checked: Checked; parts: CheckerParts; loaded: Loaded; cont
 export function loadedContents(loaded: Ref<Loaded>, looked: Ref<string[]>, manifest: string | undefined, manifestText: string | undefined, open: Ref<Map<string, string>>): Map<string, string | undefined> {
   let contents = new Map<string, string | undefined>();
   for (const m of loaded.modules) {
-    if (m.path.startsWith("std:")) continue;
+    // `build:` is made from its script, among `looked`, and the files its package lets it read.
+    if (m.path.startsWith("std:") || m.path === "build:") continue;
     contents.set(m.path.startsWith("dts:") ? m.path.slice(4) : m.path, m.src);
   }
   for (const f of looked) if (!contents.has(f)) contents.set(f, textIn(open, f));
