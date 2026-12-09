@@ -251,7 +251,8 @@ export const STD_MODULES: Record<string, string> = {
   async: readText("src/std/modules/async.fsh"),
   // ETags for a Router's dynamic responses, imported as std:etag: body hashes, and 304 for a match.
   etag: readText("src/std/modules/etag.fsh"),
-  // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider.
+  // Webhook signatures checked, imported as std:webhook: HMACs compared in constant time, per provider;
+  // and webhooks sent, signed as Standard Webhooks signs them, retried and recorded.
   webhook: readText("src/std/modules/webhook.fsh"),
   // Email sent over SMTP, imported as std:smtp: Nodemailer's createTransport and sendMail, with
   // STARTTLS or TLS from the start, and AUTH PLAIN or LOGIN.
