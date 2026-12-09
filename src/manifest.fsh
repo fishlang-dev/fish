@@ -653,14 +653,15 @@ export function vacant(dir: string): boolean {
   return !existsSync(dir) || readdirSync(dir).length === 0;
 }
 
-// `fish.toml`'s text with `line` added to its [dependencies], after the last entry there or a new
-// table at the end, every other byte as it was.
-export function withDependency(src: string, line: string): string {
+// `fish.toml`'s text with `line` added to its `table`, [dependencies] or [rust-dependencies], after
+// the last entry there or a new table at the end, every other byte as it was.
+export function withDependency(src: string, line: string, table: string = "dependencies"): string {
   // A file written with CRLF line ends keeps them.
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
   let lines = src.split("\n");
-  const header = lines.findIndex((l) => /^\s*\[\s*("dependencies"|'dependencies'|dependencies)\s*\]\s*(#.*)?\r?$/.test(l));
-  if (header < 0) return `${src}${src === "" || src.endsWith("\n") ? "" : eol}${eol}[dependencies]${eol}${line}${eol}`;
+  const headers = [`[${table}]`, `["${table}"]`, `['${table}']`];
+  const header = lines.findIndex((l) => headers.includes(l.replace(/#.*$/, "").replace(/\s+/g, "")));
+  if (header < 0) return `${src}${src === "" || src.endsWith("\n") ? "" : eol}${eol}[${table}]${eol}${line}${eol}`;
   let at = header as usize;
   for (let i = at + 1; i < lines.length && !/^\s*\[/.test(lines[i]!); i++) if (/^\s*[^\s#]/.test(lines[i]!)) at = i;
   // A line added after a last line that has no line end takes over that missing end: the old last

@@ -25,7 +25,7 @@ export const COMMANDS: Command[] = [
   { name: "jupyter", summary: "run a Jupyter kernel for Fish notebooks, or install its kernelspec", usage: ["fishc jupyter <connection-file>", "fishc jupyter install"] },
   { name: "new", summary: "make a package in a new directory", usage: ["fishc new <name> [--template api]"] },
   { name: "init", summary: "make a package in this directory", usage: ["fishc init [<name>] [--template api]"] },
-  { name: "add", summary: "add a dependency from the registry, a path or git", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
+  { name: "add", summary: "add a dependency from the registry, a path or git, or a Rust crate from crates.io", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add --rust <crate>[@<version>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
   { name: "audit-unsafe", summary: "list the unsafe code, C calls and capabilities in a program and its dependencies, and what changed since the last fish.lock", usage: ["fishc audit-unsafe [<file.fsh>] [--since <fish.lock>] [--offline] [--locked]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
