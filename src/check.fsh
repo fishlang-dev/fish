@@ -2202,6 +2202,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     }
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), (t) => mustUse.get(t), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
+    if (this.tables.importWarnings !== undefined) for (const w of this.tables.importWarnings!) found.push(w.clone());
     let shadows = this.shadowWarnings();
     while (shadows.length > 0) found.push(shadows.pop()!);
     found = this.unsuppressed(found);

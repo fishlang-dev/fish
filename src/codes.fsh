@@ -911,6 +911,29 @@ To fix it, remove it, or name it with a leading '_' when it is unused on purpose
     },
   },
   W0002: { title: "unreachable code" },
+  W0013: {
+    title: "unused import",
+    long: {
+      text: `A file imports a name that nothing in it uses: no expression, type or decorator names it, and
+the file doesn't export it again. A type-only import, 'import type' or 'import { type T }', and an
+import for its side effects alone, 'import "./setup"', are never warned about. It is a warning, so
+the program still builds.
+
+TypeScript reports the same thing with 'noUnusedLocals'.
+
+To fix it, remove the name from the import, or the whole import when it names nothing else.`,
+      example: `import { basename, dirname } from "node:path";
+
+function main() {
+  console.log(basename("/tmp/a.txt"));
+}`,
+      fixed: `import { basename } from "node:path";
+
+function main() {
+  console.log(basename("/tmp/a.txt"));
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1016,7 +1039,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws' or 'must-use', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use' or 'unused-import', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

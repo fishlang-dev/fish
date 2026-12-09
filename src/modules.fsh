@@ -41,7 +41,9 @@ import { buildFacts, buildModule } from "./target.fsh";
 // The module each import and re-export names, by the statement; named apart so the type can hold
 // the module type it is part of.
 export type Targets = NodeMap<Stmt, Module>;
-export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true };
+// `stripped`: a build left out the file's tests, fuzz targets or benchmarks, which its imports may
+// serve alone.
+export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true; stripped?: true };
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
 export type Package = { specifier: string; dir: string; at: Span };
@@ -990,7 +992,11 @@ export type Linked = {
   exports: Map<string, { local: string } | { from: usize; name: string }>;
   stars: usize[];
   used: Set<string>;
+  // The imports the file writes that nothing in it uses, a macro's still among them.
+  unused: Written[];
 };
+// An import binding as the file writes it: its name in the file, and where.
+type Written = { alias: string; at: Span };
 
 // The program the checker reads: every file's declarations, each file seeing only its own names
 // and what it imports. A top-level name keeps its spelling unless that would mean something else
@@ -1028,6 +1034,7 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
       throw new CompileError("E0902", name === "default" ? `'${from.file}' has no default export; add 'export default' before what it should give${hidden}` : `'${from.file}' has no export named '${name}'${hidden !== "" ? hidden : didYouMean(name, [...all[imp.from]!.exports.keys()])}`, at.start, at.end);
     }
   }
+  if (!lenient) compilation.importWarnings = unusedImports(all);
   const taken = settledUniques(all);
   let names = new Map<usize, Map<string, string>>();
   for (const l of all) {
@@ -1061,6 +1068,27 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
   // again, so they go before the check holds the program beside them.
   if (!lenient && compilation.session.plain === true) for (let i: usize = 0; i < loaded.modules.length; i++) loaded.modules[i]!.statements = [];
   return program;
+}
+
+// Each import a file writes and never uses. A macro's is left out, as its use is gone once the macro
+// has expanded.
+function unusedImports(all: Ref<Linked[]>): CompileError[] {
+  let out: CompileError[] = [];
+  for (const l of all) {
+    for (const w of l.unused) {
+      const imp = l.imports.get(w.alias);
+      const d = imp !== undefined ? exported(all, imp.from, imp.name, new Set<string>()) : undefined;
+      if (d !== undefined && all[d.file]!.body.some((s) => isMacro(s, d.name))) continue;
+      out.push(new CompileError("W0013", `unused import '${w.alias}'; remove it`, w.at.start, w.at.end));
+    }
+  }
+  return out;
+}
+
+// Whether a file's statement declares the macro `name`.
+function isMacro(s: Ref<Stmt>, name: string): boolean {
+  const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  return d.kind === "function" && d.macro && d.name === name;
 }
 
 // The program-wide names of what each Fish package's lib exports, which other packages may call.
@@ -1327,7 +1355,8 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
   const entry = index === 0;
   let statements = lent(modules[index]!);
   const module: Ref<Module> = modules[index]!;
-  let l: Linked = { path: module.path, file: module.file, base: module.base, pkg: module.pkg, index, body: [], own: new Map<string, Decl>(), imports: new Map<string, Import>(), exports: new Map<string, { local: string } | { from: usize; name: string }>(), stars: [], used: new Set<string>() };
+  let l: Linked = { path: module.path, file: module.file, base: module.base, pkg: module.pkg, index, body: [], own: new Map<string, Decl>(), imports: new Map<string, Import>(), exports: new Map<string, { local: string } | { from: usize; name: string }>(), stars: [], used: new Set<string>(), unused: [] };
+  let written: Written[] = [];
   // A library gives C its entry file's exported functions, under their own names.
   let listed: Specifier[] = [];
   let spaces = new Map<string, { from: usize; explicit: boolean }>();
@@ -1344,7 +1373,10 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
       const spaced = from !== undefined && modules[to]!.whole === true && (s.namespace !== undefined || s.default !== undefined);
       if (whole !== undefined && (stdModule(s.module) !== undefined || spaced)) spaces.set(whole, { from: to, explicit: true });
       else if (s.namespace !== undefined) throw new CompileError("E0801", `namespace imports aren't supported yet; import the names you use, as in 'import { a, b } from "${s.module}"'`, s.start, s.end);
-      else if (s.default !== undefined) bindIn(l.imports, s.default, to, "default", { start: s.start, end: s.end });
+      else if (s.default !== undefined) {
+        bindIn(l.imports, s.default, to, "default", { start: s.start, end: s.end });
+        if (!s.typeOnly) written.push({ alias: s.default, at: { start: s.start, end: s.end } });
+      }
       if (s.named !== undefined) {
         for (const sp of s.named) {
           if (modules[to]!.path === "std:buffer" && sp.name === "Buffer") {
@@ -1352,6 +1384,7 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
             continue;
           }
           bindIn(l.imports, sp.alias !== undefined ? sp.alias : sp.name, to, sp.name, sp);
+          if (!s.typeOnly && !sp.typeOnly) written.push({ alias: sp.alias !== undefined ? sp.alias : sp.name, at: { start: sp.start, end: sp.end } });
         }
       }
     } else if (s.kind === "importEquals") {
@@ -1418,7 +1451,24 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     return undefined;
   });
   l.used = used;
+  if (!module.path.startsWith("std:") && !module.path.startsWith("dts:") && !module.path.startsWith("pkg:") && !module.path.startsWith("rust:") && module.stripped !== true && module.spaced !== true) {
+    for (const w of written) if (!l.used.has(w.alias) && !reexported(l, w.alias) && !rewritable(modules, l.imports.get(w.alias))) l.unused.push({ alias: w.alias, at: { start: w.at.start, end: w.at.end } });
+  }
   return l;
+}
+
+// Whether a file exports one of its imports, as `export { name }`.
+function reexported(l: Ref<Linked>, name: string): boolean {
+  for (const e of l.exports.values()) if ("local" in e && e.local === name) return true;
+  return false;
+}
+
+// Whether linking may have rewritten uses of an import into another name: a std module's value
+// member, a file call taking an encoding, or a call linked by its options.
+function rewritable(modules: Ref<Module[]>, imp: Ref<Import | undefined>): boolean {
+  if (imp === undefined) return true;
+  const path = modules[imp.from]!.path;
+  return valuesOf(modules[imp.from]!).has(imp.name) || ENCODED.has(path) || OPTION_LINKS.has(`${path} ${imp.name}`);
 }
 
 // Whether a function declaration has no name, as `export default function () {}` gives one.

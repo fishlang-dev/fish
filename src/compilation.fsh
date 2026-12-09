@@ -35,6 +35,7 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `published`: the program-wide names of the functions a Fish package's lib exports to other
 // packages, whose signatures stay as written.
 // `editionWarnings`: what lowering files in the reference-counted edition warned about.
+// `importWarnings`: the imports linking found unused.
 // `reads`: the files the entry's package lets comptime read.
 // `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
 // order, which comptime reads by.
@@ -45,7 +46,7 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; tests?: boolean;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; importWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; tests?: boolean;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
@@ -203,6 +204,7 @@ export type Tables = {
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
+  importWarnings?: Compilation["importWarnings"];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   looked: string[];
@@ -544,7 +546,7 @@ export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
   while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
 }
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, readsAt, sql, css, tests, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, importWarnings, looked, reads, readsAt, sql, css, tests, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
     names,
@@ -552,6 +554,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fileNames,
     published,
     editionWarnings,
+    importWarnings,
     looked,
     reads,
     readsAt,
