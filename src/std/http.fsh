@@ -1399,7 +1399,7 @@ async function serve(options: ServeOptions, handler: (req: Request) => Promise<R
   if (listen !== null) listen({ hostname: unix ?? hostname, port: bound });
   unsafe { fsh_rt_restart_ready() };
   if (restart) spawn(__serveRestarts(bound, restarted, stop.clone()));
-  const boxed: ServeHandler = handler;
+  const boxed: ServeHandler = __proxyServed(handler);
   // A request with no Host header gets the server's address, an IPv6 one bracketed as in a URL,
   // or localhost, as curl sends over a socket.
   const host = unix !== null ? "localhost" : (hostname.includes(":") ? "[" + hostname + "]" : hostname) + ":" + String(bound);
