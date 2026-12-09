@@ -4,7 +4,7 @@
 // i32, and handing a string result to the glue, which keeps it per thread until the wrapper reads
 // it with `fishmobile_result`. Swift calls that ABI directly, Kotlin through JNI glue, and React
 // Native through a C++ Turbo Module.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Ids } from "./nodes.fsh";
 import { parse, type Func, type Stmt, type TypeNode } from "./parser.fsh";
 
@@ -43,13 +43,11 @@ type Export = { name: string; params: Param[]; returns: string };
 // What the build writes: the entry and C glue the library is built from, then each platform's files.
 export type Mobile = { name: string; fish: string; glue: string; header: string; modulemap: string; swift: string; jni: string; kotlin: string; module: string; spec: string };
 
-const CROSSING = "a mobile module passes integers, f32, f64, boolean and string";
-
 /** @throws {CompileError} */
 function typeOf(t: Ref<TypeNode>): string {
   if (t.kind === "ref" && t.args.length === 0 && TYPES.some((r) => r[0] === t.name)) return t.name;
-  const what = t.kind === "ref" ? `'${t.name}'` : "this type";
-  throw new CompileError("E1003", `a mobile module can't pass ${what}; ${CROSSING}`, t.start, t.end);
+  if (t.kind === "ref") throw catalogued("E1003", "mobile.cantPass", [t.name], t.start, t.end);
+  throw catalogued("E1003", "mobile.cantPassType", [], t.start, t.end);
 }
 
 /** @throws {CompileError} */
@@ -59,20 +57,20 @@ function exportsOf(program: Ref<Stmt[]>): Export[] {
     if (s.kind !== "export" || s.body.kind !== "function") continue;
     const f: Ref<Func> = s.body;
     if (f.body === undefined) continue;
-    if (f.typeParams.length > 0) throw new CompileError("E1003", "a mobile module can't export a generic function; export one for each type", f.start, f.end);
-    if (f.async || f.generator) throw new CompileError("E1003", "a mobile module's exports are called synchronously; export a function that isn't async or a generator", f.start, f.end);
-    if (f.throws !== undefined) throw new CompileError("E1003", `'${f.name}' throws, which Swift and Kotlin can't catch from Fish; catch the error in Fish and return a value saying what failed`, f.start, f.end);
-    if (f.returnType === undefined) throw new CompileError("E1003", `'${f.name}' needs its return type written to be exported, 'void' if it returns nothing`, f.start, f.end);
+    if (f.typeParams.length > 0) throw catalogued("E1003", "mobile.generic", [], f.start, f.end);
+    if (f.async || f.generator) throw catalogued("E1003", "mobile.synchronous", [], f.start, f.end);
+    if (f.throws !== undefined) throw catalogued("E1003", "mobile.throws", [f.name], f.start, f.end);
+    if (f.returnType === undefined) throw catalogued("E1003", "mobile.returnType", [f.name], f.start, f.end);
     let params: Param[] = [];
     for (const p of f.params) {
-      if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw new CompileError("E1003", "a mobile module's exported function takes plain named parameters with their types written, like 'x: f64'", p.start, p.end);
+      if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw catalogued("E1003", "mobile.paramForm", [], p.start, p.end);
       const t = typeOf(p.type!);
-      if (t === "void") throw new CompileError("E1003", "'void' can't be a parameter; leave the parameter out", p.start, p.end);
+      if (t === "void") throw catalogued("E1003", "mobile.voidParam", [], p.start, p.end);
       params.push({ name: p.pattern.name, type: t });
     }
     found.push({ name: f.name, params, returns: typeOf(f.returnType!) });
   }
-  if (found.length === 0) throw new CompileError("E1003", "a mobile module has nothing to call; mark functions with 'export'", 0, 0);
+  if (found.length === 0) throw catalogued("E1003", "mobile.nothing", [], 0, 0);
   return found;
 }
 

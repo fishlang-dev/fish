@@ -1,6 +1,6 @@
 // What a program's dependencies reach beyond computing, found in their files, and the check that
 // each stays within what its own fish.toml states and what the program grants it.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
 import type { Capability } from "./manifest.fsh";
 import type { Loaded, Module } from "./modules.fsh";
@@ -10,7 +10,8 @@ import { forEachChild, type AnyNode } from "./walk.fsh";
 
 // One place a package's code needs a capability, and what is there; `through` names the
 // dependency a use came in by.
-type Use = { capability: Capability; start: usize; end: usize; what: string; through?: string };
+// `how` names the kind of use in its refusal's key, `name` what was used, if anything.
+type Use = { capability: Capability; start: usize; end: usize; how: string; name: string; through?: string };
 type Uses = Map<Capability, Use>;
 
 // The std modules that reach outside the program, by the name `stdModule` gives.
@@ -34,8 +35,8 @@ function bunMember(name: string): Capability | undefined {
   return undefined;
 }
 
-function note(found: Mut<Uses>, capability: Capability | undefined, start: usize, end: usize, what: string): void {
-  if (capability !== undefined && !found.has(capability)) found.set(capability, { capability, start, end, what });
+function note(found: Mut<Uses>, capability: Capability | undefined, start: usize, end: usize, how: string, name: string = ""): void {
+  if (capability !== undefined && !found.has(capability)) found.set(capability, { capability, start, end, how, name });
 }
 
 // The names a file declares or imports at its top, which hide std's prelude names.
@@ -58,16 +59,16 @@ function topNames(statements: Ref<Stmt[]>): Set<string> {
 function walkUses(n: AnyNode, top: Ref<Set<string>>, globals: Ref<Map<string, Module>>, found: Mut<Uses>): void {
   if (n.of === "stmt") {
     const s = n.node;
-    if (s.kind === "unsafe") note(found, "unsafe", s.start, s.end, "an unsafe block");
-    else if (s.kind === "declare" && s.body.kind === "function" && s.body.body === undefined) note(found, "ffi", s.start, s.end, "a C function's declaration");
-    else if (s.kind === "class" && s.derives !== undefined && s.derives.includes("C")) note(found, "ffi", s.start, s.end, "a @c struct");
+    if (s.kind === "unsafe") note(found, "unsafe", s.start, s.end, "UnsafeBlock");
+    else if (s.kind === "declare" && s.body.kind === "function" && s.body.body === undefined) note(found, "ffi", s.start, s.end, "CFunction");
+    else if (s.kind === "class" && s.derives !== undefined && s.derives.includes("C")) note(found, "ffi", s.start, s.end, "CStruct");
   } else if (n.of === "expr") {
     const e = n.node;
-    if (e.kind === "unsafe") note(found, "unsafe", e.start, e.end, "an unsafe expression");
-    else if (e.kind === "ident" && NET_NAMES.has(e.name) && !top.has(e.name)) note(found, "net", e.start, e.end, `'${e.name}'`);
+    if (e.kind === "unsafe") note(found, "unsafe", e.start, e.end, "UnsafeExpression");
+    else if (e.kind === "ident" && NET_NAMES.has(e.name) && !top.has(e.name)) note(found, "net", e.start, e.end, "Name", e.name);
     else if (e.kind === "member" && e.object.kind === "ident" && globals.has(e.object.name) && !top.has(e.object.name)) {
       const name = e.object.name;
-      note(found, name === "Bun" ? bunMember(e.name) : BY_MODULE.get(name), e.start, e.end, `'${name}.${e.name}'`);
+      note(found, name === "Bun" ? bunMember(e.name) : BY_MODULE.get(name), e.start, e.end, "Name", `${name}.${e.name}`);
     }
   }
   forEachChild(n, (c) => walkUses(c, top, globals, found));
@@ -81,15 +82,14 @@ export function usesOf(m: Ref<Module>): Uses {
     if (specifier === undefined) continue;
     const target = m.targets.get(s);
     if (target === undefined) continue;
-    const what = `importing '${specifier}'`;
-    if (target.path.startsWith("pkg:")) note(found, "ffi", s.start, s.end, `${what}, an npm package`);
-    else if (target.path.startsWith("rust:")) note(found, "ffi", s.start, s.end, `${what}, a Rust crate`);
+    if (target.path.startsWith("pkg:")) note(found, "ffi", s.start, s.end, "ImportNpm", specifier);
+    else if (target.path.startsWith("rust:")) note(found, "ffi", s.start, s.end, "ImportCrate", specifier);
     else if (target.path === "std:Bun") {
       // Named imports say which members it takes; a whole import may take any.
       const named = s.kind === "import" && s.namespace === undefined && s.default === undefined;
-      if (named && s.kind === "import" && s.named !== undefined) for (const sp of s.named) note(found, bunMember(sp.name), s.start, s.end, what);
-      else for (const c of BUN_ALL) note(found, c, s.start, s.end, what);
-    } else if (target.path.startsWith("std:")) note(found, BY_MODULE.get(target.path.slice("std:".length as i64)), s.start, s.end, what);
+      if (named && s.kind === "import" && s.named !== undefined) for (const sp of s.named) note(found, bunMember(sp.name), s.start, s.end, "Import", specifier);
+      else for (const c of BUN_ALL) note(found, c, s.start, s.end, "Import", specifier);
+    } else if (target.path.startsWith("std:")) note(found, BY_MODULE.get(target.path.slice("std:".length as i64)), s.start, s.end, "Import", specifier);
   }
   walkUses({ of: "stmts", node: m.statements }, topNames(m.statements), m.globals, found);
   return found;
@@ -109,12 +109,38 @@ function effective(dir: string, packages: Ref<Package[]>, own: Ref<Map<string, U
   return all;
 }
 
+// What a use is, as `fishc audit-unsafe`'s report names it.
+export function described(u: Ref<Use>): string {
+  switch (u.how) {
+    case "UnsafeBlock":
+      return "an unsafe block";
+    case "CFunction":
+      return "a C function's declaration";
+    case "CStruct":
+      return "a @c struct";
+    case "UnsafeExpression":
+      return "an unsafe expression";
+    case "ImportNpm":
+      return `importing '${u.name}', an npm package`;
+    case "ImportCrate":
+      return `importing '${u.name}', a Rust crate`;
+    case "Import":
+      return `importing '${u.name}'`;
+    default:
+      return `'${u.name}'`;
+  }
+}
+
 function quoted(cs: Ref<Capability[]>): string {
   return cs.map((c) => `"${c}"`).join(", ");
 }
 
-function where(u: Ref<Use>): string {
-  return u.through !== undefined ? `through its dependency '${u.through}', by ${u.what}` : `by ${u.what}`;
+// The refusal `capabilities.<kind><how>`, or `...Through` when a dependency's dependency uses
+// it, with the package, the capability, what was used, the list to write and the dependency.
+function refusal(kind: string, pkg: string, c: Capability, wanted: Ref<Capability[]>, u: Ref<Use>): CompileError {
+  let args = [pkg, c, u.name, quoted(wanted)];
+  if (u.through !== undefined) args.push(u.through!);
+  return catalogued("E0910", `capabilities.${kind}${u.how}${u.through !== undefined ? "Through" : ""}`, args, u.start, u.end);
 }
 
 // Refuses a dependency using a capability that its own fish.toml doesn't state, or that the
@@ -137,7 +163,7 @@ export function checkCapabilities(loaded: Ref<Loaded>): void {
     for (const [c, u] of effective(p.dir, packages, own)) {
       if (p.manifest.capabilities.includes(c)) continue;
       const wanted: Capability[] = [...p.manifest.capabilities, c];
-      throw new CompileError("E0910", `the package '${p.manifest.name}' uses ${c} here, ${where(u)}, which its fish.toml doesn't state; a package lists what it uses under [package], as in capabilities = [${quoted(wanted)}]`, u.start, u.end);
+      throw refusal("undeclared", p.manifest.name, c, wanted, u);
     }
   }
   for (const dep of root.manifest.dependencies) {
@@ -148,7 +174,7 @@ export function checkCapabilities(loaded: Ref<Loaded>): void {
     for (const [c, u] of effective(dir, packages, own)) {
       if (granted.includes(c)) continue;
       const wanted: Capability[] = [...granted, c];
-      throw new CompileError("E0910", `this program doesn't grant the dependency '${dep.name}' ${c}, which it uses here, ${where(u)}; grant it in fish.toml with capabilities = [${quoted(wanted)}] under [dependencies.${dep.name}], or depend on something that doesn't need it`, u.start, u.end);
+      throw refusal("ungranted", dep.name, c, wanted, u);
     }
   }
 }

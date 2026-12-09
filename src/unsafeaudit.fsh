@@ -2,7 +2,7 @@
 // capabilities it uses, and which packages fish.lock added or updated since an earlier lockfile.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { usesOf } from "./capabilities.fsh";
+import { described, usesOf } from "./capabilities.fsh";
 import { LOCKFILE, lockChanges, type Package } from "./dependencies.fsh";
 import { locate, type CompileError } from "./diag.fsh";
 import { git } from "./git.fsh";
@@ -72,7 +72,7 @@ export function auditLoaded(loaded: Ref<Loaded>, entry: string): Audit[] {
       for (const [c, u] of usesOf(m)) {
         if (seen.has(c)) continue;
         seen.add(c);
-        uses.push(siteAt(m, u.start, `${c}, by ${u.what}`));
+        uses.push(siteAt(m, u.start, `${c}, by ${described(u)}`));
       }
     }
     uses.sort((a, b) => (a.what < b.what ? -1 : a.what > b.what ? 1 : 0));

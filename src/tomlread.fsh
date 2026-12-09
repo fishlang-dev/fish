@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import type { Declarations } from "./compilation.fsh";
 import { nextId, renumberExpr, respanExpr, type Ids } from "./nodes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { parseExpression, type Expr, type Stmt, type TypeNode } from "./parser.fsh";
 import { cloneTypeNode } from "./rebuild.fsh";
 import { INTEGER_LIMITS, writtenFields } from "./parseargs.fsh";
@@ -22,16 +22,14 @@ const WHO = "'parseToml<T>(text)'";
 export type Shape = { type: TypeNode } & ({ kind: "scalar"; base: string } | { kind: "object"; fields: Field[] } | { kind: "array"; element: Shape } | { kind: "map"; value: Shape });
 type Field = { name: string; optional: boolean; shape: Shape };
 
-function refused(what: string, at: Ref<TypeNode>): CompileError {
-  return new CompileError("E0504", `${WHO} reads ${what}`, at.start, at.end);
+function refused(key: string, at: Ref<TypeNode>): CompileError {
+  return catalogued("E0504", key, [], at.start, at.end);
 }
-
-const READS = "fields that are strings, booleans, numbers, arrays, Maps keyed by string, or object types, or their Options";
 
 // What `t` reads, and whether it may be missing.
 /** @throws {CompileError} */
 function shapeOf(t: Ref<TypeNode>, decls: Ref<Declarations>, depth: usize): { shape: Shape; optional: boolean } {
-  if (depth > 32) throw refused("no type that holds itself", t);
+  if (depth > 32) throw refused("tomlread.holdsItself", t);
   if (t.kind === "union") {
     let rest: TypeNode[] = [];
     let empty = false;
@@ -48,17 +46,17 @@ function shapeOf(t: Ref<TypeNode>, decls: Ref<Declarations>, depth: usize): { sh
   if (t.kind === "ref" && t.name === "Array" && t.args.length === 1) return { shape: { type, kind: "array", element: present(t.args[0]!, decls, depth) }, optional: false };
   if (t.kind === "ref" && t.name === "Map" && t.args.length === 2) {
     const key: Ref<TypeNode> = t.args[0]!;
-    if (key.kind !== "ref" || key.name !== "string") throw refused("Maps keyed by string, as a table's keys are", key);
+    if (key.kind !== "ref" || key.name !== "string") throw refused("tomlread.mapKeys", key);
     return { shape: { type, kind: "map", value: present(t.args[1]!, decls, depth) }, optional: false };
   }
   if (t.kind === "ref" && t.args.length === 0) {
     const alias = decls.aliases.get(t.name);
     if (alias !== undefined && alias.type.kind !== "object") return shapeOf(alias.type, decls, depth + 1);
-    if (alias === undefined && !decls.interfaces.has(t.name)) throw refused(READS, t);
-  } else if (t.kind !== "object") throw refused(READS, t);
+    if (alias === undefined && !decls.interfaces.has(t.name)) throw refused("tomlread.fieldTypes", t);
+  } else if (t.kind !== "object") throw refused("tomlread.fieldTypes", t);
   let fields: Field[] = [];
   for (const m of writtenFields(t, decls, WHO)) {
-    if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw new CompileError("E0504", `${WHO} reads fields with their types written, like 'port: u16'`, m.start, m.end);
+    if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw catalogued("E0504", "parseargs.fieldForm", [WHO], m.start, m.end);
     const read = shapeOf(m.type!, decls, depth + 1);
     fields.push({ name: m.name, optional: m.optional || read.optional, shape: read.shape });
   }
@@ -69,7 +67,7 @@ function shapeOf(t: Ref<TypeNode>, decls: Ref<Declarations>, depth: usize): { sh
 /** @throws {CompileError} */
 function present(t: Ref<TypeNode>, decls: Ref<Declarations>, depth: usize): Shape {
   const read = shapeOf(t, decls, depth + 1);
-  if (read.optional) throw refused("arrays and Maps of values that are never missing, as TOML has no null", t);
+  if (read.optional) throw refused("tomlread.neverMissing", t);
   return read.shape;
 }
 
@@ -77,7 +75,7 @@ function present(t: Ref<TypeNode>, decls: Ref<Declarations>, depth: usize): Shap
 /** @throws {CompileError} */
 export function tomlShape(t: Ref<TypeNode>, decls: Ref<Declarations>): Shape {
   const read = shapeOf(t, decls, 0);
-  if (read.shape.kind !== "object" || read.optional) throw refused("an object type, an alias of one or an interface, written as its type argument", t);
+  if (read.shape.kind !== "object" || read.optional) throw catalogued("E0504", "parseargs.objectType", [WHO], t.start, t.end);
   return read.shape;
 }
 
@@ -302,12 +300,12 @@ export function tomlConstant(ids: Mut<Ids>, e: Ref<Call>, shape: Ref<Shape>, tex
 // the package that fish.toml lists under [comptime] reads.
 /** @throws {CompileError} */
 export function readTextNow(reads: Ref<Reads | undefined>, written: string, at: Ref<Expr>): string {
-  if (reads === undefined) throw new CompileError("E1101", `'readText' reads only files fish.toml lists, and this package lists none; add them under [comptime], as in reads = ["${written}"]`, at.start, at.end);
+  if (reads === undefined) throw catalogued("E1101", "tomlread.noReads", [written], at.start, at.end);
   const found = readable(reads!, written);
   if ("why" in found) throw new CompileError("E1101", found.why, at.start, at.end);
   try {
     return readFileSync(found.path, "utf8");
   } catch (_e) {
-    throw new CompileError("E1101", `'${written}' can't be read`, at.start, at.end);
+    throw catalogued("E1101", "tomlread.cantRead", [written], at.start, at.end);
   }
 }

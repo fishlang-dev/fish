@@ -11,7 +11,7 @@ import { parse } from "./parser.fsh";
 // What the build writes: the generated entry, the module's C half and the stub.
 export type PythonModule = { fish: string; glue: string; pyi: string };
 
-const PYTHON: Host = { name: "a Python module", language: "Python", async: false };
+const PYTHON: Host = { key: "Python", async: false };
 
 // The ranges of the integer types narrower than 64 bits, which a Python int may overflow.
 const NARROW: [string, string, string][] = [

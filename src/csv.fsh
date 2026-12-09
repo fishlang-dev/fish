@@ -1,5 +1,5 @@
 import { respanExpr, type Ids } from "./nodes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { parseExpression, type Expr, type TypeMember } from "./parser.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
 import { typedField } from "./loadenv.fsh";
@@ -23,7 +23,7 @@ export function helperCall(ids: Mut<Ids>, e: Ref<Call>, source: string, stub: st
 // the field's name, and a builder reading each cell as Row types it.
 /** @throws {CompileError} */
 export function parseCsvCall(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, parseCsv: string): Expr {
-  if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'parseCsv<Row>(text)' takes the CSV text to read", e.start, e.end);
+  if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "csv.oneText", [], e.start, e.end);
   let specs: string[] = [];
   let reads: string[] = [];
   for (const m of members) {

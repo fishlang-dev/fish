@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Package } from "./modules.fsh";
 
 // The JS a program's packages run as: one ESM module made by Bun's bundler, exporting the
@@ -24,14 +24,16 @@ export function bundle(packages: Ref<Package[]>, used: Ref<usize[]>): string {
   }
   const bun = Bun.which("bun");
   const first: Ref<Package> = packages[used[0]!]!;
-  if (bun === null) throw new CompileError("E0901", "bundling a program's npm packages needs Bun; install it so 'bun' is on PATH", first.at.start, first.at.end);
+  if (bun === null) throw catalogued("E0901", "bundle.needsBun", [], first.at.start, first.at.end);
   const input: BundleInput = { request, shims: SHIMS.slice() };
   const run = Bun.spawnSync([bun, "-e", BUNDLER], { stdin: new TextEncoder().encode(JSON.stringify(input)) });
   if (run.exitCode !== 0) throw new Error(`bundling the program's packages failed:\n${new TextDecoder().decode(run.stderr)}`);
   const result = JSON.parse<Result>(new TextDecoder().decode(run.stdout));
   if (result.js !== undefined) return result.js;
   const at: Ref<Package> = packages[result.index ?? 0]!;
-  throw new CompileError(result.code !== undefined ? result.code : "E0901", result.message ?? "the bundler gave neither a bundle nor an error", at.at.start, at.at.end);
+  const code = result.code !== undefined ? result.code : "E0901";
+  if (result.message === undefined) throw catalogued(code, "bundle.noResult", [], at.at.start, at.at.end);
+  throw new CompileError(code, result.message!, at.at.start, at.at.end);
 }
 
 // The Node modules Fish's std has, as bundled JS sees them: `path` as Node's POSIX path written

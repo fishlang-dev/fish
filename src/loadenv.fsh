@@ -1,5 +1,5 @@
 import { respanExpr, type Ids } from "./nodes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { parseExpression, type Expr, type TypeMember, type TypeNode } from "./parser.fsh";
 import { cloneTypeNode } from "./rebuild.fsh";
 import { INTEGER_LIMITS } from "./parseargs.fsh";
@@ -7,10 +7,6 @@ import { INTEGER_LIMITS } from "./parseargs.fsh";
 type Call = Extract<Expr, { kind: "call" }>;
 
 const WHO = "'loadEnv<T>()'";
-
-function refused(what: string, start: usize, end: usize, who: string = WHO): CompileError {
-  return new CompileError("E0504", `${who} reads ${what}`, start, end);
-}
 
 // A field's type as a variable or a CSV cell is read into it: its base type, and whether it may be
 // unset. `who` names the reader in the error.
@@ -27,7 +23,7 @@ function envKind(t: Ref<TypeNode>, optional: boolean, who: string = WHO): { base
   }
   if (t.kind === "ref" && t.name === "Option" && t.args.length === 1) return envKind(t.args[0]!, true, who);
   if (t.kind === "ref" && t.args.length === 0 && (t.name === "boolean" || t.name === "string" || t.name === "f32" || t.name === "f64" || INTEGER_LIMITS.some((l) => l[0] === t.name))) return { base: t.name, optional };
-  throw refused("fields that are strings, booleans or numbers, or their Options", t.start, t.end, who);
+  throw catalogued("E0504", "loadenv.fieldTypes", [who], t.start, t.end);
 }
 
 // One field of a type read by std's typed readers: its spec, the name the field is written under,
@@ -35,7 +31,7 @@ function envKind(t: Ref<TypeNode>, optional: boolean, who: string = WHO): { base
 // `at` is empty. `who` names the reader.
 /** @throws {CompileError} */
 export function typedField(m: Ref<TypeMember>, who: string, at: string): { spec: string; key: string; value: string } {
-  if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw refused("fields with their types written, like 'PORT: u16'", m.start, m.end, who);
+  if (m.kind !== "property" || typeof m.name !== "string" || m.type === undefined) throw catalogued("E0504", "loadenv.fieldForm", [who], m.start, m.end);
   const kind = envKind(m.type!, m.optional, who);
   const name = JSON.stringify(m.name);
   const limits = INTEGER_LIMITS.find((l) => l[0] === kind.base);
@@ -58,7 +54,7 @@ export function typedField(m: Ref<TypeMember>, who: string, at: string): { spec:
 // by in the program, which names the helper too.
 /** @throws {CompileError} */
 export function loadEnvCall(ids: Mut<Ids>, e: Ref<Call>, members: Ref<TypeMember[]>, loadEnv: string): Expr {
-  if (e.args.length > 0) throw new CompileError("E0504", `${WHO} takes no arguments; it reads the process's environment and .env`, e.args[0]!.start, e.args[e.args.length - 1]!.end);
+  if (e.args.length > 0) throw catalogued("E0504", "loadenv.noArgs", [], e.args[0]!.start, e.args[e.args.length - 1]!.end);
   let specs: string[] = [];
   let reads: string[] = [];
   for (const m of members) {
