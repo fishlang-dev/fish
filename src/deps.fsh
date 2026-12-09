@@ -82,6 +82,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["marked", "markdown-it", "commonmark"], IN_STD("std:markdown's markdownToHtml"));
   add(m, ["sanitize-html", "dompurify"], IN_STD("std:sanitize's sanitizeHtml"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
+  add(m, ["sharp", "jimp", "pngjs", "jpeg-js"], IN_STD("std:image's Image: decode, resize, crop and encode JPEG, PNG and WebP"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   add(m, ["fast-xml-parser", "sax", "saxes", "xml2js", "xmlbuilder", "xmlbuilder2"], IN_STD("std:xml's XmlParser, parseXml and XmlBuilder"));
