@@ -95,7 +95,7 @@ export class Arrays<H extends CodegenHost> {
     const t = this.host.llvm(this.host.tables.typing.rec(type).element);
     const element = this.host.tables.typing.rec(type).element;
     const held = this.host.recOf(element);
-    const glued = held !== undefined && held.kind !== "handle" && held.kind !== "interior" && this.host.needsDrop(element);
+    const glued = held !== undefined && held.kind !== "handle" && held.kind !== "interior" && held.kind !== "pattern" && this.host.needsDrop(element);
     this.elements(element, data, length, (cg, at, i) => {
       const [v, to] = [cg.temp(), cg.temp()];
       cg.emit(`${v} = load ${t}, ptr ${at}`);

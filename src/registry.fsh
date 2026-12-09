@@ -2,7 +2,6 @@ import { checkOverrideModifiers, checkOverrides, cloneFieldDecl, copySelfTyped, 
 import type { Tables } from "./compilation.fsh";
 import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
-import { unsupported } from "./unsupported.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
@@ -354,10 +353,6 @@ export class Registry<H extends RegistryHost> {
     let laid = this.host.tables.typing.rec(type);
     laid.fields = fields;
     this.host.tables.typing.setRec(type, laid);
-    // A class is laid out as written, so a pattern in a field would reach the binary; one coming
-    // from a generic class's type argument goes when the class is made from the lowered argument.
-    const patterned = this.patterned(type);
-    if (patterned !== undefined) throw unsupported("template literal pattern types in class fields", { start: spans[patterned]!.start, end: spans[patterned]!.end });
     if (this.host.tables.typing.rec(type).c === true) {
       const fields = this.host.tables.typing.rec(type).fields;
       for (let i: usize = 0; i < fields.length; i++) {
@@ -465,14 +460,6 @@ export class Registry<H extends RegistryHost> {
     let field: Field = { name: f.name, type: held, access: f.access };
     if (f.readonly) field.readonly = true;
     return field;
-  }
-
-  // The first field holding a template literal pattern type that no type argument brought in.
-  private patterned(this: Mut<this>, type: ClassType): usize | undefined {
-    const laid = this.host.tables.typing.rec(type);
-    if (laid.generic !== undefined) for (const t of laid.generic.args) if (this.host.tables.typing.holdsPattern(t)) return undefined;
-    for (let i: usize = 0; i < laid.fields.length; i++) if (this.host.tables.typing.holdsPattern(laid.fields[i]!.type)) return i;
-    return undefined;
   }
 
   // `implements` is optional, since satisfying an interface is by shape, but checked when written.

@@ -945,7 +945,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   awaitLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, name: string, mutable: boolean, through: Type, object: Type): void {
     const yields = this.host.cx.tables.typing.yieldsOf(object, true);
     const o = recOf(this.host.cx.tables.typing, object);
-    const channel = o?.kind === "block" && o.which === "Channel" ? this.host.cx.tables.typing.lowerKeepingBrands(o.of) : undefined;
+    const channel = o?.kind === "block" && o.which === "Channel" ? this.host.cx.tables.typing.lowerKeepingBrands(o.of, true) : undefined;
     if (yields === undefined && channel === undefined) {
       throw new CompileError("E0119", `'for await' loops over an async generator, a Channel or a ReadableStream, not '${this.host.cx.tables.typing.show(through)}'`, s.right.start, s.right.end);
     }
