@@ -744,6 +744,40 @@ test("a project without package.json has no dependency section, and a broken one
   done(broken);
 });
 
+test("a workspace root's dependencies take in each workspace's package.json from its globs", () => {
+  const dir = project([
+    ["package.json", '{"workspaces":["packages/*","./apps/*/","!packages/skipped"],"devDependencies":{"vitest":"^1"}}'],
+    ["packages/core/package.json", '{"name":"@m/core","dependencies":{"express":"^4","plain":"1"}}'],
+    ["packages/core/a.ts", "const x = 1;\n"],
+    ["packages/web/package.json", '{"name":"@m/web","dependencies":{"@m/core":"workspace:*","plain":"2","local":"1"},"devDependencies":{"vitest":"^1"}}'],
+    ["packages/web/node_modules/local/package.json", pkg("")],
+    ["packages/skipped/package.json", '{"dependencies":{"skipped-dep":"1"}}'],
+    ["packages/notes/readme.md", "no package here\n"],
+    ["apps/site/package.json", '{"name":"site","dependencies":{"@m/web":"1"},"devDependencies":{"tsx":"4"}}'],
+    ["apps/site/nested/package.json", '{"dependencies":{"too-deep":"1"}}'],
+    ["node_modules/plain/package.json", pkg("")],
+  ]);
+  const d = depsOf(dir);
+  list(described(d), sorted([
+    "express: std serve and Router false", "plain: pure undefined false", "local: pure undefined false",
+    "vitest: planned Jest-style test API true", "tsx: unknown undefined true",
+  ]), "the dependencies");
+  same(`${d.workspaces ?? 0}`, "3", "the workspaces read");
+  assert(formatReport(survey(dir)).includes("dependencies (5, 2 dev, 3 workspaces)"), formatReport(survey(dir)));
+  done(dir);
+  const yarn = project([
+    ["package.json", '{"workspaces":{"packages":["libs/**"]}}'],
+    ["libs/a/b/package.json", '{"dependencies":{"deep":"1"}}'],
+    ["a.ts", "const x = 1;\n"],
+  ]);
+  list(described(depsOf(yarn)), ["deep: unknown undefined false"], "Yarn's workspaces object");
+  done(yarn);
+  const plain = project([["package.json", '{"workspaces":3,"dependencies":{"lodash":"1"}}'], ["a.ts", "const x = 1;\n"]]);
+  const p = depsOf(plain);
+  assert(p.workspaces === undefined && p.list.length === 1, `${p.list.length} dependencies`);
+  done(plain);
+});
+
 // Each dependency as its name, group, equivalent and whether it is a dev dependency.
 function described(d: Ref<Dependencies>): string[] {
   return sorted(d.list.map((x) => {

@@ -1,7 +1,7 @@
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { CompileError, locate } from "./diag.fsh";
-import { countOf, dependencies, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
+import { countOf, dependencies, dependencyCounts, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
 import { hoistLocals } from "./locals.fsh";
 import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
@@ -1304,7 +1304,6 @@ export function formatReportMarkdown(r: Ref<Report>): string {
   for (const l of table("construct| count", counts)) lines.push(l);
   const deps: Ref<Dependencies | undefined> = r.dependencies;
   if (deps !== undefined) {
-    const dev = deps.list.filter((x) => x.dev).length;
     let body: string[] = [];
     const problem = deps.problem;
     if (problem !== undefined && problem !== "") body.push(cell(problem));
@@ -1317,7 +1316,7 @@ export function formatReportMarkdown(r: Ref<Report>): string {
       if (body.length > 0) body.push("");
       for (const l of table("group| count|packages", rows)) body.push(l);
     }
-    section(lines, `Dependencies (${deps.list.length}${dev > 0 ? `, ${dev} dev` : ""})`, body);
+    section(lines, `Dependencies (${dependencyCounts(deps)})`, body);
   }
   const builtins: Ref<Builtin[] | undefined> = r.builtins;
   if (builtins !== undefined) {

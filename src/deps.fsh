@@ -1,16 +1,18 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { globMatches } from "./reads.fsh";
 
 // The dependencies a project's package.json names, sorted by what a port to Fish does with them:
 // replace them with Fish's std, wait for a planned feature that replaces them, give up on native
-// addons, or bring pure JavaScript and TypeScript across. Only the installed copies are read.
+// addons, or bring pure JavaScript and TypeScript across. Only the installed copies are read. An
+// npm workspace root's members, found from its `workspaces` globs, add their own dependencies.
 
 export type Group = "std" | "planned" | "native" | "pure" | "unknown";
 export type Dependency = {
   name: string; version: string; dev: boolean; group: Group; kind: "native" | "pure" | "unknown";
   equivalent?: { name: string; planned: boolean };
 };
-export type Dependencies = { counts: Record<Group, usize>; list: Dependency[]; problem?: string };
+export type Dependencies = { counts: Record<Group, usize>; list: Dependency[]; problem?: string; workspaces?: usize };
 
 // What replaces a package: Fish's std, or a planned feature named by its title.
 type Equivalent = { name: string; planned: boolean };
@@ -210,17 +212,39 @@ export function dependencies(dir: string): Dependencies | undefined {
   } catch (e) {
     return { counts, list: [], problem: `package.json can't be read: ${messageOf(e, "it can't be opened")}` };
   }
-  // A package in both lists counts once, as the dependency it is at run time.
-  const runtime = named(manifest.dependencies, false);
-  let devs = named(manifest.devDependencies, true);
+  let runtime = named(manifest.dependencies, false, dir);
+  let devs = named(manifest.devDependencies, true, dir);
+  const members = workspaceDirs(dir, workspaceGlobs(path));
+  let local = new Set<string>();
+  for (const m of members) {
+    const name = packageName(join(m, "package.json"));
+    if (name !== undefined) local.add(name);
+  }
+  for (const m of members) {
+    let fields: PackageFields = {};
+    try {
+      const read = readPackage(join(m, "package.json"));
+      if (typeof read !== "string") fields = read;
+    } catch (_e) {
+      continue;
+    }
+    for (const n of named(fields.dependencies, false, m)) {
+      if (!local.has(n.name) && !runtime.some((r) => r.name === n.name)) runtime.push(n.clone());
+    }
+    for (const n of named(fields.devDependencies, true, m)) {
+      if (!local.has(n.name)) devs.push(n.clone());
+    }
+  }
+  // A package in both lists counts once, as the dependency it is at run time, and a package
+  // several workspaces list counts once.
   let devOnly: Named[] = [];
   while (devs.length > 0) {
     const d = devs.shift()!;
-    if (!runtime.some((r) => r.name === d.name)) devOnly.push(d);
+    if (!runtime.some((r) => r.name === d.name) && !devOnly.some((o) => o.name === d.name)) devOnly.push(d);
   }
   let list: Dependency[] = [];
-  for (const { name, version, dev } of [...runtime, ...devOnly]) {
-    const kind = kindOf(installed(dir, name));
+  for (const { name, version, dev, from } of [...runtime, ...devOnly]) {
+    const kind = kindOf(installed(from, name));
     const equivalent = EQUIVALENTS.get(name);
     let group: Group = kind;
     if (equivalent !== undefined) group = equivalent.planned ? "planned" : "std";
@@ -232,19 +256,101 @@ export function dependencies(dir: string): Dependencies | undefined {
   // Yarn's Plug'n'Play keeps packages in zip archives, with no node_modules to read.
   const pnp = existsSync(join(dir, ".pnp.cjs")) && !existsSync(join(dir, "node_modules"));
   let result: Dependencies = { counts, list };
+  if (members.length > 0) result.workspaces = members.length;
   if (pnp) result.problem = "this project installs with Yarn Plug'n'Play, whose packages Fish can't read, so they show as not installed";
   return result;
 }
 
-type Named = { name: string; version: string; dev: boolean };
+// A dependency as a manifest names it, with the directory of that manifest, where its installed
+// copy is looked for first.
+type Named = { name: string; version: string; dev: boolean; from: string };
 
-function named(deps: Ref<Versions | undefined>, dev: boolean): Named[] {
+function named(deps: Ref<Versions | undefined>, dev: boolean, from: string): Named[] {
   let out: Named[] = [];
   if (deps === undefined || !isObject(deps)) return out;
   for (const [name, version] of Object.entries(deps)) {
-    if (typeof version === "string") out.push({ name, version, dev });
+    if (typeof version === "string") out.push({ name, version, dev, from });
   }
   return out;
+}
+
+// A root's `workspaces` as npm writes them, a list of globs, or as Yarn also allows, an object
+// whose `packages` holds them. Anything else names none.
+function workspaceGlobs(path: string): string[] {
+  try {
+    const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+    try {
+      const listed = JSON.parse<{ workspaces?: string[] }>(text).workspaces;
+      if (listed !== undefined) return listed;
+    } catch (_e) {
+      const packages = JSON.parse<{ workspaces?: { packages?: string[] } }>(text).workspaces?.packages;
+      if (packages !== undefined) return packages;
+    }
+  } catch (_e) {
+    return [];
+  }
+  return [];
+}
+
+function packageName(path: string): string | undefined {
+  try {
+    return JSON.parse<{ name?: string }>(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).name;
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// The directories below the root holding a package.json whose path matches one of the globs and
+// none of the `!` ones, in sorted order. Hidden directories, node_modules
+// and links are passed over; a glob without `**` is followed no deeper than its own segments.
+function workspaceDirs(root: string, globs: Ref<string[]>): string[] {
+  let include: string[] = [];
+  let exclude: string[] = [];
+  let depth: usize = 0;
+  for (const g of globs) {
+    const negated = g.startsWith("!");
+    const p = (negated ? g.slice(1) : g).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+    if (p === "" || p === ".") continue;
+    if (negated) {
+      exclude.push(p);
+      continue;
+    }
+    include.push(p);
+    const segments = p.split("/");
+    const most: usize = segments.includes("**") ? WORKSPACE_DEPTH : segments.length;
+    if (most > depth) depth = most;
+  }
+  let out: string[] = [];
+  if (include.length > 0) findWorkspaces(root, "", include, exclude, depth, out);
+  return out;
+}
+
+// ponytail: how far a `**` glob is followed, deep enough for any monorepo's layout.
+const WORKSPACE_DEPTH: usize = 6;
+
+function findWorkspaces(root: string, rel: string, include: Ref<string[]>, exclude: Ref<string[]>, depth: usize, out: Mut<string[]>): void {
+  if (depth === 0) return;
+  let names: string[] = [];
+  try {
+    names = readdirSync(rel === "" ? root : join(root, rel));
+  } catch (_e) {
+    return;
+  }
+  names.sort();
+  for (const name of names) {
+    if (name === "node_modules" || name.startsWith(".")) continue;
+    const r = rel === "" ? name : `${rel}/${name}`;
+    const path = join(root, r);
+    let directory = false;
+    try {
+      directory = lstatSync(path).isDirectory();
+    } catch (_e) {
+      continue;
+    }
+    if (!directory) continue;
+    if (existsSync(join(path, "package.json")) && include.some((g) => globMatches(g, r)) && !exclude.some((g) => globMatches(g, r))) out.push(path);
+    findWorkspaces(root, r, include, exclude, depth - 1, out);
+  }
 }
 
 function bump(counts: Mut<Record<Group, usize>>, g: Group) {
@@ -350,7 +456,7 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
   const problem = d.problem;
   if (problem !== undefined && problem !== "" && d.list.length === 0) return ["", "dependencies", `  ${problem}`];
   const dev = d.list.filter((x) => x.dev).length;
-  let lines = ["", `dependencies (${d.list.length}${dev > 0 ? `, ${dev} dev` : ""})`];
+  let lines = ["", `dependencies (${dependencyCounts(d)})`];
   if (problem !== undefined && problem !== "") lines.push(`  ${problem}`);
   for (const g of GROUPS) {
     const count = countOf(d.counts, g);
@@ -358,4 +464,12 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
     lines.push(`  ${`${groupTitle(g)}:`.padEnd(15)}${String(count).padStart(4)}  ${groupNames(d, g)}`);
   }
   return lines;
+}
+
+// A dependency list's size, its dev dependencies and the workspaces it was read from, as in
+// `12, 3 dev, 4 workspaces`.
+export function dependencyCounts(d: Ref<Dependencies>): string {
+  const dev = d.list.filter((x) => x.dev).length;
+  const workspaces = d.workspaces ?? 0;
+  return `${d.list.length}${dev > 0 ? `, ${dev} dev` : ""}${workspaces > 0 ? `, ${workspaces} workspace${workspaces === 1 ? "" : "s"}` : ""}`;
 }
