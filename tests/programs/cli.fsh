@@ -121,3 +121,17 @@ function main() {
   console.log(bar.line());
   bar.finish();
 }
+// case: cli_display_width
+// expect: 3 4 3 1 2 2 0
+// expect: name      size
+// expect: 日本.txt  10
+// expect: a         2000  x
+// expect: ^[31mred^[0m  1
+// expect: 👍   2
+import { displayWidth, formatTable, printTable } from "std:cli";
+function main() {
+  console.log(displayWidth("abc"), displayWidth("日本"), displayWidth("\u001b[31mred\u001b[0m"), displayWidth("e\u0301"), displayWidth("👍🏽"), displayWidth("👨‍👩‍👧"), displayWidth(""));
+  printTable([["name", "size"], ["日本.txt", "10"], ["a", "2000", "x"]]);
+  console.log(formatTable([["\u001b[31mred\u001b[0m", "1"], ["👍", "2"]]).replaceAll("\u001b", "^"));
+  printTable([]);
+}
