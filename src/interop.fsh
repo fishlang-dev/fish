@@ -84,6 +84,7 @@ export class Interop<C extends Context> {
     const name = base.kind === "ident" ? this.expecting().genericNamed(base) : undefined;
     const named = name === undefined ? undefined : this.ctx.view().arenas.bodyOf(this.ctx.byName().get(name));
     if (named === undefined) throw unsupported("instantiation expressions of anything but a generic function's name", e);
+    if (named!.env !== undefined) throw unsupported("instantiation expressions of a nested function using locals of the function around it", e);
     const f = cloneSignature(named!);
     this.expecting().plainParams(f, e);
     let typeParams: TypeParam[] = [];

@@ -140,12 +140,14 @@ function __logWrite(level: i64, module: string, message: string, fields: string)
 
 // serve's log of a request it answered, at debug under "http", so off unless FISH_LOG turns it on:
 // FISH_LOG_SAMPLE's share of them is kept, and every 5xx.
-function __logServed(method: string, path: string, status: i64, began: f64): void {
+function __logServed(method: string, path: string, status: i64, began: f64, cost: Ref<i64[]>): void {
   if (!__logOn(0, "http")) return;
   const sample = __logHeld.update((f): f64 => f.sample);
   if (status < 500 && (sample <= 0 || Math.random() >= sample)) return;
   const ms = Math.round((performance.now() - began) * 1000) / 1000;
-  __logWrite(0, "http", "request", '{"method":' + JSON.stringify(method) + ',"path":' + JSON.stringify(path) + ',"status":' + String(status) + ',"durationMs":' + String(ms) + "}");
+  // What it cost, as std:metrics' cost() gives it, when serve counted it.
+  const spent = cost.length === 4 ? ',"cpuMs":' + String(Math.round((cost[3] as f64) / 1000) / 1000) + ',"allocations":' + String(cost[1]) + ',"allocatedBytes":' + String(cost[0]) + ',"tasks":' + String(cost[2]) : "";
+  __logWrite(0, "http", "request", '{"method":' + JSON.stringify(method) + ',"path":' + JSON.stringify(path) + ',"status":' + String(status) + ',"durationMs":' + String(ms) + spent + "}");
 }
 
 // The current context: a trace id's halves, the current span's id and its flags, all 0 outside
