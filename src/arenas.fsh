@@ -314,6 +314,8 @@ export type Body = Span & Id & {
   variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
+  // Whether `@noPanic` marks it, so its body is proven not to panic and other such bodies may call it.
+  noPanic?: true;
   // The JSDoc `@deprecated` tag on its declaration, or its class's for a constructor, so a call of
   // it warns.
   deprecated?: Deprecation;

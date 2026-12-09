@@ -50,6 +50,7 @@ export const ENGLISH: Record<string, string> = {
   "parser.nested": "this is nested too deeply to compile; split it into smaller parts",
   "parser.throwsDoc": "the JSDoc says '@throws {{0}}' but the function says 'throws {1}'; make them the same type, or keep one",
   "parser.blocking": "'@blocking' marks a function",
+  "parser.noPanic": "'@noPanic' marks a function, whose body the checker proves can't panic",
   "parser.throwLineBreak": "a line break is not allowed after 'throw'",
   "parser.pipeTopic": "the right side of '|>' must use the topic '%'",
   "parser.topicOutside": "'%' is only valid on the right of '|>'",
