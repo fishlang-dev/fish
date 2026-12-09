@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -1296,3 +1297,75 @@ test("--fail-on-worse exits 1 when the grade, the score or a rejected construct 
   assert(alone.code === 2 && alone.err.includes("give the baseline with --compare"), alone.err);
   done(dir);
 });
+
+// A project whose functions compile, are refused, are refused through a callee, and need another file.
+function trialProject(): string {
+  return project([
+    ["a.ts", "import { helper } from \"./b\";\n\nexport function add(a: number, b: number): number {\n  return a + b;\n}\n\nfunction truthy(n: number): number {\n  if (n) return 1;\n  return 0;\n}\n\nfunction caller(n: number): number {\n  return truthy(n) + 1;\n}\n\nexport function usesHelper(): number {\n  return helper();\n}\n"],
+    ["b.ts", "export function helper(): number {\n  return 1;\n}\n"],
+  ]);
+}
+
+function triedAs(t: Ref<Trial>, name: string): Tried {
+  for (const f of t.tried) if (f.name === name) return f.clone();
+  assert(false, `no function ${name} in ${JSON.stringify(t)}`);
+  return { file: "", name: "", line: 0, lines: 0, result: "" };
+}
+
+test("a refusal leaves out the names it quotes, but keeps a name Fish can't find", () => {
+  same(refusalOf("E0301", "expected 'boolean', found 'f64'"), "E0301 expected '_', found '_'", "quoted names");
+  same(refusalOf("E0401", "cannot find name 'require'; did you mean 'request'?"), "E0401 cannot find 'require'", "a missing name");
+  same(refusalOf("E0401", "unknown function 'eval'"), "E0401 cannot find 'eval'", "a missing function");
+});
+
+test("fishc survey --try checks each function alone, through what it calls, leaving other files untried", () => {
+  const dir = trialProject();
+  const t = trial(dir);
+  same(`${t.files} ${t.unparsed} ${t.functions}`, "2 0 5", "files, unparsed and functions");
+  same(triedAs(t, "add").result, "compiles", "add");
+  same(triedAs(t, "helper").result, "compiles", "helper, in a file of its own");
+  const truthy = triedAs(t, "truthy");
+  same(truthy.result, "refused", "truthy");
+  const caller = triedAs(t, "caller");
+  same(caller.result, "refused", "caller");
+  same(JSON.stringify(caller.refusal), JSON.stringify(truthy.refusal), "caller waits on truthy's refusal");
+  same(JSON.stringify(caller.through), "\"truthy\"", "through truthy");
+  const uses = triedAs(t, "usesHelper");
+  same(`${uses.result}: ${uses.refusal ?? ""}`, "untried: imports another file of the project", "usesHelper");
+  same(`${t.compiled} ${t.refused} ${t.untried}`, "2 2 1", "the counts");
+  same(`${t.refusals.length} ${t.refusals[0]!.functions}`, "1 2", "one refusal blocks both");
+  const text = formatTrial(t);
+  assert(text.startsWith("fishc survey --try: 2 of 4 functions and classes tried compile (50%); 2 refused, 1 untried"), text);
+  assert(text.includes("blocks 2 functions") && text.includes("imports another file of the project: 1 function"), text);
+  const cliText = cli(["survey", dir, "--try"]);
+  same(cliText.out.trimEnd(), text, "the CLI's text");
+  const json = cli(["survey", dir, "--try", "--json"]).out;
+  try {
+    same(JSON.stringify(JSON.parse<Trial>(json)), JSON.stringify(t), "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse as a trial: ${e.message}\n${json}`);
+  }
+  const mixed = cli(["survey", dir, "--try", "--files"]);
+  assert(mixed.code === 2 && mixed.err.includes("--try prints as text or json"), mixed.err);
+  done(dir);
+});
+
+test("fishc survey --rank --try ranks the refusals by the functions they free", () => {
+  const dir = trialProject();
+  const r = ranked2([dir]);
+  same(`${r.repos[0]!.files} ${r.repos[0]!.lines}`, "2 13", "the files read and the lines of the functions tried");
+  same(`${r.curve.steps.length} ${r.curve.steps[0]!.gained.files}`, "1 2", "one refusal freeing two functions");
+  assert(r.curve.start.share === 46.1, `${r.curve.start.share}`);
+  const text = cli(["survey", "--rank", dir, "--try"]).out;
+  assert(text.includes("  1. E"), text);
+  done(dir);
+});
+
+function ranked2(dirs: Ref<string[]>): Ranking {
+  try {
+    return rank(dirs, undefined, undefined, true);
+  } catch (e) {
+    assert(false, `rank throws ${e.message}`);
+    return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };
+  }
+}
