@@ -1345,7 +1345,7 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
   for (const imp of l.imports.values()) if (ENCODED.has(modules[imp.from]!.path)) encoded = true;
   if (encoded) byEncoding(modules, l.body, l.imports);
   if (module.src.includes("fatal")) fatalDecoders(l.body);
-  if (module.src.includes("withFileTypes")) fileTypes(modules, l.body, l.imports);
+  optionLinks(modules, l.body, l.imports);
   let used = new Set<string>();
   renameIn(ids, l.body, (name) => {
     used.add(name);
@@ -1711,11 +1711,19 @@ class FatalDecoders implements Scoping {
   }
 }
 
-// `readdir(path, { withFileTypes: true })` from std:fs/promises gives Dirents, which
-// `readdirEntries` gives; without the option, names. An async function can't be overloaded yet,
-// so the option is read while compiling and must be a literal.
-class FileTypes implements Scoping {
-  files: Map<string, usize> = new Map<string, usize>();
+// A std async call whose result's type an option decides, linked to the function giving the other
+// type when the option is true: `readdir(path, { withFileTypes: true })` from std:fs/promises gives
+// Dirents, which `readdirEntries` gives, and `lookup(host, { all: true })` from std:dns/promises
+// every address, which `lookupAll` gives. An async function can't be overloaded yet, so the option
+// is read while compiling and must be a literal.
+type OptionLink = { option: string; target: string; gives: string };
+const OPTION_LINKS = new Map<string, OptionLink>([
+  ["std:fs/promises readdir", { option: "withFileTypes", target: "readdirEntries", gives: "names or Dirents" }],
+  ["std:dns/promises lookup", { option: "all", target: "lookupAll", gives: "one address or all of them" }],
+]);
+
+class OptionLinks implements Scoping {
+  files: Map<string, { from: usize; name: string; link: OptionLink }> = new Map<string, { from: usize; name: string; link: OptionLink }>();
   taken: Set<string> = new Set<string>();
   binds: Bind[] = [];
   edits: Edits = new Edits();
@@ -1735,26 +1743,27 @@ class FileTypes implements Scoping {
     if (n.kind !== "call") return false;
     const callee: Ref<Expr> = n.callee;
     if (callee.kind !== "ident" || hidden.has(callee.name)) return false;
-    const from = this.files.get(callee.name);
-    if (from === undefined || n.args.length < 2) return false;
+    const file = this.files.get(callee.name);
+    if (file === undefined || n.args.length < 2) return false;
     const options: Ref<Expr> = n.args[1]!;
     if (options.kind !== "object") return false;
+    const link = file.link;
     for (const p of options.props) {
-      if (p.kind === "shorthand" && p.name === "withFileTypes") {
-        if (this.failure === undefined) this.failure = fileTypesLiteral(p.start, p.end);
+      if (p.kind === "shorthand" && p.name === link.option) {
+        if (this.failure === undefined) this.failure = optionLiteral(file.name, link, p.start, p.end);
         return false;
       }
-      if (p.kind !== "property" || p.key !== "withFileTypes") continue;
+      if (p.kind !== "property" || p.key !== link.option) continue;
       const value: Ref<Expr> = p.value;
       if (value.kind !== "bool") {
-        if (this.failure === undefined) this.failure = fileTypesLiteral(value.start, value.end);
+        if (this.failure === undefined) this.failure = optionLiteral(file.name, link, value.start, value.end);
         return false;
       }
       if (!value.value) return false;
-      const alias = `${callee.name}:entries`;
+      const alias = `${callee.name}:${link.target}`;
       if (!this.taken.has(alias)) {
         this.taken.add(alias);
-        this.binds.push({ alias, from: from!, name: "readdirEntries", at: { start: options.start, end: options.end } });
+        this.binds.push({ alias, from: file.from, name: link.target, at: { start: options.start, end: options.end } });
       }
       this.edits.names.set(callee.id, alias);
       return false;
@@ -1763,16 +1772,17 @@ class FileTypes implements Scoping {
   }
 }
 
-function fileTypesLiteral(start: usize, end: usize): CompileError {
-  return new CompileError("E0908", "'readdir' takes withFileTypes as a literal, true or false, so whether it gives names or Dirents is known while compiling", start, end);
+function optionLiteral(name: string, link: Ref<OptionLink>, start: usize, end: usize): CompileError {
+  return new CompileError("E0908", `'${name}' takes ${link.option} as a literal, true or false, so whether it gives ${link.gives} is known while compiling`, start, end);
 }
 
 /** @throws {CompileError} */
-function fileTypes(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map<string, Import>>): void {
-  let w = new FileTypes();
+function optionLinks(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map<string, Import>>): void {
+  let w = new OptionLinks();
   for (const [alias, imp] of imports) {
     w.taken.add(alias);
-    if (modules[imp.from]!.path === "std:fs/promises" && imp.name === "readdir") w.files.set(alias, imp.from);
+    const link = OPTION_LINKS.get(`${modules[imp.from]!.path} ${imp.name}`);
+    if (link !== undefined) w.files.set(alias, { from: imp.from, name: imp.name.clone(), link: { option: link.option, target: link.target, gives: link.gives } });
   }
   if (w.files.size === 0) return;
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());

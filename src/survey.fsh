@@ -253,7 +253,7 @@ const STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
 const BUILTINS = new Map<string, Equivalent>([
   ["net", STD("std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn and spawnBlocking")], ["string_decoder", STD("TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream")],
-  ["timers/promises", STD("sleep")],
+  ["timers/promises", STD("sleep")], ["dns/promises", STD("std:dns/promises, for lookup with family and all")],
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
   ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
@@ -264,7 +264,6 @@ const BUILTINS = new Map<string, Equivalent>([
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode")], ["punycode", STD("std:text's domainToASCII and domainToUnicode")], ["querystring", PLANNED("node:querystring")],
   ["os", STD("std:os, for hostname, tmpdir, homedir, platform, arch, type, release, availableParallelism, cpus, totalmem, freemem, uptime, userInfo, constants, devNull, EOL, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
   ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws")], ["timers", STD("the setTimeout and setInterval globals")],
-  // `dns` isn't here: connect and fetch look host names up, but no plan item gives `dns.lookup`.
   // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
   // `crypto` is more than std's random functions and one-shot hashes: an import of only those is portable.
   ["readline", STD("the readLine global and std:stdin, for lines, text and bytes")], ["dgram", STD("UdpSocket")],
