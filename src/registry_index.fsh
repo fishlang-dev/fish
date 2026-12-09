@@ -341,3 +341,55 @@ export function resolveVersions(index: Ref<Index>, roots: Ref<Map<string, Reques
   }
   throw new Error("the registry's versions keep changing which others fit; pin one of them to a narrower range");
 }
+
+// What `fishc info` prints for `name`: its newest version not yanked (the newest when every one
+// is) and that version's description, every version newest first with yanked and unsafe marked,
+// and that version's dependencies resolved as a build would, each marked when the version picked
+// uses unsafe, with the indirect ones that do after them. None when the index lacks the package.
+/** @throws {Error | IoError} */
+export function info(index: Ref<Index>, name: string): string[] {
+  let listed = index.listed(name);
+  if (listed.length === 0) return [];
+  listed.sort((a, b) => compare(b.version, a.version));
+  let at: usize = 0;
+  for (let i = listed.length; i > 0; i--) if (!listed[i - 1]!.yanked) at = i - 1;
+  const version = listed[at]!.text;
+  const description = (listed[at]!.description ?? "").replace(/\s+/g, " ").trim();
+  let lines: string[] = [description === "" ? `${name} ${version}` : `${name} ${version}    # ${description}`, "versions:"];
+  for (const e of listed) {
+    let marks: string[] = [];
+    if (e.yanked) marks.push("yanked");
+    if (e.unsafe) marks.push("uses unsafe");
+    lines.push(marks.length === 0 ? `  ${e.text}` : `  ${e.text} (${marks.join(", ")})`);
+  }
+  let roots = new Map<string, Request[]>();
+  let direct: string[] = [];
+  for (const [dep, range] of listed[at]!.dependencies) {
+    direct.push(dep);
+    roots.set(dep, [{ range, by: `${name} ${version}` }]);
+  }
+  if (direct.length === 0) {
+    lines.push("dependencies: none");
+    return lines;
+  }
+  direct.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  lines.push(`dependencies of ${version}:`);
+  let picked = new Map<string, IndexEntry>();
+  let unresolved = "";
+  try {
+    picked = resolveVersions(index, roots);
+  } catch (e) {
+    unresolved = messageOf(e);
+  }
+  for (const dep of direct) {
+    const range = roots.get(dep)![0]!.range;
+    const p = picked.get(dep);
+    lines.push(p === undefined ? `  ${dep} = "${range}"` : `  ${dep} = "${range}" -> ${p.text}${p.unsafe ? ", uses unsafe" : ""}`);
+  }
+  let indirect: string[] = [];
+  for (const [dep, e] of picked) if (!roots.has(dep) && e.unsafe) indirect.push(dep);
+  indirect.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  for (const dep of indirect) lines.push(`  ${dep} ${picked.get(dep)!.text} (indirect), uses unsafe`);
+  if (unresolved !== "") lines.push(`  they don't resolve: ${unresolved}`);
+  return lines;
+}

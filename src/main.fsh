@@ -16,7 +16,7 @@ import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { drawTree, graphOf, localDependency, outdatedDependencies, resolvePackages, updateLock, type Graph } from "./dependencies.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
-import { chosenRegistry, openIndex, registryUrl, search, sparseBase, useRegistry } from "./registry_index.fsh";
+import { chosenRegistry, info, openIndex, registryUrl, search, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, readManifest, vacant, validName, withDependency, withoutDependency, type Dependency, type Manifest } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
@@ -4851,6 +4851,27 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc search: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "info") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf(command!));
+    const name = positionals[1]!;
+    if (!validName(name)) fail(`fishc info: '${name}' isn't a package name: ${NAME_RULE}`);
+    try {
+      // Inside a package, its own [registry] is read unless --registry or FISH_REGISTRY names another.
+      const found = findManifest(process.cwd());
+      const index = openIndex(chosenRegistry(found !== undefined ? loadManifest(found).registry : undefined), true);
+      const lines = info(index, name);
+      if (lines.length === 0) fail(`fishc info: the registry '${index.url}' has no package '${name}'`);
+      for (const l of lines) console.log(l);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        const found = findManifest(process.cwd())!;
+        console.error(painted(e, relative(process.cwd(), found), readFileSync(found, "utf8")));
+        process.exit(1);
+      }
+      fail(`fishc info: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
