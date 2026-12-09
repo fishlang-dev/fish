@@ -116,6 +116,23 @@ test("fishc init makes a package where it is run, keeping code already there", (
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc new --lib makes a library package whose example test passes", () => {
+  const root = scratch("fish-cli-");
+  const here = dir(root, "libs");
+  ran(fishcIn(here, ["new", "maths", "--lib"]), 0, "created the library package 'maths' in maths/\n", "", "fishc new --lib");
+  const p = join(here, "maths");
+  same(read(join(p, "fish.toml")), `[package]\nname = "maths"\nversion = "0.1.0"\nlib = "src/lib.fsh"\n\n[dependencies]\n`, "the manifest");
+  assert(!existsSync(join(p, "src", "main.fsh")), "a library got a main.fsh");
+  assert(read(join(p, "src", "lib.fsh")).includes("export function add"), "the lib exports nothing");
+  assert(fishcIn(p, ["test"]).code === 0, "the example test failed");
+  const fresh = dir(root, "tools");
+  ran(fishcIn(fresh, ["init", "--lib"]), 0, "created the library package 'tools'\n", "", "fishc init --lib");
+  assert(existsSync(join(fresh, "src", "lib.fsh")), "init --lib wrote no lib");
+  assert(fishcIn(here, ["new", "other", "--lib=shared"]).code === 2, "new took --lib=shared");
+  assert(!existsSync(join(here, "other")), "a refused new made a package");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("new and init refuse bad names and overwriting", () => {
   const root = scratch("fish-cli-");
   const here = dir(root, "refusals", [["taken/file.txt", "x"]]);
