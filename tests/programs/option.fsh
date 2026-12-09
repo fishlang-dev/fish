@@ -390,3 +390,111 @@ function main() {
   if (t.kind === "opt" && t.x !== undefined && t.x.kind === "leaf") console.log(t.x.v);
 }
 // error: can be lent mutably
+// case: option_chain_index
+// '?.[i]' indexes what an Option holds; an empty one gives an empty result without running the
+// index, and an index link chains on.
+function at(i: usize): usize { print("index ran"); return i }
+function main() {
+  const some: i64[] | null = [1, 2, 3]
+  const none: i64[] | null = null
+  print(some?.[at(1)], none?.[at(0)])
+  const s: string | null = "abc"
+  const n: string | null = null
+  print(s?.[2], n?.[0])
+  const words: string[] | null = ["ab", "cde"]
+  const empty: string[] | null = null
+  print(words?.[1].length, empty?.[0].length)
+}
+// expect: index ran
+// expect: 2 null
+// expect: c null
+// expect: 3 null
+// case: option_chain_index_out_of_bounds
+// A link that finds its array still checks the index.
+function main() {
+  const some: i64[] | null = [1]
+  print(some?.[3])
+}
+// panic: index out of bounds: the len is 1 but the index is 3
+// case: option_chain_index_move_refused
+// error: out through '?.' is not supported yet, since an element is moved out of an array only as a clone
+function main() {
+  const some: i64[][] | null = [[1]]
+  const first = some?.[0]
+}
+// case: option_chain_array_methods
+// An array's methods are called through '?.' as other methods are; a change reaches the array the
+// Option holds.
+function main() {
+  let some: i64[] | null = [1, 2, 3]
+  let none: i64[] | null = null
+  print(some?.map((x) => x * 2), none?.map((x) => x * 2))
+  print(some?.includes(2), some?.indexOf(3), some?.join("-"), none?.join("-"))
+  print(some?.filter((x) => x > 1).length, some?.find((x) => x > 5), some?.slice(1))
+  some?.push(4)
+  none?.push(4)
+  print(some?.length, some?.at(-1), none?.at(0), some?.pop())
+  some?.sort((a, b) => b - a)
+  print(some, some?.toReversed(), some?.concat([9]))
+}
+// expect: [ 2, 4, 6 ] null
+// expect: true 2 1-2-3 null
+// expect: 2 null [ 2, 3 ]
+// expect: 4 4 null 4
+// expect: [ 3, 2, 1 ] [ 1, 2, 3 ] [ 3, 2, 1, 9 ]
+// case: option_chain_array_helper_refused
+// error: optional chains calling 'entries' on arrays are not supported yet
+function main() {
+  const some: i64[] | null = [1]
+  const e = some?.entries()
+}
+// case: option_chain_generator
+// 'g?.next()' runs the generator an Option holds.
+function* count(): Generator<i64> {
+  yield 1
+  yield 2
+}
+function main() {
+  let g: Generator<i64> | null = count()
+  let none: Generator<i64> | null = null
+  console.log(g?.next(), none?.next())
+  console.log(g?.next())
+}
+// expect: { done: false, value: 1 } null
+// expect: { done: false, value: 2 }
+// case: option_chain_dyn
+// A method is called through an Option of a Dyn, changing the value the Dyn holds.
+interface Shape {
+  area(): i64;
+  grow(this: Mut<this>, by: i64): void;
+}
+class Square implements Shape {
+  constructor(public side: i64) {}
+  area(): i64 { return this.side * this.side }
+  grow(this: Mut<this>, by: i64): void { this.side += by }
+}
+function main() {
+  let d: Dyn<Shape> | null = new Square(2)
+  let none: Dyn<Shape> | null = null
+  console.log(d?.area(), none?.area())
+  d?.grow(1)
+  none?.grow(1)
+  console.log(d?.area())
+}
+// expect: 4 null
+// expect: 9
+// case: option_chain_interior
+// An Atomic's, a Cell's and a Lock's methods are called through '?.' on the one the Option holds.
+function main() {
+  const a: Atomic<i64> | null = new Atomic(1)
+  const c: Option<Cell<i64>> = new Cell(10)
+  const l: Lock<i64> | null = new Lock(100)
+  const none: Atomic<i64> | null = null
+  console.log(a?.add(2), a?.load(), none?.load())
+  c?.set(11)
+  console.log(c?.get(), c?.replace(12), c?.get())
+  console.log(l?.update((v) => { v += 1; return v }), l?.tryLock((v) => v))
+}
+// expect: 1 3 null
+// expect: 11 11 12
+// expect: 101 101
