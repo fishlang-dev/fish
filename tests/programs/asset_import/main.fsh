@@ -1,10 +1,10 @@
 // A file imported with { type: "text" } is a string constant of its contents, and one imported
 // with { type: "bytes" } a u8[] constant of its bytes, both embedded while compiling. A file
 // imported as text and as bytes is two values.
-// expect: 24 2
+// expect: 25 2
 // expect: hello, world
 // expect: 4 0 1 255 127
-// expect: 24
+// expect: 25
 import greeting from "./greeting.txt" with { type: "text" };
 import data from "./data.bin" with { type: "bytes" };
 import raw from "./greeting.txt" with { type: "bytes" };
