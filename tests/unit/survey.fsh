@@ -208,7 +208,7 @@ test("forms that look alike are told apart", () => {
   countsAre("function f() { a ??= 1; g(b ??= 2); }\n", ["nullishAssignment: 1"]);
   countsAre("const id = <T>(x: T) => x;\nconst g = f(<T>(x: T) => x);\ntype F = <T>(x: T) => T;\ninterface I { m<T>(x: T): T }\nclass C { m<T>(x: T): T { return x; } }\n", []);
   countsAre("class D { f: <T>(x: T) => T = id; }\nconst xs: (<T>(x: T) => T)[] = [];\nconst u: (<T>(x: T) => T) | number = 1;\n", ["genericFunctionsHeld: 3"]);
-  countsAre('const a = s.match("x") && s.search(`y`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 3"]);
+  countsAre('const a = s.match("x") && s.search(`y${z}`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 2"]);
   countsAre('const r = new RegExp(p);\nconst t = s.replace(/a/g, "b").split(/,/);\nconst u = s.replace("a", "b");\n', ["dynamicRegex: 1"]);
   countsAre('declare let d: number;\ndeclare global { var g: number; }\ndeclare module "m" { export const x: number; }\n', ["namespaces: 2", "R7: 2"]);
   countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", ["classForms: 1"]);

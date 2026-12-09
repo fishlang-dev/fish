@@ -80,7 +80,7 @@ const RULES: Rule[] = [
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
-  { id: "regexStrings", action: "guided", title: "match, matchAll and search given a string, and next() on matchAll: Fish takes a regex literal there, and matchAll gives an array" },
+  { id: "regexStrings", action: "guided", title: "match, matchAll and search given a pattern built at run time, and next() on matchAll: Fish takes a regex or string literal there, and matchAll gives an array" },
   { id: "regexState", action: "guided", title: "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, execAt or testAt with the position, or drop the flag" },
   { id: "forIn", action: "unsupported", title: "for...in loops assigning a variable declared outside them; declare it in the loop's head", feature: "for...in" },
   { id: "decorators", action: "unsupported", title: "decorators, which Fish runs as macros, so a framework's decorators need a Fish macro of the same name" },
@@ -736,8 +736,9 @@ function callRules(e: Ref<Extract<Expr, { kind: "call" }>>, s: Mut<Scan>) {
   if (named(callee.object, "JSON") && ((name === "parse" && e.args.length > 1) || (name === "stringify" && replacer))) note(s, "json", at);
   // Object.entries(process.env) and Object.keys(process.env) read the whole environment.
   if (named(callee.object, "Object") && (name === "entries" || name === "keys") && e.args.length > 0 && processEnv(e.args[0]!)) s.envKeys.add(e.args[0]!.id);
-  // A regex literal ports; one built while the program runs can't.
-  if (e.args.length > 0 && (e.args[0]!.kind === "string" || e.args[0]!.kind === "template") && (name === "match" || name === "matchAll" || name === "search")) note(s, "regexStrings", at);
+  // A regex literal or a string literal ports; a pattern built while the program runs can't.
+  const pattern: Ref<Expr> | undefined = e.args.length > 0 ? e.args[0]! : undefined;
+  if (pattern !== undefined && pattern.kind === "template" && pattern.exprs.length > 0 && (name === "match" || name === "matchAll" || name === "search")) note(s, "regexStrings", at);
   const object: Ref<Expr> = callee.object;
   if (name === "next" && object.kind === "call" && object.callee.kind === "member" && object.callee.name === "matchAll") note(s, "regexStrings", at);
   if ((name === "exec" || name === "test") && object.kind === "regex" && /[gy]/.test(object.flags)) note(s, "regexState", at);
