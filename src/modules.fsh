@@ -183,7 +183,7 @@ class Loader {
     let parsed: Stmt[] = [];
     try {
       // A TS-compat file isn't compiled, whether or not it parses.
-      if (!std) refuseCompat(text, this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined);
+      if (!std) refuseCompat(text, this.packaged(key));
       const parsing = fileStart(cx.session);
       parsed = parse(text, cx.ids);
       fileEnd(cx.session, base, "parse", parsing);
@@ -320,7 +320,15 @@ class Loader {
   // The edition a file is in, by its directive or its package's.
   /** @throws {CompileError | IoError} */
   editionAt(this: Ref<this>, key: string, text: string): Edition {
-    return editionOf(text, this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined);
+    return editionOf(text, this.packaged(key));
+  }
+
+  // The edition a file is in without a directive: TS-compat for a `.ts` file, whatever its
+  // package says, or else its package's.
+  /** @throws {IoError} */
+  packaged(this: Ref<this>, key: string): Edition | undefined {
+    if (key.endsWith(".ts")) return "ts-compat";
+    return this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined;
   }
 
   // The names a file in the reference-counted edition imports from Fish files in the ownership
@@ -331,7 +339,7 @@ class Loader {
     for (const s of statements) {
       if (s.kind !== "import" || s.named === undefined) continue;
       const t = targets.get(s);
-      if (t === undefined || t.path.startsWith("std:") || !t.path.endsWith(".fsh") || this.editionAt(t.path, t.src) === "rc") continue;
+      if (t === undefined || t.path.startsWith("std:") || !(t.path.endsWith(".fsh") || t.path.endsWith(".ts")) || this.editionAt(t.path, t.src) === "rc") continue;
       for (const n of s.named!) if (!n.typeOnly) out.add(n.alias ?? n.name);
     }
     return out;
@@ -861,7 +869,8 @@ export function specifierOf(s: Ref<Stmt>): string | undefined {
 }
 
 // The file a relative specifier names, as TypeScript resolves one: the extension may be left out
-// or written as TypeScript's or JavaScript's, and a directory means its `index.fsh`. When none is
+// or written as TypeScript's or JavaScript's, and a directory means its `index.fsh`. A `.ts` file
+// stands in where its `.fsh` file isn't, so a TypeScript project ports in place. When none is
 // found, the files looked for are added to `looked`.
 /** @throws {CompileError | IoError} */
 export function resolveSpecifier(from: string, specifier: string, at: Ref<Span>, looked: Mut<string[]>): string {
@@ -870,7 +879,7 @@ export function resolveSpecifier(from: string, specifier: string, at: Ref<Span>,
   }
   const path = join(dirname(from), specifier);
   const bare = path.replace(/\.(ts|js|mts|mjs)$/, "");
-  const candidates = path.endsWith(".fsh") ? [path] : bare !== path ? [`${bare}.fsh`] : [`${path}.fsh`, join(path, "index.fsh")];
+  const candidates = path.endsWith(".fsh") ? [path] : bare !== path ? [`${bare}.fsh`, `${bare}.ts`] : [`${path}.fsh`, join(path, "index.fsh"), `${path}.ts`, join(path, "index.ts")];
   for (const c of candidates) if (existsSync(c) && statSync(c).isFile()) return c;
   for (const c of candidates) looked.push(resolve(c));
   const tried = candidates.map((c) => `'${relative(dirname(from), c)}'`).join(" and ");

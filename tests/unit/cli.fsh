@@ -169,6 +169,21 @@ test("a file's directive sets its edition, over its package's, after any shebang
   removed(root);
 }, { timeout: 30_000 });
 
+test("a .ts file builds in place under a native directive, and is TS-compat without one", () => {
+  const root = scratch("fish-cli-");
+  const at = dir(root, "ts-in-place", [
+    ["main.ts", '// @fish-edition native\nimport { two } from "./two.ts";\nimport { three } from "./three";\nfunction main() {\n  console.log(two() + three());\n}\n'],
+    ["two.ts", "// @fish-edition native\nexport function two(): i64 {\n  return 2;\n}\n"],
+    ["three.ts", "// @fish-edition native\nexport function three(): i64 {\n  return 3;\n}\n"],
+  ]);
+  assert(fishcIn(at, ["build", "main.ts"]).code === 0, "the build failed");
+  same(ranOut(join(at, "main")), "5\n", "the program, named without its extension");
+  ran(fishcIn(at, ["run", "main.ts"]), 0, "5\n", "", "fishc run main.ts");
+  const plain = dir(root, "ts-compat-default", [["main.ts", 'function main() {\n  console.log("hi");\n}\n']]);
+  ran(fishcIn(plain, ["build", "main.ts"]), 1, "", `main.ts:1:1: error[E0006]: ${compat()}\n 1 | function main() {\n   | ^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "an unmarked .ts file");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("a dependency's TS-compat file is refused where the dependency is built", () => {
   const root = scratch("fish-cli-");
   dir(root, "compat-dep/words", [["fish.toml", manifestOf("words", 'edition = "ts-compat"\n')], ["src/lib.fsh", 'export function word(): string {\n  return "fish";\n}\n']]);
