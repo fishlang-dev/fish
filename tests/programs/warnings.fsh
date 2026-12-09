@@ -380,3 +380,62 @@ function quiet(x: i64): i64 {
 function other() {}
 @mustUse
 function keep(): i64 { return 1; }
+
+// case: warn_shadow
+// expect: 5
+// expect: 6
+// expect: 0
+// expect: 3
+// expect: 3
+// warning: warn_shadow.fsh:14:11: warning[W0010]: 'n' shadows a binding of the same name from an outer scope; rename one of them
+// warning: warn_shadow.fsh:17:18: warning[W0010]: 'n' shadows a binding of the same name from an outer scope; rename one of them
+// warning: warn_shadow.fsh:20:14: warning[W0010]: 'i' shadows a binding of the same name from an outer scope; rename one of them
+// fish-warn shadow
+// A binding shadowing an outer one warns where the file turns it on; a name starting with '_' doesn't.
+function main() {
+  const n = 1;
+  if (n > 0) {
+    const n = 5;
+    console.log(n);
+  }
+  const twice = (n: i64): i64 => n * 2;
+  console.log(twice(3));
+  for (let i = 0; i < 1; i++) {
+    for (let i = 0; i < 1; i++) console.log(i);
+  }
+  const _n = 2;
+  {
+    const _n = 3;
+    console.log(_n);
+  }
+  console.log(n + _n);
+}
+
+// case: warn_shadow_by_mark
+// expect: 2
+// expect: 1
+// expect: 2
+// expect: 1
+// warning: warn_shadow_by_mark.fsh:11:11: warning[W0010]: 'x' shadows a binding of the same name from an outer scope
+// Shadowing warns only in a declaration '@warn' turns it on in.
+@warn("shadow")
+function marked(): i64 {
+  const x = 1;
+  {
+    const x = 2;
+    console.log(x);
+  }
+  return x;
+}
+function unmarked(): i64 {
+  const x = 1;
+  {
+    const x = 2;
+    console.log(x);
+  }
+  return x;
+}
+function main() {
+  console.log(marked());
+  console.log(unmarked());
+}

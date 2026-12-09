@@ -10,8 +10,12 @@ import { RULES } from "./migrate.fsh";
 // Each warning's name, by its code.
 export const LINTS = new Map<string, string>([
   ["unused", "W0001"], ["unreachable", "W0002"], ["blocking", "W0004"], ["rc-cycle", "W0005"],
-  ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"],
+  ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"], ["shadow", "W0010"],
 ]);
+
+// The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or
+// `@warn("<name>", ...)` for a declaration, as `Suppression`s are written.
+export const OPT_IN = new Set(["shadow", "W0010"]);
 
 // A suppression: where it is written, the names it gives, and the source it covers.
 export type Suppression = Span & { names: string[]; within: Span };
@@ -82,33 +86,48 @@ export function isWarning(name: string): boolean {
   return LINTS.has(name) || [...LINTS.values()].includes(name);
 }
 
-// The `@allow(...)` suppressions on the top-level functions and classes of `program`, and on the
-// classes' members, each covering its declaration. Compiling keeps them among a declaration's
-// marks, linting among its decorators.
-export function allowsOf(program: Ref<Stmt[]>): Suppression[] {
+// The `// fish-warn` comments of a file's text, each covering the rest of the file.
+export function commentOptIns(src: string, base: usize): Suppression[] {
+  let out: Suppression[] = [];
+  for (const m of src.matchAll(/\/\/[ \t]*fish-warn\b([^\n]*)/g)) {
+    const at = base + (m.index! as usize);
+    out.push({ names: namesIn(m[1]!), start: at, end: at + m[0]!.length, within: { start: at, end: base + src.length } });
+  }
+  return out;
+}
+
+// Whether one of `regions` turns `code` on at `at`.
+export function optedIn(regions: Ref<Suppression[]>, code: string, at: usize): boolean {
+  return regions.some((r) => at >= r.within.start && at < r.within.end && r.names.some((n) => covers(n, code)));
+}
+
+// The `@<mark>(...)` lists, `@allow` or `@warn`, on the top-level functions and classes of
+// `program`, and on the classes' members, each covering its declaration. Compiling keeps them
+// among a declaration's marks, linting among its decorators.
+export function allowsOf(program: Ref<Stmt[]>, mark: string): Suppression[] {
   let out: Suppression[] = [];
   for (const s of program) {
     const d: Ref<Stmt> = s.kind === "export" ? s.body : s;
     if (d.kind === "function") {
-      allowsIn(d.marks, d, out);
-      allowsIn(d.decorators, d, out);
+      allowsIn(d.marks, d, mark, out);
+      allowsIn(d.decorators, d, mark, out);
     } else if (d.kind === "class") {
-      allowsIn(d.marks, d, out);
-      allowsIn(d.decorators, d, out);
+      allowsIn(d.marks, d, mark, out);
+      allowsIn(d.decorators, d, mark, out);
       for (const m of d.members) {
         const at = { start: m.start, end: m.end };
-        allowsIn(m.marks, at, out);
-        allowsIn(m.decorators, at, out);
+        allowsIn(m.marks, at, mark, out);
+        allowsIn(m.decorators, at, mark, out);
       }
     }
   }
   return out;
 }
 
-function allowsIn(decorators: Ref<Expr[] | undefined>, within: Ref<Span>, out: Mut<Suppression[]>): void {
+function allowsIn(decorators: Ref<Expr[] | undefined>, within: Ref<Span>, mark: string, out: Mut<Suppression[]>): void {
   if (decorators === undefined) return;
   for (const d of decorators) {
-    if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "allow") continue;
+    if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== mark) continue;
     let names: string[] = [];
     for (const a of d.args) if (a.kind === "string") names.push(a.value);
     out.push({ names, start: d.start, end: d.end, within: { start: within.start, end: within.end } });

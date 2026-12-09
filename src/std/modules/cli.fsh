@@ -1,6 +1,8 @@
 // Building blocks for command-line programs, imported as std:cli: prompts, raw mode with key events,
-// progress bars and spinners, aligned tables, and where a program keeps its files.
+// progress bars and spinners, aligned tables, where a program keeps its files, and opening URLs
+// and files.
 
+import { spawnSync } from "std:child_process";
 import { homedir } from "std:os";
 import { stripVTControlCharacters } from "std:util";
 
@@ -422,4 +424,26 @@ export function appDirsFor(name: string, platform: string, home: string): AppDir
     cache: `${under("XDG_CACHE_HOME", `${home}/.cache`)}/${name}`,
     state: `${under("XDG_STATE_HOME", `${home}/.local/state`)}/${name}`,
   };
+}
+
+// Why openExternal didn't open what it was given.
+export class OpenError {
+  message: string;
+  constructor(message: string) {
+    this.message = message;
+  }
+}
+
+// Opens a URL or a file with the system's handler for it: `open` on macOS, `xdg-open` elsewhere on
+// Unix, `explorer` on Windows. The target is passed as one argument, never through a shell, and
+// one starting with "-" is refused, so it can't be read as an option. The opener shares the
+// program's terminal, so what it reports goes where the program's own output does.
+export function openExternal(target: string): void throws OpenError {
+  if (target === "" || target.startsWith("-")) throw new OpenError(`openExternal won't open '${target}': it must not be empty or start with '-'`);
+  const opener = process.platform === "darwin" ? "open" : process.platform === "win32" ? "explorer" : "xdg-open";
+  const r = spawnSync(opener, [target], { stdio: "inherit" });
+  const failed = r.error;
+  if (failed !== null) throw new OpenError(`openExternal couldn't run ${opener}: ${failed.message}`);
+  // explorer exits 1 even when it opened what it was given.
+  if (r.status !== 0 && process.platform !== "win32") throw new OpenError(`${opener} couldn't open '${target}' (exit ${r.status ?? -1})`);
 }
