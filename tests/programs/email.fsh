@@ -70,5 +70,6 @@ function main() {
 import { Heading } from "std:email";
 
 function main() {
-  console.log((<Heading as="h7">x</Heading>).toString());
+  const h = <Heading as="h7">x</Heading>;
+  console.log(h.toString());
 }

@@ -52,7 +52,7 @@ function check(runtime: string): void {
   same(leftOver(out, runtime), "", "what the dropped service left running");
   const panicked = spawnSync(binary, [runtime, "panic"]);
   removed(tmp);
-  assert(panicked.status === 101, `the panicking program exited ${panicked.status}`);
+  assert(panicked.status === 101, `the panicking program exited ${panicked.status ?? -1}`);
   same(settled(text(panicked.stdout), runtime), "", "what the panicked program's service left running");
 }
 

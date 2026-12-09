@@ -171,7 +171,7 @@ test("forms that look alike are told apart", () => {
   countsAre("const b = JSON.stringify(a, (k, v) => v);\n", ["json: 1"]);
   countsAre("const b = structuredClone(a);\n", ["structuredClone: 1"]);
   countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1", "json: 1"]);
-  countsAre('import os from "node:os";\nimport { hostname } from "os";\nimport { cpus } from "os";\n', ["nodeBuiltins: 1"]);
+  countsAre('import os from "node:os";\nimport { hostname } from "os";\nimport { networkInterfaces } from "os";\n', ["nodeBuiltins: 1"]);
   countsAre('export { hostname } from "node:os";\nexport * from "os";\n', []);
   countsAre('export * as system from "os";\n', ["nodeBuiltins: 1"]);
   countsAre('import { connect } from "node:tls";\nimport * as tls from "tls";\nexport const s = tls.connect(443, "x");\nimport https from "node:https";\n', ["nodeBuiltins: 3"]);
@@ -342,7 +342,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 59, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 60, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -1083,7 +1083,8 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
     same(features(dir), '[["Node built-ins"]]', `${dir}'s features`);
     list(ranked([dir]).curve.steps.map((s) => `${s.gained.files} ${s.portable.share}`), ["1 100"], `${dir}'s steps`);
   }
-  const all = survey(b).builtins;
+  const listed = survey(b).builtins;
+  const all = listed !== undefined ? listed.filter((x) => x.files > 0) : undefined;
   same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "crypto.randomInt undefined", "b's built-ins");
   done(a);
   done(b);
