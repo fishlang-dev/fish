@@ -1219,6 +1219,14 @@ export class StdCalls<H extends CodegenHost> {
         const clusters = this.host.tables.typing.arrayType("string");
         return given(this.host, result, clusters);
       }
+      // Fish has no collation tables, so this orders by UTF-16 code units, as '<' does, the
+      // same in every locale.
+      case "localeCompare": {
+        const order = this.host.temp();
+        this.host.emit(`${order} = call i32 @fsh_rt_str_compare(ptr ${s}, ptr ${args[0]!})`);
+        this.host.emit(`${result} = sext i32 ${order} to i64`);
+        return given(this.host, result, "i64");
+      }
       case "toWellFormed":
         this.host.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
         return given(this.host, result, "string");
