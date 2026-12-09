@@ -202,3 +202,29 @@ function f(): void {
 function main() {
   f();
 }
+// case: messages_resolve_cannot_find_type
+// error: error[E0105]: cannot find type 'Strin'
+function main() {
+  let x: Strin = "a";
+  console.log(x);
+}
+// case: messages_resolve_not_generic
+// error: error[E0106]: type 'string' is not generic
+function main() {
+  let x: string<i64> = "a";
+  console.log(x);
+}
+// case: messages_resolve_alias_type_args
+// error: error[E0106]: type 'Pair' expects 2 type arguments, but got 1
+type Pair<A, B> = { a: A; b: B };
+function main() {
+  let p: Pair<i64> = { a: 1, b: 2 };
+  console.log(p.a);
+}
+// case: messages_typefns_pick_not_field
+// error: error[E0114]: 'z' isn't a field of '{ x: i64; y: i64 }', so 'Pick' can't keep it
+type P = { x: i64; y: i64 };
+function main() {
+  let q: Pick<P, "z"> = {};
+  console.log(q);
+}
