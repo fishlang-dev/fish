@@ -1467,7 +1467,7 @@ function main() {
   console.log(a.localeCompare("apple"), a.localeCompare("banana"), "b".localeCompare("a"), "ab".localeCompare("abc"), "abc".localeCompare("ab"));
   // UTF-16 code units, in every locale: upper case before lower, and a surrogate below U+FF61.
   console.log("B".localeCompare("a"), "｡".localeCompare("\u{1F600}"), "é".localeCompare("z"));
-  const names = ["b", "é", "a", "B"];
+  let names = ["b", "é", "a", "B"];
   names.sort((x, y) => x.localeCompare(y));
   console.log(names.join(" "));
   console.log(comptime "a".localeCompare("b"), comptime "b".localeCompare("a"));

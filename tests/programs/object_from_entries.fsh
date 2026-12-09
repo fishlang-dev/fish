@@ -17,7 +17,7 @@ function main() {
 // Pairs whose keys are only known as the program runs make a dictionary.
 function main() {
   const keys = ["a", "b"];
-  const d = Object.fromEntries(keys.map((k, i) => [k, i + 1] as [string, i64]));
+  const d = Object.fromEntries(keys.map((k, i): [string, i64] => [k, i + 1]));
   console.log(d);
   console.log(d.b, d["c"]);
   const m = new Map<string, string>([["x", "1"], ["y", "2"]]);
@@ -42,7 +42,7 @@ function main() {
 // Entries read, mapped and made into an object again.
 function main() {
   const o = { a: 1, b: 2 };
-  console.log(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v * 2] as [string, i64])));
+  console.log(Object.fromEntries(Object.entries(o).map(([k, v]): [string, i64] => [k, v * 2])));
 }
 // case: object_from_entries_number_keys
 // error: 'Object.fromEntries' makes an object, whose keys are strings, not 'i64'
