@@ -806,6 +806,26 @@ function declareEnumIn(tables: Mut<Tables>, top: Mut<TopLevel>, decls: Ref<Decla
   top.enums.set(e.name, declared);
 }
 
+// A C or Rust function's defaults, which each call leaving them out is given in its place: so
+// each is a literal, naming nothing the caller might not see, on a trailing parameter.
+/** @throws {CompileError} */
+function foreignDefaults(params: Ref<Param[]>, code: string, language: string): void {
+  let defaulted: Span | undefined = undefined;
+  for (const p of params) {
+    if (p.default === undefined) {
+      if (defaulted !== undefined && !p.optional && !p.rest) throw new CompileError("E0408", "a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments", defaulted!.start, defaulted!.end);
+      continue;
+    }
+    defaulted = { start: p.start, end: p.end };
+    if (p.optional) throw new CompileError("E0408", "a parameter can't be both optional and have a default; the default already lets callers leave it out", p.start, p.end);
+    if (p.rest) throw new CompileError("E0408", "a rest parameter can't have a default; it is an empty array when nothing is passed", p.start, p.end);
+    const d: Ref<Expr> = p.default;
+    const x: Ref<Expr> = d.kind === "unary" && d.op === "-" ? d.operand : d;
+    const literal = x.kind === "int" || x.kind === "float" || (d === x && (x.kind === "bool" || x.kind === "string" || x.kind === "null"));
+    if (!literal) throw new CompileError(code, `a ${language} function's default is given in place of the argument at each call leaving it out, so it is a literal, as in '= 0'`, d.start, d.end);
+  }
+}
+
 // A C or Rust function's body, which the program declares and doesn't write.
 function markForeign(tables: Mut<Tables>, id: BodyId, rust: Body["rust"]): void {
   let record = tables.arenas.bodyMut(id);
@@ -1707,6 +1727,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const outerSight = this.resolver().enterSight(sight);
     const outerScope = this.resolver().enterScope(copyScope(scope));
     try {
+      // A C or Rust function's default is given at each call, so its parameter is its plain type.
+      if (sig.foreign === true && sig.params[i]!.default !== undefined) return this.paramType({ ...sig.params[i]!, default: undefined }, sig.self !== undefined && sig.self.constructor);
       return this.paramType(sig.params[i]!, sig.self !== undefined && sig.self.constructor);
     } finally {
       this.resolverState.scope = outerScope;
@@ -3074,11 +3096,14 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (f.throws !== undefined) throw new CompileError("E1002", "a C function can't throw; C reports failures in its result", f.throws.start, f.throws.end);
     if (f.returnType === undefined) throw new CompileError("E1002", "a C function needs its return type written, 'void' if it returns nothing", f.start, f.end);
     const instance = this.tables.arenas.instanceOf(id);
+    foreignDefaults(f.params, "E1002", "C");
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
-      if (p.rest || p.optional || p.default !== undefined) throw unsupported("rest, optional and default parameters on C functions", p);
+      if (p.rest) throw unsupported("rest parameters on C functions", p);
+      if (p.optional) throw new CompileError("E1002", "a C function's parameter can't be optional, since C has no empty value to pass; give it a default, as in 'flags: i32 = 0'", p.start, p.end);
+      if (p.default !== undefined && f.variadic === true) throw new CompileError("E1002", "a variadic C function's parameters can't have defaults, since its call passes on every argument it is given", p.start, p.end);
       if (this.kindOf(params[i]!) === "function") {
         this.cCallbackType(params[i] as FunctionType, p);
         continue;
@@ -3179,11 +3204,15 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       }
     }
     if (f.returnType === undefined && !constructor) throw new CompileError("E1004", `${what} needs its return type written, 'void' if it returns nothing`, f.start, f.end);
+    if (f.self !== undefined || f.owner !== undefined) {
+      for (const p of f.params) if (p.optional || p.default !== undefined) throw unsupported("optional and default parameters on Rust methods", p);
+    }
+    foreignDefaults(f.params, "E1004", "Rust");
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
-      if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("rest, optional, default and comptime parameters on Rust functions", p);
+      if (p.rest || p.comptime) throw unsupported("rest and comptime parameters on Rust functions", p);
       this.crossesToRust(params[i]!, false, what, p);
     }
     {

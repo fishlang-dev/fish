@@ -394,6 +394,24 @@ export class Calls<C extends Context> {
     if (target.js !== undefined) this.ctx.tables().jsCalls.set(cloneExpr(e), { ...target.js });
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw new CompileError("E1109", "std:query's 'sql' is written as a tagged template, as in sql`select ...`, so its text is checked while compiling", e.start, e.end);
+    // A C or Rust function has no body to run a default in, so a call leaving trailing arguments
+    // out is checked as one passing each default, or null for an optional one, in their place.
+    if (target.foreign === true && target.variadic !== true && e.args.length < target.params.length && !e.args.some((a) => a.kind === "spread")) {
+      const left: Ref<Param> = target.params[e.args.length]!;
+      if (left.default !== undefined || left.optional) {
+        let args: Expr[] = [];
+        for (const a of e.args) args.push(cloneExpr(a));
+        for (let i = e.args.length; i < target.params.length; i++) {
+          const p: Ref<Param> = target.params[i]!;
+          if (p.default !== undefined) args.push(renumbered(cloneExpr(p.default), this.ctx.tables().ids));
+          else if (p.optional) args.push({ id: nextId(this.ctx.tables().ids), kind: "null", start: e.end, end: e.end });
+          else break;
+        }
+        const tb = this.ctx.tables();
+        const filled = tb.rewrites.replace(e, { ...callNode(e), args });
+        if (filled.kind === "call") return this.calleeUtil(filled, targetId, util);
+      }
+    }
     if (target.foreign === true && target.rust === undefined) {
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
