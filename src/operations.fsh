@@ -434,6 +434,10 @@ export class Operations<C extends Context> {
       const declaring = this.receivers().declaring(object as ClassType, e.name);
       this.expecting().visible(found.access, declaring, e.name, e);
     }
+    if (found.definite === true && !this.ctx.tables().definiteSlots.has(e)) {
+      const read = this.definiteRead(e);
+      if (read !== undefined) return read;
+    }
     // Through a type parameter the field has its bound's type, and in an instance the
     // concrete class may give it with a getter.
     const stored = this.ctx.tables().typing.lower(object);
@@ -455,6 +459,23 @@ export class Operations<C extends Context> {
     if (this.ctx.instance().narrowedFields === undefined) this.ctx.instance().narrowedFields = new NodeMap<Expr, Type>();
     this.ctx.instance().narrowedFields?.setId(e.id, unfolded);
     return narrowed;
+  }
+
+  // A `!` field's read is its slot unwrapped, panicking while it is unassigned. A plain write
+  // goes to the slot itself.
+  /** @throws {CompileError} */
+  private definiteRead(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Type | undefined {
+    const writing = this.ctx.exprsState.writing === e.id;
+    if (writing && this.ctx.exprsState.updating === e.id) throw new CompileError("E0801", `updating a field declared with '!' in place is not supported yet; read it and assign the new value with '=' instead`, e.start, e.end);
+    if (writing) return undefined;
+    if (this.receivers().linked(e)) throw unsupported("optional chains reading a field declared with '!'", e);
+    const id = nextId(this.ctx.tables().ids);
+    this.ctx.tables().definiteSlots.addId(id);
+    this.ctx.exprsState.once.add(e.object.id);
+    const slot: Expr = { id, kind: "member", object: cloneExpr(e.object), name: e.name, optional: e.optional, start: e.start, end: e.end };
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "nonNull", expr: slot, reason: `field \`${e.name}\` read before assignment`, start: e.start, end: e.end };
+    const made = this.expecting().become(e, read);
+    return this.ctx.typeOf(made);
   }
 
   /** @throws {CompileError} */

@@ -399,6 +399,15 @@ export class Registry<H extends RegistryHost> {
         const optional = this.host.tables.typing.optionalField(f.name, written).optional;
         if (optional !== undefined) field.optional = optional;
       } else if (f.undefinedSpelled === true) field.optional = "undefined";
+      if (f.definite === true) {
+        // Its `null` is the flag saying it isn't assigned yet, so its own type can't hold one.
+        const own = f.type.kind === "union" ? this.host.resolveIn(scope, f.type.types[0]!) : resolved;
+        if (own === "null" || this.host.tables.typing.isOption(own)) {
+          const bare = this.host.tables.typing.withoutNull(own);
+          throw new CompileError("E0703", `'${f.name}' is declared with '!', so its type can't hold 'null'; declare it '${f.name}?: ${this.host.tables.typing.show(bare)}' instead`, f.start, f.end);
+        }
+        field.definite = true;
+      }
       return field;
     }
     const init = f.init!;

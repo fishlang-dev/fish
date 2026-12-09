@@ -18,8 +18,9 @@ export type TypePred = (t: ClassType | VariantType) => boolean;
 // `optional` marks a field written `name?: T`, whose type holds `null` for the value left out:
 // "added" when `?` added it, "held" when T already held it, so `Required` removes only the first.
 // "undefined" marks a field spelled `T | undefined`, which may be left out like an optional one,
-// and which printing and JSON leave out while it is empty.
-export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined" };
+// and which printing and JSON leave out while it is empty. `definite` marks a class field written
+// `name!: T`, held as `T | null` and read as `T`, panicking while it is still `null`.
+export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined"; definite?: true };
 
 // How a brand is made: loose, from an idiom's field, a unit with its powers, or a refinement.
 export type BrandHow = { loose?: true; field?: string; unit?: Record<string, i64>; refine?: Refinement };

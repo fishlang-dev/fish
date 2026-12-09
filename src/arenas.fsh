@@ -374,8 +374,8 @@ export type Body = Span & Id & {
 // A field as declared: its annotation, its initializer, or both give its type.
 // `written` is an optional field's type as written, before `?` made it nullable.
 // `written`: an optional field's type before `?` made it nullable; `undefinedSpelled`: a field
-// written `T | undefined`.
-export type FieldDecl = Span & { name: string; type: TypeNode | undefined; init: Expr | undefined; access: Access; readonly: boolean; written?: TypeNode; undefinedSpelled?: true };
+// written `T | undefined`; `definite`: a field written `name!: T`, held as `T | null` until assigned.
+export type FieldDecl = Span & { name: string; type: TypeNode | undefined; init: Expr | undefined; access: Access; readonly: boolean; written?: TypeNode; undefinedSpelled?: true; definite?: true };
 
 // A member written `override`, by its name and whether it is static.
 export type Overridden = Span & { name: string; static: boolean };
