@@ -5995,7 +5995,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       return;
     }
     // An error comptime code doesn't catch is a compile error where it runs, so it may throw any.
-    if (this.f().comptime !== undefined || this.state.comptimeDepth > 0) return;
+    // A const's first raise is kept: one comptime can't compute is then not made at run time, as
+    // nothing could take its error.
+    if (this.f().comptime !== undefined || this.state.comptimeDepth > 0) {
+      if (this.f().comptime === "const" && this.state.comptimeDepth === 0) {
+        let instance = this.instance();
+        if (instance.raisedAt === undefined) instance.raisedAt = { start: span.start, end: span.end };
+      }
+      return;
+    }
     if (this.state.built) throw catalogued("E0602", "check.constructorThrowsLate", [], span.start, span.end);
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([at, type]);

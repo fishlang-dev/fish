@@ -1172,7 +1172,8 @@ function main() {
   for (const x of comptime range(0, 3)) console.log(x);
 }
 // case: comptime_regex_replace
-// error: 'replace' with a regex isn't supported in comptime code yet
+// expect: f00 b00
+// What comptime doesn't run yet is computed on the const's first read.
 const AT_BUILD = "foo boo".replace(/o/g, "0");
 function main() {
   console.log(AT_BUILD);

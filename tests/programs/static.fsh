@@ -155,9 +155,9 @@ class A {
 }
 
 function main() {
-  print(A.n)
+  print(A.n > 0)
 }
-// error: 'now' can't run while compiling: comptime code only computes values
+// expect: true
 // case: static_protected
 class Base {
   protected static readonly secret = 4
