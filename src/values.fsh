@@ -167,6 +167,11 @@ export class Expressions<C extends Context> implements Union<C> {
       } else this.builtins().refuseSpread(e.args);
       return this.calls().superCalled(e, constructor);
     }
+    if (callee.kind === "ident" && this.ctx.peek(callee.name) === undefined) this.interop().refuseThisless(e, callee.name);
+    if (callee.kind === "member") {
+      const given = this.interop().receiverCall(e, callee);
+      if (given !== undefined) return given;
+    }
     // A program's own `console` or `print` keeps its meaning.
     const printer = callee.kind === "ident" ? callee.name : callee.kind === "member" && callee.object.kind === "ident" ? callee.object.name : "";
     if (isPrint(callee) && (this.ctx.lookup(printer, undefined) === undefined) && !this.ctx.classes().has(printer) && !this.ctx.byName().has(printer) && !this.ctx.byName().has(`const ${printer}`) && !this.ctx.enums().has(printer)) {

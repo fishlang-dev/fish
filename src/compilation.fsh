@@ -341,6 +341,9 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // The calls `f.call`, `f.apply` and `f.bind` make of a function with a `this` parameter, the
+  // only calls it takes.
+  thisCalls: NodeSet<Expr>;
   // The arrows standing for a class named as a value, each constructing it, and the calls `new`
   // makes of such a value, the only calls it takes.
   constructArrows: NodeSet<Expr>;
@@ -640,6 +643,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    thisCalls: new NodeSet<Expr>(),
     constructArrows: new NodeSet<Expr>(),
     constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),

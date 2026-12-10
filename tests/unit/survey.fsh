@@ -204,7 +204,7 @@ test("forms that look alike are told apart", () => {
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
-  countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", ["G9: 1"]);
+  countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", []);
   countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", ["classForms: 1"]);
   countsAre("﻿var y = 2;\n", ["A1: 1"]);
   countsAre("function f(a?: string) { return () => class {}; }\n", ["A2: 1"]);
@@ -236,11 +236,11 @@ test("each file names the planned features it waits on", () => {
 });
 
 test("a member call points at its method, and each rule keeps its first three examples", () => {
-  const dir = project([["main.ts", "const a = b.c.d.call(f).call(g).call(h).call(i);\n"]]);
+  const dir = project([["main.ts", "x.forEach(async () => {}); y.z.forEach(async () => {}); w.v.u.forEach(async () => {}); t.forEach(async () => {});\n"]]);
   const r = survey(dir);
-  const g9: Ref<RuleCount> = r.rules[rule(r, "G9", false)]!;
-  assert(g9.count === 4, `G9 counts ${g9.count}`);
-  same(g9.examples.map((e) => `${e.col}`).join(", "), "17, 25, 33", "the columns");
+  const g10: Ref<RuleCount> = r.rules[rule(r, "G10", false)]!;
+  assert(g10.count === 4, `G10 counts ${g10.count}`);
+  same(g10.examples.map((e) => `${e.col}`).join(", "), "3, 32, 63", "the columns");
   done(dir);
 });
 
