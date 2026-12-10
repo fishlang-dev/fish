@@ -618,7 +618,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   const script = fishcIn(at, ["completions", "bash"]);
   ran(script, 0, completionScript("bash")!, "", "fishc completions bash");
   const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
-  same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\n", "commands");
+  same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\nexplore\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\naudit-unsafe\n", "commands and scripts");
   same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
   same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");

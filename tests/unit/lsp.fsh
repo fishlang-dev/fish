@@ -200,7 +200,7 @@ import { pathToFileURL } from "node:url";
 import type { Subprocess } from "bun";
 
 // A JSON value with its objects' keys sorted, so two runs print it alike.
-function canon(v: Ref<Json>): string {
+export function canon(v: Ref<Json>): string {
   if (v === null) return "null";
   if (typeof v === "boolean") return v ? "true" : "false";
   if (typeof v === "number") return String(v);
@@ -219,7 +219,7 @@ function canon(v: Ref<Json>): string {
 }
 
 // The member 'key' of an object, or null for anything else or a key it lacks.
-function at(v: Ref<Json>, key: string): Json {
+export function at(v: Ref<Json>, key: string): Json {
   if (v instanceof Map) {
     const got = v.get(key);
     if (got !== undefined) return got.clone();
@@ -228,32 +228,32 @@ function at(v: Ref<Json>, key: string): Json {
 }
 
 // The element 'i' of an array, or null.
-function item(v: Ref<Json>, i: usize): Json {
+export function item(v: Ref<Json>, i: usize): Json {
   if (Array.isArray(v) && i < v.length) return v[i]!.clone();
   return null;
 }
 
 // The elements of an array, or none.
-function items(v: Ref<Json>): Json[] {
+export function items(v: Ref<Json>): Json[] {
   let out: Json[] = [];
   if (Array.isArray(v)) for (const x of v) out.push(x.clone());
   return out;
 }
 
 // A value as a fact prints it: a string as it is, anything else as JSON.
-function shown(v: Ref<Json>): string {
+export function shown(v: Ref<Json>): string {
   return typeof v === "string" ? v : canon(v);
 }
 
-function has(v: Ref<Json>, key: string): boolean {
+export function has(v: Ref<Json>, key: string): boolean {
   return v instanceof Map && v.has(key);
 }
 
-function frame(body: string): string {
+export function frame(body: string): string {
   return "Content-Length: " + String(new TextEncoder().encode(body).length) + "\r\n\r\n" + body;
 }
 
-function uriOf(path: string): string {
+export function uriOf(path: string): string {
   return pathToFileURL(path).href;
 }
 
@@ -328,7 +328,7 @@ class Server {
 
 // 'fishc lsp' started in 'dir', reading one named pipe and writing the other.
 // With 'log', the server records its traffic there, as 'fishc lsp --log' does.
-async function server(fishc: string, dir: string, n: i64, log: string = ""): Promise<Server> throws IoError {
+export async function server(fishc: string, dir: string, n: i64, log: string = ""): Promise<Server> throws IoError {
   const [inPipe, outPipe] = [join(dir, "lsp-in-" + String(n)), join(dir, "lsp-out-" + String(n))];
   const pipes = [inPipe.clone(), outPipe.clone()];
   const _made = await spawnBlocking(() => spawnSync("mkfifo", pipes));
@@ -339,7 +339,7 @@ async function server(fishc: string, dir: string, n: i64, log: string = ""): Pro
   return new Server(child, toServer, fromServer);
 }
 
-async function started(fishc: string, dir: string, n: i64): Promise<Server> throws IoError | JsonError {
+export async function started(fishc: string, dir: string, n: i64): Promise<Server> throws IoError | JsonError {
   let s = await server(fishc, dir, n);
   const init = await s.request("initialize", "{\"capabilities\":{}}");
   const _done = await s.next(answering(init));
@@ -348,42 +348,42 @@ async function started(fishc: string, dir: string, n: i64): Promise<Server> thro
 }
 
 // Whether a message answers the request 'id', or for 'id' -1, one that answers none.
-function answering(id: i64): (m: Json) => boolean {
+export function answering(id: i64): (m: Json) => boolean {
   return (m) => has(m, "id") && canon(at(m, "id")) === (id < 0 ? "null" : String(id));
 }
 
-function published(uri: string): (m: Json) => boolean {
+export function published(uri: string): (m: Json) => boolean {
   return (m) => at(m, "method") === "textDocument/publishDiagnostics" && at(at(m, "params"), "uri") === uri;
 }
 
-function diagnostics(m: Ref<Json>): Json[] {
+export function diagnostics(m: Ref<Json>): Json[] {
   return items(at(at(m, "params"), "diagnostics"));
 }
 
-async function opened(s: Mut<Server>, uri: string, text: string): Promise<void> throws IoError {
+export async function opened(s: Mut<Server>, uri: string, text: string): Promise<void> throws IoError {
   await s.notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + ",\"languageId\":\"fish\",\"version\":1,\"text\":" + JSON.stringify(text) + "}}");
 }
 
-async function changed(s: Mut<Server>, uri: string, version: i64, text: string): Promise<void> throws IoError {
+export async function changed(s: Mut<Server>, uri: string, version: i64, text: string): Promise<void> throws IoError {
   await s.notify("textDocument/didChange", "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + ",\"version\":" + String(version) + "},\"contentChanges\":[{\"text\":" + JSON.stringify(text) + "}]}");
 }
 
 // The result of the request 'method' at 'position' in the document at 'uri', with 'more' after it.
-async function asked(s: Mut<Server>, method: string, uri: string, position: string, more: string = ""): Promise<Json> throws IoError | JsonError {
+export async function asked(s: Mut<Server>, method: string, uri: string, position: string, more: string = ""): Promise<Json> throws IoError | JsonError {
   const id = await s.request(method, "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + "},\"position\":" + position + more + "}");
   const got = await s.next(answering(id));
   return at(got, "result");
 }
 
 // The starts of the ranges of the locations in 'v', as JSON.
-function starts(v: Ref<Json>): string {
+export function starts(v: Ref<Json>): string {
   let out: string[] = [];
   for (const l of items(v)) out.push(canon(at(at(l, "range"), "start")));
   return "[" + out.join(",") + "]";
 }
 
 // Shuts the server down as the protocol asks and gives its exit code.
-async function finish(s: Mut<Server>): Promise<string> throws IoError {
+export async function finish(s: Mut<Server>): Promise<string> throws IoError {
   const _id = await s.request("shutdown");
   await s.notify("exit");
   await s.toServer.close();

@@ -201,6 +201,7 @@ declare function fishpy_raise(type: i32, text: Ptr<u8>, size: i64): Ptr<u8>;
 class FishPyOverflow extends Error {}
 
 // The text of a str already known to be valid Unicode.
+@allow("dead-code")
 function fishpy_text(v: Ptr<u8>): string {
   const size = unsafe { fishpy_text_size(v) };
   let bytes: u8[] = new Array(size + 1).fill(0 as u8);
@@ -210,17 +211,20 @@ function fishpy_text(v: Ptr<u8>): string {
 }
 
 // A bigint from the decimal text Python's str gives an int.
+@allow("dead-code")
 function fishpy_bigint(text: string): bigint {
   let n: bigint = 0n;
   for (const c of text) if (c !== "-") n = n * 10n + BigInt(c.charCodeAt(0) - 48);
   return text.startsWith("-") ? -n : n;
 }
 
+@allow("dead-code")
 function fishpy_string(s: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(s);
   return unsafe { fishpy_make_string(bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
 
+@allow("dead-code")
 function fishpy_raised(type: i32, message: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(message);
   return unsafe { fishpy_raise(type, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };

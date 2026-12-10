@@ -33,7 +33,7 @@ export function fail(message: string): void throws Error {
 export async function later(n: i64): Promise<Point> {
   return { x: n as f64, y: 0 };
 }
-function hidden(): void {}
+@allow("dead-code") function hidden(): void {}
 `;
 
 function sampleAddon(): Addon {

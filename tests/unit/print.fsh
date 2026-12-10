@@ -7,7 +7,7 @@ import { built, ranFor, reference, removed, same, scratch, text } from "./suppor
 function fish(): string {
   return `type P = { name: string; tags: string[]; n?: i64; v: i64 | null };
 class Point { constructor(public x: i64, public y: i64) {} }
-class Named extends Point { #hidden: i64 = 1; constructor(public label: string) { super(1, 2); } }
+@allow("dead-code") class Named extends Point { #hidden: i64 = 1; constructor(public label: string) { super(1, 2); } }
 enum Color { Red = "red", Green = "green" }
 enum Num { One = 1, Two = 2 }
 enum Shape { Circle(f64), Rect(i64, i64), Dot }

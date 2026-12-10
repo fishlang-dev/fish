@@ -2609,7 +2609,7 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.closuresHoldingDisposableAsValues": "closures holding a value with a '[Symbol.dispose]' method, when stored or passed on as function values, are not supported yet",
   "unsupported.closuresPointCapturedReferencesElsewhere": "closures that point captured references elsewhere are not supported yet",
   "unsupported.closuresReturningReferences": "closures returning references are not supported yet",
-  "unsupported.combinersOverThrowingPromiseArrays": "Promise.{0} over an array of Promises that throw is not supported yet; list the Promises in an array literal",
+  "unsupported.combinersOverThrowingPromiseArrays": "Promise.{0} calls over an array of Promises that throw, other than one written as an array literal, are not supported yet",
   "unsupported.commaExpressionsUsedAsValues": "comma expressions used as values are not supported yet",
   "unsupported.comparisonsObjects": "comparisons of objects are not supported yet",
   "unsupported.compoundAssignmentsToPackageProperties": "compound assignments to a package's properties are not supported yet",

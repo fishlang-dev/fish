@@ -109,7 +109,7 @@ test("explore's page holds the source, events and code as data a closing script 
 
 test("fishc explore --out writes the page with the file's IR, assembly, moves and drops", () => {
   const dir = scratch("fish-explore-");
-  write(join(dir, "main.fsh"), `function main() {\n  const a = "hi" + String(1);\n  const b = a;\n  console.log(b);\n}\n`);
+  write(join(dir, "main.fsh"), `function main() {\n  const a = [1, 2];\n  const b = a;\n  console.log(b);\n}\n`);
   ran(fishc(dir, ["explore", "main.fsh", "--out", "page.html"]), 0, "", "", "--out");
   const page = read(join(dir, "page.html"));
   assert(page.includes(`define internal void @\\"fsh.main\\"`) && page.includes(`"asm":[[`) && page.includes(`"kind":"move"`) && page.includes("is dropped here"), `the page: ${page}`);

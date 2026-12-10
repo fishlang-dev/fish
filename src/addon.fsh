@@ -362,6 +362,7 @@ declare function fishaddon_deferred(env: Ptr<u8>): i64;
 declare function fishaddon_promise(id: i64): Ptr<u8>;
 declare function fishaddon_settle(id: i64, ok: i32, text: Ptr<u8>, size: i64): void;
 
+@allow("dead-code")
 function fishaddon_text(env: Ptr<u8>, v: Ptr<u8>): string {
   const size = unsafe { fishaddon_string_size(env, v) };
   let bytes: u8[] = new Array(size + 1).fill(0 as u8);
@@ -371,22 +372,26 @@ function fishaddon_text(env: Ptr<u8>, v: Ptr<u8>): string {
 }
 
 // A bigint from the decimal text JavaScript's String gives one.
+@allow("dead-code")
 function fishaddon_bigint(text: string): bigint {
   let n: bigint = 0n;
   for (const c of text) if (c !== "-") n = n * 10n + BigInt(c.charCodeAt(0) - 48);
   return text.startsWith("-") ? -n : n;
 }
 
+@allow("dead-code")
 function fishaddon_string(env: Ptr<u8>, s: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(s);
   return unsafe { fishaddon_make_string(env, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
 
+@allow("dead-code")
 function fishaddon_thrown(env: Ptr<u8>, type: i32, message: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(message);
   return unsafe { fishaddon_throw(env, type, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
 
+@allow("dead-code")
 function fishaddon_settled(id: i64, ok: i32, text: Ref<string>): void {
   const bytes = new TextEncoder().encode(text);
   unsafe { fishaddon_settle(id, ok, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
