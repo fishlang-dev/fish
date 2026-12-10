@@ -252,7 +252,7 @@ function shapeOf(
 // and nothing for one mounted where the table can't follow.
 // ponytail: a mount is taken to hold every route of its router, though std's holds only those
 // added before it; compare the calls' order if a program adds routes after mounting.
-function prefixesOf(
+export function prefixesOf(
   router: LocalId,
   mounts: Ref<Route[]>,
   depth: usize,

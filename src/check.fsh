@@ -3,6 +3,7 @@ import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, instantiated, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
+import { linkErrors } from "./links.fsh";
 import { catalogued, copyNames, copyNote, copyNotes, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
 import { taint } from "./taint.fsh";
 import { refuseUnstable, warnings } from "./warnings.fsh";
@@ -2170,6 +2171,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   // the warnings.
   /** @throws {CompileError} */
   finish(this: Mut<this>): { instances: InstanceId[]; warnings: CompileError[] } {
+    this.stopOnErrors();
+    for (const e of linkErrors(this.tables)) this.recover(e.clone());
     this.stopOnErrors();
     const mainId = this.main;
     if (mainId !== undefined) {

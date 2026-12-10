@@ -21,6 +21,13 @@ const VOID = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link"
 
 type Name = { text: string; start: usize; end: usize };
 
+// What a form's content submits: the `name`s written on its fields, a hidden input's apart, and
+// whether every field is in sight, which a component or a computed child may hide.
+type Fields = { names: Expr[]; hidden: Expr[]; complete: boolean };
+
+// The elements a form submits a value of by `name`.
+const FIELDS = ["input", "select", "textarea", "button"];
+
 function literal(c: Mut<Cursor>, value: string, start: usize, end: usize): Expr {
   return { id: nextId(c.ids), kind: "string", value, start, end };
 }
@@ -142,7 +149,7 @@ function reference(c: Mut<Cursor>, tag: Ref<Name>): Expr {
 // The content of an element named `tag`, or of a fragment when `tag` is "", up to and with its
 // closing tag, added to `parts`.
 /** @throws {CompileError} */
-function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
+function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string, fields: Mut<Fields>): void {
   for (;;) {
     const raw = c.jsxText();
     fixed(c, parts, collapsed(raw.text), raw.start, raw.end);
@@ -153,12 +160,15 @@ function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
       const value = expression(c);
       const close = c.expect("}");
       if (value.kind === "string") fixed(c, parts, escaped(value.value), open.start, close.end);
-      else parts.push(helper(c, "__htmlChild", [value], open.start, close.end));
+      else {
+        fields.complete = false;
+        parts.push(helper(c, "__htmlChild", [value], open.start, close.end));
+      }
       continue;
     }
     if (!isToken(c.peek(1), "/")) {
       c.enter(NEST_OTHER);
-      const made = element(c, parts);
+      const made = element(c, parts, fields);
       c.depth -= NEST_OTHER;
       const at: usize = c.end();
       if (made !== undefined) parts.push(helper(c, "__htmlFrom", [made], at, at));
@@ -177,12 +187,13 @@ function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
 
 // An HTML element's attributes, each a name then its value, added to `parts`: one known now
 // written out, and any other written by `__htmlAttr` when the program runs.
-function attributes(c: Mut<Cursor>, parts: Mut<Expr[]>, listed: Mut<Expr[]>): void {
+function attributes(c: Mut<Cursor>, parts: Mut<Expr[]>, listed: Mut<Expr[]>, link: Link | undefined, fields: Ref<Fields>): void {
   listed.reverse();
   while (listed.length > 0) {
     const named = listed.pop()!;
-    const value = listed.pop()!;
+    const written = listed.pop()!;
     const text = named.kind === "string" ? named.value : "";
+    const value = link !== undefined && text === link.attribute ? marked(c, written, link, fields) : written;
     if (value.kind === "bool" && value.value) fixed(c, parts, ` ${text}`, named.start, value.end);
     else if (value.kind === "string") fixed(c, parts, ` ${text}="${escaped(value.value)}"`, named.start, value.end);
     else {
@@ -196,13 +207,87 @@ function attributes(c: Mut<Cursor>, parts: Mut<Expr[]>, listed: Mut<Expr[]>): vo
   }
 }
 
+// The attribute `name` an element's attributes, names then values, give last: a string as written,
+// and null standing for a value computed.
+function valueOf(listed: Ref<Expr[]>, name: string): Expr | undefined {
+  let found: Expr | undefined = undefined;
+  for (let i: usize = 0; i + 1 < listed.length; i += 2) {
+    const named: Ref<Expr> = listed[i]!;
+    if (named.kind !== "string" || named.value !== name) continue;
+    const value: Ref<Expr> = listed[i + 1]!;
+    if (value.kind === "string") found = { id: value.id, kind: "string", value: value.value, start: value.start, end: value.end };
+    else found = { id: value.id, kind: "null", start: value.start, end: value.end };
+  }
+  return found;
+}
+
+// A field's `name` kept for the form around it, a hidden input's apart; a name computed or spread
+// leaves the form's fields out of sight.
+function submitted(fields: Mut<Fields>, listed: Ref<Expr[]>, spreads: boolean, tag: string): void {
+  if (spreads) {
+    fields.complete = false;
+    return;
+  }
+  const named = valueOf(listed, "name");
+  if (named === undefined) return;
+  if (named.kind !== "string") {
+    fields.complete = false;
+    return;
+  }
+  const kind = valueOf(listed, "type");
+  if (tag === "input" && kind !== undefined && kind.kind === "string" && kind.value.toLowerCase() === "hidden") fields.hidden.push(named);
+  else fields.names.push(named);
+}
+
+// A link the checker verifies against the program's routes: the attribute holding its path and the
+// method it is followed with, "" when the program computes it.
+type Link = { attribute: string; method: string };
+
+// Whether a path is one of this site's, written from its root.
+function rooted(value: Ref<Expr>): boolean {
+  const text = value.kind === "string" ? value.value : value.kind === "template" ? value.quasis[0]! : "";
+  return text.startsWith("/") && !text.startsWith("//");
+}
+
+// The link an `<a>` or a `<form>` follows, when its path is written out: an `<a>` is followed with
+// GET, a form with its method, GET when it names none, and one with a `dialog` method not at all.
+function linked(tag: string, listed: Ref<Expr[]>): Link | undefined {
+  const attribute = tag === "a" ? "href" : tag === "form" ? "action" : "";
+  if (attribute === "") return undefined;
+  let found = false;
+  for (let i: usize = 0; i + 1 < listed.length; i += 2) {
+    const named: Ref<Expr> = listed[i]!;
+    if (named.kind === "string" && named.value === attribute && rooted(listed[i + 1]!)) found = true;
+  }
+  if (!found) return undefined;
+  if (tag === "a") return { attribute, method: "GET" };
+  const method = valueOf(listed, "method");
+  if (method === undefined) return { attribute, method: "GET" };
+  if (method.kind !== "string") return { attribute, method: "" };
+  const upper = method.value.toUpperCase();
+  return upper === "GET" || upper === "POST" ? { attribute, method: upper } : undefined;
+}
+
+// A link's path handed to the checker with what it needs to verify it:
+// `__htmlRoute(path, method, complete, ...names, null, ...hidden)`, which it replaces with the path.
+function marked(c: Mut<Cursor>, value: Expr, link: Ref<Link>, fields: Ref<Fields>): Expr {
+  if (!rooted(value)) return value;
+  const start: usize = value.start;
+  const end: usize = value.end;
+  let args: Expr[] = [value, literal(c, link.method, start, end), { id: nextId(c.ids), kind: "bool", value: fields.complete, start, end }];
+  for (const n of fields.names) args.push(literal(c, n.kind === "string" ? n.value : "", n.start, n.end));
+  args.push({ id: nextId(c.ids), kind: "null", start, end });
+  for (const n of fields.hidden) args.push(literal(c, n.kind === "string" ? n.value : "", n.start, n.end));
+  return helper(c, "__htmlRoute", args, start, end);
+}
+
 // One element or fragment at the cursor's `<`: an HTML element's markup added to `parts`, or a
 // component's call, which gives an Html, handed back.
 /** @throws {CompileError} */
-function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
+function element(c: Mut<Cursor>, parts: Mut<Expr[]>, fields: Mut<Fields>): Expr | undefined {
   const open = c.expect("<");
   if (c.eat(">")) {
-    children(c, parts, "");
+    children(c, parts, "", fields);
     return undefined;
   }
   const tag = name(c);
@@ -211,7 +296,8 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
   // An HTML element's attributes in order, each a name then its value, or a spread.
   let listed: Expr[] = [];
   let spreads = false;
-  if (!component) fixed(c, parts, `<${tag.text}`, open.start, tag.end);
+  if (component) fields.complete = false;
+  else fixed(c, parts, `<${tag.text}`, open.start, tag.end);
   while (!c.at(">") && !c.at("/")) {
     if (c.at("{")) {
       const brace = c.next();
@@ -245,14 +331,37 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
       listed.push(value!);
     }
   }
+  if (!component && FIELDS.includes(tag.text)) submitted(fields, listed, spreads, tag.text);
+  const closed = c.at("/");
+  // A form's content is read before its attributes are written, so its link carries the fields.
+  let content: Expr[] = [];
+  let own: Fields = { names: [], hidden: [], complete: true };
+  const link = component || spreads ? undefined : linked(tag.text, listed);
+  const holds = tag.text === "form" && link !== undefined && !closed;
+  if (holds) {
+    c.next();
+    children(c, content, tag.text, own);
+  }
   // Which of two attributes of one name is written last is the checker's to settle once a spread
   // is among them, as only it knows a spread's fields.
   if (spreads) {
     const from: usize = listed[0]!.start;
     const to: usize = c.end();
     parts.push(helper(c, "__htmlAttrs", listed, from, to));
-  } else attributes(c, parts, listed);
-  const closed = c.eat("/");
+  } else attributes(c, parts, listed, link, own);
+  if (holds) {
+    const at: usize = c.end();
+    fixed(c, parts, ">", at, at);
+    content.reverse();
+    while (content.length > 0) {
+      const p = content.pop()!;
+      if (p.kind === "string") fixed(c, parts, p.value, p.start, p.end);
+      else parts.push(p);
+    }
+    fixed(c, parts, "</form>", at, at);
+    return undefined;
+  }
+  c.eat("/");
   const end = c.expect(">");
   if (!component) {
     fixed(c, parts, ">", end.start, end.end);
@@ -260,13 +369,13 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
       if (!closed) throw catalogued("E0001", "parser.jsxEmpty", [tag.text], tag.start, tag.end);
       return undefined;
     }
-    if (!closed) children(c, parts, tag.text);
+    if (!closed) children(c, parts, tag.text, fields);
     const at: usize = c.end();
     fixed(c, parts, `</${tag.text}>`, at, at);
     return undefined;
   }
   let inner: Expr[] = [];
-  if (!closed) children(c, inner, tag.text);
+  if (!closed) children(c, inner, tag.text, fields);
   const last: usize = c.end();
   if (inner.length > 0) {
     const text = joined(c, inner, open.start, last);
@@ -283,7 +392,8 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
 export function jsx(c: Mut<Cursor>): Expr {
   const start: usize = c.peek().start;
   let parts: Expr[] = [];
-  const made = element(c, parts);
+  let fields: Fields = { names: [], hidden: [], complete: true };
+  const made = element(c, parts, fields);
   // A comment inside an element is part of its text as written, which is how the formatter prints
   // it, so it isn't kept to be placed a second time. Nothing past the element is scanned yet.
   while (c.lex.comments.length > 0 && c.lex.comments[c.lex.comments.length - 1].start >= start) c.lex.comments.pop();

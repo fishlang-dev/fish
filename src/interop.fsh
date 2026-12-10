@@ -24,6 +24,9 @@ import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, P
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
+// The Router methods serving a path with no route of their own.
+const SERVES = ["static", "__staticEmbedded", "docs", "openapi", "ws"];
+
 // Async code and the outside world: tasks and task groups, promises and timers, routes and their
 // handlers, values crossing to and from JavaScript packages, overloads, and shared, reference
 // counted and locked values.
@@ -901,7 +904,8 @@ export class Interop<C extends Context> {
       return undefined;
     }
     const versioned = callee.name === "version" && (e.args.length === 2 || e.args.length === 3);
-    if (!added && !mounted && !versioned && (callee.name !== "route" || e.args.length !== 3)) return undefined;
+    const serves = SERVES.includes(callee.name) && e.args.length > 0;
+    if (!added && !mounted && !versioned && !serves && (callee.name !== "route" || e.args.length !== 3)) return undefined;
     const method = this.ctx.view().arenas.bodyOf(found);
     const owner = method.start >= STD_BASE ? method.owner : undefined;
     if (owner === undefined) return undefined;
@@ -909,6 +913,14 @@ export class Interop<C extends Context> {
     const state = routerState(this.typing(), owner);
     if (named !== "Router" && state === undefined) return undefined;
     if (versioned) return named === "Router" ? this.versionArgs(e) : undefined;
+    if (serves) {
+      const at: Ref<Expr> = e.args[0]!;
+      const router = callee.object.kind === "ident" ? this.ctx.lookup(callee.object.name, undefined) : undefined;
+      if (!this.ctx.view().linkCalls.has(e)) this.ctx.tables().linkCalls.addId(e.id);
+      else return undefined;
+      this.ctx.tables().served.push({ router, path: at.kind === "string" ? at.value : undefined, prefix: callee.name === "static" || callee.name === "__staticEmbedded" });
+      return undefined;
+    }
     const skip: usize = state === undefined ? 1 : 2;
     // Each call is recorded once, as written: checked again, its handler is the one made here.
     const record = !this.ctx.view().routes.has(e);
