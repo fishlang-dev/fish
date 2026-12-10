@@ -321,7 +321,7 @@ export function dockerfilePath(binary: string, container: Ref<Container>): strin
   return at;
 }
 
-export const SANITIZERS = ["address", "thread", "undefined"];
+export const SANITIZERS = ["address", "thread", "undefined", "memory"];
 
 // The directory where clang keeps its runtime libraries for `triple`, sanitizers' among them.
 /** @throws {Error | IoError} */
@@ -426,7 +426,7 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
   const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
   if (target.link.includes("-static")) throw new Error(`fishc build: --sanitize=${kind} links clang's sanitizer runtime, which a --static build can't; leave out one of them`);
   const cpu = triple === undefined ? undefined : triple.split("-")[0];
-  const lib = kind === "address" ? "asan" : kind === "thread" ? "tsan" : "ubsan";
+  const lib = kind === "address" ? "asan" : kind === "thread" ? "tsan" : kind === "memory" ? "msan" : "ubsan";
   // Linux keeps UBSan's runtime as the standalone one, the other being for linking into ASan's.
   const linuxLib = kind === "undefined" ? "ubsan_standalone" : lib;
   const names = triple !== undefined && triple.includes("-apple-") ? [`libclang_rt.${lib}_osx_dynamic.dylib`] : [`libclang_rt.${linuxLib}.a`, `libclang_rt.${linuxLib}-${cpu ?? ""}.a`];
@@ -436,7 +436,10 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
     found = names.some((n) => existsSync(join(dir, n))) || (runtimeDir === undefined && names.some((n) => clangFinds(triple, n)));
   }
   if (!found) throw new Error(`fishc build: clang has no ${kind} sanitizer runtime for ${triple ?? "this machine"}; build for a target it has one for, such as the host's own`);
-  const flags = [`-fsanitize=${kind}`, "-fno-omit-frame-pointer"];
+  // Origins make a memory report say where the uninitialized value was allocated, not only where
+  // it was read.
+  let flags = [`-fsanitize=${kind}`, "-fno-omit-frame-pointer"];
+  if (kind === "memory") flags.push("-fsanitize-memory-track-origins");
   return { ...target, compile: [...target.compile, ...flags], sanitize: kind };
 }
 
@@ -448,7 +451,7 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
 // program links, are checked under it.
 export function instrumented(ir: string, target: Ref<Target>): string {
   if (target.sanitize === undefined || target.sanitize === "undefined") return ir;
-  const attribute = `${target.sanitize === "address" ? "sanitize_address" : "sanitize_thread"} noinline`;
+  const attribute = `sanitize_${target.sanitize!} noinline`;
   return ir.replace(/^(define [^\n]*\))( uwtable| \{$)/gm, `$1 ${attribute}$2`);
 }
 
