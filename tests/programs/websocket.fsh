@@ -55,6 +55,40 @@ async function main(): Promise<void> {
     console.log(res.status, res.headers.get("sec-websocket-protocol"));
   }
 }
+// case: websocket_protocol_chosen
+// expect: client [chat.v2]
+// expect: server [chat.v2]
+// expect: client []
+// expect: server []
+// Options written before the handler list the route's subprotocols; the handler reads the one
+// agreed as ws.protocol, "" when none was.
+async function first(url: string, protocols: string[]): Promise<void> throws IoError {
+  let ws = new WebSocket(url, { protocols: protocols });
+  await ws.opened();
+  console.log("client [" + ws.protocol + "]");
+  for await (const m of ws) {
+    if (typeof m === "string") console.log("server", m);
+    ws.close();
+  }
+}
+async function main(): Promise<void> throws IoError {
+  const found = shared({ port: new Atomic(0) });
+  const seen = found.clone();
+  let app = new Router();
+  app.ws("/chat", { protocols: ["chat.v1", "chat.v2"] }, async (ws, _req) => {
+    ws.send("[" + ws.protocol + "]");
+    for await (const _m of ws) {}
+  });
+  app.ws("/plain", async (ws, _req) => {
+    ws.send("[" + ws.protocol + "]");
+    for await (const _m of ws) {}
+  });
+  spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app.handler()));
+  while (found.port.load() === 0) await sleep(1);
+  const base = "ws://127.0.0.1:" + String(found.port.load());
+  await first(base + "/chat", ["other", "chat.v2", "chat.v1"]);
+  await first(base + "/plain", ["chat.v1"]);
+}
 // case: websocket_messages_typed
 // expect: ok
 // A message is text or bytes, told apart with typeof.
