@@ -57,7 +57,7 @@ import { directive, fix, migrations, type Hit, type Imported, type TsOptions } f
 import { tsOptions } from "./tsconfig.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
-import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
+import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, slowestFirst, type TestKey } from "./testcache.fsh";
 import { dependencies, expectedErrorsIn, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, withoutExpected, type ExpectedError, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
@@ -1566,7 +1566,8 @@ async function mutantRun(session: BuildSession, dir: string, out: string, files:
   let running = new Set<i32>();
   let times = new Map<string, f64>();
   let failing = new Set<usize>();
-  const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+  const order = startOrder(dir, chosen);
+  const code = await Promise.race([runTests(running, out, chosen, order, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
   stopTests(running);
   return code;
 }
@@ -1739,7 +1740,8 @@ async function testsBuilt(session: BuildSession, dir: string, out: string, files
       let times = new Map<string, f64>();
       let failing = new Set<usize>();
       stageSnapshots(snapshotsOf(out), chosen);
-      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+      const order = startOrder(dir, chosen);
+      const code = await Promise.race([runTests(running, out, chosen, order, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
       if (code < 2) {
@@ -1767,6 +1769,13 @@ async function testsBuilt(session: BuildSession, dir: string, out: string, files
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
+}
+
+// The order to start `chosen` in: the slowest files of the package's last full run first.
+function startOrder(dir: string, chosen: Ref<Test[]>): usize[] {
+  let keys: string[] = [];
+  for (const t of chosen) keys.push(packageKey(dir, t.module.path));
+  return slowestFirst(keys, readTimes(dir));
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
