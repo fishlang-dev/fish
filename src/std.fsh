@@ -242,6 +242,9 @@ export const STD_MODULES: Record<string, string> = {
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
   // An in-process cache, imported as std:cache: LRU eviction, TTLs and one load per missing key.
   cache: readText("src/std/modules/cache.fsh"),
+  // Response caching for a Router, imported as std:httpcache: a shared HTTP cache in process memory
+  // honouring Cache-Control and Vary, one route run per URL however many miss it together.
+  httpcache: readText("src/std/modules/httpcache.fsh"),
   // A generic pool of reusable values, connections chiefly, imported as std:pool: a factory's
   // create and validate, at most max out at once, an idle timeout, and guards that return values
   // when dropped.
@@ -486,7 +489,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n", "wasm"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "httpcache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n", "wasm"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
