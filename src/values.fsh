@@ -1807,6 +1807,15 @@ export class Expressions<C extends Context> implements Union<C> {
       this.ctx.coercions().set(e, to);
       return;
     }
+    // An async function's call goes into the union's one Promise, boxed and still unpolled.
+    let promises: DynType[] = [];
+    for (const d of dyns) if (this.typing().promiseElement(this.typing().rec(d).of) !== undefined) promises.push(d);
+    if (kind === "future" && promises.length === 1) {
+      this.coercion().boxing(e, type, promises[0]!, message);
+      this.ctx.tables().boxedMembers.setId(e.id, promises[0]!);
+      this.ctx.coercions().set(e, to);
+      return;
+    }
     const member = e.kind === "object" ? this.coercion().lentMember(e, to) : undefined;
     if (member !== undefined && e.kind === "object") type = this.coercion().lendFields(e, member, message);
     let lending = false;

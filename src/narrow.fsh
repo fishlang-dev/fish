@@ -38,6 +38,7 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   const held = typing.unfold(t);
   if (typeof held === "string") return false;
   const r = typing.rec(held);
+  if (kind === "Promise") return r.kind === "dyn" && typing.promiseElement(r.of) !== undefined;
   return kind === "Array" ? r.kind === "array" : r.kind === "map" && r.set === (kind === "Set");
 }
 
