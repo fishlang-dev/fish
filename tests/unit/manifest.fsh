@@ -140,9 +140,27 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, toolchain", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [frontend], [paths], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
+});
+
+test("[profile.dev] and [profile.release] set a build's optimization level, debug info, overflow checks and panic strategy", () => {
+  const base = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  const m = manifest(`${base}[profile.dev]\nopt = 1\noverflow-checks = false\n[profile.release]\nopt = "z"\ndebug = true\noverflow-checks = true\npanic = "abort"\n`);
+  const dev = m.devProfile;
+  const release = m.releaseProfile;
+  assert(dev !== undefined && dev.opt === "1" && dev.overflowChecks === false && dev.debug === undefined && dev.panic === undefined, "the dev profile");
+  assert(release !== undefined && release.opt === "z" && release.debug === true && release.overflowChecks === true && release.panic === "abort", "the release profile");
+  const dotted = manifest(`${base}profile.release.opt = 3\n`).releaseProfile;
+  assert(dotted !== undefined && dotted.opt === "3", "a profile by dotted keys");
+  assert(manifest(base).devProfile === undefined && manifest(base).releaseProfile === undefined, "no profiles");
+  is(refused(`${base}[profile.release]\nopt = 4\n`), `fish.toml:5:7: error[E0905]: 'opt' is an optimization level: 0, 1, 2 or 3, or "s" or "z" for size, as in opt = 3`, "a level clang lacks");
+  has(refused(`${base}[profile.dev]\ndebug = "yes"\n`), "error[E0905]: 'debug' is true or false, as in debug = true", "a debug string");
+  has(refused(`${base}[profile.dev]\npanic = "exit"\n`), `error[E0905]: 'exit' isn't a panic strategy; 'panic' is "unwind" or "abort"`, "an unknown strategy");
+  has(refused(`${base}[profile.dev]\nopt-level = 3\n`), "error[E0905]: [profile.dev] has no key 'opt-level'; it has opt, debug, overflow-checks, panic", "Cargo's spelling");
+  has(refused(`${base}[profile.test]\n`), "error[E0905]: a manifest has no table [profile.test]", "a profile fishc lacks");
+  has(refused(`${base}[profile]\nrelease = { opt = 3 }\n`), "error[E0905]: 'release' belongs in a profile's own table, as in [profile.release] with opt = 3 under it", "a profile inline");
 });
 
 test("[frontend] names the browser entry, in a directory of its own inside the package", () => {
