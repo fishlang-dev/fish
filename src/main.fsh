@@ -60,7 +60,7 @@ import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, slowestFirst, type TestKey } from "./testcache.fsh";
 import { dependencies, expectedErrorsIn, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, withoutExpected, type ExpectedError, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
-import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
+import { checkRules, formatRanking, formatRuleCheck, rank, readPlan, type Plan } from "./rank.fsh";
 import { formatPort, portTests, skeleton } from "./port.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
@@ -68,7 +68,7 @@ import { formatUnused, unused } from "./unused.fsh";
 import { formatNodeCoverage, nodeCoverage } from "./nodestd.fsh";
 import { dependencyApis, formatDependencyApis } from "./depapi.fsh";
 import { compareRuns } from "./compare.fsh";
-import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
+import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, ruleFeatures, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
@@ -5103,6 +5103,7 @@ async function main(): Promise<void> {
           "from-c": { type: "string" },
           tests: { type: "boolean" },
           "node-std": { type: "boolean" },
+          "check-rules": { type: "boolean" },
           deps: { type: "boolean" },
           module: { type: "string", multiple: true },
           all: { type: "boolean" },
@@ -5482,6 +5483,18 @@ async function main(): Promise<void> {
     if (typeof apis === "string") fail(`fishc survey: ${apis}`);
     else console.log(values.json === true ? indented(JSON.stringify(apis)) : formatDependencyApis(apis, values.all === true));
     process.exit(0);
+  }
+  if (command === "survey" && values["check-rules"] === true) {
+    if (positionals.length > 1 || values.plan === undefined || flags.some((k) => k !== "check-rules" && k !== "plan" && k !== "json" && k !== "panic")) fail(usageOf("survey"));
+    let plan: Plan | undefined = undefined;
+    try {
+      plan = readPlan(values.plan!);
+    } catch (e) {
+      fail(`fishc survey: the plan '${values.plan!}' can't be read: ${(e as { message: string }).message}`);
+    }
+    const checked = checkRules(ruleFeatures(), plan!);
+    console.log(values.json === true ? indented(JSON.stringify(checked)) : formatRuleCheck(checked));
+    process.exit(checked.missing.length + checked.done.length > 0 ? 1 : 0);
   }
   if (command === "survey" && values["node-std"] === true) {
     if (positionals.length > 2 || flags.some((k) => k !== "node-std" && k !== "module" && k !== "all" && k !== "json" && k !== "panic")) fail(usageOf("survey"));
