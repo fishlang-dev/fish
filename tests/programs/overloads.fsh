@@ -218,9 +218,107 @@ function g(x: string): string;
 function g(x: i64 | string): string { return ""; }
 function main() { const xs = [1]; g(...xs); }
 // case: overload_async
-// error: overloads of async functions and generators are not supported yet
-async function f(x: i64): Promise<string>;
-async function f(x: i64): Promise<string> { return ""; }
+// expect: hi! 42
+// expect: log 3
+// expect: log x
+// expect: 0 1 2 | 2 3 4
+// expect: 5 | 1 2
+// Async functions and generators: an async signature's Promise gives the narrowed awaited value,
+// and a generator signature hands on the implementation's generator. Signatures may be written
+// with or without `async`, as TypeScript's are without `*`.
+async function f(x: string): Promise<string>;
+function f(x: i64): Promise<i64>;
+async function f(x: string | i64): Promise<string | i64> {
+  if (typeof x === "string") return x + "!";
+  return x * 2;
+}
+function log(x: i64): Promise<void>;
+function log(x: string): Promise<void>;
+async function log(x: i64 | string): Promise<void> {
+  if (typeof x === "string") console.log("log " + x);
+  else console.log("log", x);
+}
+function range(end: i64): Generator<i64>;
+function range(start: i64, end: i64): Generator<i64>;
+function* range(a: i64, b: i64 = -1): Generator<i64> {
+  let lo = 0;
+  let hi = a;
+  if (b >= 0) {
+    lo = a;
+    hi = b;
+  }
+  for (let i = lo; i < hi; i++) yield i;
+}
+function ticks(n: i64): AsyncGenerator<i64>;
+function ticks(s: string): AsyncGenerator<i64>;
+async function* ticks(x: i64 | string): AsyncGenerator<i64> {
+  if (typeof x === "string") {
+    yield x.length;
+  } else {
+    yield x;
+    yield x + 1;
+  }
+}
+function joined(g: Generator<i64>): string {
+  let parts: string[] = [];
+  for (const v of g) parts.push(`${v}`);
+  return parts.join(" ");
+}
+async function main(): Promise<void> {
+  const a: string = await f("hi");
+  const b: i64 = await f(21);
+  console.log(a, b);
+  await log(3);
+  await log("x");
+  console.log(joined(range(3)), "|", joined(range(2, 5)));
+  let got: string[] = [];
+  for await (const v of ticks("hello")) got.push(`${v}`);
+  got.push("|");
+  for await (const v of ticks(1)) got.push(`${v}`);
+  console.log(got.join(" "));
+}
+// case: overload_async_methods
+// expect: #7 3
+// expect: 7 8 | 3
+// Async and generator methods, their signatures written with and without the modifier.
+class Store {
+  async get(k: i64): Promise<string>;
+  get(k: string): Promise<i64>;
+  async get(k: i64 | string): Promise<string | i64> {
+    if (typeof k === "string") return k.length;
+    return `#${k}`;
+  }
+  items(n: i64): Generator<i64>;
+  items(s: string): Generator<i64>;
+  *items(x: i64 | string): Generator<i64> {
+    if (typeof x === "string") {
+      yield x.length;
+    } else {
+      yield x;
+      yield x + 1;
+    }
+  }
+  static make(n: i64): Promise<Store>;
+  static make(s: string): Promise<Store>;
+  static async make(x: i64 | string): Promise<Store> {
+    return new Store();
+  }
+}
+async function main(): Promise<void> {
+  const s = await Store.make(1);
+  const a: string = await s.get(7);
+  const b: i64 = await s.get("abc");
+  console.log(a, b);
+  let got: string[] = [];
+  for (const v of s.items(7)) got.push(`${v}`);
+  got.push("|");
+  for (const v of s.items("abc")) got.push(`${v}`);
+  console.log(got.join(" "));
+}
+// case: overload_async_return_type
+// error: an async function's return type is 'Promise<T>', the type of what it gives once awaited
+function f(x: i64): string;
+async function f(x: i64 | string): Promise<string> { return ""; }
 function main() {}
 // case: overload_static_mixed
 // error: the overload signatures of 'm' have to be static or not as its implementation is
