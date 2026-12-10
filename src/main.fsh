@@ -70,6 +70,7 @@ import { dependencyApis, formatDependencyApis } from "./depapi.fsh";
 import { compareRuns } from "./compare.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
+import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
@@ -132,7 +133,24 @@ const ALL_ERRORS = new Atomic(false);
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
   const shown = formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load());
-  return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
+  if (kind !== "error") return shown;
+  return HINTED.exchange(true) ? `${shown}${liftHints(e)}` : `${shown}${liftHints(e)}${explainHint(e)}`;
+}
+
+// A help line per form an error refuses as not supported yet: the feature that lifts it and what
+// to write until then, apart from the message so nothing matching messages sees it.
+function liftHints(e: Ref<CompileError>): string {
+  let seen = new Set<string>();
+  let out = "";
+  for (const x of e.errors) {
+    if (x.code !== "E0801" || seen.has(x.key)) continue;
+    seen.add(x.key);
+    const help = liftHelp(x.key);
+    if (help !== undefined) out += `\n\n${help}`;
+  }
+  if (e.errors.length > 0 || e.code !== "E0801") return out;
+  const help = liftHelp(e.key);
+  return help === undefined ? "" : `\n\n${help}`;
 }
 
 // The line naming `fishc explain` for an error's first code, or "" for a code it doesn't know.
@@ -170,7 +188,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     for (const w of warnings) shown += formatError(w, r.file, textOf(r.file), "warning", r.colour) + "\n";
     return { reply: { code: 0, stderr: shown, stale: false }, kept: next };
   } catch (e) {
-    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + explainHint(e) + "\n";
+    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + liftHints(e) + explainHint(e) + "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
   }
