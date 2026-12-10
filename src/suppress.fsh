@@ -1,5 +1,5 @@
 import { catalogued, type CompileError } from "./diag.fsh";
-import type { Expr, Span, Stmt } from "./parser.fsh";
+import { parseWithComments, type Expr, type Span, type Stmt } from "./parser.fsh";
 
 // Turning warnings and lints off where they would point: `// fish-ignore-next-line <name>...` for
 // the line after the comment, and `@allow("<name>", ...)` for a whole declaration. A name is a
@@ -30,8 +30,11 @@ const COMMENT = /\/\/[ \t]*fish-ignore-next-line\b([^\n]*)/g;
 // The `// fish-ignore-next-line` comments of a file's text, whose offsets start at `base`.
 export function commentSuppressions(src: string, base: usize): Suppression[] {
   let out: Suppression[] = [];
+  let comments: Set<usize> | undefined = undefined;
   for (const m of src.matchAll(COMMENT)) {
     const at = m.index! as i64;
+    if (comments === undefined) comments = lineComments(src);
+    if (!comments!.has(at as usize)) continue;
     const lineEnd = src.indexOf("\n", at);
     if (lineEnd < 0) continue;
     const nextEnd = src.indexOf("\n", lineEnd + 1);
@@ -39,6 +42,20 @@ export function commentSuppressions(src: string, base: usize): Suppression[] {
     out.push({ names: namesIn(m[1]!), start: base + (at as usize), end: base + (at as usize) + m[0]!.length, within: { start: base + (lineEnd as usize) + 1, end: base + end } });
   }
   return out;
+}
+
+// Where each `//` comment of `src` starts, from its parse, so the same text inside a string or a
+// template isn't taken for one. Only a file a scan found a match in is parsed again.
+function lineComments(src: string): Set<usize> {
+  let starts = new Set<usize>();
+  try {
+    const parsed = parseWithComments(src, { last: 0 });
+    for (const c of parsed.comments) if (c.kind === "line") starts.add(c.start);
+  } catch (e) {
+    // A file that doesn't parse is reported by its check; every match is taken as written.
+    for (let i = src.indexOf("//"); i >= 0; i = src.indexOf("//", i + 1)) starts.add(i as usize);
+  }
+  return starts;
 }
 
 // The names a comment lists, split by spaces or commas.
@@ -93,7 +110,10 @@ export function isWarning(name: string): boolean {
 // The `// fish-warn` comments of a file's text, each covering the rest of the file.
 export function commentOptIns(src: string, base: usize): Suppression[] {
   let out: Suppression[] = [];
+  let comments: Set<usize> | undefined = undefined;
   for (const m of src.matchAll(/\/\/[ \t]*fish-warn\b([^\n]*)/g)) {
+    if (comments === undefined) comments = lineComments(src);
+    if (!comments!.has(m.index! as usize)) continue;
     const at = base + (m.index! as usize);
     out.push({ names: namesIn(m[1]!), start: at, end: at + m[0]!.length, within: { start: at, end: base + src.length } });
   }

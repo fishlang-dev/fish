@@ -288,9 +288,11 @@ test("a release -g build keeps its debug info in a file of its own", () => {
 }, { timeout: 120_000 });
 
 function valuesProgram(): string {
+  // A string constant without a type has its literal's type, whose value is known while compiling
+  // and so takes no storage; the annotation keeps each in a slot a debugger can read.
   return `function main() {
-  const greeting = "hello, debugger";
-  const short = "hi";
+  const greeting: string = "hello, debugger";
+  const short: string = "hi";
   const xs: i64[] = [1, 2, 3];
   const some: i64 | null = 5;
   const none: string | null = null;
@@ -338,7 +340,9 @@ test("fishc debug opens lldb on a -g build with the display rules loaded", () =>
   }
   const root = scratch("fish-debuginfo-");
   const file = place(root, "debug", [["main.fsh", valuesProgram()]]);
-  const run = fishc(join(root, "debug"), ["debug", file], "b main.fsh:7\nrun\nframe variable greeting xs\nkill\nquit\n");
+  // Reading commands from a pipe, lldb runs the program without waiting for it to stop, and the
+  // program takes the rest of the input; synchronous mode waits at the breakpoint, as a terminal does.
+  const run = fishc(join(root, "debug"), ["debug", file], "script lldb.debugger.SetAsync(False)\nb main.fsh:7\nrun\nframe variable greeting xs\nkill\nquit\n");
   assert(run.out.includes('(string) greeting = "hello, debugger"'), `lldb said:\n${run.out}${run.err}`);
   assert(run.out.includes("xs = length=3"), `lldb said:\n${run.out}${run.err}`);
   removed(root);
