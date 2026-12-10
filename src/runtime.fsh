@@ -334,7 +334,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_json_u64(ptr, i64)",
   "declare void @fsh_rt_json_f64(ptr, double, i32)",
   "declare void @fsh_rt_json_string(ptr, ptr)",
-  "declare void @fsh_rt_json_text(ptr, ptr)",
+  "declare void @fsh_rt_json_write_raw(ptr, ptr)",
   "declare ptr @fsh_rt_json_done(ptr)",
   "declare ptr @fsh_rt_json_shape(ptr, ptr, i64, i64, ptr, i64)",
   "declare ptr @fsh_rt_json_shape_gap(ptr, ptr, i64, i64, ptr)",

@@ -1945,7 +1945,7 @@ function __panicTestText(req: Ref<__PanicRequest>, panic: Ref<string>, entry: Re
     init += ", headers";
   }
   if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
-    const text = utf8Decode(req.body);
+    const text = new TextDecoder().decode(req.body);
     init += ", body: " + (text.includes("�") ? "u8.fromBase64(" + JSON.stringify(req.body.toBase64()) + ")" : JSON.stringify(text));
   }
   out += "  const req = new Request(" + JSON.stringify("http://localhost" + req.target) + ", { " + init + " });\n";

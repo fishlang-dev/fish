@@ -927,7 +927,7 @@ void fsh_rt_json_string(fsh_json_out *w, fsh_str *s) {
 }
 
 // A RawJSON's text, checked when it was made, written as it is.
-void fsh_rt_json_text(fsh_json_out *w, fsh_str *s) {
+void fsh_rt_json_write_raw(fsh_json_out *w, fsh_str *s) {
   FSH_OPEN(s);
   fsh_rt_json_raw(w, s->bytes, s->length);
 }
