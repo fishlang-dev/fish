@@ -10,6 +10,7 @@ import { unchanged, type Kept } from "./incremental.fsh";
 import { Importable, offered } from "./completion.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Fn, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
+import { docText } from "./lexer.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { format } from "./printer.fsh";
@@ -215,23 +216,65 @@ function wordAt(text: string, offset: usize): { word: string; start: usize } | u
   return { word: text.slice(start as i64, end as i64), start };
 }
 
+// The doc comment attached to the declaration whose name starts at `at` in `src`: the `/** ... */`
+// written just before the words leading up to the name, such as `export async function` or `static`.
+// ponytail: a decorator between the comment and the declaration hides the comment; reading the
+// parser's attached `doc` instead needs the declaration's node, which the index doesn't keep.
+export function docAt(src: string, at: usize): string | undefined {
+  let i = at;
+  while (true) {
+    while (i > 0 && /\s/.test(src.charAt((i - 1) as i64))) i--;
+    if (i > 0 && src.charAt((i - 1) as i64) === "*") {
+      i--;
+      continue;
+    }
+    let w = i;
+    while (w > 0 && /[\w$]/.test(src.charAt((w - 1) as i64))) w--;
+    if (w === i || !/^(?:export|default|declare|async|function|class|interface|type|enum|namespace|const|let|var|abstract|static|readonly|public|private|protected|override|get|set|accessor)$/.test(src.slice(w as i64, i as i64))) break;
+    i = w;
+  }
+  const before = src.slice(0, i as i64);
+  if (!before.endsWith("*/")) return undefined;
+  const open = before.lastIndexOf("/**");
+  if (open < 0) return undefined;
+  const comment = before.slice(open);
+  if (!/^\/\*\*[^/]/.test(comment) || comment.slice(2, (comment.length - 2) as i64).includes("*/")) return undefined;
+  const doc = docText(comment);
+  return doc === "" ? undefined : doc;
+}
+
+// The doc comment of the declaration at `decl`, in whichever of the program's files holds it.
+function docOf(index: Ref<Index>, decl: Ref<Declared | undefined>): string {
+  if (decl === undefined) return "";
+  for (const f of index.files) {
+    if (decl!.start < f.base || decl!.start >= f.base + f.src.length) continue;
+    const doc = docAt(f.src, decl!.start - f.base);
+    return doc === undefined ? "" : `\n\n${doc!}`;
+  }
+  return "";
+}
+
 // What hovering at `offset` shows: the type of the expression there, as `name: type` for a name,
-// where the name is declared and how its type is laid out; or, on a type's name, its layout.
+// its declaration's doc comment, where the name is declared and how its type is laid out; or, on a
+// type's name, its doc comment and layout.
 /** @throws {TypeError} */
 export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): string {
   const typed = index.typedAt(offset);
+  const decl = index.declAt(offset);
+  const doc = docOf(index, decl);
   let lines = new Lines();
   if (typed === undefined) {
     const w = wordAt(text, offset);
     if (w === undefined) return "null";
     const block = layoutBlock(path, text, w!.word);
-    if (block === "") return "null";
+    if (block === "" && doc === "") return "null";
     const range = { start: position(lines, path, text, w!.start), end: position(lines, path, text, w!.start + w!.word.length) };
-    return JSON.stringify({ contents: { kind: "markdown", value: "```fsh\ntype " + w!.word + "\n```" + block }, range });
+    // A name nothing types, such as a declaration's own, isn't known to be a type's.
+    const value = block === "" ? doc.slice(2) : "```fsh\ntype " + w!.word + "\n```" + doc + block;
+    return JSON.stringify({ contents: { kind: "markdown", value }, range });
   }
   const t = named(checked, typed!.type);
-  let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```";
-  const decl = index.declAt(offset);
+  let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```" + doc;
   if (decl !== undefined) {
     const at = located(lines, path, text, index.files, decl!.start, decl!.end);
     if (at !== undefined) value += `\n\nDeclared in \`${relative(dirname(path), fileURLToPath(at!.uri))}:${at!.range.start.line + 1}\``;
