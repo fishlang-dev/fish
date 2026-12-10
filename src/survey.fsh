@@ -83,7 +83,6 @@ const RULES: Rule[] = [
   { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
   { id: "spread", action: "guided", title: "rest parameters on arrow functions, and spread arguments: Fish takes rest parameters on declared functions and methods, and spreads an array argument only into a rest parameter, or a tuple held in a variable into any parameters" },
   { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
-  { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
   { id: "regexStrings", action: "guided", title: "match, matchAll and search given a string, and next() on matchAll: Fish takes a regex literal there, and matchAll gives an array" },
   { id: "regexState", action: "guided", title: "exec or test on a g or y regex, and lastIndex: a Fish regex keeps no state; use matchAll, execAt or testAt with the position, or drop the flag" },
@@ -699,9 +698,6 @@ type Whole = { module: string; has: Set<string>; names: Map<string, string> };
 // A spread argument, which fills only a rest parameter unless it spreads a name the file
 // declares as a tuple, judged once its tuples are known.
 type Spread = { at: usize; name: string | undefined };
-// What a `for await` loops over, judged once the file's arrays are known: whether it is an array
-// whatever the file declares, and the name it reads.
-type Loop = { at: usize; array: boolean; name: string | undefined };
 
 // A walk over one file at `path`, whose packages its imports name. A node is judged before the
 // nodes it holds, so the node ids a holder marks are all marked when those nodes are judged:
@@ -714,7 +710,7 @@ type Loop = { at: usize; array: boolean; name: string | undefined };
 type Scan = {
   path: string; hits: Hit[]; ownBun: boolean; wholes: Map<string, Whole>; exports: Map<string, Set<string>>;
   envKeys: Set<usize>; statements: Set<usize>; metaRead: Set<usize>; heads: Set<usize>; writes: Set<usize>; imported: Set<usize>;
-  spreads: Spread[]; loops: Loop[]; tuples: Set<string>; arrays: Set<string>;
+  spreads: Spread[]; tuples: Set<string>;
   // Node built-ins used, and the local names bound to one whole, by import or `require`.
   uses: BuiltinUse[]; bound: Map<string, string>;
 };
@@ -728,7 +724,7 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   let s: Scan = {
     path, hits: [], ownBun: false, wholes: new Map<string, Whole>(), exports: new Map<string, Set<string>>(),
     envKeys: new Set<usize>(), statements: new Set<usize>(), metaRead: new Set<usize>(), heads: new Set<usize>(), writes: new Set<usize>(), imported: new Set<usize>(),
-    spreads: [], loops: [], tuples: new Set<string>(), arrays: new Set<string>(),
+    spreads: [], tuples: new Set<string>(),
     uses: [], bound: new Map<string, string>(),
   };
   for (const st of program) {
@@ -747,7 +743,6 @@ function scan(path: string, program: Ref<Stmt[]>, uses: Mut<BuiltinUse[]>): Hit[
   visit({ of: "stmts", node: program }, s, false);
   for (const st of program) importUses(s, st);
   let late: Hit[] = [];
-  for (const loop of s.loops) if (loop.array || (loop.name !== undefined && s.arrays.has(loop.name))) late.push({ id: "forAwaitArrays", at: loop.at, module: undefined });
   for (const a of s.spreads) if (a.name === undefined || !s.tuples.has(a.name)) late.push({ id: "spread", at: a.at, module: undefined });
   while (late.length > 0) s.hits.push(late.shift()!);
   while (s.uses.length > 0) uses.push(s.uses.shift()!);
@@ -827,18 +822,6 @@ const BUN_MEMBERS = ["file", "stdin", "write", "env", "argv", "sleep", "sleepSyn
 const PROCESS_MEMBERS = ["argv", "env", "exit", "platform", "arch", "execPath", "cwd", "chdir", "on", "once", "kill", "pid", "ppid", "hrtime", "uptime", "memoryUsage", "resourceUsage", "getResourceLimit", "setResourceLimit", "setUser"];
 // The process members Fish takes only for their write and isTTY, as in `process.stdout.write(text)`.
 const STREAMS = ["stdout", "stderr"];
-// The array methods that give a new array, as in `for await (const r of urls.map(fetch))`.
-const ARRAY_MAKERS = new Set(["map", "filter", "slice", "concat", "flat", "flatMap", "toSorted", "toReversed", "toSpliced", "with"]);
-
-// Whether an expression is an array whatever names the file declares: a literal, an array
-// method's result or `Array.from`. Read from syntax alone, so an array reached any other way is
-// missed.
-function arrayMade(e: Ref<Expr>): boolean {
-  if (e.kind === "array") return true;
-  if (e.kind !== "call" || e.callee.kind !== "member") return false;
-  return ARRAY_MAKERS.has(e.callee.name) || (named(e.callee.object, "Array") && e.callee.name === "from");
-}
-
 // The rules an expression shows by itself, each with where to point: a call's own method name
 // rather than the start of a long chain.
 function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
@@ -952,7 +935,6 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
         const name = d.target.kind === "ident" ? d.target.name : undefined;
         if (name === undefined) continue;
         const type: Ref<TypeNode | undefined> = d.type;
-        if ((type !== undefined && arrayType(type)) || (init !== undefined && arrayMade(init))) s.arrays.add(name);
         if (type !== undefined && tupleType(type)) s.tuples.add(name);
       }
       const head = s.heads.has(st.id);
@@ -960,7 +942,6 @@ function stmtRules(st: Ref<Stmt>, s: Mut<Scan>, ambient: boolean) {
       break;
     case "forOf":
       s.heads.add(st.left.id);
-      if (st.await) s.loops.push({ at: st.right.start, array: arrayMade(st.right), name: identName(st.right) });
       break;
     case "forIn":
       s.heads.add(st.left.id);
@@ -1066,11 +1047,6 @@ function restMidway(elements: Ref<TupleElement[]>): boolean {
   return elements.some((e) => e.rest) && elements.some((e) => e.optional);
 }
 
-// An array type, or a tuple one, which is an array too.
-function arrayType(t: Ref<TypeNode>): boolean {
-  return t.kind === "array" || t.kind === "tuple" || (t.kind === "ref" && (t.name === "Array" || t.name === "ReadonlyArray"));
-}
-
 // A tuple type, readonly or not.
 function tupleType(t: Ref<TypeNode>): boolean {
   return t.kind === "tuple" || (t.kind === "operator" && t.op === "readonly" && t.type.kind === "tuple");
@@ -1103,13 +1079,12 @@ function nullable(t: Ref<TypeNode>): boolean {
   return t.kind === "union" && t.types.some(nullable);
 }
 
-// The rules a parameter list shows, and the names it gives arrays and tuples.
+// The rules a parameter list shows, and the names it gives tuples.
 function params(s: Mut<Scan>, list: Ref<Param[]>, arrow: boolean) {
   for (let i: usize = 0; i < list.length; i++) {
     const p: Ref<Param> = list[i]!;
     const name = p.pattern.kind === "ident" ? p.pattern.name : undefined;
     const type: Ref<TypeNode | undefined> = p.type;
-    if (name !== undefined && type !== undefined && arrayType(type)) s.arrays.add(name);
     if (name !== undefined && type !== undefined && tupleType(type)) s.tuples.add(name);
     const d: Ref<Expr | undefined> = p.default;
     if (d !== undefined && !takesDefault(p, d, list, i + 1)) note(s, "defaults", d.start);
