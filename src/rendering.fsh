@@ -868,7 +868,7 @@ export class Rendering<H extends CodegenHost> {
   // `JSON.parse<T>(s)`: s read as a T. A failure, or text left after the value, throws a
   // JsonError holding the reader's message.
   parseJsonCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const type = this.host.cur().spelled?.get(e) ?? this.host.cur().types.get(e)!;
+    const type = this.host.cur().spelled?.get(e) ?? this.host.typeAt(e)!;
     const s = this.host.value(e.args[0]!, false);
     const r = this.host.temp();
     this.host.emit(`${r} = call ptr @fsh_rt_json_in(ptr ${s})`);

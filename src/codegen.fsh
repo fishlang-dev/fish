@@ -15,6 +15,7 @@ import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, jsonAttributes, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
+import { lowerInstance, type Hir } from "./hir.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
 import { callbacksOnlyCalled, calledThrough } from "./callbacks.fsh";
@@ -89,6 +90,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   numbered: Map<LocalId, usize>;
   block: string;
   current: InstanceId;
+  // The typed tree of the instance `enter` last entered, which every fact codegen reads about a
+  // node of the function being emitted comes from.
+  facts: Hir;
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
@@ -199,6 +203,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   constructor(checked: Checked, options: Options) {
     const first = checked.instances[0]!;
+    const facts = lowerInstance(checked.tables.arenas, first);
     let resumes = new TypeMap<GeneratorType, InstanceId>();
     let polls = new TypeMap<FutureType, InstanceId>();
     for (const i of checked.instances) {
@@ -280,6 +285,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The instance being emitted, and the tables its checking produced.
     this.current = first;
+    this.facts = facts;
 
     // The class of the constructor or method being emitted, whose instance `%this` points to.
   
@@ -604,7 +610,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       }
       if (prior !== undefined && this.stdCalls().reused(prior!, instance)) continue;
       this.reemitted++;
-      this.current = instance;
+      this.enter(instance);
       this.self = this.bodyAt(instance).self?.type;
       this.allocas = [];
       this.body = [];
@@ -668,7 +674,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         for (const i of this.inst(instance).frame!.awaits.values()) field(this, `%await${i}`, i);
         for (const [e, i] of this.inst(instance).frame!.matches) {
           field(this, `%match${i}`, i);
-          const gives = this.inst(instance).types.get(e);
+          const gives = this.typeAt(e);
           if (gives !== undefined && gives !== "void" && gives !== "never") field(this, `%match${i + 1}`, i + 1);
         }
         for (const i of this.inst(instance).frame!.copies.values()) field(this, `%copy${i}`, i);
@@ -1189,16 +1195,63 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.tables.typing.holdsMoveOnly(t);
   }
 
+  // Makes `id` the instance being emitted, lowering its typed tree.
+  enter(this: Mut<this>, id: InstanceId): void {
+    this.current = id;
+    if (this.facts.instance !== id) this.facts = lowerInstance(this.tables.arenas, id);
+  }
+
+  // The tree of the instance being emitted. A reused define sets `current` without entering, as
+  // it reads no facts; one read there would read another function's, so it stops instead.
+  tree(): Ref<Hir> {
+    const entered: Ref<Hir> | undefined = this.facts.instance === this.current ? this.facts : undefined;
+    return entered!;
+  }
+
+  typeAt(e: Ref<Expr>): Type | undefined {
+    return this.tree().typeOf(e.id);
+  }
+
+  typeById(id: usize): Type | undefined {
+    return this.tree().typeOf(id);
+  }
+
+  typed(e: Ref<Expr>): boolean {
+    return this.tree().typeOf(e.id) !== undefined;
+  }
+
+  coercionAt(e: Ref<Expr>): Type | undefined {
+    return this.tree().coercionOf(e.id);
+  }
+
+  coerced(e: Ref<Expr>): boolean {
+    return this.tree().coercionOf(e.id) !== undefined;
+  }
+
   localAt(n: Ref<Expr | Stmt | Param | ObjectProp>): LocalId | undefined {
-    return this.cur().locals.get(n);
+    return this.tree().localOf(n.id);
   }
 
   callOf(e: Ref<Expr>): InstanceId | undefined {
-    return this.cur().calls.get(e);
+    return this.tree().callOf(e.id);
+  }
+
+  callById(id: usize): InstanceId | undefined {
+    return this.tree().callOf(id);
+  }
+
+  called(e: Ref<Expr>): boolean {
+    return this.tree().callOf(e.id) !== undefined;
   }
 
   setterOf(e: Ref<Expr>): InstanceId | undefined {
-    return this.cur().setters.get(e);
+    return this.tree().setterOf(e.id);
+  }
+
+  // The id of the loop, switch or labeled statement a `break` or `continue` leaves, or of the
+  // arm a `return` inside a match arm gives its value to.
+  jumpAt(s: Ref<Stmt>): usize | undefined {
+    return this.tree().jumpOf(s.id);
   }
 
   // The integer operators, lowered into the function being emitted.
@@ -1747,7 +1800,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       if (n.of !== "expr") return true;
       const call = n.node;
       if (call.kind === "arrow") return false;
-      if (call.kind === "call" && call.callee.kind === "ident" && call.callee.name === "cString" && !this.cur().calls.has(call) && !this.reserved.has(call)) {
+      if (call.kind === "call" && call.callee.kind === "ident" && call.callee.name === "cString" && !this.called(call) && !this.reserved.has(call)) {
         const held = this.alloca(ARRAY);
         this.allocas.push(`  store ${ARRAY} zeroinitializer, ptr ${held}`);
         const part = { slot: held, type: this.tables.typing.arrayType("u8") };
@@ -1945,7 +1998,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const x = n.node;
       if (x.kind === "arrow") return false;
       if (x.kind === "assign" || x.kind === "update" || x.kind === "call" || x.kind === "new") found = true;
-      if (x.kind === "member" && this.cur().calls.has(x)) found = true;
+      if (x.kind === "member" && this.called(x)) found = true;
       return true;
     });
     return found;
@@ -1954,7 +2007,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The slot of a parameter taken as a closure's address and code that `e` names.
   pairOf(e: Ref<Expr>): string | undefined {
     if (this.pairs.size === 0 || e.kind !== "ident") return undefined;
-    const local = this.cur().locals.get(e);
+    const local = this.localAt(e);
     return local === undefined ? undefined : this.pairs.get(local);
   }
 
@@ -2012,8 +2065,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Whether an expression is an Option a link of an optional chain reads through.
   unwraps(object: Ref<Expr>): boolean {
-    const option = this.cur().types.get(object);
-    return option !== undefined && this.tables.typing.isOption(option) && this.cur().coercions.has(object);
+    const option = this.typeAt(object);
+    return option !== undefined && this.tables.typing.isOption(option) && this.coerced(object);
   }
 
   throwing(returns: Type, throws: Type): string {
@@ -2047,7 +2100,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  ret i32 0"];
       return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", ...call, "}"];
     }
-    this.current = this.main;
+    this.enter(this.main);
     [this.allocas, this.body, this.temps, this.labels, this.block] = [[], [], 0, 0, "entry"];
     const type = this.futures().resultType(this.main);
     const [result, failed, bad, ok, error] = [this.temp(), this.temp(), this.label(), this.label(), this.temp()];
@@ -2079,7 +2132,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // throwing `main`'s is.
   driver(this: Mut<this>, future: FutureType): string[] {
     const [poll, drop, dropOutput] = this.taskGlue(future);
-    this.current = this.main;
+    this.enter(this.main);
     [this.allocas, this.body, this.temps, this.labels, this.block] = [[], [], 0, 0, "entry"];
     const type = this.pollType(future);
     const [frame, out, outcome, result, failed, ok, bad] = [this.temp(), this.temp(), this.temp(), this.temp(), this.temp(), this.label(), this.label()];
@@ -2278,20 +2331,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // in a slot is a copy of its own.
   receiver(this: Mut<this>, object: Ref<Expr>, owns: boolean): string {
     if (object.kind === "super") {
-      const get2 = this.cur().types.get(object) as ClassType;
+      const get2 = this.typeAt(object) as ClassType;
       return this.upcast("%this", this.self!, get2);
     }
     // A reference already points where the receiver lives, or at the block it lives in.
-    const get4 = this.cur().types.get(object)!;
+    const get4 = this.typeAt(object)!;
     if (this.isRef(get4)) {
       const evaluate2 = this.evaluate(object);
-      const part = this.tables.typing.rec(this.cur().types.get(object) as RefType).to;
+      const part = this.tables.typing.rec(this.typeAt(object) as RefType).to;
       return this.transfers().blockOf(evaluate2, part);
     }
     // In an optional chain, what the Option holds: in place when it is one member of it.
     if (this.unwraps(object)) {
-      const option = this.cur().types.get(object) as UnionType;
-      const held = this.cur().coercions.get(object)!;
+      const option = this.typeAt(object) as UnionType;
+      const held = this.coercionAt(object)!;
       if (this.evaluation().lendable(object) && this.tables.typing.rec(option).members.includes(held)) {
         const at = this.temp();
         const line = `${at} = getelementptr ${this.llvm(option)}, ptr ${this.evaluation().address(object)}, i32 0, i32 1`;
@@ -2320,11 +2373,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const stored2 = this.evaluation().stored(object);
       return this.transfers().blockOf(address2, stored2);
     }
-    const get5 = this.cur().types.get(object)!;
+    const get5 = this.typeAt(object)!;
     const type = this.llvm(get5);
     const spilled = this.alloca(type);
     // A Rust handle made for the call moves into it, the call taking it over.
-    if (owns && this.moveOnly(this.cur().types.get(object)!)) {
+    if (owns && this.moveOnly(this.typeAt(object)!)) {
       if (!this.arrays().fresh(object)) assert(false, "internal error: a Rust handle taken over by a method is read from a place nothing empties");
       const line3 = `store ${type} ${this.value(object, true)}, ptr ${spilled}`;
       this.emit(line3);
@@ -2333,7 +2386,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const read = this.value(object, false);
     let v: string;
     if (owns) {
-      const get3 = this.cur().types.get(object)!;
+      const get3 = this.typeAt(object)!;
       v = this.transfers().spill(spilled, get3, read);
     } else {
       v = read;
@@ -2367,8 +2420,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // An expression's value, copied down to the declared type it meets when that is narrower.
   // A value the expression made is released when the statement ends, unless `consume` takes it.
   value(this: Mut<this>, e: Ref<Expr>, consume: boolean): string {
-    const to = this.cur().coercions.get(e);
-    const type = this.cur().types.get(e)!;
+    const to = this.coercionAt(e);
+    const type = this.typeAt(e)!;
     const ref = this.recOf(to);
     const given = this.recOf(type);
     if (ref?.kind === "ref" && given?.kind !== "ref") return this.borrowed(e, ref.to);
@@ -2441,7 +2494,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // The type of what `value` gives for an expression: its own, or what it is converted to.
   valueType(e: Ref<Expr>): Type {
-    return this.cur().coercions.get(e) ?? this.cur().types.get(e)!;
+    return this.coercionAt(e) ?? this.typeAt(e)!;
   }
 
   // A pointer to a value lent to a reference: where a place holding exactly that type lives,
@@ -2459,7 +2512,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const slot = this.alloca(this.llvm(to));
     const made = this.evaluate(e);
-    const get2 = this.cur().types.get(e)!;
+    const get2 = this.typeAt(e)!;
     const fresh = this.arrays().fresh(e);
     // A place's value that the conversion boxes into a recursive type's blocks, as an element lent
     // as `vs[i]!`, is copied first, so the blocks it makes belong to a copy released after the loan.

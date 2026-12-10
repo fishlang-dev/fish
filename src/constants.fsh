@@ -169,7 +169,7 @@ export class Constants<H extends CodegenHost> {
   regexExec(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
     const object = partOf(e.callee);
     const regexT = this.host.tables.typing.lower(this.host.valueType(object)) as RegexType;
-    let option = this.host.cur().types.get(e) as UnionType | undefined;
+    let option = this.host.typeAt(e) as UnionType | undefined;
     if (option === undefined) {
       const matched = this.host.tables.typing.matchType(regexT);
       option = this.host.tables.typing.unionType([matched, "null"]) as UnionType;
@@ -178,7 +178,7 @@ export class Constants<H extends CodegenHost> {
     const operand = this.host.value(e.args[0]!, false);
     const from = e.args.length > 1 ? this.host.value(e.args[1]!, false) : "0";
     const result = this.execOf(regexT, option, re, operand, from);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: option });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: option });
     return result;
   }
 
@@ -303,7 +303,7 @@ export class Constants<H extends CodegenHost> {
     const any = this.host.tables.typing.rec(regexT).any === true;
     // In an optional chain the call's type is the chain's Option, which what it makes becomes.
     const type = regexStringType(this.host.tables.typing, name, regexT, any);
-    const recorded = this.host.cur().types.get(e);
+    const recorded = this.host.typeAt(e);
     const call = (cg: Mut<H>, line: string) => {
       const v = cg.temp();
       cg.emit(`${v} = call ${line}`);
@@ -349,7 +349,7 @@ export class Constants<H extends CodegenHost> {
     const it = this.host.temp();
     this.host.emit(`${it} = call ptr @fsh_rt_regex_iter(ptr ${re}, ptr ${s}, i32 ${global})`);
     const called = e.args.length > 1 && e.args[1]!.kind === "arrow";
-    const closure = (called ? (this.host.cur().types.get(e.args[1]!) as ClosureType) : undefined);
+    const closure = (called ? (this.host.typeAt(e.args[1]!) as ClosureType) : undefined);
     const env = called ? this.host.alloca(this.host.llvm(closure!)) : "";
     if (called) {
       const line = `store ${this.host.llvm(closure!)} ${this.transfers().owned(e.args[1]!)}, ptr ${env}`;

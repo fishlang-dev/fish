@@ -218,7 +218,7 @@ export class Glue<H extends CodegenHost> {
       return differ;
     }
     // An operand keeps a literal type only when both are the same string literal.
-    const type = this.host.cur().coercions.get(e.left) ?? this.host.cur().types.get(e.left)!;
+    const type = this.host.coercionAt(e.left) ?? this.host.typeAt(e.left)!;
     if ((condition === undefined || condition === "")) return this.numbers().numeric(e.op, a, b, { start: e.start, end: e.end }, type);
     // Empty values are always equal.
     if (type === "null") return String(e.op === "===");
@@ -381,7 +381,7 @@ export class Glue<H extends CodegenHost> {
     const v = this.host.value(x, false);
     const w = this.host.temp();
     this.host.emit(`${w} = call ptr @fsh_rt_json_new()`);
-    const part = this.host.cur().spelled?.get(x) ?? this.host.cur().coercions.get(x) ?? this.host.cur().types.get(x)!;
+    const part = this.host.cur().spelled?.get(x) ?? this.host.coercionAt(x) ?? this.host.typeAt(x)!;
     this.jsonWrite(w, v, part);
     const result = this.host.temp();
     if (e.args.length === 1) this.host.emit(`${result} = call ptr @fsh_rt_json_done(ptr ${w})`);
@@ -389,7 +389,7 @@ export class Glue<H extends CodegenHost> {
       const shaped = this.jsonShape(e.args[1]!, e.args.length > 2 ? e.args[2]! : undefined, w);
       this.host.emit(`${result} = call ptr ${shaped}`);
     }
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -397,14 +397,14 @@ export class Glue<H extends CodegenHost> {
   // with its arguments. A literal indent has no value at run time, so its gap is written here.
   jsonShape(this: Mut<this>, list: Ref<Expr>, indent: Ref<Expr> | undefined, w: string): string {
     let keys = "ptr null, i64 0, i64 0";
-    if (this.host.cur().types.get(list) !== "null") {
+    if (this.host.typeAt(list) !== "null") {
       const array = this.host.value(list, false);
       const [p, n] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${p} = extractvalue ${ARRAY} ${array}, 0`);
       this.host.emit(`${n} = extractvalue ${ARRAY} ${array}, 1`);
       keys = `ptr ${p}, i64 ${n}, i64 1`;
     }
-    const type = indent !== undefined ? this.host.cur().types.get(indent)! : "null";
+    const type = indent !== undefined ? this.host.typeAt(indent)! : "null";
     const literal = this.host.recOf(type);
     if (type === "null" || literal?.kind === "literal") {
       const value = literal?.kind === "literal" ? literal.value : "";
@@ -749,7 +749,7 @@ export class Glue<H extends CodegenHost> {
     const result = this.host.temp();
     const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
     this.transfers().unwinding(line, result);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 

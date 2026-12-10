@@ -87,6 +87,9 @@ export class Hir {
     const i = this.at.get(id);
     if (i !== undefined) return i!;
     const made = this.add("detached", id);
+    // A list of statements' nodes take no place under id 0, so a fact a table holds under 0 still
+    // reads back here.
+    if (id === 0) this.at.set(0, made);
     this.detached.push(made);
     return made;
   }

@@ -124,8 +124,8 @@ export class Transfers<H extends CodegenHost> {
     // A redundant `!` converted where it stands owns that, then a move-only one converted as the
     // `!` is when the conversion keeps all of it.
     if (redundantBang(e)) {
-      const to = this.host.cur().coercions.get(e)!;
-      const type = this.host.cur().types.get(e)!;
+      const to = this.host.coercionAt(e)!;
+      const type = this.host.typeAt(e)!;
       if (this.host.moveOnly(type) && !this.host.isRef(to) && !isDyn(this.host.tables.typing, to) && !this.host.tables.boxedMembers.has(e) && !this.host.boxes(type, to) && this.keepsAll(type, to)) {
         const inner = this.owned(bare(e));
         return this.host.convert(inner, type, to);
@@ -133,15 +133,15 @@ export class Transfers<H extends CodegenHost> {
     }
     // A shared callback has no slot to empty: its closure stays the caller's to drop.
     if (this.host.pairOf(e) !== undefined) return this.host.value(e, false);
-    const to = this.host.cur().coercions.get(e);
-    if (to !== undefined) this.partOfMember(e, this.host.cur().types.get(e)!, to);
+    const to = this.host.coercionAt(e);
+    if (to !== undefined) this.partOfMember(e, this.host.typeAt(e)!, to);
     // A value boxed into a Dyn: the block takes it, moved out of its place or made for it, or
     // else a copy of it. One boxed into a union's Dyn then goes into the union.
     // So is a stored callable held in one that throws more.
     const dyn = this.host.tables.boxedMembers.get(e) ?? (to !== undefined && isDyn(this.host.tables.typing, to) ? to : undefined);
-    const given = this.host.cur().types.get(e);
+    const given = this.host.typeAt(e);
     if (to !== undefined && dyn !== undefined && (!isDyn(this.host.tables.typing, given!) || this.host.relays(given!, dyn))) {
-      const type = this.host.cur().types.get(e)!;
+      const type = this.host.typeAt(e)!;
       let v = this.host.known.get(e) ?? this.host.evaluate(e);
       if (this.movesOut(e, e)) {
         const chosen = e.kind === "member" ? this.host.stored(e) : type;
@@ -157,8 +157,8 @@ export class Transfers<H extends CodegenHost> {
     }
     // A value read out of a recursive type's block, when it is given up, leaves the block to be
     // freed.
-    if (to !== undefined && !this.host.isRef(to) && this.unboxes(this.host.cur().types.get(e)!, to)) {
-      const type = this.host.cur().types.get(e)!;
+    if (to !== undefined && !this.host.isRef(to) && this.unboxes(this.host.typeAt(e)!, to)) {
+      const type = this.host.typeAt(e)!;
       const taken = this.host.fresh(e) ? undefined : this.takenFromTemporary(e, bare(e), true);
       const v = taken ?? this.host.known.get(e) ?? this.host.evaluate(e);
       const out = this.host.convert(v, type, to);
@@ -173,17 +173,17 @@ export class Transfers<H extends CodegenHost> {
     }
     // A value moving into a recursive type's block is taken, or copied, first.
     if (to !== undefined && this.host.boxes(given!, to)) {
-      const type = this.host.cur().types.get(e)!;
+      const type = this.host.typeAt(e)!;
       let v = this.host.known.get(e) ?? this.host.evaluate(e);
       if (this.movesOut(e, e)) this.take(e);
       else if (!this.host.fresh(e)) v = this.host.copied(v, type);
       return this.host.convert(v, type, to);
     }
-    const whole = to === undefined || this.keepsAll(this.host.cur().types.get(e)!, to);
+    const whole = to === undefined || this.keepsAll(this.host.typeAt(e)!, to);
     // A Rust handle is never copied: one made here, or moved out of its place, is taken whole.
     // So is an instance with a disposer, unless the conversion leaves it behind: then what it
     // keeps is a copy, and the instance is dropped whole where it is.
-    const get2 = this.host.cur().types.get(e)!;
+    const get2 = this.host.typeAt(e)!;
     const rust = this.host.moveOnly(get2) && (whole || this.host.moveOnly(to!));
     if ((whole || rust) && this.host.fresh(e)) return this.host.value(e, true);
     const fromType = this.host.referent(get2);
@@ -247,7 +247,7 @@ export class Transfers<H extends CodegenHost> {
   // to be left empty, and is copied out of every other.
   movesOut(this: Mut<this>, e: Ref<Expr>, at: Ref<Expr>): boolean {
     if (!this.host.cur().consumes.has(at.id)) return false;
-    const given = this.host.cur().types.get(e);
+    const given = this.host.typeAt(e);
     if (this.host.moveOnly(given!)) return this.host.lendable(at, false);
     const from = this.host.places().movedOutOf(e);
     return from !== undefined && from.id === at.id;
@@ -269,8 +269,8 @@ export class Transfers<H extends CodegenHost> {
       const link = root;
       if (link.kind !== "member") break;
       // A getter's or a computed member's value is made where it is read, as a call's is.
-      if (this.host.cur().calls.has(link) || this.host.cur().copiesOut.has(link) || this.host.tables.computed.has(link) || this.host.tables.jsMembers.has(link) || this.host.tables.jsStatics.has(link)) break;
-      const object = this.host.cur().types.get(link.object);
+      if (this.host.called(link) || this.host.cur().copiesOut.has(link) || this.host.tables.computed.has(link) || this.host.tables.jsMembers.has(link) || this.host.tables.jsStatics.has(link)) break;
+      const object = this.host.typeAt(link.object);
       if (object === undefined || this.host.tables.typing.disposable(object)) return undefined;
       const kind = this.host.kindOf(object);
       if (kind !== "object" && kind !== "class") return undefined;
@@ -280,11 +280,11 @@ export class Transfers<H extends CodegenHost> {
       // A redundant `!` or a wrapper converting nothing reads the value its operand is, unless it
       // is itself the temporary.
       root = readsFrom(root);
-      while (!this.host.cur().coercions.has(root) && !this.host.fresh(root) && (redundantBang(root) || this.host.places().wraps(root)) && this.host.cur().types.get(readsFrom(root)) === object) root = readsFrom(root);
-      if (this.host.cur().coercions.has(root)) return undefined;
+      while (!this.host.coerced(root) && !this.host.fresh(root) && (redundantBang(root) || this.host.places().wraps(root)) && this.host.typeAt(readsFrom(root)) === object) root = readsFrom(root);
+      if (this.host.coerced(root)) return undefined;
     }
     if (field === undefined || this.host.known.has(root)) return undefined;
-    const type = this.host.cur().types.get(root)!;
+    const type = this.host.typeAt(root)!;
     // A `!` or a narrowing `as` on the way takes what it gives out of the temporary first.
     const raw = this.host.fresh(root) ? this.host.evaluate(root) : this.takenFromTemporary(root, root, true);
     if (raw === undefined) return undefined;
@@ -293,7 +293,7 @@ export class Transfers<H extends CodegenHost> {
     const v = unconverted ? this.host.evaluate(e) : this.host.value(e, false);
     this.host.known.delete(root);
     // A field held in a recursive type's block is read out of it, which leaves the block to free.
-    const placeType = this.host.cur().types.get(place)!;
+    const placeType = this.host.typeAt(place)!;
     if (field !== this.host.tables.typing.lower(placeType)) {
       const held = this.host.temp();
       this.host.emit(`${held} = extractvalue ${this.host.llvm(type)} ${raw}, ${path.join(", ")}`);
@@ -426,13 +426,13 @@ export class Transfers<H extends CodegenHost> {
   take(this: Mut<this>, e: Ref<Expr>) {
     const at = this.host.address(e);
     const place = this.placeType(e);
-    if (place !== this.host.cur().types.get(e)) {
+    if (place !== this.host.typeAt(e)) {
       const held = this.host.temp();
       this.host.emit(`${held} = load ${this.host.llvm(place)}, ptr ${at}`);
       this.freeBlocks(held, place);
       // A field read through a type parameter has its bound's type, which may have no field for
       // some of what the place holds: that part stays behind, and is dropped here.
-      const read = this.host.cur().types.get(e)!;
+      const read = this.host.typeAt(e)!;
       if (this.leavesFields(place, read)) this.leaveBehind(held, place, read);
     }
     this.host.emit(`store ${this.host.llvm(place)} zeroinitializer, ptr ${at}`);
@@ -660,8 +660,8 @@ export class Transfers<H extends CodegenHost> {
     let cur: Ref<Expr> = e;
     while (true) {
       if (this.host.tables.boxedMembers.get(cur) !== undefined) return true;
-      const to = this.host.cur().coercions.get(cur);
-      const from = this.host.cur().types.get(cur);
+      const to = this.host.coercionAt(cur);
+      const from = this.host.typeAt(cur);
       if (to !== undefined && from !== undefined) {
         if (isDyn(this.host.tables.typing, to) && (!isDyn(this.host.tables.typing, from) || this.host.relays(from, to as DynType))) return true;
         if (this.allocatesBlock(from, to, new Set<string>())) return true;
@@ -685,8 +685,8 @@ export class Transfers<H extends CodegenHost> {
     let cur: Ref<Expr> = e;
     while (true) {
       if (this.host.tables.boxedMembers.get(cur) !== undefined) return true;
-      const to = this.host.cur().coercions.get(cur);
-      const from = this.host.cur().types.get(cur);
+      const to = this.host.coercionAt(cur);
+      const from = this.host.typeAt(cur);
       if (to !== undefined && from !== undefined && isDyn(this.host.tables.typing, to) && (!isDyn(this.host.tables.typing, from) || this.host.relays(from, to as DynType))) return true;
       const prevId = cur.id;
       if (prevId === stop.id) return false;
@@ -699,8 +699,8 @@ export class Transfers<H extends CodegenHost> {
   keepsAlong(this: Mut<this>, e: Ref<Expr>, stop: Ref<Expr>): boolean {
     let cur: Ref<Expr> = e;
     while (true) {
-      const to = this.host.cur().coercions.get(cur);
-      const from = this.host.cur().types.get(cur);
+      const to = this.host.coercionAt(cur);
+      const from = this.host.typeAt(cur);
       if (to !== undefined && from !== undefined && !this.keepsAll(from, to)) return false;
       const prevId = cur.id;
       if (prevId === stop.id) return true;
@@ -1062,7 +1062,7 @@ export class Transfers<H extends CodegenHost> {
         let revSteps: Type[] = [];
         while (this.host.places().wraps(inner)) {
           if (inner.kind === "as") {
-            const curType = this.host.cur().types.get(inner);
+            const curType = this.host.typeAt(inner);
             if (curType !== undefined && curType !== type) {
               const curMoveUnion = this.host.moveOnly(curType) && this.host.kindOf(curType) === "union";
               if (!curMoveUnion && !this.allocatesInside(inner)) break;
@@ -1071,7 +1071,7 @@ export class Transfers<H extends CodegenHost> {
           }
           inner = innerOf(inner);
         }
-        const rawSrc = this.host.cur().types.get(inner);
+        const rawSrc = this.host.typeAt(inner);
         if (rawSrc !== undefined) {
           const refType = this.host.referent(rawSrc);
           const src = this.host.tables.typing.lower(refType);
@@ -1237,7 +1237,7 @@ export class Transfers<H extends CodegenHost> {
   // optional chain runs only when the chain isn't empty.
   call(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
     if (this.host.tables.fixedFills.has(e)) {
-      const get2 = this.host.cur().types.get(e) as FixedType;
+      const get2 = this.host.typeAt(e) as FixedType;
       return this.host.fixedFilled(e, get2);
     }
     if (this.host.tables.fixedArrays.has(e)) return this.host.fromFixed(e);
@@ -1261,7 +1261,7 @@ export class Transfers<H extends CodegenHost> {
   // without running its arguments, and a plain call, which only a check that is false here
   // guards, is never reached.
   absentCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     if (this.host.tables.optionalCalls.has(e)) {
       this.host.ranFor((e.callee as Extract<Expr, { kind: "member" }>).object);
       return (type !== undefined ? this.host.convert("zeroinitializer", "null", type) : undefined);
@@ -1280,18 +1280,18 @@ export class Transfers<H extends CodegenHost> {
   // What a builtin's call made, `v` of `type`, as the call's own type: in an optional chain, the
   // chain's Option of it, which `link` gives when the receiver is there.
   chained(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, v: string | undefined, type: Type): string | undefined {
-    if (v === undefined || v === "" || !this.linkedCall(e) || !this.host.cur().types.has(e)) return v;
-    return this.host.convert(v, type, this.host.cur().types.get(e)!);
+    if (v === undefined || v === "" || !this.linkedCall(e) || !this.host.typed(e)) return v;
+    return this.host.convert(v, type, this.host.typeAt(e)!);
   }
 
   // A link of an optional chain: empty when the Option it reads through is, and otherwise
   // `compute`, which reads what the Option holds. Its result is already the link's Option.
   link(this: Mut<this>, e: Ref<Expr>, object: Ref<Expr>, compute: (cg: Mut<H>) => string | undefined): string | undefined {
-    const option = this.host.cur().types.get(object) as UnionType;
+    const option = this.host.typeAt(object) as UnionType;
     const raw = this.host.evaluate(object);
     if (this.host.fresh(object)) this.host.pending.push({ v: raw, type: option });
     this.host.known.set(exprKey(object), raw);
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     const lent = type !== undefined && this.host.tables.typing.holdsRef(type);
     let kept: { slot: string; type: Type }[] = [];
     const [some, none, end] = [this.host.label(), this.host.label(), this.host.label()];
