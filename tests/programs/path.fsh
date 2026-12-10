@@ -67,3 +67,20 @@ function main() {
   for (const [path, glob] of cases) out.push(String(matchesGlob(path, glob)));
   console.log(out.join(" "));
 }
+// case: path_win32
+// expect: C:\a\c\d.txt \ ;
+// expect: \\server\share\y C:\a b
+// expect: C:\b ..\..\impl\bbb
+// expect: \\srv\share\ \\srv\share\dir f.tar.gz .gz f.tar C:\x\y
+// expect: true false \\?\C:\x
+// path.win32 reads Windows paths on any OS: either separator, drive letters and UNC roots.
+import path from "node:path";
+import { win32 } from "node:path";
+function main() {
+  console.log(win32.join("C:\\a", "b/../c", "d.txt"), path.win32.sep, path.win32.delimiter);
+  console.log(path.win32.normalize("//server/share/x/../y"), win32.dirname("C:\\a\\b"), win32.basename("C:\\a\\b.txt", ".txt"));
+  console.log(win32.resolve("C:\\a", "..\\b"), win32.relative("C:\\orandea\\test\\aaa", "C:\\orandea\\impl\\bbb"));
+  const p = win32.parse("\\\\srv\\share\\dir\\f.tar.gz");
+  console.log(p.root, p.dir, p.base, p.ext, p.name, win32.format({ dir: "C:\\x", base: "y" }));
+  console.log(win32.isAbsolute("C:/x"), win32.isAbsolute("C:x"), win32.toNamespacedPath("C:\\x"));
+}

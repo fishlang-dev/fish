@@ -224,8 +224,8 @@ export const STD_MODULES: Record<string, string> = {
   // The checker gives these their meaning, as each takes values of any type; a rest parameter
   // keeps them from being used as values.
   util: readText("src/std/modules/util.fsh"),
-  // A port of Node's path.posix for the functions Fish has.
-  path: readText("src/std/modules/path.fsh"),
+  // A port of Node's path.posix for the functions Fish has, and its path.win32 as `win32`.
+  path: readText("src/std/modules/path.fsh") + readText("src/std/modules/path-win32.fsh"),
   // Files read and written on the runtime's blocking pool. A call naming an encoding, as
   // readFile(path, "utf8"), is linked to readFileText, which gives a string.
   "fs/promises": readText("src/std/modules/fs-promises.fsh") + FILES.replaceAll("export ", "") + readText("src/std/modules/fs-promises-end.fsh"),
