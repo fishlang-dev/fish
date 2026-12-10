@@ -962,6 +962,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
   E1121: { title: "a type assertion that doesn't hold: 'expectType' given a type other than 'true'" },
   E1122: { title: "a '// fish-expect-error' comment whose error doesn't happen, or that names no error code" },
+  E1123: { title: "a frontend router.frontend can't bundle or serve: an entry that can't be read, one of Node's own modules imported, or too large" },
 
   W0001: {
     title: "unused binding",
