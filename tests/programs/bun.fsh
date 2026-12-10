@@ -138,3 +138,73 @@ function main() {
   console.log(Bun.hash.xxHash64(""), Bun.hash.xxHash64("abc", 12345), Bun.hash.xxHash64("a", -1), Bun.hash.xxHash64("a", -1n), Bun.hash.xxHash64(big, 7n));
   console.log(B.hash.xxHash64("abc") === Bun.hash.xxHash64("abc"));
 }
+// case: bun_spawn_stdin_pipe
+// expect: 12 4 hello world
+// expect: bye
+// expect: 0
+// A child started with stdin: "pipe" reads what is written to it while it runs: flush sends what
+// write kept, and end sends the rest and closes the pipe.
+async function main(): Promise<void> throws IoError {
+  const proc = Bun.spawn(["cat"], { stdin: "pipe" });
+  proc.stdin.write("hello ");
+  proc.stdin.write(new TextEncoder().encode("world\n"));
+  const flushed = await proc.stdin.flush();
+  proc.stdin.write("bye\n");
+  const ended = await proc.stdin.end();
+  const response = new Response(proc.stdout);
+  const out = await response.text();
+  console.log(flushed, ended, out.trim());
+  const code = await proc.exited;
+  console.log(code);
+}
+// case: bun_spawn_stdin_answered_line_by_line
+// expect: got one
+// expect: got two
+// A child answering each line it reads is written to again after it answers, the pipe still open.
+async function main(): Promise<void> throws IoError {
+  const proc = Bun.spawn(["sh", "-c", "while read line; do echo got $line; done"], { stdio: ["pipe", "pipe", "inherit"] });
+  proc.stdin.write("one\n");
+  const _first = await proc.stdin.flush();
+  await sleep(50);
+  proc.stdin.write("two\n");
+  const _rest = await proc.stdin.end();
+  const response = new Response(proc.stdout);
+  const out = await response.text();
+  console.log(out.trim());
+}
+// case: bun_spawn_stdin_more_than_a_pipe_holds
+// expect: 1000000 1000000
+// A child writing back as much as it is given, more than a pipe holds, doesn't stall the send:
+// its output is read while the input goes in.
+async function main(): Promise<void> throws IoError {
+  const proc = Bun.spawn(["cat"], { stdin: "pipe" });
+  let chunk = "";
+  for (let i = 0; i < 1000; i++) chunk += "0123456789";
+  for (let i = 0; i < 100; i++) proc.stdin.write(chunk);
+  const sent = await proc.stdin.end();
+  const response = new Response(proc.stdout);
+  const out = await response.text();
+  console.log(sent, out.length);
+}
+// case: bun_spawn_stdin_closed
+// expect: EPIPE
+// expect: EPIPE
+// A send to a child that has ended, or whose stdin wasn't piped, fails with EPIPE rather than
+// ending the program with SIGPIPE.
+async function main(): Promise<void> throws IoError {
+  const ended = Bun.spawn(["true"], { stdin: "pipe" });
+  const _code = await ended.exited;
+  ended.stdin.write("x".repeat(100000));
+  try {
+    const _n = await ended.stdin.flush();
+  } catch (e) {
+    console.log(e.code);
+  }
+  const unpiped = Bun.spawn(["true"]);
+  unpiped.stdin.write("x");
+  try {
+    const _n = await unpiped.stdin.end();
+  } catch (e) {
+    console.log(e.code);
+  }
+}

@@ -1,3 +1,4 @@
+import { spawn as bunSpawn, type FileSink, type Subprocess } from "bun";
 
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function write(fd: i32, data: Ptr<u8>, length: usize): isize;
@@ -114,4 +115,89 @@ export function spawnSyncText(command: string, args: string[] = [], options: Spa
   const r = spawnSync(command, args, options);
   const text = new TextDecoder();
   return new SpawnSyncReturns<string>(r.pid, r.status, r.signal, text.decode(r.stdout), text.decode(r.stderr), r.error);
+}
+
+export type StdioMode = "pipe" | "inherit" | "ignore";
+
+// Node's spawn options this subset takes: stdio is one mode for all three streams or one each, piped
+// unless given; env, when given, is the child's whole environment.
+export type SpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdio?: StdioMode | [StdioMode, StdioMode, StdioMode]; detached?: boolean };
+
+// A running child's stdin, when spawn piped it. Unlike Node's, write and end are awaited, since
+// they send on the blocking pool; a write has gone to the child once its await ends.
+export class ChildStdin {
+  #sink: FileSink;
+
+  constructor(sink: FileSink) {
+    this.#sink = sink;
+  }
+
+  async write(chunk: string | u8[]): Promise<boolean> throws IoError {
+    const _kept = this.#sink.write(chunk);
+    const _sent = await this.#sink.flush();
+    return true;
+  }
+
+  // Sends the last chunk, if given, and closes the pipe, so the child reads to its end.
+  async end(chunk: string | u8[] | null = null): Promise<void> throws IoError {
+    if (chunk !== null) {
+      const _kept = this.#sink.write(chunk);
+    }
+    const _sent = await this.#sink.end();
+  }
+}
+
+// A child spawn started, running beside the program. Node's events have no counterpart yet: exited
+// is awaited for the exit code in place of 'exit', and stdout and stderr give what the child wrote
+// as text, whole, once it ends.
+export class ChildProcess {
+  readonly pid: i64;
+  readonly stdin: ChildStdin;
+  #child: Subprocess;
+
+  constructor(child: Subprocess) {
+    this.pid = child.pid;
+    this.stdin = new ChildStdin(child.stdin.clone());
+    this.#child = child;
+  }
+
+  // The child's exit code, or 128 and the signal that ended it.
+  get exited(): Promise<i64> {
+    return this.#child.exited;
+  }
+
+  get exitCode(): i64 | null {
+    return this.#child.exitCode;
+  }
+
+  get signalCode(): string | null {
+    return this.#child.signalCode;
+  }
+
+  get killed(): boolean {
+    return this.#child.killed;
+  }
+
+  get stdout(): Dyn<AsyncGenerator<string>> {
+    return this.#child.stdout;
+  }
+
+  get stderr(): Dyn<AsyncGenerator<string>> {
+    return this.#child.stderr;
+  }
+
+  // Sends the child a signal, SIGTERM unless named, giving whether it was sent.
+  kill(signal: string | i64 = "SIGTERM"): boolean {
+    this.#child.kill(signal);
+    return this.#child.killed;
+  }
+}
+
+// Starts a command with its arguments and gives the running child at once, its streams piped
+// unless options.stdio says otherwise.
+export function spawn(command: string, args: string[] = [], options: SpawnOptions = {}): ChildProcess throws IoError {
+  const stdio = options.stdio ?? "pipe";
+  const modes: [StdioMode, StdioMode, StdioMode] = typeof stdio === "string" ? [stdio, stdio, stdio] : stdio;
+  const child = bunSpawn([command, ...args], { cwd: options.cwd, env: options.env, stdio: modes, detached: options.detached });
+  return new ChildProcess(child);
 }
