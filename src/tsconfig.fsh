@@ -6,13 +6,13 @@ import { parse, type Stmt } from "./parser.fsh";
 // tsconfig.json as the migration lint reads it for a file in the TS-compat edition: the options
 // that decide what TypeScript written under it assumed, which a native file never reads.
 
-type CompilerOptions = { strict?: boolean; noImplicitAny?: boolean; noUncheckedIndexedAccess?: boolean; baseUrl?: string; paths?: { [pattern: string]: string[] } };
+type CompilerOptions = { lib?: string[]; strict?: boolean; noImplicitAny?: boolean; noUncheckedIndexedAccess?: boolean; baseUrl?: string; paths?: { [pattern: string]: string[] } };
 type Written = { extends?: string | string[]; compilerOptions?: CompilerOptions };
 
 // The options a config and those it extends give, merged as tsc merges them: a config's own
 // options over those it extends, `baseUrl` from the config writing it, and `paths` relative to
 // the `baseUrl`, or else to the config that writes them.
-export type TsConfig = { path: string; strict?: boolean; noImplicitAny?: boolean; noUncheckedIndexedAccess?: boolean; baseUrl?: string; paths?: { [pattern: string]: string[] }; pathsBase: string };
+export type TsConfig = { path: string; lib?: string[]; strict?: boolean; noImplicitAny?: boolean; noUncheckedIndexedAccess?: boolean; baseUrl?: string; paths?: { [pattern: string]: string[] }; pathsBase: string };
 
 // The nearest tsconfig.json from `dir` up, as tsc and editors find it.
 export function findTsConfig(dir: string): string | undefined {
@@ -83,6 +83,7 @@ export function readTsConfig(path: string, depth: i64 = 0): TsConfig {
   const extended: string[] = bases === undefined ? [] : typeof bases === "string" ? [bases] : [...bases];
   for (const spec of extended) {
     const base = readTsConfig(extendedPath(spec, dir, path), depth + 1);
+    if (base.lib !== undefined) merged.lib = base.lib;
     if (base.strict !== undefined) merged.strict = base.strict;
     if (base.noImplicitAny !== undefined) merged.noImplicitAny = base.noImplicitAny;
     if (base.noUncheckedIndexedAccess !== undefined) merged.noUncheckedIndexedAccess = base.noUncheckedIndexedAccess;
@@ -94,6 +95,7 @@ export function readTsConfig(path: string, depth: i64 = 0): TsConfig {
   }
   const own = written.compilerOptions;
   if (own === undefined) return merged;
+  if (own.lib !== undefined) merged.lib = own.lib;
   if (own.strict !== undefined) merged.strict = own.strict;
   if (own.noImplicitAny !== undefined) merged.noImplicitAny = own.noImplicitAny;
   if (own.noUncheckedIndexedAccess !== undefined) merged.noUncheckedIndexedAccess = own.noUncheckedIndexedAccess;
