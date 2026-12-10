@@ -36,7 +36,7 @@ export class Dynamic<H extends CodegenHost> {
     const line = `${handle} = load ptr, ptr ${this.host.receiver(callee.object, false)}`;
     this.host.emit(line);
     if (this.host.tables.jsMethods.has(e)) {
-      const get2 = this.host.cur().types.get(e);
+      const get2 = this.host.typeAt(e);
       return this.host.jsMethod(handle, callee.name, e.args, get2, `'${callee.name}' of '${this.host.tables.typing.show(t)}' gave`, e);
     }
     if (this.host.tables.jsAccessors.has(e)) {
@@ -67,7 +67,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`${port} = load i64, ptr ${portAt}`);
       this.host.emit(`${withHost} = insertvalue ${this.host.llvm(address)} undef, ptr ${host}, 0`);
       this.host.emit(`${withPort} = insertvalue ${this.host.llvm(address)} ${withHost}, i64 ${port}, 1`);
-      if (!this.host.cur().types.has(e)) this.host.pending.push({ v: withPort, type: address });
+      if (!this.host.typed(e)) this.host.pending.push({ v: withPort, type: address });
       return withPort;
     }
     // `stream.shutdown(how)`, "write" when not given; a string naming no half panics.
@@ -144,7 +144,7 @@ export class Dynamic<H extends CodegenHost> {
       const args = e.args.map((a) => `, ptr ${this.host.value(a, false)}`).join("");
       const line4 = `${made} = call ptr @fsh_rt_tls_${named}(ptr ${handle}${args})`;
       this.host.emit(line4);
-      if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+      if (!this.host.typed(e)) this.host.pending.push({ v: made, type: "string" });
       return made;
     }
     if (callee.name === "tryAcquire" || callee.name === "trySend" || callee.name === "tryReceive") return this.blockTry(e, callee, t, handle);
@@ -165,7 +165,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_semaphore_add(ptr ${handle}, i64 ${slots})`);
       return undefined;
     }
-    const future = this.host.cur().types.get(e) as FutureType;
+    const future = this.host.typeAt(e) as FutureType;
     if (this.host.tables.typing.rec(t).which === "UdpSocket") return this.udpFrame(e, handle, future);
     // What an acquire, send, read or write carries: the slots, the value going in, the most
     // bytes, or the bytes.
@@ -187,7 +187,7 @@ export class Dynamic<H extends CodegenHost> {
   // A try that never waits: 'tryAcquire' a Permit or null, 'tryReceive' the oldest value or null,
   // and 'trySend' null once the value is in, or the value back from its slot.
   blockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType, handle: string): string {
-    const option = this.host.cur().types.get(e)!;
+    const option = this.host.typeAt(e)!;
     const none = this.host.convert("zeroinitializer", "null", option);
     const [got, result] = [this.host.temp(), this.host.temp()];
     if (callee.name === "tryAcquire") {
@@ -836,7 +836,7 @@ export class Dynamic<H extends CodegenHost> {
 
   // A field written through a Dyn: through its slot after the getters'.
   dynSet(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, v: string): void {
-    const t = this.host.referent(this.host.cur().types.get(e.object)!) as DynType;
+    const t = this.host.referent(this.host.typeAt(e.object)!) as DynType;
     const of = this.host.tables.typing.rec(t).of;
     const methods = this.host.tables.typing.rec(of).methods.length;
     const fields = this.host.tables.typing.rec(of).fields.map((f) => copyField(f));
@@ -886,7 +886,7 @@ export class Dynamic<H extends CodegenHost> {
   knownSlot(this: Mut<this>, object: Ref<Expr>, i: usize): string | undefined {
     // An Option a link of an optional chain reads through may hold no Dyn at all.
     if (object.kind !== "ident" || this.host.unwraps(object)) return undefined;
-    const local = this.host.cur().locals.get(object);
+    const local = this.host.localAt(object);
     const table = local === undefined ? undefined : this.host.knownTables.get(local);
     const slots = table === undefined ? undefined : this.host.vtableSlots.get(table);
     const slot = slots === undefined ? undefined : slots[3 + i];
@@ -947,12 +947,12 @@ export class Dynamic<H extends CodegenHost> {
   dynInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, m: Ref<Method>, fn: string, data: string): string | undefined {
     const args = e.args.map((a, i) => `, ${this.host.llvm(m.params[i as usize]!)} ${this.transfers().owned(a)}`).join("");
     // A `Promise<T>` comes back as its boxed future.
-    const gives = this.host.tables.typing.promiseElement(m.returns) !== undefined ? this.host.cur().types.get(e)! : m.returns;
+    const gives = this.host.tables.typing.promiseElement(m.returns) !== undefined ? this.host.typeAt(e)! : m.returns;
     const returns = m.throws !== undefined ? this.host.throwing(gives, m.throws) : gives === "void" ? "void" : this.host.llvm(gives);
     const made = returns === "void" ? undefined : this.host.temp();
     this.transfers().unwinding(`call ${returns} ${fn}(ptr ${data}${args})`, made);
     const result = m.throws !== undefined ? this.transfers().unpacked(returns, made!, gives, e, new Hooks<H>(undefined, undefined), true) : made;
-    if ((result !== undefined && result !== "") && !this.host.cur().types.has(e) && this.host.needsDrop(gives)) this.host.pending.push({ v: result, type: gives });
+    if ((result !== undefined && result !== "") && !this.host.typed(e) && this.host.needsDrop(gives)) this.host.pending.push({ v: result, type: gives });
     return result;
   }
 
@@ -978,7 +978,7 @@ export class Dynamic<H extends CodegenHost> {
   ranFor(this: Mut<this>, object: Ref<Expr>): void {
     if (isPlace(object)) return;
     const v = this.host.evaluate(object);
-    if (this.host.fresh(object)) this.host.pending.push({ v, type: this.host.cur().types.get(object)! });
+    if (this.host.fresh(object)) this.host.pending.push({ v, type: this.host.typeAt(object)! });
   }
 
   // `d.m?.()` through a Dyn: the empty Option when the type left the method out, its slot empty.
@@ -990,7 +990,7 @@ export class Dynamic<H extends CodegenHost> {
 
   // `called` run when `missing` is false; the empty Option in its place otherwise.
   whenPresent(this: Mut<this>, e: Ref<Expr>, missing: string, gives: Type, called: (cg: Mut<H>) => string | undefined): string | undefined {
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     const lent = type !== undefined && this.host.tables.typing.holdsRef(type);
     let kept: { slot: string; type: Type }[] = [];
     const [some, none, end] = [this.host.label(), this.host.label(), this.host.label()];
@@ -1019,12 +1019,12 @@ export class Dynamic<H extends CodegenHost> {
 
   // A field read through a Dyn: a copy, through its slot after the methods'.
   dynField(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
-    const get2 = this.host.cur().types.get(e.object)!;
+    const get2 = this.host.typeAt(e.object)!;
     const t = this.host.referent(get2) as DynType;
     const [data, table] = this.opened(e.object, false);
     const fn = this.vslot(table, this.host.tables.typing.rec(this.host.tables.typing.rec(t).of).methods.length + (this.host.tables.typing.rec(this.host.tables.typing.rec(t).of).fields.findIndex((f) => f.name === e.name) as usize));
     const result = this.host.temp();
-    const get3 = this.host.cur().types.get(e)!;
+    const get3 = this.host.typeAt(e)!;
     const line = `${result} = call ${this.host.llvm(get3)} ${fn}(ptr ${data})`;
     this.host.emit(line);
     return result;
@@ -1092,7 +1092,7 @@ export class Dynamic<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_weak_retain(ptr ${block})`);
       return block;
     }
-    const option = this.host.cur().types.get(e) as UnionType;
+    const option = this.host.typeAt(e) as UnionType;
     const [rc, alive, result] = [this.host.temp(), this.host.temp(), this.host.temp()];
     this.host.emit(`${rc} = call ptr @fsh_rt_rc_upgrade(ptr ${block})`);
     this.host.emit(`${alive} = icmp ne ptr ${rc}, null`);
@@ -1109,7 +1109,7 @@ export class Dynamic<H extends CodegenHost> {
     const callback: Ref<Expr> = e.args[0]!;
     // The callback's value lives in a slot it is called through; what it leaves of its captures
     // is dropped after it, as at any closure's call.
-    const made = this.host.cur().types.get(callback)!;
+    const made = this.host.typeAt(callback)!;
     const env = this.host.alloca(this.host.llvm(made));
     const line = `store ${this.host.llvm(made)} ${this.transfers().owned(callback)}, ptr ${env}`;
     this.host.emit(line);
@@ -1133,7 +1133,7 @@ export class Dynamic<H extends CodegenHost> {
     const result = this.transfers().invoke(target, env, chosen, exprKey(e), new Hooks<H>(leftovers, undefined));
     this.host.emit(`call void @${rc ? (reading ? "fsh_rt_rc_read_end" : "fsh_rt_rc_write_end") : reading ? "fsh_rt_read_unlock" : "fsh_rt_unlock"}(ptr ${at})`);
     const returns = this.host.inst(target).returns;
-    if ((result !== undefined && result !== "") && !this.host.cur().types.has(e) && this.host.needsDrop(returns)) this.host.pending.push({ v: result, type: returns });
+    if ((result !== undefined && result !== "") && !this.host.typed(e) && this.host.needsDrop(returns)) this.host.pending.push({ v: result, type: returns });
     return this.transfers().chained(e, result, returns);
   }
 
@@ -1145,7 +1145,7 @@ export class Dynamic<H extends CodegenHost> {
     const lock = this.host.tables.typing.rec(t).which === "Lock";
     // In an optional chain, what the call itself gives, before the chain's Option.
     const callback = this.host.inst(this.host.callOf(e.args[0]!)!).returns;
-    const gives = !this.transfers().linkedCall(e) ? this.host.cur().types.get(e)! : callback === "void" ? "boolean" : this.host.tables.typing.unionType([callback, "null"]);
+    const gives = !this.transfers().linkedCall(e) ? this.host.typeAt(e)! : callback === "void" ? "boolean" : this.host.tables.typing.unionType([callback, "null"]);
     const [taken, poisoned, free, inside, got] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
     const [run, busy, done] = [this.host.label(), this.host.label(), this.host.label()];
     const slot = this.host.alloca(this.host.llvm(gives));

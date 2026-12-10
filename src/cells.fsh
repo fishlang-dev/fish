@@ -247,7 +247,7 @@ export class Cells<H extends CodegenHost> {
 
   // `c.signal`, another handle to a controller's signal, and `signal.aborted`.
   blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
-    const holder = this.host.cur().types.get(e.object)!;
+    const holder = this.host.typeAt(e.object)!;
     const handle = this.host.isRef(holder) ? this.host.temp() : this.host.value(e.object, false);
     if (this.host.isRef(holder)) {
       const line = `${handle} = load ptr, ptr ${this.host.value(e.object, false)}`;
@@ -260,7 +260,7 @@ export class Cells<H extends CodegenHost> {
       return made;
     }
     if (e.name === "signal") {
-      const get2 = this.host.cur().types.get(e)!;
+      const get2 = this.host.typeAt(e)!;
       return this.host.copied(handle, get2);
     }
     if (e.name === "port") {
@@ -398,7 +398,7 @@ export class Cells<H extends CodegenHost> {
     const whole = (from !== undefined ? this.transfers().owned(from) : undefined);
     const made = this.emptyMap(t);
     if (from === undefined || (whole === undefined || whole === "")) return made;
-    const fromType = this.host.cur().coercions.get(from) ?? this.host.cur().types.get(from);
+    const fromType = this.host.coercionAt(from) ?? this.host.typeAt(from);
     const array = this.host.tables.typing.rec(fromType as ArrayType);
     const et = this.host.llvm(array.element);
     const [data, length] = [this.host.temp(), this.host.temp()];
@@ -752,7 +752,7 @@ export class Cells<H extends CodegenHost> {
     // `update(k, f)`: the arrow called once with the value to change, when the key is there.
     if (name === "update") {
       const callback: Ref<Expr> = e.args[1]!;
-      const closure = this.host.cur().types.get(callback) as ClosureType;
+      const closure = this.host.typeAt(callback) as ClosureType;
       const env = this.host.alloca(this.host.llvm(closure));
       const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
       this.host.emit(line);
@@ -795,7 +795,7 @@ export class Cells<H extends CodegenHost> {
     this.host.startBlock(done);
     const llvm2 = this.host.llvm(option);
     const v = load(this.host, llvm2, out);
-    if (!this.host.cur().types.has(e) && this.host.needsDrop(option)) this.host.pending.push({ v, type: option });
+    if (!this.host.typed(e) && this.host.needsDrop(option)) this.host.pending.push({ v, type: option });
     return v;
   }
 
@@ -935,7 +935,7 @@ export class Cells<H extends CodegenHost> {
   // `keys()`, `values()` and `entries()`: arrays of clones, in insertion order. A Set's values
   // are its members, and its entries pair each member with itself, as JavaScript's do.
   listed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string, t: MapType, map: string): string {
-    const result = this.host.cur().types.get(e) as ArrayType;
+    const result = this.host.typeAt(e) as ArrayType;
     const out = this.host.alloca(ARRAY);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
     const entry = this.host.entryType(t);
@@ -971,7 +971,7 @@ export class Cells<H extends CodegenHost> {
     });
     const v = this.host.temp();
     this.host.emit(`${v} = load ${ARRAY}, ptr ${out}`);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v, type: result });
+    if (!this.host.typed(e)) this.host.pending.push({ v, type: result });
     return v;
   }
 
@@ -979,7 +979,7 @@ export class Cells<H extends CodegenHost> {
   eachEntry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, t: MapType, map: string): undefined {
     const entry = this.host.entryType(t);
     const callback: Ref<Expr> = e.args[0]!;
-    const closure = this.host.cur().types.get(callback) as ClosureType;
+    const closure = this.host.typeAt(callback) as ClosureType;
     const target = this.host.callOf(callback)!;
     const env = this.host.alloca(this.host.llvm(closure));
     const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
