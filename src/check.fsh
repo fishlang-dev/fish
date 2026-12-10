@@ -15,7 +15,7 @@ import { markNote } from "./parser.fsh";
 import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed } from "./suppress.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
-import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
+import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Generated, type Site, holdsNode } from "./nodes.fsh";
 import { cloneExpr, cloneInterface, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
 import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
@@ -964,7 +964,7 @@ function checkAll(compilation: Compilation, written: Stmt[], exportsToC: Set<str
     program = lowered(tables, written, exportsToC !== false);
     top = declareTop(tables, program, decls);
   } catch (e) {
-    throw e instanceof CompileError ? named(e, copyNames(tables.names)) : e;
+    throw e instanceof CompileError ? named(macros ? e : traced(e, tables.generated), copyNames(tables.names)) : e;
   }
   let checker = new Checker(tables, program, top!, decls, exportsToC, macros, module);
   let outcome: { instances: InstanceId[]; warnings: CompileError[] } | undefined = undefined;
@@ -973,7 +973,7 @@ function checkAll(compilation: Compilation, written: Stmt[], exportsToC: Set<str
     outcome = checker.run();
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
-    let failure = named(e, copyNames(checker.tables.names));
+    let failure = named(macros ? e : traced(e, checker.tables.generated), copyNames(checker.tables.names));
     if (checker.tables.session.borrows !== undefined) failure.borrows = checker.tables.session.borrows.map((b) => ({ ...b }));
     throw failure;
   }
@@ -999,7 +999,7 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
   try {
     outcome = checker.finish();
   } catch (e) {
-    throw e instanceof CompileError ? named(e, copyNames(checker.tables.names)) : e;
+    throw e instanceof CompileError ? named(traced(e, checker.tables.generated), copyNames(checker.tables.names)) : e;
   }
   const { instances, warnings } = outcome!;
   const rechecked = checker.rechecked;
@@ -1009,6 +1009,21 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
   let found = warnings;
   while (found.length > 0) renamed.push(named(found.shift()!, copyNames(taken.tables.names)));
   return { checked: { instances, tables: taken.tables, warnings: renamed }, parts: taken.parts, fallback: undefined, rechecked };
+}
+
+// `e`, and each error it groups, with a note at each place a macro was applied whose code the
+// error points at.
+function traced(e: CompileError, generated: Ref<Generated>): CompileError {
+  let out = e;
+  fromMacro(out, generated);
+  for (let i: usize = 0; i < out.errors.length; i++) fromMacro(out.errors[i]!, generated);
+  return out;
+}
+
+function fromMacro(e: Mut<CompileError>, generated: Ref<Generated>): void {
+  for (const s of generated.sitesAt(e.start, e.end)) {
+    if (!e.notes.some((n) => n.key === "macros.generatedHere" && n.start === s.start && n.end === s.end)) e.notes.push(noted("macros.generatedHere", [s.macro], s.start, s.end));
+  }
 }
 
 // What a checker holds besides its tables: what the next check of the same program starts from.
