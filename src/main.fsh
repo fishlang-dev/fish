@@ -12,6 +12,7 @@ import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUs
 import { codemodPaths } from "./codemod.fsh";
 import { expandFile } from "./expand.fsh";
 import { cachedSession } from "./mathlib.fsh";
+import { reduceProgram } from "./reduce.fsh";
 import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, sourceOf, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, packageLinks, rustDependencyLine, updateLock, type Package as FishPackage } from "./dependencies.fsh";
@@ -5016,6 +5017,11 @@ async function main(): Promise<void> {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "types")) fail(usageOf("client"));
     if (values.types === true) typesFile(named!, values.out);
     openapiFile(named!, values.out, true);
+  }
+  if (command === "reduce") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out") || values.panic !== "unwind") fail(usageOf("reduce"));
+    if (!existsSync(named!) || !statSync(named!).isFile()) fail(`fishc reduce: can't find file '${named!}'`);
+    process.exit(reduceProgram(named!, values.out));
   }
   if (command === "doc") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("doc"));
