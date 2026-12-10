@@ -5,8 +5,9 @@ import type { BinaryOp, Expr, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { literalText, integerInfo, range, isFloat, isInteger, type Integer, type Numeric, type LiteralType, isNumeric, type BrandType, refinementWants, type Type } from "./typing.fsh";
 import { integerMethod, integerNamed, MATH_FLOAT } from "./context.fsh";
-import { type CodegenHost, MATH_INTRINSICS, floatArithmetic, floatConstant } from "./emit.fsh";
+import { type CodegenHost, type Recording, MATH_INTRINSICS, floatArithmetic, floatConstant } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
+import { BARE_METAL } from "./mcu.fsh";
 
 // Numbers: casts and mixed arithmetic, big integers, `Math` and number formatting, and SIMD
 // vectors.
@@ -675,9 +676,14 @@ export class Numbers<H extends CodegenHost> {
   }
 
   // An assertion: a panic at the call when it is false, giving its message, or else
-  // `assertion failed: ` and its condition as written. The message is made only then, as Rust's is.
+  // `assertion failed: `, its condition as written and, as power-assert shows them, the values its
+  // parts had. Each part's value is kept as it runs and laid out only on failure, as is the message,
+  // as Rust's is.
   assertCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): undefined {
+    const text = this.host.tables.asserts.get(e)!;
+    const kept: Kept[] = e.args.length > 1 ? [] : this.recorded(e.args[0]!, text);
     const holds = this.host.value(e.args[0]!, false);
+    this.host.recording = new Map<usize, Recording>();
     const [fail, ok] = [this.host.label(), this.host.label()];
     this.host.emit(`br i1 ${holds}, label %${ok}, label %${fail}`);
     this.host.startBlock(fail);
@@ -688,14 +694,81 @@ export class Numbers<H extends CodegenHost> {
       this.transfers().settle(mark);
       const line = `call void @fsh_rt_panic_assert(ptr ${this.host.panicAt({ start: e.start, end: e.end })}, ptr ${message})`;
       this.transfers().unwinding(line);
+    } else if (kept.length > 0) {
+      this.powerPanic({ start: e.start, end: e.end }, text, kept);
     } else {
       const panicPlace = this.host.where({ start: e.start, end: e.end });
-      const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nassertion failed: ${this.host.tables.asserts.get(e)!}\n`)})`;
+      const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nassertion failed: ${text}\n`)})`;
       this.transfers().unwinding(line2);
     }
     this.host.emit("unreachable");
     this.host.startBlock(ok);
     return undefined;
+  }
+
+  // The parts of an assertion's condition whose values its failure shows, in the order they sit,
+  // each given a slot its value is kept in as it runs and a flag saying it ran. A part shown is a
+  // number or a boolean, or a variable or its field that the condition only reads, which is still
+  // whole when the assertion fails. None is shown for a condition written over several lines, one
+  // that awaits, which the slots don't outlive, or on a microcontroller, which has no inspector.
+  // A call's or an element's value with parts isn't shown, since what made it may have
+  // dropped it by then; keeping it would need the condition's temporaries held to the panic.
+  recorded(this: Mut<this>, cond: Ref<Expr>, text: string): Kept[] {
+    if (text.includes("\n") || BARE_METAL.includes(this.host.tables.session.build?.triple ?? "")) return [];
+    let parts: Parts = { shown: [], dirty: false, suspends: false };
+    shownParts(cond, false, text, cond.start as i64, parts);
+    if (parts.suspends) return [];
+    let chosen: Kept[] = [];
+    let taken = new Set<i64>();
+    for (const p of parts.shown.toSorted((a, b) => a.at - b.at)) {
+      const type = this.host.cur().types.getById(p.id);
+      if (type === undefined || taken.has(p.at)) continue;
+      const t = this.host.tables.typing.lower(type);
+      const rec = this.host.recOf(t);
+      const scalar = t === "boolean" || isNumeric(t) || rec?.kind === "literal";
+      const whole = t === "string" || rec?.kind === "array" || rec?.kind === "object" || (rec?.kind === "class" && rec.rust === undefined);
+      if (!scalar && !(whole && p.place && !parts.dirty && this.host.cur().calls.getById(p.id) === undefined)) continue;
+      taken.add(p.at);
+      const slot = this.host.alloca(this.host.llvm(type));
+      const ran = this.host.alloca("i1");
+      this.host.emit(`store i1 false, ptr ${ran}`);
+      this.host.recording.set(p.id, { slot, ran, type });
+      chosen.push({ at: columnOf(text, p.at - (cond.start as i64)), slot, ran, type });
+    }
+    return chosen;
+  }
+
+  // The panic of a failing assertion with parts to show: each part that ran laid out by the
+  // runtime under its column, those that didn't left out.
+  powerPanic(this: Mut<this>, place: Span, text: string, kept: Kept[]): void {
+    const n = kept.length;
+    const columns = this.host.alloca(`[${n} x i64]`);
+    const trees = this.host.alloca(`[${n} x ptr]`);
+    for (let i: usize = 0; i < n; i++) {
+      const at = kept[i]!.at;
+      const slot = kept[i]!.slot;
+      const ran = kept[i]!.ran;
+      const type = kept[i]!.type;
+      const [column, tree] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${column} = getelementptr [${n} x i64], ptr ${columns}, i32 0, i32 ${i}`);
+      this.host.emit(`store i64 ${(PREFIX.length as i64) + at}, ptr ${column}`);
+      this.host.emit(`${tree} = getelementptr [${n} x ptr], ptr ${trees}, i32 0, i32 ${i}`);
+      this.host.emit(`store ptr null, ptr ${tree}`);
+      const flag = this.host.temp();
+      this.host.emit(`${flag} = load i1, ptr ${ran}`);
+      const [show, next] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 ${flag}, label %${show}, label %${next}`);
+      this.host.startBlock(show);
+      const v = this.host.temp();
+      this.host.emit(`${v} = load ${this.host.llvm(type)}, ptr ${slot}`);
+      const made = this.host.inspectTree(v, type, "0");
+      this.host.emit(`store ptr ${made}, ptr ${tree}`);
+      this.host.emit(`br label %${next}`);
+      this.host.startBlock(next);
+    }
+    const header = this.host.cString(`${PREFIX}${text}`);
+    const line = `call void @fsh_rt_panic_power(ptr ${this.host.panicAt(place)}, ptr ${header}, i64 ${n}, ptr ${columns}, ptr ${trees})`;
+    this.transfers().unwinding(line);
   }
 
   // `panic`, `todo` or `unreachable`: a panic at the call, saying `said` and then the message,
@@ -748,4 +821,109 @@ export class Numbers<H extends CodegenHost> {
     if (this.host.debuggingOn) this.host.body.push(`  ;fsh.br ${e.start} ${e.end}`);
     this.host.emit(`br i1 ${cond}, label %${yes}, label %${no}`);
   }
+}
+
+const PREFIX = "assertion failed: ";
+
+// A part of an assertion's condition its failure may show: the node, where in the source it is
+// shown, and whether it is a variable or its field that only its parent reads, compared or looked
+// into, so a value with parts is still whole when the assertion fails.
+type Shown = { id: usize; at: i64; place: boolean };
+
+// A part shown, its column in the condition as written, the slot its value is kept in, and the
+// flag saying it ran.
+type Kept = { at: i64; slot: string; ran: string; type: Type };
+
+// What an assertion's condition holds to show. `dirty` marks one that may move or change a value it
+// reads (an assignment, a closure, a form not looked into), and `suspends` one that awaits.
+type Parts = { shown: Shown[]; dirty: boolean; suspends: boolean };
+
+// The parts of a condition, placed as power-assert places them: a name where it starts, a field
+// under its name, a call under what it calls, an operator under itself. `read` says the parent only
+// reads the value, as a comparison or a field read does, and never takes it.
+function shownParts(e: Ref<Expr>, read: boolean, text: Ref<string>, base: i64, parts: Mut<Parts>): void {
+  switch (e.kind) {
+    case "int":
+    case "float":
+    case "bigint":
+    case "string":
+    case "bool":
+    case "null":
+    case "regex":
+      return;
+    case "this":
+      return;
+    case "ident":
+      parts.shown.push({ id: e.id, at: e.start as i64, place: read });
+      return;
+    case "member":
+      parts.shown.push({ id: e.id, at: (e.end - e.name.length) as i64, place: read && !e.optional && placeLike(e.object) });
+      shownParts(e.object, true, text, base, parts);
+      return;
+    case "index":
+      parts.shown.push({ id: e.id, at: e.object.end as i64, place: false });
+      shownParts(e.object, true, text, base, parts);
+      shownParts(e.index, true, text, base, parts);
+      return;
+    case "call": {
+      const callee: Ref<Expr> = e.callee;
+      if (callee.kind === "member") {
+        parts.shown.push({ id: e.id, at: (callee.end - callee.name.length) as i64, place: false });
+        shownParts(callee.object, false, text, base, parts);
+      } else if (callee.kind === "ident") parts.shown.push({ id: e.id, at: callee.start as i64, place: false });
+      else shownParts(callee, false, text, base, parts);
+      for (const a of e.args) shownParts(a, false, text, base, parts);
+      return;
+    }
+    case "binary": {
+      const found = text.indexOf(e.op, (e.left.end as i64) - base);
+      parts.shown.push({ id: e.id, at: found >= 0 ? base + found : (e.left.end as i64), place: false });
+      shownParts(e.left, e.op !== "??", text, base, parts);
+      shownParts(e.right, e.op !== "??", text, base, parts);
+      return;
+    }
+    case "unary":
+      if (e.op === "await") {
+        parts.suspends = true;
+        return;
+      }
+      if (e.op === "delete") parts.dirty = true;
+      parts.shown.push({ id: e.id, at: e.start as i64, place: false });
+      shownParts(e.operand, true, text, base, parts);
+      return;
+    case "conditional":
+      shownParts(e.cond, false, text, base, parts);
+      shownParts(e.then, false, text, base, parts);
+      shownParts(e.else, false, text, base, parts);
+      return;
+    case "nonNull":
+    case "as":
+    case "satisfies":
+      shownParts(e.expr, read, text, base, parts);
+      return;
+    case "template":
+      for (const x of e.exprs) shownParts(x, true, text, base, parts);
+      return;
+    case "yield":
+      parts.suspends = true;
+      return;
+    default:
+      parts.dirty = true;
+  }
+}
+
+// Whether a value is a variable's or a field of one, read in place rather than made.
+function placeLike(e: Ref<Expr>): boolean {
+  if (e.kind === "ident" || e.kind === "this") return true;
+  return e.kind === "member" && !e.optional && placeLike(e.object);
+}
+
+// The column `offset` UTF-16 units into a line falls at, a character to a column.
+function columnOf(text: Ref<string>, offset: i64): i64 {
+  let column: i64 = 0;
+  for (let i: usize = 0; (i as i64) < offset && i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0xdc00 || unit > 0xdfff) column++;
+  }
+  return column;
 }
