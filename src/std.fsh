@@ -338,6 +338,8 @@ export const STD_MODULES: Record<string, string> = {
   child_process: readText("src/std/modules/child_process.fsh"),
   // Node's AsyncLocalStorage, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
+  // Fish code run in a child process with a typed channel to it, imported as std:worker.
+  worker: readText("src/std/modules/worker.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
@@ -489,7 +491,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "logger", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "logger", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n", "worker"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module.
