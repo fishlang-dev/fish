@@ -211,7 +211,7 @@ export class Expressions<C extends Context> implements Union<C> {
       if (m.kind !== "method") throw catalogued("E0503", "expr.propertyNotMethod", [callee.name, jsClass.name], callee.start, callee.end);
       if (m.typeParams.length > 0) throw unsupported("unsupported.genericMethodsPackageTypes", callee);
       const params = this.interop().jsParams(m.params);
-      params.forEach((p) => this.interop().crossing(p, "expr.jsStaticTakes", [`${jsClass.name}.${callee.name}`], e));
+      params.forEach((p) => this.interop().crossing(p, "expr.jsStaticTakes", [`${jsClass.name}.${callee.name}`], e, true));
       this.interop().jsArgs(e, params, m.params.map((p) => p.optional));
       const returns = m.returns !== undefined ? this.ctx.resolveType(m.returns) : this.ctx.tables().typing.blockType("JsValue");
       const viewed = returns === "void" ? "void" : this.ctx.tables().typing.jsView(returns);
@@ -1587,7 +1587,7 @@ export class Expressions<C extends Context> implements Union<C> {
       // A borrowed handle passes as the handle, counted again.
       if (from !== undefined && isJsValueType(this.typing(), from)) type = from;
       const shape = this.typing().jsShape(to);
-      if (shape !== undefined ? this.interop().takesShape(type, shape) : this.typing().uncrossable(type) === undefined) {
+      if (shape !== undefined ? this.interop().takesShape(type, shape) : this.typing().uncrossable(type, true) === undefined) {
         this.ctx.coercions().set(e, to);
         return;
       }

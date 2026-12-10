@@ -74,14 +74,8 @@ export class JsValues<H extends CodegenHost> {
   jsArgv(this: Mut<this>, args: Ref<Expr[]>, optional: Ref<boolean[]>): string {
     const boxes = args.map((a, i) => {
       this.host.jsSite = { start: a.start, end: a.end };
-      const to = this.host.cur().coercions.get(a);
-      // A callback is handed over to JS, which keeps it, as the stored callable it meets, and a
-      // future as the stored Promise, which a task awaits; one read from a place moves out of it.
-      const held = to ?? this.host.cur().types.get(a)!;
-      if (this.host.isCallback(held) || this.host.isPromised(held)) {
-        const owned2 = this.transfers().owned(a);
-        return this.toJs(owned2, held, (i as usize) < optional.length && optional[i as usize]! ? "undefined" : "null");
-      }
+      const handed = this.handedOver(a, (i as usize) < optional.length && optional[i as usize]! ? "undefined" : "null");
+      if (handed !== undefined) return handed;
       const jsOperand2 = this.jsOperand(a);
       const get2 = this.host.cur().types.get(a)!;
       const get3 = this.host.cur().coercions.get(a);
@@ -97,6 +91,78 @@ export class JsValues<H extends CodegenHost> {
       this.host.emit(`store ptr ${box}, ptr ${at}`);
     }
     return argv;
+  }
+
+  // Whether a value holds a callback or a Promise, which JS keeps once it is given.
+  holdsKept(t: Type): boolean {
+    return this.host.tables.typing.holdsPart(t, (u) => this.host.isCallback(u) || this.host.isPromised(u));
+  }
+
+  // A value going to JS that holds a callback or a Promise, as a new JS value, or undefined for
+  // one holding neither. A callback is handed over to JS, which keeps it, as the stored callable
+  // it meets, and a future as the stored Promise, which a task awaits; the value is given owned,
+  // one read from a place moving out of it, and the rest of it is dropped once it is converted.
+  handedOver(this: Mut<this>, a: Ref<Expr>, empty: "undefined" | "null"): string | undefined {
+    const to = this.host.cur().coercions.get(a);
+    const type = this.host.cur().types.get(a)!;
+    if (to === undefined || this.holdsKept(to)) {
+      const held = to ?? type;
+      if (!this.holdsKept(held)) return undefined;
+      const v = this.transfers().owned(a);
+      const box = this.toJs(v, held, empty);
+      this.leftover(v, held);
+      return box;
+    }
+    // A Fish object meeting a JS object's shape is converted as its own type.
+    if (!this.holdsKept(type)) return undefined;
+    let v = this.host.known.get(a) ?? this.host.evaluate(a);
+    if (this.transfers().movesOut(a, a)) this.transfers().take(a);
+    else if (!this.host.fresh(a)) v = this.host.copied(v, type);
+    const box = this.toJs(v, type, empty, to);
+    this.leftover(v, type);
+    return box;
+  }
+
+  // Drops what a value given to JS owns but for its callbacks and Promises, which converting it
+  // handed over to JS.
+  leftover(this: Mut<this>, v: string, type: Type): void {
+    if (this.host.isCallback(type) || this.host.isPromised(type)) return;
+    if (!this.holdsKept(type)) {
+      this.host.dispose(v, type);
+      return;
+    }
+    const r = this.host.recOf(type)!;
+    if (r.kind === "param") this.leftover(v, r.concrete!);
+    else if (r.kind === "union") {
+      let b = new Conversions(this.host).branch(v, type as UnionType, "boolean");
+      for (let i: usize = 0; i < b.members.length; i++) {
+        const part = new Conversions(this.host).arm(b, i, v, type as UnionType);
+        this.leftover(part, b.members[i]!);
+        new Conversions(this.host).armDone(b, "boolean", "false");
+      }
+      new Conversions(this.host).joined(b, "boolean");
+    } else if (r.kind === "array") {
+      const [data, length] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+      this.arrays().elements(r.element, data, length, (cg, at, _i) => {
+        const part = cg.temp();
+        cg.emit(`${part} = load ${cg.llvm(r.element)}, ptr ${at}`);
+        new JsValues(cg).leftover(part, r.element);
+      });
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    } else if (r.kind === "fixed" || r.kind === "object") {
+      const parts = r.kind === "fixed" ? Array.from({ length: r.size }, () => r.element) : r.tuple === true ? this.host.tables.typing.elementsOf(type as ObjectType) : r.fields.map((f) => f.type);
+      let iAt: usize = 0;
+      for (const t of parts) {
+        const i = iAt;
+        iAt++;
+        const path = r.kind === "fixed" ? `${i}` : this.host.tables.typing.fieldPath(type as ObjectType, r.tuple === true ? String(i) : r.fields[i]!.name).join(", ");
+        const part = this.host.temp();
+        this.host.emit(`${part} = extractvalue ${this.host.llvm(type)} ${v}, ${path}`);
+        this.leftover(part, t);
+      }
+    } else this.host.dispose(v, type);
   }
 
   // A value going to JS, as its own type rather than one it meets, as JS takes any; one made

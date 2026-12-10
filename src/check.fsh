@@ -3366,7 +3366,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       const given = params[i]!;
       const written = declared[i]!;
       const shaped = given !== written && typeof written !== "string" && this.tables.typing.kindOf(written) !== "function" && this.tables.typing.kindOf(written) !== "interface";
-      const why = this.tables.typing.uncrossable(given) ?? (shaped ? this.tables.typing.uncrossable(written) : undefined);
+      const why = this.tables.typing.uncrossable(given, true) ?? (shaped ? this.tables.typing.uncrossable(written, true) : undefined);
       if (why !== undefined) throw refusedJs("check.jsTakesUncrossable", [named, this.tables.typing.show(given), why], p.type !== undefined ? { start: p.type.start, end: p.type.end } : { start: p.start, end: p.end }, f.js!.name, at);
     }
     {

@@ -1400,7 +1400,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // What crosses into JS is copied there, so it is only read here; a callback is kept by JS,
     // so it is handed over.
     if (cx.tables.jsCrossings.has(call)) {
-      const keptByJs = cx.tables.typing.keptByJs(this.coercions.get(a.id) ?? "void") || cx.tables.typing.keptByJs(cx.instance.types.get(a)!);
+      const kept = (t: Type) => cx.tables.typing.holdsPart(t, (u) => cx.tables.typing.keptByJs(u));
+      const keptByJs = kept(this.coercions.get(a.id) ?? "void") || kept(cx.instance.types.get(a)!);
       this.expr(cx, a, keptByJs ? consumer("moves.movedJsKeeps", [PLACE]) : undefined);
       return;
     }

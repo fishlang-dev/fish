@@ -435,7 +435,6 @@ export const ENGLISH: Record<string, string> = {
   "expr.jsFunctionValue": "'{0}' from '{1}' holds a function, and functions crossing between Fish and JS aren't supported yet",
   "expr.jsGiven": "'{0}' of '{1}' is given a '{2}', which can't cross between Fish and JS yet: {3}",
   "expr.jsGives": "'{0}' of '{1}' gives a '{2}', which can't cross between Fish and JS yet: {3}",
-  "expr.jsKeptInside": "a callback or a Promise inside another value isn't supported yet; give it to JS on its own",
   "expr.jsKeptOwned": "JS keeps a callback or a Promise given to it, so it is given owned, not borrowed; give it a clone, or take it owned",
   "expr.jsMethodValue": "'{0}' is a method of '{1}'; call it, as in '{2}(...)'",
   "expr.jsNoForm": "a '{0}' has no JS form yet, so it can't be given to JS",
