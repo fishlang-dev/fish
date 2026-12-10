@@ -304,9 +304,10 @@ export class Lines {
 // Renders `file:line:col: error[E0201]: msg`, or another `kind` than `error`, followed by the
 // source line with a caret underline, then the same for each of its notes. Only errors and warnings show
 // the code: lint findings render through here under their rule's name. A group renders each
-// error, a blank line apart, then a line counting them, as Rust's does. Errors with a cause are
-// folded into a line counting them unless `all` asks for them. With `colour`, the location,
-// label, message and caret line are painted for a terminal, as rustc paints them.
+// error, a blank line apart, then a line counting them, as Rust's does, and how many each file
+// has when they span several. Errors with a cause are folded into a line counting them unless
+// `all` asks for them. With `colour`, the location, label, message and caret line are painted
+// for a terminal, as rustc paints them.
 export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false, all = false): string {
   let lines = new Lines();
   if (e.errors.length > 1) {
@@ -318,10 +319,31 @@ export function formatError(e: Ref<CompileError>, path: string, program: string,
     let out: string[] = [];
     for (const x of e.errors) if (folded === 0 || x.causedBy === undefined) out.push(rendered(x, e, path, program, kind, colour, lines));
     if (folded > 0) out.push(`${paint("note", BOLD, colour)}: ${folded === 1 ? message("diag.foldedOne", []) : message("diag.folded", [`${folded}`])}`);
-    if (shown > 1) out.push(`${paint("error", RED, colour)}${paint(`: could not compile due to ${shown} previous errors`, BOLD, colour)}`);
+    if (shown > 1) out.push(`${paint("error", RED, colour)}${paint(`: could not compile due to ${shown} previous errors${perFile(e, folded > 0, path, program)}`, BOLD, colour)}`);
     return out.join("\n\n");
   }
   return rendered(e, e, path, program, kind, colour, lines);
+}
+
+// How many of a group's shown errors each file has, in the order the files first appear, as
+// `: 2 in a.fsh, 1 in b.fsh`; empty when they are all in one file.
+function perFile(group: Ref<CompileError>, folding: boolean, path: string, program: string): string {
+  let files: string[] = [];
+  let counts: usize[] = [];
+  for (const x of group.errors) {
+    if (folding && x.causedBy !== undefined) continue;
+    const sources: Ref<Source[]> = x.sources.length > 0 ? x.sources : group.sources;
+    const file = sourceOf(program, path, x.start, sources).file;
+    const i = files.indexOf(file);
+    if (i < 0) {
+      files.push(file);
+      counts.push(1);
+    } else counts[i as usize] = counts[i as usize]! + 1;
+  }
+  if (files.length < 2) return "";
+  let parts: string[] = [];
+  for (let i: usize = 0; i < files.length; i++) parts.push(`${counts[i]!} in ${files[i]!}`);
+  return `: ${parts.join(", ")}`;
 }
 
 // One error, rendered against its group's sources when it has none of its own, and with the
