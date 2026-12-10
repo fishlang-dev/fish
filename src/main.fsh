@@ -15,6 +15,7 @@ import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, gith
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
+import { capabilityReport, formatReport as formatCapabilities, readReport as readCapabilities, reportDiff as capabilitiesDiff } from "./capabilities.fsh";
 import { advisoryWarnings, auditLock, auditReport as auditAdvisories, lockDirFor } from "./advisories.fsh";
 import { tsImportsOf, workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
@@ -5994,6 +5995,35 @@ async function main(): Promise<void> {
         process.exit(1);
       }
       fail(`fishc audit-unsafe: ${(e as { message: string }).message}`);
+    }
+    process.exit(0);
+  }
+  if (command === "capabilities") {
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "since" && k !== "json")) fail(usageOf("capabilities"));
+    const manifestFile = file === undefined ? findManifest(process.cwd()) ?? fail(`fishc capabilities: no ${MANIFEST} here or in any directory above; give a file, or run it inside a package`) : undefined;
+    let entry = file ?? "";
+    try {
+      if (manifestFile !== undefined) {
+        const manifest = loadManifest(manifestFile!, "entry");
+        entry = join(manifest.dir, manifest.entry);
+      }
+      const since = values.since;
+      const earlier = since !== undefined ? readCapabilities(readFileSync(since!, "utf8")) : undefined;
+      let compilation = newCompilation(sessionFor());
+      const loaded = load(compilation, entry);
+      const report = capabilityReport(loaded, relative(process.cwd(), entry));
+      if (values.json === true) console.log(JSON.stringify(report));
+      else if (earlier !== undefined) {
+        const changed = capabilitiesDiff(earlier!, report);
+        if (changed.length === 0) console.log(`no capability changed since ${since!}`);
+        for (const line of changed) console.log(line);
+      } else for (const line of formatCapabilities(report)) console.log(line);
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, entry, existsSync(entry) ? readFileSync(entry, "utf8") : ""));
+        process.exit(1);
+      }
+      fail(`fishc capabilities: ${(e as { message: string }).message}`);
     }
     process.exit(0);
   }
