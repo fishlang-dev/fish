@@ -227,7 +227,7 @@ function copies(typing: Ref<Typing>, t: Type): boolean {
 
 // A clean check of `path` with `open` read before the disk; `logging` keeps the move checker's log.
 /** @throws {CompileError | Error | IoError} */
-function checkedWith(path: string, open: Ref<Map<string, string>>, logging: boolean): Kept {
+export function checkedWith(path: string, open: Ref<Map<string, string>>, logging: boolean): Kept {
   let session = cachedSession();
   session.checkCache = false;
   if (logging) session.borrows = [];
