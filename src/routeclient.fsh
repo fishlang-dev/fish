@@ -412,12 +412,12 @@ function conflictIn(table: Ref<Added[]>, calls: Ref<Expr[]>): CompileError | und
       const later: Ref<Expr> = calls[b.call]!;
       if (methodCovers(a.method, b.method) && pathCovers(a.segments, b.segments)) {
         let never = catalogued("E0513", "routeclient.neverRuns", [routeText(a)], later.start, later.end);
-        never.note = noted("routeclient.takingItsRequests", [], earlier.start, earlier.end);
+        never.notes.push(noted("routeclient.takingItsRequests", [], earlier.start, earlier.end));
         return never;
       }
       if (methodCovers(b.method, a.method) && pathCovers(b.segments, a.segments)) continue;
       let ordered = catalogued("E0513", "routeclient.orderDecides", [routeText(a)], later.start, later.end);
-      ordered.note = noted("routeclient.triedFirst", [], earlier.start, earlier.end);
+      ordered.notes.push(noted("routeclient.triedFirst", [], earlier.start, earlier.end));
       return ordered;
     }
   }

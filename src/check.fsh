@@ -3,7 +3,7 @@ import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, instantiated, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
-import { catalogued, copyNames, copyNote, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
+import { catalogued, copyNames, copyNotes, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
 import { taint } from "./taint.fsh";
 import { refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
@@ -152,7 +152,7 @@ function copyOptionalScope(scope: Ref<Map<string, Type> | undefined>): Map<strin
 // A package's declaration Fish can't type, refused where it is declared, noting the call that reached it.
 function refusedJs(key: string, args: string[], where: Ref<Span>, name: string, at: Span | undefined): CompileError {
   let e = catalogued("E1005", key, args, where.start, where.end);
-  if (at !== undefined) e.note = noted("expr.calledHere", [name], at.start, at.end);
+  if (at !== undefined) e.notes.push(noted("expr.calledHere", [name], at.start, at.end));
   return e;
 }
 
@@ -2417,7 +2417,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       const at = this.nameAt(s.name, s.at);
       const outer = this.nameAt(s.name, s.outer);
       let w = catalogued("W0010", "warnings.shadows", [s.name], at, at + s.name.length);
-      w.note = noted("warnings.shadowedHere", [s.name], outer, outer + s.name.length);
+      w.notes.push(noted("warnings.shadowedHere", [s.name], outer, outer + s.name.length));
       out.push(w);
     }
     return out;
@@ -3336,7 +3336,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const signature = this.tables.arenas.bodyOf(id);
     if (e.start < signature.start || e.end > signature.end || e.key === "check.overloadIncompatible") return e;
     let out = catalogued("E0410", "check.overloadIncompatible", [e.message], e.start, e.end);
-    if (e.note !== undefined) out.note = copyNote(e.note);
+    out.notes = copyNotes(e.notes);
     return out;
   }
 

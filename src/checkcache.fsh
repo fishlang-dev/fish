@@ -6,7 +6,7 @@ import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync }
 import { join } from "node:path";
 import { partial, type Unit } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
-import { CompileError, shown, type Names, type Note } from "./diag.fsh";
+import { CompileError, shown, type Names } from "./diag.fsh";
 
 // The format the envelope and the state after it are written in. A file in another format is a
 // miss, never an error: the cache only ever saves work, so an older one is simply not this one.
@@ -229,7 +229,7 @@ export function readOutput(key: string): Output | undefined {
   return { units, program: program!, marks: marks!, names: names!, warnings: warnings! };
 }
 
-// A check's warnings as kept beside its output: each one's code, message and note, with the
+// A check's warnings as kept beside its output: each one's code, message and notes, with the
 // catalog's key and arguments of each raised by key, so a hit shows it in the language `FISH_LANG`
 // names then. The names its compilation made up are already put back, in the message and in each
 // argument, since a hit has no compilation to look them up in, and their program offsets, which
@@ -238,12 +238,12 @@ export function writtenWarnings(warnings: Ref<CompileError[]>): string {
   let out: string[] = [field(`${warnings.length}`)];
   for (const w of warnings) {
     out.push(`${field(w.code)}${field(shown(w.message, w.names))}${keyed(w.key, w.args, w.names)}${field(`${w.start}`)}${field(`${w.end}`)}`);
-    if (w.note === undefined) out.push(field(""));
-    else {
-      const n: Ref<Note> = w.note!;
+    // Each note follows a "note" field, and an empty field ends them.
+    for (const n of w.notes) {
       let args: string[] = n.args !== undefined ? [...n.args!] : [];
       out.push(`${field("note")}${field(shown(n.message, w.names))}${keyed(n.key ?? "", args, w.names)}${field(`${n.start}`)}${field(`${n.end}`)}`);
     }
+    out.push(field(""));
   }
   return out.join("");
 }
@@ -283,20 +283,20 @@ export function readWarnings(text: string): CompileError[] | undefined {
     const by = readKeyed(c);
     const start = offset(nextField(c));
     const end = offset(nextField(c));
-    const noted = nextField(c);
-    if (code === undefined || message === undefined || by === undefined || start === undefined || end === undefined || noted === undefined) return undefined;
+    if (code === undefined || message === undefined || by === undefined || start === undefined || end === undefined) return undefined;
     // The code is the kept warning's own, passed on as an error's is.
     const kept = { code: code! };
     let w = new CompileError(kept.code, message!, start!, end!);
     w.key = by!.key;
     w.args = [...by!.args];
-    if (noted! === "note") {
+    for (let noted = nextField(c); noted !== ""; noted = nextField(c)) {
+      if (noted !== "note") return undefined;
       const said = nextField(c);
       const noteBy = readKeyed(c);
       const from = offset(nextField(c));
       const to = offset(nextField(c));
       if (said === undefined || noteBy === undefined || from === undefined || to === undefined) return undefined;
-      w.note = noteBy!.key === "" ? { message: said!, start: from!, end: to! } : { message: said!, start: from!, end: to!, key: noteBy!.key, args: [...noteBy!.args] };
+      w.notes.push(noteBy!.key === "" ? { message: said!, start: from!, end: to! } : { message: said!, start: from!, end: to!, key: noteBy!.key, args: [...noteBy!.args] });
     }
     out.push(w);
   }

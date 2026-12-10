@@ -535,7 +535,7 @@ function reach(st: Mut<State>, kind: SinkKind, at: Ref<Span>, t: Ref<Taint>): vo
 
 function refusal(kind: SinkKind, at: Ref<Span>, from: Span | undefined): CompileError {
   let e = catalogued("E0514", kind === "sql" ? "taint.sql" : kind === "shell" ? "taint.shell" : "taint.html", [], at.start, at.end);
-  if (from !== undefined) e.note = noted("taint.source", [], from.start, from.end);
+  if (from !== undefined) e.notes.push(noted("taint.source", [], from.start, from.end));
   return e;
 }
 

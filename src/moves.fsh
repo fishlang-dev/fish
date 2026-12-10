@@ -1,7 +1,7 @@
 import type { Tables } from "./compilation.fsh";
 import assert from "node:assert";
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
-import { catalogued, CompileError, copyFixes, noted, withFixes, type BorrowEvent, type Fix, type Note } from "./diag.fsh";
+import { catalogued, CompileError, copyFixes, copyNotes, noted, withFixes, type BorrowEvent, type Fix, type Note } from "./diag.fsh";
 import { ENGLISH, message } from "./messages.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
@@ -496,7 +496,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const lent = this.pathOf(cx, found.place);
     const holders = this.named(cx, found.outside).join(" and ");
     let out = catalogued("E0204", found.outside.length > 1 ? "moves.outlivesBlockPlural" : "moves.outlivesBlock", [lent, holders], found.start, found.end);
-    out.note = noted("moves.droppedAtBlockEnd", [cx.tables.arenas.localOf(found.root).name, holders], end, end);
+    out.notes.push(noted("moves.droppedAtBlockEnd", [cx.tables.arenas.localOf(found.root).name, holders], end, end));
     throw out;
   }
 
@@ -1632,7 +1632,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         // The variable isn't written at the call, so the message says the function uses it.
         if (err instanceof CompileError && !cx.tables.selfCalls.has(e)) {
           let out = catalogued(err.code, "moves.usesCaptured", [name, aliasName, err.message], err.start, err.end);
-          out.note = err.note;
+          out.notes = copyNotes(err.notes);
           throw withFixes(out, copyFixes(err.fixes));
         }
         throw err;
@@ -2150,7 +2150,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (move.unassigned === true) {
       const root = this.pathOf(cx, moved);
       let out = catalogued("E0205", "moves.usedBeforeAssigned", [root], use.start, use.end);
-      out.note = note;
+      out.notes.push(note);
       throw out;
     }
     const key = moved === place ? "moves.usedAfterMove" : place.startsWith(`${moved}.`) ? "moves.usedAfterPartMove" : "moves.wholeAfterPartMove";
@@ -2158,7 +2158,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const [loop, pass] of this.passes) if ((move.passes.get(loop) ?? pass) < pass) earlier = "Earlier";
     const fixes: Fix[] = move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
     let out = catalogued("E0201", key + earlier, moved === place ? [use.shown] : [use.shown, this.pathOf(cx, moved)], use.start, use.end);
-    out.note = note;
+    out.notes.push(note);
     throw withFixes(out, fixes);
   }
 
@@ -2208,7 +2208,19 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     for (const p of this.passes.values()) if (p > 0) again = true;
     const earlier = loan.start >= use.start && again ? "Earlier" : "";
     let out = catalogued("E0203", holder, [verb, use.shown, lent, loan.call !== undefined ? loan.call! : names.join(" and ")], use.start, use.end);
-    out.note = noted(`moves.lent${mutably}${earlier}Until${until}`, [lent], loan.start, loan.end);
+    out.notes.push(noted(`moves.lent${mutably}${earlier}Until${until}`, [lent], loan.start, loan.end));
+    // The holder whose later use keeps the loan live, at the last character of that use.
+    if (until === "LastUse") {
+      let keeper: { id: LocalId; at: f64 } | undefined = undefined;
+      for (const h of holders) {
+        const p = this.last.get(h) ?? -1;
+        if (p !== FOREVER && p >= 1 && (keeper === undefined || p > keeper.at)) keeper = { id: h, at: p };
+      }
+      if (keeper !== undefined) {
+        const end = keeper.at as usize;
+        out.notes.push(noted("moves.stillUsedHere", [cx.tables.arenas.localOf(keeper.id).name, lent], end - 1, end));
+      }
+    }
     throw out;
   }
 
@@ -3364,7 +3376,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       const note = moveNote(move.note, move.start, move.end);
       const path = this.pathOf(cx, moved);
       let out = move.unassigned === true ? catalogued("E0205", "moves.setBeforeAssigned", [path, this.text(cx, target)], target.start, target.end) : catalogued("E0201", "moves.assignAfterMove", [this.text(cx, target), path], target.start, target.end);
-      out.note = note;
+      out.notes.push(note);
       if (move.unassigned === true) throw out;
       const fixes: Fix[] = move.fix !== undefined ? this.fixesForMove(cx, move.fix!) : [];
       throw withFixes(out, fixes);
@@ -3395,7 +3407,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // with `args`, noting where the subject is `dropped`.
   private matchedOutlived(key: string, args: string[], start: usize, end: usize, dropped: usize): CompileError {
     let out = catalogued("E0204", key, args, start, end);
-    out.note = noted("moves.matchedDropped", [], dropped, dropped);
+    out.notes.push(noted("moves.matchedDropped", [], dropped, dropped));
     return out;
   }
 
@@ -3730,7 +3742,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     if (found === undefined) return;
     const lent = this.pathOf(cx, found.place);
     let out = catalogued("E0203", "moves.referenceAtYield", [lent], e.start, e.end);
-    out.note = noted("moves.borrowedHere", [lent], found.start, found.end);
+    out.notes.push(noted("moves.borrowedHere", [lent], found.start, found.end));
     throw out;
   }
 

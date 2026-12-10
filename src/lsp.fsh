@@ -134,9 +134,9 @@ function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text:
   const uri = pathToFileURL(path).href;
   const at = located(lines, path, text, e.sources, e.start, e.end);
   let related: Related[] = [];
-  if (e.note !== undefined) {
-    const there = located(lines, path, text, e.sources, e.note.start, e.note.end);
-    if (there !== undefined) related.push({ location: there, message: shown(e.note.message, e.names) });
+  for (const n of e.notes) {
+    const there = located(lines, path, text, e.sources, n.start, n.end);
+    if (there !== undefined) related.push({ location: there, message: shown(n.message, e.names) });
   }
   if (at !== undefined && at.uri === uri) return withRelated({ range: at.range, severity: 1, code: e.code, source: "fish", message: said(e, e.names) }, related);
   const elsewhere = sourceOf(text, path, e.start, e.sources);

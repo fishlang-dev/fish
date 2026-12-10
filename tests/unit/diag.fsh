@@ -13,12 +13,43 @@ function noted(): CompileError {
   return new CompileError("E0201", "bad", 14, 15, { message: "moved here", start: 4, end: 5 });
 }
 
+function twoNotes(): CompileError {
+  let e = new CompileError("E0203", "bad", 14, 15, { message: "lent here", start: 4, end: 5 });
+  e.notes.push({ message: "still used here", start: 10, end: 13 });
+  return e;
+}
+
+test("an error with several notes renders each under it, in order, with its own line and caret", () => {
+  same(
+    formatError(twoNotes(), "f.fsh", src()),
+    [
+      "f.fsh:2:5: error[E0203]: bad",
+      " 2 | use(a)",
+      "   |     ^",
+      "f.fsh:1:5: note: lent here",
+      " 1 | let a = 1",
+      "   |     ^",
+      "f.fsh:2:1: note: still used here",
+      " 2 | use(a)",
+      "   | ^^^",
+    ].join("\n"),
+    "rendered",
+  );
+  same(githubAnnotations(twoNotes(), "f.fsh", src()), "::error file=f.fsh,line=2,col=5,endLine=2,endColumn=6,title=error[E0203]::bad%0Anote: f.fsh:1:5: lent here%0Anote: f.fsh:2:1: still used here", "annotated");
+  same(twoNotes().clone().notes.map((n) => n.message).join(","), "lent here,still used here", "cloned");
+});
+
 test("--json gives each error, a group's one by one, with its file, range, offsets and note", () => {
   const errors: CompileError[] = [noted()];
   same(
     diagnosticsJson(errors, "error", "f.fsh", src()),
-    `{"version":1,"diagnostics":[{"severity":"error","code":"E0201","message":"bad","file":"f.fsh","line":2,"column":5,"endLine":2,"endColumn":6,"start":14,"end":15,"note":{"message":"moved here","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5}}]}`,
+    `{"version":1,"diagnostics":[{"severity":"error","code":"E0201","message":"bad","file":"f.fsh","line":2,"column":5,"endLine":2,"endColumn":6,"start":14,"end":15,"note":{"message":"moved here","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5},"notes":[{"message":"moved here","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5}]}]}`,
     "one error with a note",
+  );
+  same(
+    diagnosticsJson([twoNotes()], "error", "f.fsh", src()),
+    `{"version":1,"diagnostics":[{"severity":"error","code":"E0203","message":"bad","file":"f.fsh","line":2,"column":5,"endLine":2,"endColumn":6,"start":14,"end":15,"note":{"message":"lent here","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5},"notes":[{"message":"lent here","file":"f.fsh","line":1,"column":5,"endLine":1,"endColumn":6,"start":4,"end":5},{"message":"still used here","file":"f.fsh","line":2,"column":1,"endLine":2,"endColumn":4,"start":10,"end":13}]}]}`,
+    "one error with two notes",
   );
   const group: CompileError[] = [compileErrors([new CompileError("E0201", "first", 4, 5), new CompileError("E0301", "say \"hi\"", 10, 16)])];
   same(

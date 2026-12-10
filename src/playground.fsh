@@ -73,7 +73,7 @@ export function answer(src: string): Answer {
     if (run.failure === undefined) out.ran = true;
     else {
       // The error spans the run's site, main() itself; its note is where inside it the run stopped.
-      const at = run.failure.note !== undefined ? run.failure.note!.start : run.failure.start;
+      const at = run.failure.notes.length > 0 ? run.failure.notes[0]!.start : run.failure.start;
       const stop = locate(src, at <= src.length ? at : src.length);
       out.note = run.failure.message.startsWith("this comptime code panicked: ")
         ? `main() panicked at line ${stop.line}: ${run.failure.message.slice("this comptime code panicked: ".length as i64)}`

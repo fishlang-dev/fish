@@ -145,7 +145,7 @@ test("explain-borrows --json gives each event once, in source order, with its pl
     `{"kind":"move","line":3,"col":8,"endLine":3,"endCol":9,"start":45,"end":46,"message":"${MOVED}"}`,
     `{"kind":"borrow","line":3,"col":22,"endLine":3,"endCol":23,"start":59,"end":60,"message":"'b' is lent to 'r'","mutable":false,"until":6}`,
     `{"kind":"borrow","line":4,"col":3,"endLine":6,"endCol":7,"start":64,"end":90,"message":"'x' is lent mutably to 'log' for this call","mutable":true}`,
-    `{"kind":"conflict","line":5,"col":5,"endLine":5,"endCol":6,"start":81,"end":82,"code":"E0201","message":"'a' was moved, so it can't be used here","note":{"line":3,"col":8,"message":"${MOVED}"}}`,
+    `{"kind":"conflict","line":5,"col":5,"endLine":5,"endCol":6,"start":81,"end":82,"code":"E0201","message":"'a' was moved, so it can't be used here","note":{"line":3,"col":8,"message":"${MOVED}"},"notes":[{"line":3,"col":8,"message":"${MOVED}"}]}`,
   ].join(",")}]}`, "the whole file");
   same(explainJson(SHOWN, "t.fsh", shownEvents(), [], { start: 0, end: at("{", 1) }), `{"version":1,"file":"t.fsh","events":[]}`, "a range with nothing in it");
 });
@@ -247,6 +247,7 @@ function lentLines(): string {
  11 |   b = new P(3);
     |   ^ error[E0203]: cannot change 'b' while 'r' borrows 'b' and is used later
     |     line 10: 'b' is lent here, so it can't change or move until the borrow's last use
+    |     line 12: 'r' is still used here, so the borrow of 'b' is live until then
     |     ${REST}
  12 |   console.log(r.n);
  13 | }`;

@@ -352,7 +352,7 @@ function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
   const { name, feature, note } = b.unstable;
   if (user!.unstable !== undefined && user!.unstable!.includes(feature)) return;
   let e = note !== "" ? catalogued("E0912", "warnings.unstableNote", [name, note, feature], at.start, at.end) : catalogued("E0912", "warnings.unstable", [name, feature], at.start, at.end);
-  e.note = noted("warnings.unstableHere", [name], b.start, b.end);
+  e.notes.push(noted("warnings.unstableHere", [name], b.start, b.end));
   throw e;
 }
 
@@ -361,7 +361,7 @@ function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: M
   if (b.deprecated === undefined || inStd(tables, at.start)) return;
   const { name, note } = b.deprecated;
   let w = note !== "" ? catalogued("W0006", "warnings.deprecatedNote", [name, note], at.start, at.end) : catalogued("W0006", "warnings.deprecated", [name], at.start, at.end);
-  w.note = noted("warnings.deprecatedHere", [name], b.start, b.end);
+  w.notes.push(noted("warnings.deprecatedHere", [name], b.start, b.end));
   out.set(at.start, w);
 }
 
@@ -493,7 +493,7 @@ function perRow(made: Ref<Span[]>, over: Ref<Expr>, start: usize, end: usize, ou
   for (const at of made) {
     if (at.start < start || at.end > end || out.has(at.start)) continue;
     let w = catalogued("W0020", "warnings.queryInLoop", [], at.start, at.end);
-    w.note = noted("warnings.loopOverQuery", [], over.start, over.end);
+    w.notes.push(noted("warnings.loopOverQuery", [], over.start, over.end));
     out.set(at.start, w);
   }
 }

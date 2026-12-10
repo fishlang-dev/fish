@@ -270,7 +270,7 @@ test("exports", () => {
 test("a moved Promise's note offers no clone", () => {
   const src = "async function main(): Promise<void> throws Error {\n  const r = Promise.withResolvers<i64>();\n  const p = r.promise;\n  const s = r;\n}";
   const e = refusal(src, false);
-  const note = e.note === undefined ? "no note" : e.note.message;
+  const note = e.notes.length === 0 ? "no note" : e.notes[0]!.message;
   assert(note === "'r.promise' moved here: 'p' owns it now", `${e.message}: ${note}`);
 });
 
