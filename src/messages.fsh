@@ -1788,6 +1788,8 @@ export const ENGLISH: Record<string, string> = {
   "modules.dynamicPath": "a dynamic import's path must be a string literal, as in 'await import(\"./m\")', since Fish loads every module while compiling",
   "modules.wholeModuleType": "a module isn't a type; name one of its exports, as in 'import(\"{0}\").Name'",
   "modules.typeofWholeModule": "a module isn't a value in Fish, so 'typeof' reads one of its exports, as in 'typeof import(\"{0}\").name'",
+  "modules.workerPath": "'spawnWorker' takes its module's path as a string literal, as in 'spawnWorker<Send, Receive>(\"./worker.fsh\")', since the module is compiled into the program",
+  "modules.workerMain": "a program that spawns workers runs them from its 'main', so 'main' must be async; write 'async function main()'",
   "modules.dynamicUnbound": "a dynamic import is awaited and bound by a declaration, as in 'const m = await import(\"{0}\")' or 'const { name } = await import(\"{0}\")'",
   "modules.encodingLiteral": "'{0}' takes its encoding as a literal, like \"utf8\" or { encoding: \"utf8\" }, so its type is known while compiling",
   "modules.encodingOptionLiteral": "'{0}' takes its encoding as a literal, like { encoding: \"utf8\" }, so its type is known while compiling",
