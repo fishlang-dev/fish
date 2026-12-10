@@ -387,7 +387,48 @@ class Conn {
     const sync: u8[] = [];
     for (const b of framed(83, sync)) out.push(b);
     await this.send(out);
+    return await this.replies();
+  }
 
+  // The columns sql would give, with no rows, through Parse, Describe and Sync, not running it.
+  async described(this: Mut<this>, sql: string): Promise<Outcome | PostgresError> throws IoError | AbortError {
+    let out: u8[] = [];
+    let parse: u8[] = [];
+    putCString(parse, "");
+    putCString(parse, sql);
+    put16(parse, 0);
+    for (const b of framed(80, parse)) out.push(b);
+    let describe: u8[] = [83, 0];
+    for (const b of framed(68, describe)) out.push(b);
+    const sync: u8[] = [];
+    for (const b of framed(83, sync)) out.push(b);
+    await this.send(out);
+    return await this.replies();
+  }
+
+  // Sends sql, a COPY, as a simple Query, and reads up to the server's CopyInResponse or
+  // CopyOutResponse, giving null, or to ReadyForQuery when it refused, giving its error.
+  async copying(this: Mut<this>, sql: string): Promise<PostgresError | null> throws IoError | AbortError {
+    let body: u8[] = [];
+    putCString(body, sql);
+    await this.send(framed(81, body));
+    let failed: PostgresError | null = null;
+    while (true) {
+      const m = await this.next();
+      if (m.kind === 71 || m.kind === 72) return null;
+      if (m.kind === 69) failed = serverError(m.body);
+      else if (m.kind === 90) {
+        wellFormed(m.body.length === 1);
+        this.status = m.body[0];
+        const refused = failed;
+        if (refused !== null) return refused;
+        return new PostgresError("the server ended the COPY before starting it", "08P01", null, "ERROR");
+      }
+    }
+  }
+
+  // Every reply up to ReadyForQuery, its rows and tag, or the error the server gave.
+  async replies(this: Mut<this>): Promise<Outcome | PostgresError> throws IoError | AbortError {
     let outcome: Outcome = { names: [], types: [], rows: [], tag: "" };
     let failed: PostgresError | null = null;
     while (true) {
@@ -513,15 +554,114 @@ function columnJson(type: i64, value: Ref<u8[] | null>): string {
 
 function rowsAs<T>(outcome: Ref<Outcome>): T[] throws RowError {
   let rows: T[] = [];
-  for (const row of outcome.rows) {
-    const json = rowJson(outcome, row);
-    try {
-      rows.push(JSON.parse<T>(json));
-    } catch (e) {
-      throw new RowError(rowMessage(e.message, outcome.names, row));
-    }
-  }
+  for (const row of outcome.rows) rows.push(rowAs<T>(outcome, row));
   return rows;
+}
+
+function rowAs<T>(outcome: Ref<Outcome>, row: Ref<(u8[] | null)[]>): T throws RowError {
+  const json = rowJson(outcome, row);
+  try {
+    return JSON.parse<T>(json);
+  } catch (e) {
+    throw new RowError(rowMessage(e.message, outcome.names, row));
+  }
+}
+
+// A row as JSON.stringify wrote it, its members' names and each value's JSON text, in order.
+function members(json: string): Map<string, string> throws TypeError {
+  const bytes = new TextEncoder().encode(json);
+  const size = bytes.length as i64;
+  if (size < 2 || bytes[0] !== 123) throw new TypeError("copyFrom's rows are objects, a column per field, not " + json);
+  let out = new Map<string, string>();
+  let at: i64 = 1;
+  while (at < size - 1) {
+    const keyEnd = jsonEnd(bytes, at);
+    const valueEnd = jsonEnd(bytes, keyEnd + 1);
+    out.set(jsonString(new TextDecoder().decode(bytes.slice(at, keyEnd))), new TextDecoder().decode(bytes.slice(keyEnd + 1, valueEnd)));
+    at = valueEnd + 1;
+  }
+  return out;
+}
+
+// Where the JSON value starting at an index ends: the ',' or ':' after it, or its container's end.
+function jsonEnd(bytes: Ref<u8[]>, at: i64): i64 {
+  const size = bytes.length as i64;
+  let depth: i64 = 0;
+  let i = at;
+  while (i < size) {
+    const b = bytes[i as usize];
+    if (b === 34) {
+      i++;
+      while (i < size && bytes[i as usize] !== 34) {
+        if (bytes[i as usize] === 92) i++;
+        i++;
+      }
+    } else if (b === 91 || b === 123) depth++;
+    else if (depth === 0 && (b === 44 || b === 58 || b === 93 || b === 125)) return i;
+    else if (b === 93 || b === 125) depth--;
+    i++;
+  }
+  return i;
+}
+
+function jsonString(text: string): string {
+  try {
+    return JSON.parse<string>(text);
+  } catch (_e) {
+    return text;
+  }
+}
+
+// A member's JSON value as COPY's text format writes it: null as \N, a boolean as t or f, a
+// string as itself, and a number, array or object as its JSON, with backslash, tab, newline and
+// carriage return escaped.
+function copyField(raw: Ref<string>): string {
+  if (raw === "null") return "\\N";
+  if (raw === "true") return "t";
+  if (raw === "false") return "f";
+  const text = raw.startsWith('"') ? jsonString(raw.clone()) : raw.clone();
+  return text.replaceAll("\\", "\\\\").replaceAll("\t", "\\t").replaceAll("\n", "\\n").replaceAll("\r", "\\r");
+}
+
+// A CopyData row of COPY's text format as its columns' values, unescaped, null for \N.
+function copyRow(body: Ref<u8[]>, count: usize): (u8[] | null)[] throws IoError {
+  let size = body.length as i64;
+  if (size > 0 && body[(size - 1) as usize] === 10) size--;
+  let row: (u8[] | null)[] = [];
+  let start: i64 = 0;
+  for (let i: i64 = 0; i <= size; i++) {
+    if (i < size && body[i as usize] !== 9) continue;
+    if (i - start === 2 && body[start as usize] === 92 && body[(start + 1) as usize] === 78) row.push(null);
+    else row.push(unescaped(body, start, i));
+    start = i + 1;
+  }
+  wellFormed(row.length === count);
+  return row;
+}
+
+function unescaped(body: Ref<u8[]>, from: i64, to: i64): u8[] {
+  let out: u8[] = [];
+  let i = from;
+  while (i < to) {
+    const b = body[i as usize];
+    if (b === 92 && i + 1 < to) {
+      i++;
+      out.push(escapedByte(body[i as usize]));
+    } else out.push(b);
+    i++;
+  }
+  return out;
+}
+
+// What the byte after a backslash stands for in COPY's text format.
+function escapedByte(c: u8): u8 {
+  if (c === 110) return 10;
+  if (c === 116) return 9;
+  if (c === 114) return 13;
+  if (c === 98) return 8;
+  if (c === 102) return 12;
+  if (c === 118) return 11;
+  return c;
 }
 
 // A row as the JSON object it is read through, its columns by name.
@@ -811,6 +951,96 @@ export class Pool {
   async notify(this: Ref<this>, channel: string, payload: string = ""): Promise<void> throws PostgresError | IoError | AbortError {
     const params: SqlValue[] = [channel, payload];
     await this.run("select pg_notify($1, $2)", params);
+  }
+
+  // Loads rows into table in bulk through COPY FROM STDIN in the text format, a column per field by
+  // its name, and gives how many were copied. A field a row leaves out, as an optional one may, is
+  // NULL in that row; an array or object field is written as its JSON, for a json or jsonb column.
+  // A table named with its schema, as in app.items, has each part quoted.
+  async copyFrom<T>(this: Ref<this>, table: string, rows: Ref<T[]>): Promise<i64> throws PostgresError | IoError | AbortError | TypeError {
+    let columns: string[] = [];
+    for (const row of rows) {
+      for (const name of members(JSON.stringify(row)).keys()) {
+        if (!columns.includes(name)) columns.push(name);
+      }
+    }
+    if (columns.length === 0) return 0;
+    const sql = "COPY " + ident(table) + " (" + columns.map((c) => '"' + c.replaceAll('"', '""') + '"').join(", ") + ") FROM STDIN";
+    let traced = __traceQuery("postgresql", sql.clone());
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    try {
+      if (state.closed.load()) throw new IoError(CLOSED);
+      let conn = await taken(state, this.config);
+      const refused = await conn.copying(sql);
+      if (refused !== null) {
+        await returned(state, conn);
+        throw refused;
+      }
+      let chunk: u8[] = [];
+      for (const row of rows) {
+        const fields = members(JSON.stringify(row));
+        let line = "";
+        for (let i: usize = 0; i < columns.length; i++) {
+          if (i > 0) line += "\t";
+          const raw = fields.get(columns[i]);
+          line += raw === null ? "\\N" : copyField(raw);
+        }
+        putText(chunk, line + "\n");
+        if (chunk.length >= 65536) {
+          await conn.send(framed(100, chunk));
+          chunk = [];
+        }
+      }
+      if (chunk.length > 0) await conn.send(framed(100, chunk));
+      const done: u8[] = [];
+      await conn.send(framed(99, done));
+      const result = await conn.replies();
+      await returned(state, conn);
+      if (result instanceof PostgresError) throw result;
+      __traceDone(traced, null);
+      return affected(result.tag);
+    } catch (e) {
+      __traceDone(traced, e.message);
+      throw e;
+    }
+  }
+
+  // The rows sql gives through COPY (sql) TO STDOUT in the text format, each read into a T by
+  // column name as query reads rows, as the server streams them, so a large result is never held
+  // whole. sql is described first for its columns' names and types, and takes no parameters, as
+  // COPY doesn't. It holds one of the pool's connections until the loop ends; leaving early, as a
+  // break out of 'for await' does, closes that connection.
+  async *copyTo<T>(this: Ref<this>, sql: string): AsyncGenerator<T> throws PostgresError | RowError | IoError | AbortError {
+    const state = this.state.clone();
+    const _permit = await state.gate.acquire();
+    if (state.closed.load()) throw new IoError(CLOSED);
+    let conn = await taken(state, this.config);
+    const shape = await conn.described(sql);
+    if (shape instanceof PostgresError) {
+      await returned(state, conn);
+      throw shape;
+    }
+    const refused = await conn.copying("COPY (" + sql + ") TO STDOUT");
+    if (refused !== null) {
+      await returned(state, conn);
+      throw refused;
+    }
+    let failed: PostgresError | null = null;
+    while (true) {
+      const m = await conn.next();
+      if (m.kind === 100) yield rowAs<T>(shape, copyRow(m.body, shape.names.length));
+      else if (m.kind === 99) break;
+      else if (m.kind === 69) {
+        failed = serverError(m.body);
+        break;
+      }
+    }
+    const done = await conn.replies();
+    await returned(state, conn);
+    const stopped = failed;
+    if (stopped !== null) throw stopped;
+    if (done instanceof PostgresError) throw done;
   }
 
   // A transaction on a connection of its own, begun now. It holds one of the pool's max
