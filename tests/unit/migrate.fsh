@@ -470,10 +470,9 @@ test("G8 reports isNaN of a parse, direct or through a name, and leaves isNaN of
   list(guidedIn("function f(x: number) {\n  const y = x * 2;\n  return isNaN(x) || Number.isNaN(y);\n}\n"), [], "plain values");
 });
 
-test("G9 reports .call, .apply and .bind, and G10 an async forEach callback", () => {
+test("G10 reports an async forEach callback, and .call, .apply and .bind are no guided hits", () => {
   const src = "function f(g: Fn, xs: number[]) {\n  g.call(o, 1);\n  g.apply(o, []);\n  const h = g.bind(o);\n  xs.forEach(async (x) => {\n    await h(x);\n  });\n  xs.forEach((x) => h(x));\n}\n";
-  list(guidedIn(src), ["G9 call(o, 1)", "G9 apply(o, [])", "G9 bind(o)", "G10 forEach(async (x) => {\n    await h(x);\n  })"], "hits");
-  same(messageOf(src, "G9"), "'.call', '.apply' and '.bind' choose a function's 'this' at run time; pass the receiver as an argument, or use a closure", "G9's message");
+  list(guidedIn(src), ["G10 forEach(async (x) => {\n    await h(x);\n  })"], "hits");
   same(messageOf(src, "G10"), "'forEach' doesn't wait for an async callback; use 'for...of' with 'await', or spawn a task for each", "G10's message");
 });
 

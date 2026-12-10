@@ -1833,7 +1833,6 @@ function guided(f: Ref<File>): Hit[] {
     const isNaN = named(f, callee, "isNaN") || (ce.kind === "member" && named(f, ce.object, "Number") && ce.name === "isNaN");
     if (isNaN && (parsing(f, first) || (kindAt(f, first) === "ident" && parsing(f, initOf(f, scopes, first!))))) hits.push(guide("G8", callAt(f, n), x.end));
     if (ce.kind !== "member") continue;
-    if (ce.name === "call" || ce.name === "apply" || ce.name === "bind") hits.push(guide("G9", callAt(f, n), x.end));
     const fk = kindAt(f, first);
     if (ce.name === "forEach" && (fk === "arrow" || fk === "function") && f.items[first!]!.async) hits.push(guide("G10", callAt(f, n), x.end));
   }
