@@ -290,18 +290,21 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
 /** @throws {CompileError} */
 function staticField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>, field: string) {
   const at = { start: m.start, end: m.end };
-  if (node.typeParams.length > 0) throw unsupported("unsupported.staticFieldsInGenericClasses", at);
   if (!m.modifiers.includes("readonly")) throw catalogued("E0706", "classes.staticFieldReadonly", [field], m.start, m.end);
-  if (m.optional) throw unsupported("unsupported.optionalStaticFields", at);
   if (m.definite) throw unsupported("unsupported.definiteAssignmentAssertions", at);
+  if (node.typeParams.length > 0) classParamIn(node, m, field);
   const blocks = node.members.some((x) => x.kind === "staticBlock");
-  if (m.init === undefined && !blocks) throw catalogued("E0706", "classes.staticReadonlyNeedsValue", [field], m.start, m.end);
+  if (m.optional && m.init === undefined && m.type === undefined) throw catalogued("E0104", "resolve.propertyImplicitAny", [field], m.start, m.end);
+  if (m.init === undefined && !blocks && !m.optional) throw catalogued("E0706", "classes.staticReadonlyNeedsValue", [field], m.start, m.end);
   if (m.init === undefined && m.type === undefined) throw catalogued("E0706", "classes.staticBlockFieldType", [field], m.start, m.end);
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, field);
   if (d.staticFields.has(field)) throw catalogued("E0402", "expr.duplicateProperty", [field], m.start, m.end);
-  // A field a static block assigns reads its value from what the blocks give.
-  const init: Expr = m.init !== undefined ? cloneExpr(m.init) : { id: nextId(tables.ids), kind: "member", object: { id: nextId(tables.ids), kind: "ident", name: staticBlockConst(node.name!), start: m.start, end: m.end }, name: field, optional: false, start: m.start, end: m.end };
-  d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init, access, readonly: true, start: m.start, end: m.end });
+  // An optional field is an Option, empty unless given a value; any other a static block assigns
+  // reads its value from what the blocks give.
+  const init: Expr = m.init !== undefined ? cloneExpr(m.init) : m.optional ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end } : { id: nextId(tables.ids), kind: "member", object: { id: nextId(tables.ids), kind: "ident", name: staticBlockConst(node.name!), start: m.start, end: m.end }, name: field, optional: false, start: m.start, end: m.end };
+  const written = m.type !== undefined ? cloneTypeNode(m.type) : undefined;
+  const type: TypeNode | undefined = written !== undefined && m.optional ? { id: nextId(tables.ids), kind: "union", types: [written, { id: nextId(tables.ids), kind: "ref", name: "null", args: [], start: m.start, end: m.end }], start: m.start, end: m.end } : written;
+  d.staticFields.set(field, { name: field, type, init, access, readonly: true, start: m.start, end: m.end });
 }
 
 // TypeScript's rules: only an abstract class has abstract members, which are fields, or methods
@@ -365,9 +368,12 @@ function abstractField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declari
 function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "get" | "set" }>>): BodyId {
   const isStatic = m.modifiers.includes("static");
   const at = { start: m.start, end: m.end };
-  if (isStatic && node.typeParams.length > 0) throw unsupported("unsupported.staticAccessorsInGenericClasses", at);
   if (typeof m.name !== "string") throw symbolKey(m.name);
   const name = m.name;
+  // A generic class's instances share its static accessors, as they do its static methods.
+  if (isStatic && d.shared) return d.statics.get(`${m.kind} ${name}`)!;
+  const generic = isStatic && node.typeParams.length > 0;
+  if (generic) classParamIn(node, m, name);
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, name);
   if (name === "constructor") throw catalogued("E0705", "classes.accessorConstructor", [], m.start, m.end);
   if (m.body === undefined) throw unsupported("unsupported.accessorsWithoutBody", at);
@@ -382,8 +388,9 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   if (isStatic && first !== undefined && first.pattern.kind === "ident" && first.pattern.name === "this") throw catalogued("E0706", "classes.staticAccessorThis", [], first.start, first.end);
   const made = tables.arenas.addBody({
     id: nextId(tables.ids),
-    name: `${d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
-    scope: copyScope(d.scope),
+    // A generic class's static accessor belongs to the class, not to the instance declaring it first.
+    name: `${generic ? node.name! : d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
+    scope: generic ? new Map<string, Type>() : copyScope(d.scope),
     params: m.params.map((p) => cloneParam(p)),
     body: m.body.map((s) => cloneStmt(s)),
     returnType: m.returnType !== undefined ? cloneTypeNode(m.returnType) : undefined,
@@ -431,7 +438,7 @@ function method(tables: Mut<Tables>, node: Ref<ClassNode & { name?: string }>, d
     while (params.length > 0) rebuilt.push(rebuiltParam(params.shift()!, rewrites));
     params = rebuilt;
   }
-  if (isStatic) classParamIn(node, m);
+  if (isStatic) classParamIn(node, m, name);
   // A disposer gives nothing, written or not, so its body can't return a value a drop would lose.
   const nothing: TypeNode | undefined = name === DISPOSE ? { id: nextId(tables.ids), kind: "ref", name: "void", args: [], start: m.start, end: m.end } : name === ASYNC_DISPOSE ? { id: nextId(tables.ids), kind: "ref", name: "Promise", args: [{ id: nextId(tables.ids), kind: "ref", name: "void", args: [], start: m.start, end: m.end }], start: m.start, end: m.end } : undefined;
   const selfRefAt = receiver !== undefined && receiver.type !== undefined && receiver.type.kind === "ref" && receiver.type.name === "Ref" ? receiver.type.start : undefined;
@@ -521,11 +528,13 @@ function disposerShape(m: Ref<Extract<ClassMember, { kind: "method" }>>, receive
 
 // As in TypeScript, a static member can't name the class's type parameters, only its own.
 /** @throws {CompileError} */
-function classParamIn(node: Ref<ClassNode>, m: Ref<Extract<ClassMember, { kind: "method" }>>) {
+function classParamIn(node: Ref<ClassNode>, m: Ref<ClassMember>, name: string) {
   let outer = new Set<string>();
   for (const p of node.typeParams) outer.add(p.name);
   const used = classParamUse({ of: "classMember", node: m }, outer, new Set<string>());
-  if (used !== undefined) throw catalogued("E0706", "classes.staticMethodTypeParam", [used.name, typeof m.name === "string" ? m.name : ""], used.start, used.end);
+  if (used === undefined) return;
+  if (m.kind !== "method") throw catalogued("E0706", "classes.staticMemberTypeParam", [used.name, name], used.start, used.end);
+  throw catalogued("E0706", "classes.staticMethodTypeParam", [used.name, name], used.start, used.end);
 }
 
 // Where a node names one of `outer` that isn't `hidden`. A function inside declaring its own type
@@ -1514,7 +1523,7 @@ export function staticBlockConst(className: string): string {
 function blockAssigned(node: Ref<ClassNode>): { name: string; type: TypeNode | undefined; start: usize; end: usize }[] {
   let out: { name: string; type: TypeNode | undefined; start: usize; end: usize }[] = [];
   for (const m of node.members) {
-    if (m.kind !== "field" || !m.modifiers.includes("static") || m.init !== undefined) continue;
+    if (m.kind !== "field" || !m.modifiers.includes("static") || m.init !== undefined || m.optional) continue;
     const name: Ref<PropertyName> = m.name;
     if (typeof name === "string") out.push({ name: `${name}`, type: m.type === undefined ? undefined : cloneTypeNode(m.type!), start: m.start, end: m.end });
   }

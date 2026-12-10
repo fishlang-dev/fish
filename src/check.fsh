@@ -1508,6 +1508,28 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     return `${key(x.returns)}|${branded}|${x.throws !== undefined ? key(x.throws!) : ""}|${x.keeps === undefined ? "" : x.keeps ? "keeps" : "lends"}`;
   }
 
+  // A generic class's `static readonly` fields are top-level consts as a class's are, made once
+  // its definition is declared and owned by it: one per class, since none can name its type
+  // parameters, which every instance's reads name.
+  private genericStaticFields(this: Mut<this>): void {
+    for (const [name, c] of [...this.genericClassesState.defined]) {
+      const info = this.tables.arenas.classOf(c);
+      const owner = info.type;
+      let statics: { name: string; init: Expr; type: TypeNode | undefined; start: usize; end: usize }[] = [];
+      for (const f of info.staticFields.values()) statics.push({ name: f.name, init: cloneExpr(f.init!), type: f.type === undefined ? undefined : cloneTypeNode(f.type!), start: f.start, end: f.end });
+      while (statics.length > 0) {
+        const f = statics.shift()!;
+        const start = f.init.start;
+        const end = f.init.end;
+        const giving: Stmt = { id: nextId(this.tables.ids), kind: "return", value: f.init, start, end };
+        const made: Func & { comptime: "const"; owner: ClassType } = { id: nextId(this.tables.ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name: `const ${name}.${f.name}`, returnType: f.type, body: [giving], start: f.start, end: f.end, comptime: "const", owner };
+        const id = addBodyTo(this.tables, made);
+        this.funcs.push(id);
+        this.byName.set(`const ${name}.${f.name}`, id);
+      }
+    }
+  }
+
   // Names the program's functions and finds `main`, before any body is checked.
   /** @throws {CompileError} */
   prepare(this: Mut<this>): void {
@@ -1898,6 +1920,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     }
     this.genericClasses().start();
     this.genericClasses().define();
+    this.genericStaticFields();
     // Aliases are checked once classes are laid out, since one may read a class's fields or a
     // function's inferred result, and so is an enum with no type parameters, made now so a
     // payload naming no type is caught unused.
