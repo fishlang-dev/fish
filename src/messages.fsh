@@ -2971,6 +2971,9 @@ export const ENGLISH: Record<string, string> = {
   "reads.notListed": "'{0}' isn't listed under [comptime] reads in fish.toml; add a glob that matches it, as in reads = [\"{0}\"]",
   "reads.notRelative": "'{0}' isn't a path inside the package; name it relative to the directory holding fish.toml",
   "reads.outside": "'{0}' is outside the package; comptime reads only the package's own files",
+  "stuck.explain": "this error has held up {0} edits on this machine; 'fishc explain {1}' explains it",
+  "stuck.explainAndFix": "this error has held up {0} edits on this machine; 'fishc explain {1}' explains it, and 'fishc fix' can apply a fix",
+  "stuck.fix": "this error has held up {0} edits on this machine; 'fishc fix' can apply a fix",
 };
 
 // The other languages' catalogs, by lowercase language tag (`de`, `pt-br`). A catalog need not
