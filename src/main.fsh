@@ -75,6 +75,7 @@ import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
+import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
 import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
@@ -4264,6 +4265,42 @@ function typeReport(where: string): never {
   return process.exit(0);
 }
 
+// `fishc trace-to-test`: the OTLP trace in `file` as a test file replaying each request it
+// recorded, printed or written to `out`. `app` names the module and the function in it giving the
+// Router, as `src/main.fsh:app`; the import is written relative to `out`.
+function traceToTest(file: string, app: string, out: string | undefined): never {
+  const colon = app.lastIndexOf(":");
+  const module = colon > 0 ? app.slice(0, colon) : app;
+  const factory = colon > 0 ? app.slice(colon + 1) : "app";
+  if (!module.endsWith(".fsh") || !/^[A-Za-z_$][\w$]*$/.test(factory)) fail(`fishc trace-to-test: --app takes a module and the function giving its Router, as in 'src/main.fsh:app', not '${app}'`);
+  let json = "";
+  try {
+    json = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc trace-to-test: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let found: { replays: Replay[]; skipped: usize } = { replays: [], skipped: 0 };
+  try {
+    found = replaysOf(json);
+  } catch (e) {
+    fail(`fishc trace-to-test: '${file}' doesn't read as a trace: ${(e as { message: string }).message}`);
+  }
+  if (found.replays.length === 0) fail(`fishc trace-to-test: '${file}' records no request: it holds no server span with a path, which serve's spans record as 'url.path'`);
+  if (found.skipped > 0) console.error(`fishc trace-to-test: ${found.skipped} server span${found.skipped === 1 ? " records" : "s record"} no path and ${found.skipped === 1 ? "is" : "are"} left out`);
+  let imported = relative(out === undefined ? "." : dirname(out!), module).split(sep).join("/");
+  if (!imported.startsWith(".")) imported = `./${imported}`;
+  const text = testFile(found.replays, imported, factory);
+  if (out === undefined) process.stdout.write(text);
+  else {
+    try {
+      writeFileSync(out!, text);
+    } catch (e) {
+      fail(`fishc trace-to-test: can't write '${out!}': ${e.message}`);
+    }
+  }
+  return process.exit(0);
+}
+
 // `fishc schema`: the JSON Schema of the type `named` stands for in `file`, resolved as an
 // annotation at the file's end would resolve it, printed or written to `out`.
 function schemaFile(file: string, named: string, pretty: boolean, out: string | undefined): never {
@@ -5265,6 +5302,7 @@ async function main(): Promise<void> {
           learn: { type: "boolean" },
           os: { type: "string" },
           url: { type: "string" },
+          app: { type: "string" },
         },
       });
     } catch (e) {
@@ -5489,6 +5527,10 @@ async function main(): Promise<void> {
   if (command === "demangle") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "names")) fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
+  }
+  if (command === "trace-to-test") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "app")) fail(usageOf("trace-to-test"));
+    traceToTest(named!, values.app ?? "src/main.fsh:app", values.out);
   }
   if (command === "schema") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));

@@ -47,6 +47,7 @@ export const COMMANDS: Command[] = [
   { name: "learn", summary: "work through the exercises that teach Fish", usage: ["fishc learn [hint] [--check]"] },
   { name: "doc", summary: "write HTML documentation for a package", usage: ["fishc doc [<file.fsh>] [-o <dir>]"] },
   { name: "openapi", summary: "write the OpenAPI document of a program's routes", usage: ["fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]"] },
+  { name: "trace-to-test", summary: "write a test file replaying the requests an OTLP trace recorded", usage: ["fishc trace-to-test <trace.json> [--app <file.fsh>[:<function>]] [-o <test.fsh>]"] },
   { name: "schema", summary: "write the JSON Schema of a type", usage: ["fishc schema <file.fsh> <TypeName> [--pretty] [-o <out>]"] },
   { name: "eval", summary: "compute a configuration file's default export while compiling and print it as JSON, YAML or TOML", usage: ["fishc eval <file.fsh> [--format json|yaml|toml] [-o <out>] [--comptime-steps <n>]"] },
   { name: "load", summary: "load-test with virtual users, ramping stages and checks, as k6 runs a scenario", usage: ["fishc load <scenario.fsh>"] },
