@@ -68,6 +68,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("pg-listen", IN_STD("std:postgres's Pool.listen and Pool.notify, listening again after a reconnect"));
+  m.set("pg-copy-streams", IN_STD("std:postgres's Pool.copyFrom and Pool.copyTo, COPY in the text format"));
   m.set("pg-logical-replication", IN_STD("std:postgres's Replication, committed row changes from a logical replication slot"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
   m.set("kysely-codegen", IN_STD("fishc db pull, writing a DB type from a live Postgres or SQLite schema"));
