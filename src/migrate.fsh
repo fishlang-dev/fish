@@ -1800,12 +1800,6 @@ function guided(f: Ref<File>): Hit[] {
     const stack = x.kind === "ident" || x.kind === "ref" ? x.name : undefined;
     if (stack !== undefined && (stack === "DisposableStack" || stack === "AsyncDisposableStack") && !f.bound.has(stack)) hits.push(guide("G12", x.start, x.end));
   }
-  for (const s of f.top) {
-    const body = f.items[s]!.body;
-    const top = (f.items[s]!.kind === "export" || f.items[s]!.kind === "declare") && body !== undefined && kindAt(f, body) !== "" ? body : s;
-    const expr = f.items[top]!.expr;
-    if (f.items[top]!.kind === "expr" && !(kindAt(f, expr) === "string") && !callsMain(f, expr)) hits.push(guide("G7", f.items[top]!.start, f.items[top]!.end));
-  }
   const scopes = scopesOf(f);
   const dictionary = new Dictionaries(f);
   let extended = new Set<string>();
@@ -1862,15 +1856,6 @@ function stringy(f: Ref<File>, scopes: Ref<Scopes>, use: usize): boolean {
   const d: Ref<Item> = f.items[b.declarator]!;
   const init = d.init;
   return (holder !== undefined && f.items[holder]!.kind === "forIn" && f.items[b.let]!.key === "left") || typeName(f, d.type, "string") || (init !== undefined && (literalKind(f, init) === "string" || f.items[init]!.kind === "template"));
-}
-
-// `main()` at the top level, or `main().catch(...)`, which a Fish program's `main` replaces.
-function callsMain(f: Ref<File>, e: usize | undefined): boolean {
-  if (e === undefined || f.items[e]!.kind !== "call") return false;
-  const callee = f.items[e]!.callee;
-  if (named(f, callee, "main")) return true;
-  const name = nameAt(f, callee);
-  return callee !== undefined && f.items[callee]!.kind === "member" && (name === "catch" || name === "then") && callsMain(f, f.items[callee]!.object);
 }
 
 // The class extended, by name, seeing through type arguments as in `extends Base<string>`.
