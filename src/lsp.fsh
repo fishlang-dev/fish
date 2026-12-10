@@ -6,6 +6,7 @@ import type { Checked } from "./check.fsh";
 import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { extractable, extractFunction } from "./extract.fsh";
+import { throwFixes } from "./throwfix.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { Importable, offered } from "./completion.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Fn, type Member, type Typed } from "./navigate.fsh";
@@ -27,7 +28,7 @@ import { compiledOf } from "./emit.fsh";
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean; diagnostics?: { code?: string }[] }; name?: string;
   initializationOptions?: Options; settings?: { fsh?: Settings };
   capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
   // A code action being resolved, as `textDocument/codeAction` gave it.
@@ -668,11 +669,12 @@ const CAPABILITIES = {
   callHierarchyProvider: true, implementationProvider: true, typeDefinitionProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, documentRangeFormattingProvider: true,
   codeLensProvider: { resolveProvider: false },
-  codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
+  codeActionProvider: { codeActionKinds: ["quickfix", "refactor.extract"], resolveProvider: true },
 };
 
 const EXTRACT = "Extract function";
 const EXTRACT_KIND = "refactor.extract.function";
+const QUICKFIX = "quickfix";
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
 // the open documents leaves one alone while they read the same, whether or not its check is held.
@@ -977,8 +979,8 @@ class Server {
     }
   }
 
-  // "Extract function" for a selection of statements. Making its edit checks the program twice, so
-  // a client that resolves actions is given the action alone, and the edit once it is picked.
+  // The quick fixes for an unhandled error at the range, and "Extract function" for a selection of
+  // statements.
   actions(params: Ref<Params>): Reply {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
@@ -986,11 +988,45 @@ class Server {
     if (text === undefined || range === undefined || !uri.startsWith("file:")) return { result: "[]" };
     const start = offsetOf(text!, range!.start);
     const end = offsetOf(text!, range!.end);
-    if (end <= start || !extractable(text!, start, end)) return { result: "[]" };
-    if (this.resolvesEdits) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }]) };
+    let found = this.throwActions(uri, params, start, end);
+    if (end > start && extractable(text!, start, end)) found.push(this.extraction(uri, range!, start, end));
+    return { result: `[${found.join(",")}]` };
+  }
+
+  // "Extract function", as JSON. Making its edit checks the program twice, so a client that
+  // resolves actions is given the action alone, and the edit once it is picked.
+  extraction(uri: string, range: Ref<Range>, start: usize, end: usize): string {
+    if (this.resolvesEdits) return JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range.clone() } });
     const made = this.extracted(uri, start, end);
-    if ("reason" in made) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }]) };
-    return { result: `[{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}]` };
+    if ("reason" in made) return JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } });
+    return `{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}`;
+  }
+
+  // The quick fixes for a call whose error nothing handles, each as JSON with its edit, sought only
+  // where the client says an E0602 error is, since each is tried against the checker.
+  throwActions(uri: string, params: Ref<Params>, start: usize, end: usize): string[] {
+    let out: string[] = [];
+    const listed: Ref<{ code?: string }[] | undefined> = params.context?.diagnostics;
+    if (listed === undefined || !listed!.some((d) => d.code === "E0602")) return out;
+    const text = this.documents.get(uri) ?? "";
+    try {
+      const path = resolve(fileURLToPath(uri));
+      let open = new Map<string, string>();
+      for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      let lines = new Lines();
+      for (const fix of throwFixes(path, text, open, start, end)) {
+        if (fix.disabled !== undefined) {
+          out.push(JSON.stringify({ title: fix.title, kind: QUICKFIX, disabled: { reason: fix.disabled! } }));
+          continue;
+        }
+        let edits: { range: Range; newText: string }[] = [];
+        for (const d of fix.edits) edits.push({ range: { start: position(lines, path, text, d.start), end: position(lines, path, text, d.end) }, newText: d.text });
+        out.push(`{"title":${JSON.stringify(fix.title)},"kind":${JSON.stringify(QUICKFIX)},"edit":{"changes":{${JSON.stringify(uri)}:${JSON.stringify(edits)}}}}`);
+      }
+    } catch (e) {
+      failed(`fishc couldn't make the quick fixes for ${uri}: ${(e as { message: string }).message}`);
+    }
+    return out;
   }
 
   // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
