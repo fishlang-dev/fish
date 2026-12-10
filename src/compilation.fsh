@@ -322,6 +322,9 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // The name JavaScript gives each arrow, from where it is written or the function it stands for,
+  // which `console.log` prints it under.
+  arrowNames: NodeMap<Expr, string>;
   // The arguments given for a package's callback parameters, which may throw: JS gets the error
   // as an exception, and the call throws a JsError.
   jsThrowing: NodeSet<Expr>;
@@ -620,6 +623,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),

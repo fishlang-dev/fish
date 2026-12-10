@@ -3,7 +3,7 @@ import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { sourceOf, type Source } from "./diag.fsh";
-import { TypeSet, literalText, type ClassRecord, type FixedType, integerInfo, type ArrayType, type MapType, type DynType, type Field, isFloat, isInteger, type ClassType, type Integer, type ObjectType, type UnionType, type LiteralType, type VariantType, type BrandType, type Refinement, refinementWants, type Type } from "./typing.fsh";
+import { TypeSet, literalText, type ClassRecord, type FixedType, integerInfo, type ArrayType, type MapType, type DynType, type Field, isFloat, isInteger, type ClassType, type Integer, type ObjectType, type UnionType, type LiteralType, type VariantType, type BrandType, type ClosureType, type Refinement, refinementWants, type Type } from "./typing.fsh";
 import { type CodegenHost, FARG, FARG_KINDS, BUILT_IN, JsonField, floatConstant, keyAt, quoted, typeOwner } from "./emit.fsh";
 import { Dynamic } from "./dynamic.fsh";
 import { Arrays } from "./arrays.fsh";
@@ -354,6 +354,14 @@ export class Rendering<H extends CodegenHost> {
     return node;
   }
 
+  // A function's tree: its label in brackets, anonymous when it has none.
+  functionTree(this: Mut<this>, label: string | undefined): string {
+    const node = this.host.temp();
+    const line = `${node} = call ptr @fsh_rt_insp_text(ptr ${this.host.cString(`[${label ?? "Function (anonymous)"}]`)})`;
+    this.host.emit(line);
+    return node;
+  }
+
   inspectScalar(this: Mut<this>, v: string, t: Type): string {
     const node = this.host.temp();
     const literal = this.host.recOf(t);
@@ -413,6 +421,17 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(line);
       const part = this.glueCode().writtenPart(written, t, (cg, x) => { const held = cg.tables.typing.rec(x); return held.kind === "ref" ? held.to : undefined; }) ?? to;
       return this.inspectTree(held, part, "%d");
+    }
+    // A function prints as Node prints one, `[Function: f]`, at any depth; a stored callable as
+    // the function its vtable's slot after its call inspects.
+    if (r.kind === "closure") return this.functionTree(this.host.tables.typing.functionLabels.get(t as ClosureType));
+    if (r.kind === "dyn" && this.host.tables.typing.callableOf.has(r.of)) {
+      const [data, table, node] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${data} = extractvalue ${DYN} ${v}, 0`);
+      this.host.emit(`${table} = extractvalue ${DYN} ${v}, 1`);
+      const line0 = `${node} = call ptr ${this.dynamic().vslot(table, 1)}(ptr ${data}, i64 %d)`;
+      this.host.emit(line0);
+      return node;
     }
     // A typed array prints as an array under its name, an ArrayBuffer and a Buffer as their bytes
     // in hex.

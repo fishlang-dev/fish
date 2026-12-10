@@ -5556,6 +5556,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const movedName = moved.length > 0 ? moved[0]!.name : undefined;
     const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws);
     const type = madeBy(this.cx.tables.typing, closureType, this.cx.tables.arenas.instanceOf(innerId).symbol);
+    // Printed as Node prints it: an async one, or one standing for an async function, as such.
+    const shownName = this.cx.tables.arrowNames.get(e);
+    const runsAsync = e.async || (this.cx.tables.madeArrows.has(e) && this.cx.tables.typing.kindOf(returns) === "future");
+    this.cx.tables.typing.functionLabels.set(closureType, `${runsAsync ? "AsyncFunction" : "Function"}${shownName !== undefined && shownName !== "" ? `: ${shownName}` : " (anonymous)"}`);
     // One throwing what the function type it is given as doesn't take can't be given as it.
     const given = expected !== undefined ? this.cx.tables.typing.rec(expected) : undefined;
     const givenThrows = given !== undefined ? given.throws : undefined;

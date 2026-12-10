@@ -978,8 +978,8 @@ export class Typing {
   }
 
   // The part of a type that `console.log` can't print as Node's util.inspect would, or undefined:
-  // every value but functions, handles and other runtime objects prints, a type parameter in each
-  // instance once it is concrete.
+  // every value but handles and other runtime objects prints, a type parameter in each instance once
+  // it is concrete.
   uninspectable(t: Type): Type | undefined {
     let seen = new TypeSet<Type>();
     return this.uninspectableIn(t, seen);
@@ -1012,6 +1012,11 @@ export class Typing {
       // What an unknown holds prints, as nothing that doesn't goes in.
       case "unknown":
         return undefined;
+      // A function prints as its name, a stored callable as the function it holds.
+      case "closure":
+        return undefined;
+      case "dyn":
+        return this.callableOf.has(r.of) ? undefined : t;
       case "array":
       case "fixed":
         return this.uninspectableIn(r.element, seen);
@@ -2689,6 +2694,7 @@ export class Typing {
     if (t === undefined) {
       t = this.made<ClosureType>({ kind: "closure", name: shown, params: [], returns: "void", fields: [], concrete: true, generic: name }, `generic function ${name}`);
       this.genericValues.set(name, t);
+      this.functionLabels.set(t, `Function: ${name}`);
     }
     return t;
   }
@@ -4016,6 +4022,8 @@ export class Typing {
   // The instance each closure, future and generator type is made for: what tells it apart from
   // others of its signature, which show alike.
   madeFor = new TypeMap<Exclude<Type, string>, string>();
+  // How `console.log` prints each closure, as Node does inside its brackets: `Function: f`.
+  functionLabels = new TypeMap<ClosureType, string>();
   private describing = false;
 
   // `show`, but with closures, futures and generators anywhere in the type named by the instance

@@ -222,6 +222,8 @@ export class Interop<C extends Context> {
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    // Printed, it is the function it calls, under that function's own name.
+    this.ctx.tables().arrowNames.setId(arrow.id, written.slice(written.lastIndexOf(".") + 1));
     return arrow;
   }
 

@@ -27,10 +27,66 @@ function main() {
   console.log(p, q);
 }
 // case: print_function
-// error: printing a function isn't supported yet
+// expect: [Function: f]
 function main() {
   const f = (x: i64) => x;
   console.log(f);
+}
+// case: print_function_names
+// expect: [Function: double] [Function: inner] [Function: named] [AsyncFunction: later]
+// expect: [ [Function (anonymous)] ] { add: [Function: add], n: 1 }
+// expect: [Function: get]
+function double(x: i64): i64 {
+  return x * 2;
+}
+class Counter {
+  n = 1;
+  get(): i64 {
+    return this.n;
+  }
+}
+function main() {
+  function inner(): i64 {
+    return 1;
+  }
+  const g = function named(): i64 {
+    return 2;
+  };
+  const later = async (): Promise<i64> => 3;
+  console.log(double, inner, g, later);
+  const fs = [(): i64 => 1];
+  console.log(fs, { add: (a: i64, b: i64): i64 => a + b, n: 1 });
+  const c = new Counter();
+  const get = c.get;
+  console.log(get);
+}
+// case: print_function_stored
+// expect: Button { label: 'ok', onClick: [Function: handler] }
+// expect: Button { label: 'no', onClick: [Function (anonymous)] }
+class Button {
+  label: string;
+  onClick: () => void;
+  constructor(label: string, onClick: () => void) {
+    this.label = label;
+    this.onClick = onClick;
+  }
+}
+function main() {
+  const handler = () => {};
+  console.log(new Button("ok", handler));
+  console.log(new Button("no", () => {}));
+}
+// case: print_function_format_s
+// error: a function formatted with '%s' isn't printed as JavaScript prints it; use '%O', or pass it on its own
+function main() {
+  const f = (x: i64) => x;
+  console.log("%s", f);
+}
+// case: print_function_format_appended
+// expect: f is [Function: f]
+function main() {
+  const f = (x: i64) => x;
+  console.log("f is", f);
 }
 // case: print_spelling_everywhere
 // expect: { b: null }
