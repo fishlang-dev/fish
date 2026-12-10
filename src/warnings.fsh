@@ -2,17 +2,19 @@ import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type
 import type { Tables } from "./compilation.fsh";
 import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
 import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
-import { nodeIdOf } from "./walk.fsh";
+import { forEachChild, nodeIdOf } from "./walk.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
 import { STD_BASE } from "./std.fsh";
+import { isQueryCall } from "./taint.fsh";
 
 // What the compiler reports without failing the build: variables and parameters nothing reads,
-// statements control can never reach, calls that block an async function's thread, and state an
-// await's cancellation could leave half-changed.
+// statements control can never reach, calls that block an async function's thread, database
+// queries run once per row of another query, and state an await's cancellation could leave
+// half-changed.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
 // author can't change them.
@@ -43,7 +45,7 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
   }
   // By where the name is written, since a generic body's instances, and a body checked again,
   // each declare it anew: it is unused only when no declaration of it is used.
-  let found = new Map<usize, { name: string; what: string; used: boolean }>();
+  let found = new Map<usize, { name: string; param: boolean; used: boolean }>();
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
@@ -58,9 +60,8 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
       if (param && required(b)) continue;
       const at = l.param ? paramPattern(node) : variable(node);
       if (at === undefined || at.kind !== "ident" || tables.generated.has(at) || tables.generated.hasId(node.id) || !warnable(at.name)) continue;
-      const what = param ? "parameter" : "variable";
       const seen = found.get(at.start);
-      let entry = seen !== undefined ? seen : { name: at.name, what, used: false };
+      let entry = seen !== undefined ? seen : { name: at.name, param, used: false };
       entry.used = entry.used || used.has(lid);
       found.set(at.start, entry);
     }
@@ -72,10 +73,11 @@ export function warnings(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, requi
     if (!inStd(tables, b.start) && !tables.generated.has(b)) unreachableIn(tables, b.body, i, broken, continued, exhaustive, unreachable);
   }
   let all: CompileError[] = [];
-  for (const [start, e] of found) if (!e.used) all.push(new CompileError("W0001", `unused ${e.what} '${e.name}'; if it's intentional, name it '_${e.name}'`, start, start + e.name.length));
+  for (const [start, e] of found) if (!e.used) all.push(catalogued("W0001", e.param ? "warnings.unusedParameter" : "warnings.unusedVariable", [e.name], start, start + e.name.length));
   all = all.concat([...unreachable.values()]);
   all = all.concat(blockingCalls(tables, compiled));
   all = all.concat(deprecatedCalls(tables, compiled));
+  all = all.concat(queriesInLoops(tables, compiled));
   all = all.concat(unusedThrows(tables, compiled, signed));
   all = all.concat(unusedResults(tables, compiled, mustUse));
   all = all.concat(rustBorrows(tables, compiled));
@@ -115,19 +117,22 @@ function unreachableIn(tables: Ref<Tables>, stmts: Ref<Stmt[]>, i: Ref<Instance>
     for (let j = k + 1; j < stmts.length; j++) {
       const x: Ref<Stmt> = stmts[j]!;
       if (HOISTED.has(x.kind) || (x.kind === "let" && variable(x) === undefined) || tables.generated.has(x)) continue;
-      if (x.start < STD_BASE) out.set(x.start, new CompileError("W0002", `unreachable code after ${why}`, x.start, x.end));
+      if (x.start < STD_BASE) out.set(x.start, JUMPS.has(why) ? catalogued("W0002", "warnings.unreachableAfterJump", [why], x.start, x.end) : catalogued("W0002", `warnings.unreachableAfter${why}`, [], x.start, x.end));
       break;
     }
     return;
   }
 }
 
+const JUMPS = new Set(["return", "throw", "break", "continue"]);
+
 // Declarations that stand anywhere in their block, as TypeScript's hoisting allows.
 const HOISTED = new Set(["empty", "function", "typeAlias", "interface", "class", "enum", "declare"]);
 
-// What leaves a statement for good: a jump, a call typed `never`, or a compound statement every
-// path of which leaves, as `alwaysReturns` in flow.fsh decides but with `break` and `continue`
-// leaving too, since neither falls through to the next statement. A `break` of the statement
+// What leaves a statement for good: a jump, by its keyword, or else, by the end of the key of the
+// message saying so, a call typed `never` or a compound statement every path of which leaves, as
+// `alwaysReturns` in flow.fsh decides but with `break` and `continue` leaving too, since neither
+// falls through to the next statement. A `break` of the statement
 // itself, as of a loop or a labeled block, lets control reach what follows.
 function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): string | undefined {
   switch (s.kind) {
@@ -135,17 +140,17 @@ function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref
     case "throw":
     case "break":
     case "continue":
-      return `'${s.kind}'`;
+      return s.kind;
     case "expr": {
       if (s.expr.kind !== "call") return undefined;
       const t = i.types.get(s.expr);
       const callee = arenas.instanceOf(i.calls.get(s.expr));
       const returns = t !== undefined ? t : callee !== undefined ? callee.returns : undefined;
-      return returns === "never" ? "a call that never returns" : undefined;
+      return returns === "never" ? "Call" : undefined;
     }
     case "if":
       if (s.else === undefined) return undefined;
-      return listLeaves(arenas, s.then, i, broken, continued, exhaustive) !== undefined && listLeaves(arenas, s.else, i, broken, continued, exhaustive) !== undefined ? "an 'if' whose branches all leave" : undefined;
+      return listLeaves(arenas, s.then, i, broken, continued, exhaustive) !== undefined && listLeaves(arenas, s.else, i, broken, continued, exhaustive) !== undefined ? "If" : undefined;
     case "block":
     case "unsafe":
       return listLeaves(arenas, s.body, i, broken, continued, exhaustive);
@@ -153,7 +158,7 @@ function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref
       return broken.has(s) ? undefined : leaves(arenas, s.body, i, broken, continued, exhaustive);
     case "try": {
       const block = listLeaves(arenas, s.block, i, broken, continued, exhaustive) !== undefined && (s.handler === undefined || listLeaves(arenas, s.handler, i, broken, continued, exhaustive) !== undefined);
-      return block || (s.finalizer !== undefined && listLeaves(arenas, s.finalizer, i, broken, continued, exhaustive) !== undefined) ? "a 'try' every path of which leaves" : undefined;
+      return block || (s.finalizer !== undefined && listLeaves(arenas, s.finalizer, i, broken, continued, exhaustive) !== undefined) ? "Try" : undefined;
     }
     case "while":
       return isTrue(s.cond) && !broken.has(s) ? LOOP : undefined;
@@ -165,13 +170,13 @@ function leaves(arenas: Ref<Arenas>, s: Ref<Stmt>, i: Ref<Instance>, broken: Ref
     case "switch":
       // Every case falls through to the last body, so it decides, provided some case runs.
       if (s.cases.length === 0 || broken.has(s) || !(s.cases.some((c) => c.test === undefined) || exhaustive.has(s))) return undefined;
-      return listLeaves(arenas, s.cases[s.cases.length - 1]!.body, i, broken, continued, exhaustive) !== undefined ? "a 'switch' whose cases all leave" : undefined;
+      return listLeaves(arenas, s.cases[s.cases.length - 1]!.body, i, broken, continued, exhaustive) !== undefined ? "Switch" : undefined;
     default:
       return undefined;
   }
 }
 
-const LOOP = "a loop nothing breaks out of";
+const LOOP = "Loop";
 
 // What leaves the first statement of these that leaves, after which the rest can't run.
 function listLeaves(arenas: Ref<Arenas>, stmts: Ref<Stmt[]>, i: Ref<Instance>, broken: Ref<NodeSet<Stmt>>, continued: Ref<NodeSet<Stmt>>, exhaustive: Ref<NodeSet<Stmt>>): string | undefined {
@@ -248,7 +253,7 @@ function blockingIn(tables: Ref<Tables>, id: InstanceId, entry: boolean, chains:
     // `readFileSyncText`.
     const written = /^[\w$.]+(?=\s*(<.*>)?\s*\()/.exec(textAt(tables.files, span));
     if (written !== null) chain[0] = written[0];
-    out.set(span.start, new CompileError("W0004", blockingMessage(chain), span.start, span.end));
+    out.set(span.start, chain.length === 1 ? catalogued("W0004", "warnings.blocking", [chain[0]!], span.start, span.end) : catalogued("W0004", "warnings.blockingThrough", [chain[0]!, chain[chain.length - 1]!, chain.join(" -> ")], span.start, span.end));
   }
   for (const c of inlineClosures(tables, id)) blockingIn(tables, c, entry, chains, out);
 }
@@ -346,15 +351,18 @@ function unstableUse(tables: Ref<Tables>, callee: InstanceId, at: Span): void {
   if (user === undefined || (owner !== undefined && owner!.pkg === user!.pkg)) return;
   const { name, feature, note } = b.unstable;
   if (user!.unstable !== undefined && user!.unstable!.includes(feature)) return;
-  throw new CompileError("E0912", `'${name}' is unstable${note !== "" ? `: ${note}` : ""}; to use it, enable its feature in fish.toml with unstable = ["${feature}"] under [package]`, at.start, at.end, { message: `'${name}' is marked unstable here`, start: b.start, end: b.end });
+  let e = note !== "" ? catalogued("E0912", "warnings.unstableNote", [name, note, feature], at.start, at.end) : catalogued("E0912", "warnings.unstable", [name, feature], at.start, at.end);
+  e.note = noted("warnings.unstableHere", [name], b.start, b.end);
+  throw e;
 }
 
 function deprecatedUse(tables: Ref<Tables>, callee: InstanceId, at: Span, out: Mut<Map<usize, CompileError>>): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
   if (b.deprecated === undefined || inStd(tables, at.start)) return;
   const { name, note } = b.deprecated;
-  const message = `'${name}' is deprecated${note !== "" ? `: ${note}` : ""}`;
-  out.set(at.start, new CompileError("W0006", message, at.start, at.end, { message: `'${name}' is marked deprecated here`, start: b.start, end: b.end }));
+  let w = note !== "" ? catalogued("W0006", "warnings.deprecatedNote", [name, note], at.start, at.end) : catalogued("W0006", "warnings.deprecated", [name], at.start, at.end);
+  w.note = noted("warnings.deprecatedHere", [name], b.start, b.end);
+  out.set(at.start, w);
 }
 
 // Each `throws` clause, or JSDoc `@throws` tag, of a function no instance of which raises an error
@@ -371,7 +379,7 @@ function unusedThrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, signed: 
     if ((b.closure !== undefined && b.closure!.made === true) || signed(b)) continue;
     const [start, end] = [b.throws!.start, b.throws!.end];
     const seen = found.get(start);
-    const name = b.closure !== undefined && b.closure!.self === undefined ? "this closure" : `'${b.name}'`;
+    const name = b.closure !== undefined && b.closure!.self === undefined ? "" : b.name;
     let entry = seen !== undefined ? seen : { name, at: { start, end }, doc: start < b.start, raises: false };
     entry.raises = entry.raises || i.raises.size > 0;
     found.set(start, entry);
@@ -379,8 +387,8 @@ function unusedThrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, signed: 
   let out: CompileError[] = [];
   for (const e of found.values()) {
     if (e.raises) continue;
-    const fix = e.doc ? "remove the '@throws' tag" : "remove the 'throws' clause";
-    out.push(new CompileError("W0007", `${e.name} declares that it throws, but nothing in it can throw; ${fix}`, e.at.start, e.at.end));
+    const key = `warnings.throwsUnused${e.name === "" ? "Closure" : ""}${e.doc ? "Doc" : ""}`;
+    out.push(catalogued("W0007", key, e.name === "" ? [] : [e.name], e.at.start, e.at.end));
   }
   return out;
 }
@@ -406,8 +414,10 @@ function unusedResults(tables: Ref<Tables>, compiled: Ref<InstanceId[]>, mustUse
       const typeNote = mustUse(gives);
       const note = called.mustUse ?? typeNote;
       if (note === undefined) return;
-      const what = called.mustUse !== undefined ? `the result of '${called.name}'` : e.kind === "new" ? `this new '${tables.typing.show(gives)}'` : `the '${tables.typing.show(gives)}' '${called.name}' gives`;
-      out.set(e.start, new CompileError("W0008", `${what} is dropped, but '@mustUse' says to use it${note !== "" ? `: ${note}` : ""}; use it, or write 'void' before the call to drop it on purpose`, e.start, e.end));
+      const what = called.mustUse !== undefined ? "Result" : e.kind === "new" ? "New" : "Given";
+      let args = called.mustUse !== undefined ? [called.name] : e.kind === "new" ? [tables.typing.show(gives)] : [tables.typing.show(gives), called.name];
+      if (note !== "") args.push(note);
+      out.set(e.start, catalogued("W0008", `warnings.mustUse${what}${note !== "" ? "Note" : ""}`, args, e.start, e.end));
     });
   }
   return [...out.values()];
@@ -426,7 +436,7 @@ function rustBorrows(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileE
       if (!before.trimEnd().endsWith("&")) continue;
       const amp = p.pattern.end + (before.lastIndexOf("&") as usize);
       const written = textAt(tables.files, { start: p.type.start, end: p.type.end });
-      out.set(p.type.start, new CompileError("W0011", `'&${written}' is an intersection of one type, so this parameter takes '${written}' owned; to borrow it, write 'Ref<${written}>', or 'Mut<${written}>' for Rust's '&mut'`, amp, p.type.end));
+      out.set(p.type.start, catalogued("W0011", "warnings.rustBorrow", [written], amp, p.type.end));
     }
   }
   return [...out.values()];
@@ -437,9 +447,110 @@ function inStd(tables: Ref<Tables>, offset: usize): boolean {
   return offset >= STD_BASE || stdModuleAt(tables.files, offset) !== undefined;
 }
 
-function blockingMessage(chain: Ref<string[]>): string {
-  const called = chain[0]!;
-  const fix = "call it inside 'spawnBlocking(() => ...)' to run it on the blocking pool";
-  if (chain.length === 1) return `'${called}' blocks the thread this async function runs on; ${fix}`;
-  return `'${called}' blocks the thread this async function runs on, by calling '${chain[chain.length - 1]!}' (${chain.join(" -> ")}); ${fix}`;
+// Each database query a function makes inside a loop over the rows of another query, by where it
+// is written: an N+1 pattern, one round trip per row where one query could fetch them all. A loop
+// is a `for...of` over query results, a counting `for` whose test reads them, or a callback given
+// to one of their array methods. A query a function called from the loop makes isn't followed.
+function queriesInLoops(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): CompileError[] {
+  let queries = new Set<InstanceId>();
+  for (const id of compiled) if (isQueryCall(tables, id)) queries.add(id);
+  if (queries.size === 0) return [];
+  let out = new Map<usize, CompileError>();
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (i.retired === true || inStd(tables, b.start) || tables.generated.has(b)) continue;
+    let made: Span[] = [];
+    queriesIn(tables, queries, id, b.start, b.end, made);
+    if (made.length === 0) continue;
+    const rows = rowLocals(tables, id, made);
+    loopsIn(tables, id, made, rows, { of: "stmts", node: b.body }, out);
+  }
+  return [...out.values()];
+}
+
+// Array methods that call their callback once per element.
+const EACH = new Set(["forEach", "map", "flatMap", "filter", "reduce", "some", "every", "find", "findIndex"]);
+
+// Finds the loops over query results under `n`; `made` are the queries the instance makes.
+function loopsIn(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: Ref<Set<LocalId>>, n: AnyNode, out: Mut<Map<usize, CompileError>>): void {
+  if (n.of === "expr") {
+    const e = n.node;
+    // A closure is looked into as an instance of its own.
+    if (e.kind === "arrow" || e.kind === "function" || e.kind === "class") return;
+    if (e.kind === "call" && e.callee.kind === "member" && EACH.has(e.callee.name) && e.args.length > 0 && fromRows(tables, id, made, rows, e.callee.object)) perRow(made, e.callee.object, e.args[0]!.start, e.end, out);
+  } else if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "function" || s.kind === "class") return;
+    if (s.kind === "forOf" && fromRows(tables, id, made, rows, s.right)) perRow(made, s.right, s.right.end, s.end, out);
+    if (s.kind === "for" && s.test !== undefined && fromRows(tables, id, made, rows, s.test)) perRow(made, s.test, s.test.end, s.end, out);
+  }
+  forEachChild(n, (c) => loopsIn(tables, id, made, rows, c, out));
+}
+
+// Warns at each query made between `start` and `end`, which runs once per row of `over`.
+function perRow(made: Ref<Span[]>, over: Ref<Expr>, start: usize, end: usize, out: Mut<Map<usize, CompileError>>): void {
+  for (const at of made) {
+    if (at.start < start || at.end > end || out.has(at.start)) continue;
+    let w = catalogued("W0020", "warnings.queryInLoop", [], at.start, at.end);
+    w.note = noted("warnings.loopOverQuery", [], over.start, over.end);
+    out.set(at.start, w);
+  }
+}
+
+// The query calls written between `start` and `end` in an instance, and in the closures written there.
+function queriesIn(tables: Ref<Tables>, queries: Ref<Set<InstanceId>>, id: InstanceId, start: usize, end: usize, found: Mut<Span[]>): void {
+  const i = tables.arenas.instanceOf(id);
+  for (const at of i.calls.ids()) {
+    if (!queries.has(i.calls.getById(at)!) || tables.generated.hasId(at)) continue;
+    const span = i.calls.spanById(at);
+    if (span !== undefined && span.start >= start && span.end <= end) found.push(span);
+  }
+  if (i.inner === undefined) return;
+  for (const c of i.inner) {
+    const x = tables.arenas.instanceOf(c);
+    const b = bodyOf(tables.arenas, x);
+    if (x.retired !== true && b.closure !== undefined && b.closure.parent === id && b.start >= start && b.end <= end) queriesIn(tables, queries, c, b.start, b.end, found);
+  }
+}
+
+// The locals a `let` binds to query results, or to values read from them, as `rows.filter(...)`.
+function rowLocals(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>): Set<LocalId> {
+  const i = tables.arenas.instanceOf(id);
+  let rows = new Set<LocalId>();
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const [node, lid] of i.locals) {
+      if (!rows.has(lid) && letFromRows(tables, id, made, rows, node)) {
+        rows.add(lid);
+        grew = true;
+      }
+    }
+  }
+  return rows;
+}
+
+// Whether an expression gives query results: it makes a query, or reads a local holding them.
+function fromRows(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: Ref<Set<LocalId>>, e: Ref<Expr>): boolean {
+  if (e.kind === "binary") return fromRows(tables, id, made, rows, e.left) || fromRows(tables, id, made, rows, e.right);
+  if (made.some((q) => q.start >= e.start && q.end <= e.end)) return true;
+  const local = rootLocal(tables.arenas.instanceOf(id), e);
+  return local !== undefined && rows.has(local);
+}
+
+// Whether a node is a `let` initialized with query results.
+function letFromRows(tables: Ref<Tables>, id: InstanceId, made: Ref<Span[]>, rows: Ref<Set<LocalId>>, s: Ref<Expr | Stmt | Param | ObjectProp>): boolean {
+  if (!("kind" in s) || s.kind !== "let") return false;
+  const d: Ref<Declarator> = s.declarations[0]!;
+  return d.init !== undefined && fromRows(tables, id, made, rows, d.init);
+}
+
+// The local a chain of awaits, member reads, indexes and method calls starts from.
+function rootLocal(i: Ref<Instance>, e: Ref<Expr>): LocalId | undefined {
+  if (e.kind === "unary" && e.op === "await") return rootLocal(i, e.operand);
+  if (e.kind === "nonNull" || e.kind === "as" || e.kind === "satisfies") return rootLocal(i, e.expr);
+  if (e.kind === "member" || e.kind === "index") return rootLocal(i, e.object);
+  if (e.kind === "call" && e.callee.kind === "member") return rootLocal(i, e.callee.object);
+  return e.kind === "ident" ? i.locals.get(e) : undefined;
 }

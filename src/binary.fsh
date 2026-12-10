@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, Expr, PropertyName, TypeNode } from "./parser.fsh";
 
 // `@derive(Binary)`: the wire codec written for a class as Fish source, its fields in declaration
@@ -21,14 +21,14 @@ export function binaryOptions(d: Ref<Expr>): BinaryOptions {
   let options: BinaryOptions = { little: false, prefix: 4 };
   if (d.kind !== "call") return options;
   const arg: Ref<Expr> | undefined = d.args.length === 1 ? d.args[0]! : undefined;
-  if (arg === undefined || arg.kind !== "object") throw new CompileError("E1104", "'@binary' takes its options as an object, as in '@binary({ endian: \"little\", length: \"u16\" })'", d.start, d.end);
+  if (arg === undefined || arg.kind !== "object") throw catalogued("E1104", "binary.optionsObject", [], d.start, d.end);
   for (const p of arg.props) {
     const key = p.kind === "property" ? keyName(p.key) : "";
     const value: Ref<Expr> | undefined = p.kind === "property" ? p.value : undefined;
     const text = value !== undefined && value.kind === "string" ? value.value : "";
     if (key === "endian" && (text === "little" || text === "big")) options.little = text === "little";
     else if (key === "length" && PREFIXES.has(text)) options.prefix = PREFIXES.get(text)!;
-    else throw new CompileError("E1104", "'@binary' knows 'endian', \"little\" or \"big\", and 'length', \"u8\", \"u16\" or \"u32\", each written as a string literal", p.start, p.end);
+    else throw catalogued("E1104", "binary.options", [], p.start, p.end);
   }
   return options;
 }
@@ -48,14 +48,14 @@ export function binaryClass(name: string, members: Ref<ClassMember[]>, options: 
   for (const m of members) {
     if (m.kind === "constructor") {
       for (const p of m.params) {
-        if (p.modifiers.length > 0) throw new CompileError("E1104", "'derive(Binary)' reads the fields a class declares; declare this parameter property as a field", p.start, p.end);
+        if (p.modifiers.length > 0) throw catalogued("E1104", "packing.parameterProperty", ["Binary"], p.start, p.end);
       }
     }
     if (m.kind !== "field" || m.modifiers.includes("static")) continue;
     const field: string | undefined = typeof m.name === "string" ? m.name : undefined;
-    if (field === undefined) throw new CompileError("E1104", "'derive(Binary)' needs each field named as written, not computed", m.start, m.end);
-    if (m.modifiers.includes("readonly")) throw new CompileError("E1104", `'derive(Binary)' sets each field as it decodes, so '${field}' can't be readonly`, m.start, m.end);
-    if (m.type === undefined) throw new CompileError("E1104", `'derive(Binary)' needs the type of '${field}' written, such as 'u32', to know its bytes`, m.start, m.end);
+    if (field === undefined) throw catalogued("E1104", "packing.computedField", ["Binary"], m.start, m.end);
+    if (m.modifiers.includes("readonly")) throw catalogued("E1104", "packing.readonlyField", ["Binary", field], m.start, m.end);
+    if (m.type === undefined) throw catalogued("E1104", "binary.untypedField", [field], m.start, m.end);
     const o: BinaryOptions = options.get(field) ?? { little: false, prefix: 4 };
     const t: Ref<TypeNode> = m.type;
     if (fixedElement(t) !== undefined) {
@@ -185,5 +185,5 @@ export function typeText(t: Ref<TypeNode>): string {
 }
 
 function unsupportedType(t: Ref<TypeNode>): CompileError {
-  return new CompileError("E1104", "'derive(Binary)' writes numbers, booleans, strings, 'u8[]', arrays of those, fixed arrays of numbers or booleans, and classes deriving Binary; give this field one of those types", t.start, t.end);
+  return catalogued("E1104", "binary.fieldType", [], t.start, t.end);
 }

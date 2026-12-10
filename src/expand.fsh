@@ -119,11 +119,12 @@ function withJsonDecorators(compilation: Mut<Compilation>, members: Ref<ClassMem
 }
 
 // A derive the compiler implements itself has no source to show, so it stays as its decorator:
-// `@derive(Json)`, and `@c` for a C struct's layout. `Eq`, `Binary`, `MessagePack` and `Cbor` show as the members they add.
+// `@derive(Json)` and `@derive(Copy)`, and `@c` for a C struct's layout. `Eq`, `Binary`, `MessagePack` and `Cbor` show as the members they add.
 /** @throws {CompileError} */
 function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
   let rewrites = new Rewrites();
   const json = parseExpression("derive(Json)", compilation.ids);
+  const copies = parseExpression("derive(Copy)", compilation.ids);
   const c = parseExpression("c", compilation.ids);
   walk({ of: "stmts", node: statements }, (n) => {
     if (n.of !== "stmt") return;
@@ -131,6 +132,7 @@ function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
     if ((d.kind !== "class" && d.kind !== "enum") || d.derives === undefined) return;
     let marks: Expr[] = [];
     if (d.derives!.includes("Json")) marks.push(cloneExpr(json));
+    if (d.derives!.includes("Copy")) marks.push(cloneExpr(copies));
     if (d.derives!.includes("C")) marks.push(cloneExpr(c));
     if (marks.length === 0) return;
     if (d.decorators !== undefined) for (const x of d.decorators!) marks.push(cloneExpr(x));

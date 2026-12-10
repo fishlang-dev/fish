@@ -729,6 +729,13 @@ static inline int posix_spawnp(pid_t *pid, const char *file, const posix_spawn_f
 #ifndef SO_SNDTIMEO
 #define SO_SNDTIMEO 67
 #endif
+#include <stddef.h>
+// wasi-libc declares the socket calls for wasip2, which has sockets, and not for wasip1. Its
+// sockaddr_un has no path, so the runtime's Unix socket code gets one of its own, which no call
+// there accepts.
+#ifdef __wasip2__
+#define sockaddr_un fsh_sockaddr_un
+#else
 static inline int socket(int domain, int type, int protocol) { errno = ENOSYS; return -1; }
 static inline int bind(int fd, const struct sockaddr *at, socklen_t n) { errno = ENOSYS; return -1; }
 static inline int listen(int fd, int backlog) { errno = ENOSYS; return -1; }
@@ -738,6 +745,7 @@ static inline int getsockname(int fd, struct sockaddr *at, socklen_t *n) { errno
 static inline int getpeername(int fd, struct sockaddr *at, socklen_t *n) { errno = ENOSYS; return -1; }
 static inline ssize_t sendto(int fd, const void *data, size_t n, int flags, const struct sockaddr *to, socklen_t len) { errno = ENOSYS; return -1; }
 static inline ssize_t recvfrom(int fd, void *data, size_t n, int flags, struct sockaddr *from, socklen_t *len) { errno = ENOSYS; return -1; }
+#endif
 struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
 #else
 #include <netdb.h>
@@ -761,18 +769,63 @@ static int32_t fsh_counting = 1;
 static int32_t fsh_counting = -1;
 #endif
 
+// FISH_LEAK_CHECK=1, which `fishc test` gives each test it checks, counts blocks as FISH_LEAKS=1
+// does, and also reports tasks still running when main ended and files left open.
+static int32_t fsh_leak_check_asked(void) {
+  const char *check = getenv("FISH_LEAK_CHECK");
+  return check && check[0] == '1';
+}
+
 static int32_t fsh_counts(void) {
   int32_t counting = __atomic_load_n(&fsh_counting, __ATOMIC_RELAXED);
   if (counting < 0) {
     const char *check = getenv("FISH_LEAKS");
     const char *allocs = getenv("FISH_ALLOCS");
-    counting = (check && check[0] == '1') || (allocs && allocs[0] == '1');
+    counting = (check && check[0] == '1') || fsh_leak_check_asked() || (allocs && allocs[0] == '1');
     __atomic_store_n(&fsh_counting, counting, __ATOMIC_RELAXED);
   }
   return counting;
 }
 // Set when the program ends with tasks still running, whose memory is never freed.
 static int32_t fsh_abandoned = 0;
+// Whether this run is a test's that FISH_LEAK_CHECK asked to check, and how many tasks were still
+// running when main ended, dropped where they stopped.
+static int32_t fsh_test_checks = 0;
+static int64_t fsh_tasks_left = 0;
+
+#if !defined(_WIN32) && !defined(__wasi__)
+// Only descriptors below FSH_FDS are checked: one a test leaves open above it goes unseen.
+#define FSH_FDS 1024
+// The descriptors open as the program started, which it was handed rather than opened.
+static uint8_t fsh_fds_before[FSH_FDS];
+#endif
+
+// Read before main and before any thread, so the variable can be taken out of the environment:
+// a program the test runs is not checked as the test is. Blocks are counted from the first, which
+// may come before this from a top-level const, as fsh_counts reads the same variable.
+__attribute__((constructor)) static void fsh_leak_check_start(void) {
+  if (!fsh_leak_check_asked()) return;
+  unsetenv("FISH_LEAK_CHECK");
+  fsh_test_checks = 1;
+  __atomic_store_n(&fsh_counting, 1, __ATOMIC_RELAXED);
+#if !defined(_WIN32) && !defined(__wasi__)
+  for (int fd = 0; fd < FSH_FDS; fd++) fsh_fds_before[fd] = fcntl(fd, F_GETFD) != -1;
+#endif
+}
+
+// What a checked test left behind besides blocks, on stderr: tasks still running when main ended,
+// and descriptors it opened and never closed, by number.
+static void fsh_left_report(void) {
+  if (fsh_tasks_left > 0) fprintf(stderr, "fish: left %lld task%s running when main ended\n", (long long)fsh_tasks_left, fsh_tasks_left == 1 ? "" : "s");
+#if !defined(_WIN32) && !defined(__wasi__)
+  int64_t open = 0;
+  for (int fd = 0; fd < FSH_FDS; fd++) open += !fsh_fds_before[fd] && fcntl(fd, F_GETFD) != -1;
+  if (open == 0) return;
+  fprintf(stderr, "fish: left %lld file%s open:", (long long)open, open == 1 ? "" : "s");
+  for (int fd = 0; fd < FSH_FDS; fd++) if (!fsh_fds_before[fd] && fcntl(fd, F_GETFD) != -1) fprintf(stderr, " fd %d", fd);
+  fputc('\n', stderr);
+#endif
+}
 // File jobs the blocking pool holds, whose memory is still live when a program ends mid-read.
 static int64_t fsh_pool_busy = 0;
 // Set once runtime teardown begins; checked before injecting tasks or aborting process.shutdown.
@@ -822,20 +875,36 @@ static void fsh_budget_charge(fsh_budget *b, int64_t size) {
   if (__atomic_add_fetch(&b->bytes, size, __ATOMIC_RELAXED) > b->max_bytes && b->max_bytes > 0) fsh_budget_over(b, 1);
 }
 
+// What fsh_rt_alloc's blocks come from: the system's malloc, or the allocator --allocator names.
+// jemalloc's mallocx is taken over its malloc, which on macOS may not be the one a call binds to;
+// it refuses a size of 0, which malloc allows.
+#if defined(FSH_ALLOC_MIMALLOC)
+#include <mimalloc.h>
+#define fsh_malloc(n) mi_malloc(n)
+#define fsh_free(p) mi_free(p)
+#elif defined(FSH_ALLOC_JEMALLOC)
+#include <jemalloc/jemalloc.h>
+#define fsh_malloc(n) mallocx((n) ? (size_t)(n) : 1, 0)
+#define fsh_free(p) dallocx(p, 0)
+#else
+#define fsh_malloc(n) malloc(n)
+#define fsh_free(p) free(p)
+#endif
+
 void *fsh_rt_alloc(int64_t size) {
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
-  fsh_block *b = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_block) ? NULL : malloc(sizeof(fsh_block) + size);
+  fsh_block *b = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_block) ? NULL : fsh_malloc(sizeof(fsh_block) + size);
   void *p = b ? b + 1 : NULL;
 #elif defined(FSH_HEAP_PROFILE)
-  fsh_hblock *h = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_hblock) ? NULL : malloc(sizeof(fsh_hblock) + size);
+  fsh_hblock *h = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_hblock) ? NULL : fsh_malloc(sizeof(fsh_hblock) + size);
   void *p = h ? h + 1 : NULL;
   if (h) {
     h->size = size;
     fsh_heap_alloc(h);
   }
 #else
-  void *p = malloc(size);
+  void *p = fsh_malloc(size);
 #endif
   if (!p) {
     fputs("out of memory\n", stderr);
@@ -874,7 +943,7 @@ void fsh_rt_free(void *p) {
   if (h->stack != 0) fsh_heap_free(h);
   p = h;
 #endif
-  free(p);
+  fsh_free(p);
 }
 
 // What drops the program's top-level consts at exit, which the leak check runs first, unless tasks
@@ -937,6 +1006,7 @@ __attribute__((destructor)) static void fsh_leaks(void) {
 #else
   if (check && live != 0 && !fsh_abandoned && !held) fprintf(stderr, "fish: leaked %lld allocations\n", (long long)live);
 #endif
+  if (fsh_test_checks && !fsh_abandoned && !fsh_panic_began) fsh_left_report();
 }
 
 typedef struct fsh_str {

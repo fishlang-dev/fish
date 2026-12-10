@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { analyze, indented } from "../../src/main.fsh";
 import { docsPage } from "../../src/apidocs.fsh";
 import { breakingChanges } from "../../src/breaking.fsh";
-import { openapiOf } from "../../src/openapi.fsh";
+import { leftOutWarning, openapiOf } from "../../src/openapi.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { fishc, ran, read, removed, same, scratch } from "./support.fsh";
 
@@ -67,7 +67,7 @@ function documented(src: string): { document: string; left: string[] } {
     const made = analyze(cachedSession(), src, file);
     const got = openapiOf(made.checked.tables, "shop", "1.2.0");
     out.document = indented(got.document);
-    for (const l of got.left) out.left.push(`${src.slice(l.start as i64, l.end as i64)}: ${l.why}`);
+    for (const l of got.left) out.left.push(`${src.slice(l.start as i64, l.end as i64)}: ${leftOutWarning(l, false).message}`);
   } catch (e) {
     assert(false, `the check failed: ${e.message}`);
   }
@@ -173,8 +173,8 @@ test("an openapi document puts a mounted router's routes under its prefixes, a r
   api.route("/users", users);
   let app = new Router();
   app.route("/api", api);
-  app.all("/ping", async (_req) => new Response("pong"));
   app.get("/ping", async (_req): Promise<boolean> => true);
+  app.all("/ping", async (_req) => new Response("pong"));
   app.route("PURGE", "/cache", async (_req) => new Response("gone"));
   const computed = "/computed";
   app.get(computed, async (_req) => new Response("x"));
@@ -187,11 +187,11 @@ test("an openapi document puts a mounted router's routes under its prefixes, a r
 `;
   const made = documented(src);
   const id = `"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]`;
-  const every = ["get", "post", "put", "patch", "delete"].map((m) => `"${m}":{${UNTYPED}}`).join(",");
-  same(made.document, document(`"/api/users":{"get":{${UNTYPED}}},"/api/users/{id}":{"get":{${id},"responses":{${ok(`{"type":"boolean"}`)}}}},"/ping":{${every}}`), "the document");
-  same(made.left.join("\n"), `app.route("PURGE", "/cache", async (_req) => new Response("gone")): OpenAPI has no operation for the method 'PURGE'
-app.get(computed, async (_req) => new Response("x")): its path isn't written as a string
-other.get("/x", async (_req) => new Response("x")): its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable`, "the routes left out");
+  const every = ["post", "put", "patch", "delete"].map((m) => `"${m}":{${UNTYPED}}`).join(",");
+  same(made.document, document(`"/api/users":{"get":{${UNTYPED}}},"/api/users/{id}":{"get":{${id},"responses":{${ok(`{"type":"boolean"}`)}}}},"/ping":{"get":{"responses":{${ok(`{"type":"boolean"}`)}}},${every}}`), "the document");
+  same(made.left.join("\n"), `app.route("PURGE", "/cache", async (_req) => new Response("gone")): this route is left out of the document: OpenAPI has no operation for the method 'PURGE'
+app.get(computed, async (_req) => new Response("x")): this route is left out of the document: its path isn't written as a string
+other.get("/x", async (_req) => new Response("x")): this route is left out of the document: its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable`, "the routes left out");
 }, { timeout: 60_000 });
 
 const BEFORE = `{"openapi":"3.1.0","info":{"title":"t","version":"1"},"paths":{"/users":{"get":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"$ref":"#/components/schemas/User"}}}}}}},"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"$ref":"#/components/schemas/NewUser"}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"$ref":"#/components/schemas/User"}}}}}}},"/users/{id}":{"delete":{"responses":{"204":{"description":"No Content"}}}},"/ping":{"put":{"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"boolean"}}}}}}}},"components":{"schemas":{"NewUser":{"type":"object","properties":{"age":{"type":"number"},"count":{"type":"integer"},"name":{"type":"string"},"role":{"enum":["admin","user"]}},"required":["name"]},"User":{"type":"object","properties":{"email":{"type":"string"},"id":{"type":"integer"},"name":{"type":"string"},"next":{"anyOf":[{"$ref":"#/components/schemas/User"},{"type":"null"}]}},"required":["email","id","name","next"]}}}}`;

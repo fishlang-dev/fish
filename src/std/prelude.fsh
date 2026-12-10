@@ -4,6 +4,11 @@ type TemplateStringsArray = string[];
 function __cellUpdate<T>(value: T, update: (value: T) => T): T {
   return update(value);
 }
+// The checker writes a debug build's 'dbg(x)' as '__dbgShow(x, header)'.
+function __dbgShow<T>(value: T, header: string): T {
+  console.error("%s %O", header, value);
+  return value;
+}
 function* __arrayEntries<T>(xs: Ref<T[]>): Generator<[i64, T]> {
   let i = 0;
   for (const x of xs) {

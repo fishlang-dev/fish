@@ -1,8 +1,10 @@
+import assert from "node:assert";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
-import { ARRAY } from "./layout.fsh";
+import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { isLock, type ClosureType, integerInfo, type ArrayType, type MapType, type FutureType, type InteriorType, type PointerType, type SharedType, type BlockType, isFloat, isInteger, type ObjectType, type Type } from "./typing.fsh";
+import { isLock, type ClosureType, integerInfo, type ArrayType, type MapType, type FutureType, type InteriorType, type PointerType, type SharedType, type BlockType, isFloat, isInteger, type ObjectType, type Type, type UnionType } from "./typing.fsh";
+import { simpleKey } from "./typefns.fsh";
 import { type CodegenHost, Hooks, exprKey, keyAt, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
@@ -350,6 +352,13 @@ export class Cells<H extends CodegenHost> {
   }
 
   keyBits(this: Mut<this>, v: string, key: Type): string {
+    // A tuple, class or enum key is hashed and compared through its own functions, from its address.
+    if (!simpleKey(this.host.tables.typing, key)) {
+      const [slot, bits] = [this.host.alloca(this.host.llvm(key)), this.host.temp()];
+      this.host.emit(`store ${this.host.llvm(key)} ${v}, ptr ${slot}`);
+      this.host.emit(`${bits} = ptrtoint ptr ${slot} to i64`);
+      return bits;
+    }
     const k = this.host.tables.typing.lower(key);
     if (isFloat(k)) {
       const [wide, raw, nan, bits] = [k === "f64" ? this.sameValueZero(v, key) : this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
@@ -423,7 +432,160 @@ export class Cells<H extends CodegenHost> {
     const drop3 = this.host.tables.typing.rec(t).set ? "null" : drop(this.host, value);
     const line = `${made} = call ptr @fsh_rt_map_new(i64 ${size}, i64 ${keyAt}, i64 ${valueAt}, i32 ${chosen}, ptr ${drop2}, ptr ${drop3})`;
     this.host.emit(line);
+    if (!simpleKey(this.host.tables.typing, part2)) {
+      const [hash, same] = this.keyFunctions(part2);
+      this.host.emit(`call void @fsh_rt_map_keyed(ptr ${made}, ptr ${hash}, ptr ${same})`);
+    }
     return made;
+  }
+
+  // The hash and the comparison of a tuple, class or enum key: `@fsh.key.hash.*` takes a key's
+  // address, `@fsh.key.same.*` a stored key's and a looked-up one's, and gives 1 when they are equal.
+  keyFunctions(this: Mut<this>, key: Type): [string, string] {
+    const t = this.host.llvm(key);
+    const described = this.host.tables.typing.described(key);
+    const shape = `key.hash ${described} ${t}`;
+    const known = this.host.glueByShape.get(shape);
+    const id = known ?? this.host.stableId("key.hash", described, shape);
+    const [hash, same] = [`@fsh.key.hash.${id}`, `@fsh.key.same.${id}`];
+    if (known !== undefined) return [hash, same];
+    this.host.glueByShape.set(shape, id);
+    let saved = this.host.setAside();
+    const k = this.host.temp();
+    this.host.emit(`${k} = load ${t}, ptr %k`);
+    const whole = this.hashed("0", k, key);
+    this.host.emit(`ret i64 ${whole}`);
+    this.defined(`define internal i64 ${hash}(ptr %k) {`);
+    this.host.takeUp(saved);
+    saved = this.host.setAside();
+    const [a, b, wide] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${a} = load ${t}, ptr %a`);
+    this.host.emit(`${b} = load ${t}, ptr %b`);
+    const equal = new Conversions(this.host).equals(a, key, b, key);
+    this.host.emit(`${wide} = zext i1 ${equal} to i32`);
+    this.host.emit(`ret i32 ${wide}`);
+    this.defined(`define internal i32 ${same}(ptr %a, ptr %b) {`);
+    this.host.takeUp(saved);
+    return [hash, same];
+  }
+
+  // Writes out the function set aside for, under `header`.
+  defined(this: Mut<this>, header: string): void {
+    this.host.out.push(header);
+    this.host.out.push("entry:");
+    for (const line of this.host.allocas) this.host.out.push(line);
+    for (const line of this.host.body) this.host.out.push(line);
+    this.host.out.push("}");
+    this.host.out.push("");
+  }
+
+  // `h` mixed with each part of a value of `type` in turn: a compound value through the function
+  // made for its type, which a type holding itself calls again.
+  hashed(this: Mut<this>, h: string, v: string, type: Type): string {
+    const t = this.host.tables.typing.lower(type);
+    if (t === "null") return h;
+    if (t === "string") {
+      const [bits, x] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${bits} = ptrtoint ptr ${v} to i64`);
+      this.host.emit(`${x} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 1)`);
+      return this.mixed(h, x);
+    }
+    if (t === "boolean") {
+      const x = this.host.temp();
+      this.host.emit(`${x} = zext i1 ${v} to i64`);
+      return this.mixed(h, x);
+    }
+    if (isInteger(t)) {
+      const info = integerInfo(t);
+      if (info.bits === 64) return this.mixed(h, v);
+      if (info.bits < 64) {
+        const x = this.host.temp();
+        this.host.emit(`${x} = ${info.signed ? "sext" : "zext"} ${this.host.llvm(t)} ${v} to i64`);
+        return this.mixed(h, x);
+      }
+      const [low, shifted, high] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${low} = trunc i128 ${v} to i64`);
+      this.host.emit(`${shifted} = lshr i128 ${v}, 64`);
+      this.host.emit(`${high} = trunc i128 ${shifted} to i64`);
+      const lowMixed = this.mixed(h, low);
+      return this.mixed(lowMixed, high);
+    }
+    if (typeof t === "string" || this.host.tables.typing.rec(t).kind === "literal") return h;
+    const ll = this.host.llvm(t);
+    const described = this.host.tables.typing.described(t);
+    const shape = `hash ${described} ${ll}`;
+    let name = this.host.glueByShape.get(shape);
+    if (name === undefined) {
+      const made = `@fsh.hash.${this.host.stableId("hash", described, shape)}`;
+      name = made;
+      this.host.glueByShape.set(shape, made);
+      const saved = this.host.setAside();
+      const parts = this.hashParts("%h", "%v", t);
+      this.host.emit(`ret i64 ${parts}`);
+      this.defined(`define internal i64 ${made}(i64 %h, ${ll} %v) {`);
+      this.host.takeUp(saved);
+    }
+    const out = this.host.temp();
+    this.host.emit(`${out} = call i64 ${name}(i64 ${h}, ${ll} ${v})`);
+    return out;
+  }
+
+  // `h` mixed with a compound value's parts: a union's member index then what it holds, or an
+  // object's, an instance's or an enum member's fields, a base first.
+  hashParts(this: Mut<this>, h: string, v: string, t: Exclude<Type, string>): string {
+    const r = this.host.tables.typing.rec(t);
+    const ll = this.host.llvm(t);
+    if (r.kind === "recursive") {
+      const x = this.host.temp();
+      this.host.emit(`${x} = load ${this.host.llvm(r.of)}, ptr ${v}`);
+      return this.hashed(h, x, r.of);
+    }
+    if (r.kind === "union") {
+      const [tag, wide] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${tag} = extractvalue ${ll} ${v}, 0`);
+      this.host.emit(`${wide} = zext i32 ${tag} to i64`);
+      const first = this.mixed(h, wide);
+      let u = new Conversions(this.host).branch(v, t as UnionType, "u64");
+      for (let i: usize = 0; i < u.members.length; i++) {
+        const m = u.members[i]!;
+        if (this.host.kindOf(m) === "literal" || this.host.llvm(m) === "{}") {
+          this.host.startBlock(u.cases[i]!);
+          new Conversions(this.host).armDone(u, "u64", first);
+          continue;
+        }
+        const part = new Conversions(this.host).arm(u, i, v, t as UnionType);
+        const made = this.hashed(first, part, m);
+        new Conversions(this.host).armDone(u, "u64", made);
+      }
+      return new Conversions(this.host).joined(u, "u64");
+    }
+    if (r.kind !== "object" && r.kind !== "class" && r.kind !== "variant") {
+      assert(false, `internal error: a '${this.host.tables.typing.show(t)}' key has no hash`);
+      return h;
+    }
+    let out = h;
+    let i: usize = 0;
+    if (r.kind === "class" && r.base !== undefined) {
+      const x = this.host.temp();
+      this.host.emit(`${x} = extractvalue ${ll} ${v}, 0`);
+      out = this.hashed(out, x, r.base);
+      i = 1;
+    }
+    for (const f of r.fields) {
+      const x = this.host.temp();
+      this.host.emit(`${x} = extractvalue ${ll} ${v}, ${i}`);
+      out = this.hashed(out, x, f.type);
+      i++;
+    }
+    return out;
+  }
+
+  // One step of the key hash: `h` xored with a word, times an odd constant.
+  mixed(this: Mut<this>, h: string, x: string): string {
+    const [xored, out] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${xored} = xor i64 ${h}, ${x}`);
+    this.host.emit(`${out} = mul i64 ${xored}, -7046029254386353131`);
+    return out;
   }
 
   // Puts an owned key, and for a Map its owned value, into the table: a key already there keeps

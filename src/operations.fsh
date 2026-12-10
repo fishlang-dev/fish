@@ -1,6 +1,6 @@
 import { rustClassOf } from "./rust.fsh";
 import { shownName } from "./classes.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { binaryType } from "./operators.fsh";
 import type { Expr, ObjectProp, PropertyName, TypeNode } from "./parser.fsh";
@@ -103,7 +103,7 @@ export class Operations<C extends Context> {
     // a subclass, so a value of that type, such as `this.clone()`, can't be made there.
     const owner = this.ctx.st.owner;
     if (owner !== undefined && (recOf(this.typing(), owner)?.abstract !== undefined) && type === owner && e.kind !== "this" && e.kind !== "super") {
-      throw new CompileError("E0701", `this would make a value of the abstract class '${this.typing().rec(owner).name}', which only exists embedded in its subclasses; give this method to each subclass, or clone the subclass's value there`, e.start, e.end);
+      throw catalogued("E0701", "expr.abstractValue", [this.typing().rec(owner).name], e.start, e.end);
     }
     this.ctx.types().set(e, type);
     return type;
@@ -134,7 +134,7 @@ export class Operations<C extends Context> {
     const number = local !== undefined ? this.ctx.view().numberKeys.get(local) : undefined;
     if (number !== undefined) return number;
     if (leaf.kind === "ident" && local === undefined && isNumeric(t) && this.ctx.tables().topKeys !== undefined) return this.ctx.tables().topKeys!.read(leaf);
-    throw unknownKey(leaf, `this is a '${this.typing().show(t)}'`);
+    throw unknownKey(leaf, "keys.ofType", [this.typing().show(t)]);
   }
 
   /** @throws {CompileError} */
@@ -157,7 +157,7 @@ export class Operations<C extends Context> {
     }
     if (localId === undefined) return this.unboundType(e);
     if (!this.ctx.reachable(localId)) {
-      throw new CompileError("E0403", `'${e.name}' is declared in another case of this switch, which jumping straight here skips; declare it before the switch`, e.start, e.end);
+      throw catalogued("E0403", "expr.switchCaseDeclaration", [e.name], e.start, e.end);
     }
     if (this.ctx.tables().session.plain === true) this.ctx.locals().setId(e.id, localId);
     else this.ctx.locals().set(cloneExpr(e), localId);
@@ -166,7 +166,7 @@ export class Operations<C extends Context> {
     const lr = recOf(this.typing(), type);
     const held = lr !== undefined && lr.kind === "ref" ? lr.to : type;
     if (this.ctx.st.sharing && param && !this.ctx.exprsState.objects.has(e.id) && this.typing().interiorMutable(held)) {
-      throw new CompileError("E0304", this.ctx.st.counting ? `inside an Rc's 'update', use '${e.name}' only through its fields: its interior-mutable parts are borrowed where they live, and another name for it could replace them` : `inside a shared value's 'update', use '${e.name}' only through its fields: other tasks borrow its interior-mutable parts without the lock, and another name for it could replace them`, e.start, e.end);
+      throw catalogued("E0304", this.ctx.st.counting ? "expr.rcUpdateFields" : "expr.sharedUpdateFields", [e.name], e.start, e.end);
     }
     const read = this.ctx.exprsState.asDeclared.has(e.id) ? undefined : this.ctx.narrowed(localId);
     if (read !== undefined) this.ctx.narrowRead(localId, e);
@@ -185,10 +185,10 @@ export class Operations<C extends Context> {
     const declared = this.ctx.tables().cGlobals.get(e.name)!;
     const node = cloneTypeNode(declared.type);
     const mutable = declared.mutable;
-    if (writing && !mutable) throw new CompileError("E0207", `'${e.name}' is a C global declared with 'declare const', which Fish only reads; declare it with 'declare let' to write it`, e.start, e.end);
+    if (writing && !mutable) throw catalogued("E0207", "expr.cGlobalConst", [e.name], e.start, e.end);
     this.expecting().needsUnsafe(`${writing ? "writing" : "reading"} the C global '${e.name}'`, { start: e.start, end: e.end }, "C code may change it at any time");
     const type = this.ctx.resolveType(node);
-    if (!isNumeric(type) && type !== "boolean" && kindOf(this.ctx.typing(), type) !== "pointer") throw new CompileError("E1002", `the C global '${e.name}' can't be a '${this.ctx.typing().show(type)}'; a C global is a number, a boolean or a raw pointer like 'Ptr<u8>'`, node.start, node.end);
+    if (!isNumeric(type) && type !== "boolean" && kindOf(this.ctx.typing(), type) !== "pointer") throw catalogued("E1002", "expr.cGlobalType", [e.name, this.ctx.typing().show(type)], node.start, node.end);
     this.ctx.tables().cGlobalUses.addId(e.id);
     this.ctx.types().set(e, type);
     return type;
@@ -218,7 +218,7 @@ export class Operations<C extends Context> {
       const instance = this.ctx.instanceOf(lazily, undefined);
       this.ctx.calls().set(e, instance);
       const type = this.ctx.returnOf(instance, e);
-      if (this.ctx.tables().arenas.instanceOf(instance).throws !== undefined) throw new CompileError("E0801", `'${e.name}' is made by an initializer that can throw, which a read can't; catch the error inside the initializer`, e.start, e.end);
+      if (this.ctx.tables().arenas.instanceOf(instance).throws !== undefined) throw catalogued("E0801", "expr.throwingInitializer", [e.name], e.start, e.end);
       return this.ctx.typing().isCopy(type) ? type : this.ctx.tables().typing.refType(type, false);
     }
     // A top-level const: its value, computed while compiling. An aggregate is read where it
@@ -232,7 +232,7 @@ export class Operations<C extends Context> {
     }
     // A declared function named as a value is a closure calling it.
     const declared = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(e.name));
-    if (declared !== undefined && declared.overloads !== undefined) throw new CompileError("E0801", `'${e.name}' is overloaded, so it can't be used as a value yet; pass an arrow that calls it, as in '(x) => ${e.name}(x)'`, e.start, e.end);
+    if (declared !== undefined && declared.overloads !== undefined) throw catalogued("E0801", "expr.overloadedValue", [e.name], e.start, e.end);
     const plain = declared !== undefined && declared.comptime === undefined;
     const generic = declared !== undefined && plain && genericIn(declared) ? { ...declared } : undefined;
     const bodyId = declared !== undefined ? declared.bodyId : undefined;
@@ -247,11 +247,10 @@ export class Operations<C extends Context> {
       const made = this.interop().classValue(e, classId);
       return made !== undefined ? this.ctx.typeOf(made) : this.ctx.typeOf(e);
     }
-    const message = this.ctx.byName().has(e.name) ? "functions can't be used as values yet"
-      : this.ctx.classNames(e.start).includes(e.name) ? "generic classes can't be used as values yet; construct one with 'new'"
-      : this.ctx.enums().has(e.name) ? "an enum can't be used as a value; name one of its members"
-      : `cannot find name '${e.name}'${didYouMean(e.name, this.ctx.names(e.start))}`;
-    throw new CompileError("E0401", message, e.start, e.end);
+    if (this.ctx.byName().has(e.name)) throw catalogued("E0401", "expr.functionValue", [], e.start, e.end);
+    if (this.ctx.classNames(e.start).includes(e.name)) throw catalogued("E0401", "expr.classValue", [], e.start, e.end);
+    if (this.ctx.enums().has(e.name)) throw catalogued("E0401", "expr.enumValue", [], e.start, e.end);
+    throw catalogued("E0401", "expr.cannotFindName", [e.name, didYouMean(e.name, this.ctx.names(e.start))], e.start, e.end);
   }
 
   /** @throws {CompileError} */
@@ -272,21 +271,21 @@ export class Operations<C extends Context> {
     const jsClass = e.object.kind === "ident" && (this.ctx.lookup(e.object.name, undefined) === undefined) ? this.ctx.view().jsClasses.get(e.object.name) : undefined;
     if ((jsClass !== undefined)) {
       const m = this.interop().jsStatic(jsClass, e.name, e);
-      if (m.kind !== "property") throw new CompileError("E0503", `'${e.name}' is a method of '${jsClass.name}'; call it`, e.start, e.end);
+      if (m.kind !== "property") throw catalogued("E0503", "expr.methodNotProperty", [e.name, jsClass.name], e.start, e.end);
       const declared = (m.type !== undefined) ? this.ctx.resolveType(m.type) : this.ctx.tables().typing.blockType("JsValue");
       const optional = m.optional === true ? this.ctx.tables().typing.unionType([declared, "null"]) : declared;
       const view = this.ctx.tables().typing.jsView(optional);
-      return this.interop().crossing(view, `'${jsClass.name}.${e.name}' is a`, e);
+      return this.interop().crossing(view, "expr.jsStaticIs", [`${jsClass.name}.${e.name}`], e);
     }
     if (e.object.kind === "ident" && isTypedName(e.object.name) && (this.ctx.lookup(e.object.name, undefined) === undefined) && !this.ctx.classes().has(e.object.name)) {
-      if (e.name !== "BYTES_PER_ELEMENT" || e.object.name === "ArrayBuffer") throw new CompileError("E0502", `'${e.object.name}' has no static property '${shownName(e.name)}'`, e.start, e.end);
+      if (e.name !== "BYTES_PER_ELEMENT" || e.object.name === "ArrayBuffer") throw catalogued("E0502", "expr.noStaticProperty", [e.object.name, shownName(e.name)], e.start, e.end);
       const size: Expr = { id: nextId(this.ctx.tables().ids), kind: "int", value: BigInt(typedSize(typedNamed(e.object.name)!)), start: e.start, end: e.end };
       const made = this.expecting().become(e, size);
       return this.ctx.typeOf(made);
     }
     if (this.library().isNumberGlobal(e.object) && NUMBER_PREDICATES[e.name] === undefined && e.name !== "parseInt" && e.name !== "parseFloat") {
       const constant = numberConstant(e.name, nextId(this.ctx.tables().ids), e);
-      if (constant === undefined) throw new CompileError("E0503", `'Number.${e.name}' is a function, or not in Fish yet; the constants are ${NUMBER_CONSTANTS.join(", ")}`, e.start, e.end);
+      if (constant === undefined) throw catalogued("E0503", "expr.numberConstant", [e.name, NUMBER_CONSTANTS.join(", ")], e.start, e.end);
       const made = this.expecting().become(e, constant);
       return this.ctx.typeOf(made);
     }
@@ -300,7 +299,7 @@ export class Operations<C extends Context> {
       return type;
     }
     if (this.library().isMath(e.object)) {
-      if (MATH_CONSTANTS[e.name] === undefined) throw new CompileError("E0503", `'Math.${e.name}' is a function, or not in Fish yet; the constants are ${Object.keys(MATH_CONSTANTS).join(", ")}`, e.start, e.end);
+      if (MATH_CONSTANTS[e.name] === undefined) throw catalogued("E0503", "expr.mathConstant", [e.name, Object.keys(MATH_CONSTANTS).join(", ")], e.start, e.end);
       this.ctx.tables().maths.addId(e.id);
       return "f64";
     }
@@ -315,7 +314,7 @@ export class Operations<C extends Context> {
     if (named !== undefined && named.data !== undefined) return this.receivers().variant(e, named, true);
     if (named !== undefined && e.object.kind === "ident") {
       const found = this.ctx.enumMember(e.object.name, e.name);
-      if (found === undefined) throw new CompileError("E0502", `property '${e.name}' does not exist on enum '${e.object.name}'${didYouMean(e.name, this.ctx.enumMemberNames(e.object.name))}`, e.start, e.end);
+      if (found === undefined) throw catalogued("E0502", "expr.noEnumMember", [e.name, e.object.name, didYouMean(e.name, this.ctx.enumMemberNames(e.object.name))], e.start, e.end);
       return found;
     }
     if (e.object.kind === "ident") this.ctx.exprsState.objects.add(e.object.id);
@@ -333,7 +332,7 @@ export class Operations<C extends Context> {
     if (orKind === "block") return this.interop().blockProperty(e, object as BlockType);
     if (orKind === "dyn") return this.coercion().dynField(e, object as DynType);
     if (orKind === "handle" && e.name === "isFinished" && this.typing().rec(object as HandleType).joined === undefined) {
-      if (this.receivers().linked(e)) throw unsupported("optional chains reading 'isFinished'", e);
+      if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsReadingIsFinished", e);
       this.loadThrough(e, object, through);
       this.ctx.tables().finishedReads.addId(e.id);
       return "boolean";
@@ -353,7 +352,7 @@ export class Operations<C extends Context> {
     if (orKind === "class") this.expecting().cls(object as ClassType);
     // A dictionary's property is the entry under that key, as `o[k]` reads it.
     if (dict) {
-      if (this.receivers().linked(e)) throw unsupported("optional chains reading a dictionary", e);
+      if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsReadingDictionary", e);
       if (this.ctx.exprsState.writing === e.id) throw this.receivers().dictWrite(e);
       this.ctx.exprsState.once.add(e.object.id);
       const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: e.name, start: e.start, end: e.end };
@@ -362,8 +361,8 @@ export class Operations<C extends Context> {
     }
     // A Map's or a Set's one property is its size, the number of entries it holds.
     if (orKind === "map") {
-      if ((isSet ? SET_METHODS : MAP_METHODS).has(e.name)) throw new CompileError("E0503", `'${isSet ? "Set" : "Map"}' methods can only be called, like 'm.${e.name}(...)'`, e.start, e.end);
-      if (e.name !== "size") throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.typing().show(object)}'${didYouMean(e.name, ["size", ...(isSet ? SET_METHODS : MAP_METHODS)])}`, e.start, e.end);
+      if ((isSet ? SET_METHODS : MAP_METHODS).has(e.name)) throw catalogued("E0503", "expr.collectionMethodCalled", [isSet ? "Set" : "Map", e.name], e.start, e.end);
+      if (e.name !== "size") throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(object), didYouMean(e.name, ["size", ...(isSet ? SET_METHODS : MAP_METHODS)])], e.start, e.end);
       this.loadThrough(e, object, through);
       return this.receivers().linked(e) ? this.receivers().optional("usize", { start: e.start, end: e.end }) : "usize";
     }
@@ -375,7 +374,7 @@ export class Operations<C extends Context> {
     }
     // A fixed array's one property is its length, known while compiling.
     if (isFixed(this.typing(), object)) {
-      if (e.name !== "length") throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.typing().show(object)}'${didYouMean(e.name, ["length"])}`, e.start, e.end);
+      if (e.name !== "length") throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(object), didYouMean(e.name, ["length"])], e.start, e.end);
       this.loadThrough(e, object, through);
       return "usize";
     }
@@ -384,10 +383,10 @@ export class Operations<C extends Context> {
     if (isArray(this.typing(), object)) {
       const typed = this.ctx.tables().typing.typedName(object);
       if (typed !== undefined && TYPED_MEMBERS.has(e.name)) return this.library().typedMember(e, typed);
-      if (ARRAY_METHODS.has(e.name)) throw new CompileError("E0503", `array methods can only be called, like 'a.${e.name}(...)'`, e.start, e.end);
+      if (ARRAY_METHODS.has(e.name)) throw catalogued("E0503", "expr.arrayMethodCalled", [e.name], e.start, e.end);
       // A shared value's array is read as a copy, which has only the room it needs.
-      if (e.name === "capacity" && this.ctx.copiesOut().has(e.object)) throw new CompileError("E0304", `a shared value's array is read as a copy, so read its capacity inside '${this.receivers().placeText(e.object).split(".")[0]}.update(...)'`, e.start, e.end);
-      if (e.name !== "length" && e.name !== "capacity") throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.typing().show(object)}'${didYouMean(e.name, ["length", "capacity", ...ARRAY_METHODS])}`, e.start, e.end);
+      if (e.name === "capacity" && this.ctx.copiesOut().has(e.object)) throw catalogued("E0304", "expr.sharedCapacity", [this.receivers().placeText(e.object).split(".")[0]], e.start, e.end);
+      if (e.name !== "length" && e.name !== "capacity") throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(object), didYouMean(e.name, ["length", "capacity", ...ARRAY_METHODS])], e.start, e.end);
       this.loadThrough(e, object, through);
       return this.receivers().linked(e) ? this.receivers().optional("usize", { start: e.start, end: e.end }) : "usize";
     }
@@ -395,8 +394,8 @@ export class Operations<C extends Context> {
     // by strings included.
     const plain = this.receivers().plainOf(object);
     if (stringLike(this.ctx.tables().typing, plain)) {
-      if (stringMethods(this.ctx.tables().typing)[e.name] !== undefined) throw new CompileError("E0503", `string methods can only be called, like 's.${e.name}(...)'`, e.start, e.end);
-      if (e.name !== "length") throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type 'string'${didYouMean(e.name, ["length", ...Object.keys(stringMethods(this.ctx.tables().typing))])}`, e.start, e.end);
+      if (stringMethods(this.ctx.tables().typing)[e.name] !== undefined) throw catalogued("E0503", "expr.stringMethodCalled", [e.name], e.start, e.end);
+      if (e.name !== "length") throw catalogued("E0502", "expr.noStringProperty", [shownName(e.name), didYouMean(e.name, ["length", ...Object.keys(stringMethods(this.ctx.tables().typing))])], e.start, e.end);
       const linked = this.receivers().linked(e);
       this.receivers().text(e.object, plain, linked);
       return this.receivers().linked(e) ? this.receivers().optional("usize", { start: e.start, end: e.end }) : "usize";
@@ -429,12 +428,12 @@ export class Operations<C extends Context> {
     if (method !== undefined) {
       const object: Ref<Expr> = e.object;
       const held = object.kind === "ident" ? `${object.name}` : "";
-      if (object.kind !== "this" && held === "") throw new CompileError("E0801", `a method used as a value needs its object in a variable; write 'const o = ...' first, then use 'o.${e.name}'`, e.start, e.end);
+      if (object.kind !== "this" && held === "") throw catalogued("E0801", "expr.methodValuePlace", [e.name], e.start, e.end);
       const made = this.interop().methodValue(e.id, { start: e.start, end: e.end }, { start: object.start, end: object.end }, object.kind === "this", held, `${e.name}`, method);
       return this.ctx.typeOf(made);
     }
-    if (found === undefined && classId !== undefined && this.expecting().inheritedIn(classId, "setters", e.name) !== undefined) throw new CompileError("E0208", `property '${e.name}' has a setter but no getter`, e.start, e.end);
-    if (found === undefined) throw new CompileError("E0502", `property '${shownName(e.name)}' does not exist on type '${this.typing().show(object)}'${didYouMean(e.name, this.receivers().memberNames(object))}`, e.start, e.end);
+    if (found === undefined && classId !== undefined && this.expecting().inheritedIn(classId, "setters", e.name) !== undefined) throw catalogued("E0208", "expr.setterNoGetter", [e.name], e.start, e.end);
+    if (found === undefined) throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(object), didYouMean(e.name, this.receivers().memberNames(object))], e.start, e.end);
     if (orKind === "class") {
       const declaring = this.receivers().declaring(object as ClassType, e.name);
       this.expecting().visible(found.access, declaring, e.name, e);
@@ -464,7 +463,7 @@ export class Operations<C extends Context> {
 
   /** @throws {CompileError} */
   arrayValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "array" }>>): Type {
-    if (e.elements.some((x) => x === undefined)) throw unsupported("holes in array literals", e);
+    if (e.elements.some((x) => x === undefined)) throw unsupported("unsupported.holesInArrayLiterals", e);
     const fromObject = this.ctx.view().objectReads.get(e);
     if (fromObject !== undefined && !this.ctx.exprsState.wanted.has(e)) {
       const read = this.builtins().objectRead(fromObject.name, fromObject.object).type;
@@ -496,19 +495,19 @@ export class Operations<C extends Context> {
         if (x === undefined) continue;
         this.ctx.expect(x, element);
         const t = this.ctx.value(x);
-        this.ctx.coerceAs(x, t, element, "type ", " is not assignable to type ", "");
+        this.ctx.coerceAs(x, t, element, "expr.typeNotAssignable", []);
       }
       return this.ctx.tables().typing.arrayType(element);
     }
     const inline = this.ctx.exprsState.fixedLiterals.get(e);
     if (inline !== undefined) {
       const count = e.elements.length;
-      if (count !== this.typing().rec(inline).size) throw new CompileError("E0117", `type '${this.typing().show(inline)}' holds ${this.typing().rec(inline).size} element${this.typing().rec(inline).size === 1 ? "" : "s"}, but this literal has ${count}`, e.start, e.end);
-      for (const x of e.elements) if (x !== undefined && x.kind === "spread") throw unsupported("spread elements in fixed array literals", x);
+      if (count !== this.typing().rec(inline).size) throw catalogued("E0117", this.typing().rec(inline).size === 1 ? "expr.fixedHoldsOne" : "expr.fixedHolds", [this.typing().show(inline), `${this.typing().rec(inline).size}`, `${count}`], e.start, e.end);
+      for (const x of e.elements) if (x !== undefined && x.kind === "spread") throw unsupported("unsupported.spreadElementsInFixedArrayLiterals", x);
       for (const x of e.elements) {
         if (x === undefined) continue;
         const t = this.ctx.value(x);
-        this.ctx.coerceAs(x, t, this.typing().rec(inline).element, "type ", " is not assignable to type ", "");
+        this.ctx.coerceAs(x, t, this.typing().rec(inline).element, "expr.typeNotAssignable", []);
       }
       return inline;
     }
@@ -525,10 +524,10 @@ export class Operations<C extends Context> {
     for (const x of e.elements) {
       if (x === undefined || x.kind !== "spread") continue;
       const t = this.builtins().spreadElements(x);
-      if (t !== "never" && this.typing().holdsMut(t)) throw unsupported("spreads of arrays of mutable references", x.value);
+      if (t !== "never" && this.typing().holdsMut(t)) throw unsupported("unsupported.spreadsArraysMutableReferences", x.value);
       // Owned elements spread where references are wanted would each need borrowing in place.
       const wanted = this.ctx.exprsState.wanted.get(e);
-      if (wanted !== undefined && t !== "never" && this.typing().holdsRef(wanted) && !this.typing().holdsRef(t)) throw unsupported("spreads of owned values into arrays of references", x.value);
+      if (wanted !== undefined && t !== "never" && this.typing().holdsRef(wanted) && !this.typing().holdsRef(t)) throw unsupported("unsupported.spreadsOwnedValuesIntoArraysReferences", x.value);
       spreads.setId(x.id, t);
       spreadTypes.push(t);
     }
@@ -550,11 +549,11 @@ export class Operations<C extends Context> {
       if (given[at] === element || this.ctx.tables().typing.sameLowered(given[at]!, element)) continue;
       // A spread's elements are each converted to the array's type, which has to hold them.
       if (spreads.has(x)) {
-        if (!this.ctx.tables().typing.fits(given[at]!, element)) throw new CompileError("E0101", `this spread gives '${this.typing().show(given[at]!)}' elements, which an array of '${this.typing().show(element)}' can't hold`, x.start, x.end);
+        if (!this.ctx.tables().typing.fits(given[at]!, element)) throw catalogued("E0101", "expr.spreadElements", [this.typing().show(given[at]!), this.typing().show(element)], x.start, x.end);
         continue;
       }
       const t = this.ctx.held().types.get(x)!;
-      this.ctx.coerceAs(x, t, element, "type ", " is not assignable to type ", ", the type of the spread's elements");
+      this.ctx.coerceAs(x, t, element, "expr.spreadElementNotAssignable", []);
     }
     return this.ctx.tables().typing.arrayType(element);
   }
@@ -569,13 +568,13 @@ export class Operations<C extends Context> {
     const boxed = typeof t !== "string" && ((this.typing().kindOf(t) === "closure" && callable !== undefined) || (this.typing().kindOf(t) === "future" && promise !== undefined));
     if (boxed) {
       const into = (callable ?? promise)!;
-      this.ctx.coerceAs(x, t, into, "type ", " is not assignable to type ", "");
+      this.ctx.coerceAs(x, t, into, "expr.typeNotAssignable", []);
       return into;
     }
-    if (typeof t !== "string" && this.typing().kindOf(t) === "closure") throw unsupported("arrays of functions", x);
+    if (typeof t !== "string" && this.typing().kindOf(t) === "closure") throw unsupported("unsupported.arraysFunctions", x);
     // A borrow where an owned element is wanted is read through, as one assigned to a variable is.
     if (want !== undefined && isRefType(this.typing(), t) && !this.typing().holdsRef(want)) {
-      this.ctx.coerceAs(x, t, want, "type ", " is not assignable to type ", "");
+      this.ctx.coerceAs(x, t, want, "expr.typeNotAssignable", []);
       return want;
     }
     const widened = this.typing().widenLet(t);
@@ -595,15 +594,15 @@ export class Operations<C extends Context> {
 
   /** @throws {CompileError} */
   assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
-    if (this.expecting().staticWrite(e)) throw new CompileError("E0705", "a static setter gives no value, so an assignment to it can only be a statement of its own", e.start, e.end);
-    if (this.expecting().abortHandler(e)) throw new CompileError("E0801", "setting 'onabort' gives no value to use, so write it as a statement of its own", e.start, e.end);
+    if (this.expecting().staticWrite(e)) throw catalogued("E0705", "expr.staticSetterStatement", [], e.start, e.end);
+    if (this.expecting().abortHandler(e)) throw catalogued("E0801", "expr.onabortStatement", [], e.start, e.end);
     const op = assignedWith(e.op);
-    if (e.op === "??=") throw new CompileError("E0801", "a '??=' assignment gives no value to use yet, so write it as a statement of its own", e.start, e.end);
-    if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
+    if (e.op === "??=") throw catalogued("E0801", "expr.nullishAssignStatement", [], e.start, e.end);
+    if (op === undefined) throw catalogued("E0801", "expr.operatorUnsupported", [e.op], e.start, e.end);
     const entry = this.receivers().dictEntry(e.target);
     if (entry !== undefined) {
       if (op !== "=") throw this.receivers().dictWrite(entry.place);
-      if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "writing a dictionary's entry gives no value to use, so write it as a statement of its own", e.start, e.end);
+      if (this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E0801", "expr.dictionaryWriteStatement", [], e.start, e.end);
       const made = this.receivers().dictCall(e, entry.object, "set", [entry.key, cloneExpr(e.value)]);
       return this.ctx.typeOf(made);
     }
@@ -639,14 +638,14 @@ export class Operations<C extends Context> {
     const param = place.kind === "ident" ? this.ctx.view().arenas.localOf(this.ctx.held().locals.getById(place.id)) : undefined;
     const paramName = param !== undefined && param.param ? param.name : undefined;
     if (op === "=" && paramName !== undefined && kindOf(this.typing(), target) === "param" && !this.ctx.tables().typing.fits(type, target)) {
-      throw new CompileError("E0101", `'${paramName}' takes any value with the members of '${this.typing().show(target)}', which may have more, so it can't be given a '${this.typing().show(type)}'; declare 'let ${paramName}2: ${this.typing().show(target)} = ${paramName}' to hold just those`, e.start, e.end);
+      throw catalogued("E0101", "expr.implicitParameterAssign", [paramName, this.typing().show(target), this.typing().show(type)], e.start, e.end);
     }
-    this.ctx.coerceAs(e.value, type, target, "type ", " is not assignable to type ", "");
+    this.ctx.coerceAs(e.value, type, target, "expr.typeNotAssignable", []);
     // A handle's property is written in JS, with the value converted.
     if (this.ctx.view().jsMembers.has(place)) {
       this.interop().givenToJs(e.value, assigned);
       // What JS is given is JS's to keep, so nothing is left to be the assignment's value.
-      if (this.typing().keptByJs(target) && this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E1005", `a callback or a Promise written to property '${placeName(place)}' goes to JS, so the assignment has no value to use; write it as a statement of its own`, e.start, e.end);
+      if (this.typing().keptByJs(target) && this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E1005", "expr.jsCallbackStatement", [placeName(place)], e.start, e.end);
     }
     const found = place.kind === "ident" ? this.ctx.view().arenas.localOf(this.ctx.held().locals.getById(place.id)) : undefined;
     const local: Local | undefined = found !== undefined ? { ...found } : undefined;
@@ -770,10 +769,10 @@ export class Operations<C extends Context> {
     if (isInteger(left) && right !== "u32" && this.ctx.adapt(exponent, "u32")) right = "u32";
     if (isFloat(left) && left !== right && this.ctx.adapt(exponent, left)) right = left;
     if (isInteger(left) && right !== "u32") {
-      throw new CompileError("E0110", `the exponent of '**' on an integer is a 'u32', as in Rust's 'pow', not '${this.typing().show(right)}'; convert it with 'as u32'`, exponent.start, exponent.end);
+      throw catalogued("E0110", "expr.integerPowerU32", [this.typing().show(right)], exponent.start, exponent.end);
     }
     if (!isNumeric(left) || (isFloat(left) && left !== right)) {
-      throw new CompileError("E0103", `operator '**' cannot be applied to types '${this.typing().show(left)}' and '${this.typing().show(right)}'`, at.start, at.end);
+      throw catalogued("E0103", "expr.powerOperands", [this.typing().show(left), this.typing().show(right)], at.start, at.end);
     }
     return left;
   }
@@ -794,7 +793,7 @@ export class Operations<C extends Context> {
     }
     // An unknown may hold null, and is still an unknown once a default replaces it.
     const unknown = this.typing().isUnknown(option);
-    if (!this.typing().isOption(option) && !unknown) throw new CompileError("E0108", `the left side of '??' is a '${this.typing().show(option)}', which is never empty; '??' gives a default for an Option`, e.left.start, e.left.end);
+    if (!this.typing().isOption(option) && !unknown) throw catalogued("E0108", "expr.nullishNever", [this.typing().show(option)], e.left.start, e.left.end);
     const inner = unknown ? option : this.receivers().held(option as UnionType);
     // A parameter's default is checked as an argument for it would be; a nullable one's is null.
     const declared = this.ctx.view().fallbacks.get(e);
@@ -803,7 +802,7 @@ export class Operations<C extends Context> {
       const to = holdsNull(this.ctx.tables().typing, resolved) ? option : inner;
       this.ctx.expect(e.right, to);
       const fallback = this.ctx.value(e.right);
-      this.ctx.coerceAs(e.right, fallback, to, "a default of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.right, fallback, to, "expr.defaultNotAssignable", []);
       return to;
     }
     const fallback = this.ctx.value(e.right);
@@ -814,10 +813,9 @@ export class Operations<C extends Context> {
     // a destructuring assignment adds meets its target's type, so it must fit what the Option holds.
     // One that converts to the Option, as an empty array or a place an Option of a reference
     // lends does, stays the Option.
-    const message = `type '${this.typing().show(fallback)}' is not assignable to type '${this.typing().show(to)}', what '${this.typing().show(option)}' holds`;
     if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option)) {
       try {
-        this.ctx.coerce(e.right, fallback, to, message);
+        this.ctx.coerceAs(e.right, fallback, to, "expr.optionHoldsNotAssignable", [this.typing().show(option)]);
         return to;
       } catch (err) {
         if (!(err instanceof CompileError)) throw err;
@@ -825,7 +823,7 @@ export class Operations<C extends Context> {
       const widened = this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }
-    this.ctx.coerce(e.right, fallback, to, message);
+    this.ctx.coerceAs(e.right, fallback, to, "expr.optionHoldsNotAssignable", [this.typing().show(option)]);
     return to;
   }
 
@@ -840,7 +838,7 @@ export class Operations<C extends Context> {
       if (t === "void" || kind === "closure" || kind === "interface" || kind === "param" || kind === "generator") return undefined;
     }
     const union = this.ctx.tables().typing.unionType([present, given]);
-    this.ctx.coerceAs(e.right, given, union, "type ", " is not assignable to type ", "");
+    this.ctx.coerceAs(e.right, given, union, "expr.typeNotAssignable", []);
     return union;
   }
 
@@ -968,7 +966,7 @@ export class Operations<C extends Context> {
     const arTo = ar !== undefined && ar.kind === "ref" && !ar.mutable ? ar.to : undefined;
     const toClass = arTo !== undefined && kindOf(this.typing(), arTo) === "class";
     const shaped = !selfMutable && !selfOwned && params.length <= 1 && arTo !== undefined && (this.ctx.tables().typing.lower(arTo) === this.ctx.tables().typing.lower(t) || (toClass && this.typing().derives(t as ClassType, arTo as ClassType))) && this.ctx.returnOf(instance, at) === "boolean";
-    if (!shaped) throw new CompileError("E0702", `'${this.typing().rec(t as ClassType).name}.equals' is what '===' compares instances with, so it takes 'other: Ref<this>' and returns a boolean`, at.start, at.end);
+    if (!shaped) throw catalogued("E0702", "expr.equalsShape", [this.typing().rec(t as ClassType).name], at.start, at.end);
     this.ctx.tables().equalities.set(t as ClassType, instance);
     return true;
   }
@@ -1020,7 +1018,7 @@ export class Operations<C extends Context> {
     // A value of no type is in code an instance never reaches.
     if (isNumeric(type) || type === "boolean" || type === "bigint" || type === "never") return;
     const hint = kindOf(this.typing(), type) === "class" ? `; give '${this.typing().show(type)}' a 'toString(): string' method to write it` : "";
-    throw new CompileError("E0510", `${into} works with strings, numbers and booleans, not '${this.typing().show(type)}'${hint}`, e.start, e.end);
+    throw catalogued("E0510", "expr.worksWith", [into, this.typing().show(type), hint], e.start, e.end);
   }
 
   // Two operands of different number types meet as one when either is only literals. String

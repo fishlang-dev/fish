@@ -92,9 +92,11 @@ test("only names the compiler made up are rewritten in messages, never text a us
   same(shown("'helper-fsh2' is unused", names), "'helper' is unused", "a hoisted name");
 });
 
-test("diagnostics import nothing, so they compile without the rest of the compiler", () => {
-  const source = read(join(root(), "src", "diag.fsh"));
-  same(source.split("\n").filter((line) => line.startsWith("import ")).join("\n"), "", "imports");
+// The message catalog is the one module diagnostics import, and it imports nothing itself.
+test("diagnostics import only the message catalog, so they compile without the rest of the compiler", () => {
+  const imports = (file: string): string[] => read(join(root(), "src", file)).split("\n").filter((line) => line.startsWith("import "));
+  same(imports("diag.fsh").filter((line) => !line.endsWith(` from "./messages.fsh";`)).join("\n"), "", "imports");
+  same(imports("messages.fsh").join("\n"), "", "the catalog's imports");
 });
 
 test("an error a kept check moved forward renders where its text is now", () => {

@@ -74,6 +74,7 @@ static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_
     if (!t) break;
     fsh_unlink(t);
     __atomic_store_n(&t->state, FSH_DONE, __ATOMIC_RELEASE);
+    fsh_tasks_left++;
     t->drop(t->memory);
     if (t->joiner) fsh_task_release(t->joiner);
     t->joiner = NULL;
@@ -126,6 +127,10 @@ static int64_t fsh_worker_count(void) {
     exit(101);
   }
   return (int64_t)n;
+}
+// The worker threads tasks run on, at least one, for std's parallel map to split its work by.
+int64_t fsh_rt_worker_count(void) {
+  return fsh_workers > 0 ? fsh_workers : 1;
 }
 static void fsh_background_start(void) {
   fsh_workers = fsh_worker_count();
@@ -244,6 +249,7 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
       pthread_mutex_unlock(&fsh_alive[sh].lock);
     }
     if (!t) break;
+    fsh_tasks_left++;
     t->drop(t->memory);
     if (t->joiner) fsh_task_release(t->joiner);
     t->joiner = NULL;

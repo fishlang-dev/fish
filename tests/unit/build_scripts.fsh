@@ -100,7 +100,7 @@ export function build(): string {
   write(join(dir, "secret.txt"), "export const X = 1;\n");
   write(join(dir, "main.fsh"), MAIN);
   const run = fishc(dir, ["build", "main.fsh"]);
-  assert(run.code === 1 && run.err.includes("error[E0911]") && run.err.includes("failed") && run.err.includes("'secret.txt' isn't listed under [comptime] reads"), `stderr:\n${run.err}`);
+  assert(run.code === 1 && run.err.includes("error[E0913]") && run.err.includes("failed") && run.err.includes("'secret.txt' isn't listed under [comptime] reads"), `stderr:\n${run.err}`);
   removed(dir);
 });
 

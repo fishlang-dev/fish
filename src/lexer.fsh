@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 
 export type Token = {
   // An `int` is an integer in any base; a `float` has a fraction or exponent; a `bigint` ends in `n`.
@@ -92,19 +92,19 @@ function escape(src: string, i: usize): [string, usize] {
   if (c === "\r" && src.charAt((i + 2) as i64) === "\n") return ["", i + 3];
   if (c === "\n" || c === "\r" || c === " " || c === " ") return ["", i + 2];
   if (c === "0" && !isDigit(src.charAt((i + 2) as i64))) return ["\0", i + 2];
-  if (isDigit(c)) throw new CompileError("E0002", "octal escapes are not allowed; use '\\x' or '\\u'", i, i + 2);
+  if (isDigit(c)) throw catalogued("E0002", "lexer.octalEscape", [], i, i + 2);
   if (c !== "x" && c !== "u") return [c, i + 2];
   // The digits run from `from` to `to`; a `\u{...}` escape ends past its `}`.
   const braced = c === "u" && hexRun(src, i + 2, 4) < 4 && src.charAt((i + 2) as i64) === "{";
   const from = braced ? i + 3 : i + 2;
   const n = hexRun(src, from, braced ? src.length : c === "x" ? 2 : 4);
   const valid = braced ? n > 0 && src.charAt((from + n) as i64) === "}" : n === (c === "x" ? 2 : 4);
-  if (!valid) throw new CompileError("E0002", `invalid escape '\\${c}'`, i, i + 2);
+  if (!valid) throw catalogued("E0002", "lexer.invalidEscape", [c], i, i + 2);
   const end = braced ? from + n + 1 : from + n;
   // Past 0x10ffff the exact value doesn't matter, so it stops growing there.
   let code: i64 = 0;
   for (let k = from; k < from + n; k++) if (code <= 0x10ffff) code = code * 16 + hexValue(src.charAt(k as i64));
-  if (code > 0x10ffff) throw new CompileError("E0002", "unicode escape is out of range", i, end);
+  if (code > 0x10ffff) throw catalogued("E0002", "lexer.unicodeEscapeRange", [], i, end);
   return [String.fromCodePoint(code as u32), end];
 }
 
@@ -119,7 +119,7 @@ function template(src: string, from: usize): [string, usize, boolean, CompileErr
   // Where the text not yet added to `value` starts, so plain runs are added in one piece.
   let run = i;
   for (;;) {
-    if (i >= src.length) throw invalid ?? new CompileError("E0002", "unterminated template literal", i);
+    if (i >= src.length) throw invalid ?? catalogued("E0002", "lexer.unterminatedTemplate", [], i);
     const c = src.charAt(i as i64);
     if (c === "`") return [value + src.slice(run as i64, i as i64), i + 1, false, invalid];
     if (c === "$" && src.charAt((i + 1) as i64) === "{") return [value + src.slice(run as i64, i as i64), i + 2, true, invalid];
@@ -153,14 +153,14 @@ function digits(src: string, from: usize, base: i64): usize {
   for (; end < src.length; end++) {
     const c = src.charAt(end as i64);
     if (c === "_") {
-      if (end > from && src.charAt((end - 1) as i64) === "_") throw new CompileError("E0002", "multiple consecutive numeric separators are not permitted", end, end + 1);
-      if (end === from) throw new CompileError("E0002", "numeric separators are not allowed here", end, end + 1);
+      if (end > from && src.charAt((end - 1) as i64) === "_") throw catalogued("E0002", "lexer.consecutiveSeparators", [], end, end + 1);
+      if (end === from) throw catalogued("E0002", "lexer.separatorHere", [], end, end + 1);
       continue;
     }
     const v = hexValue(c);
     if (v < 0 || v >= base) break;
   }
-  if (end > from && src.charAt((end - 1) as i64) === "_") throw new CompileError("E0002", "numeric separators are not allowed here", end - 1, end);
+  if (end > from && src.charAt((end - 1) as i64) === "_") throw catalogued("E0002", "lexer.separatorHere", [], end - 1, end);
   return end;
 }
 
@@ -171,7 +171,7 @@ function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
   const base: i64 = prefix === "x" ? 16 : prefix === "o" ? 8 : prefix === "b" ? 2 : 10;
   const from = base === 10 ? i : i + 2;
   let end = digits(src, from, base);
-  if (end === from && base !== 10) throw new CompileError("E0002", `${base === 16 ? "hexadecimal" : base === 8 ? "octal" : "binary"} digit expected`, i, end);
+  if (end === from && base !== 10) throw catalogued("E0002", base === 16 ? "lexer.hexDigit" : base === 8 ? "lexer.octalDigit" : "lexer.binaryDigit", [], i, end);
   let kind: "int" | "float" | "bigint" = "int";
   if (base === 10 && src.charAt(end as i64) === "." && src.charAt((end + 1) as i64) !== ".") {
     kind = "float";
@@ -182,7 +182,7 @@ function number(src: string, i: usize): [usize, "int" | "float" | "bigint"] {
     kind = "float";
     const sign = src.charAt((end + 1) as i64);
     const at = end + (sign === "+" || sign === "-" ? 2 : 1);
-    if (!isDigit(src.charAt(at as i64))) throw new CompileError("E0002", "digit expected", i, at);
+    if (!isDigit(src.charAt(at as i64))) throw catalogued("E0002", "lexer.digit", [], i, at);
     end = digits(src, at, 10);
   }
   if (kind === "int" && src.charAt(end as i64) === "n") return [end + 1, "bigint"];
@@ -235,7 +235,7 @@ export class Lexer {
       const c = src.charAt(i as i64);
       if (c === "" || c === "\n" || c === "\r") {
         this.i = i;
-        throw new CompileError("E0002", "unterminated regular expression", slash.start, i);
+        throw catalogued("E0002", "lexer.unterminatedRegex", [], slash.start, i);
       }
       // A backslash before a line break or the end of the file escapes nothing, so the regex is unterminated.
       const escaped = src.charAt((i + 1) as i64);
@@ -267,7 +267,7 @@ export class Lexer {
     const start = this.i;
     let i = start;
     for (let c = src.charAt(i as i64); c !== "<" && c !== "{"; c = src.charAt(i as i64)) {
-      if (c === "") throw new CompileError("E0002", "this element is never closed", after.start, after.end);
+      if (c === "") throw catalogued("E0002", "lexer.unclosedElement", [], after.start, after.end);
       i++;
     }
     this.i = i;
@@ -291,7 +291,7 @@ export class Lexer {
     const quote = src.charAt(start as i64);
     if (quote !== '"' && quote !== "'") return undefined;
     const close = src.indexOf(quote, (start + 1) as i64);
-    if (close < 0) throw new CompileError("E0002", "unterminated string literal", start, src.length);
+    if (close < 0) throw catalogued("E0002", "lexer.unterminatedString", [], start, src.length);
     this.i = (close as usize) + 1;
     return this.token("string", src.slice((start + 1) as i64, close), start);
   }
@@ -336,7 +336,7 @@ export class Lexer {
       this.comment("line", start);
     } else if (c === "/" && after === "*") {
       const close = src.indexOf("*/", (start + 2) as i64);
-      if (close < 0) throw new CompileError("E0002", "unterminated comment", start, start + 2);
+      if (close < 0) throw catalogued("E0002", "lexer.unterminatedComment", [], start, start + 2);
       if (src.slice(start as i64, close).includes("\n")) this.newlineBefore = true;
       this.i = (close as usize) + 2;
       this.comment("block", start);
@@ -391,7 +391,7 @@ export class Lexer {
     // `this.i` keeps up with the scan, so an error leaves it where the scan stopped.
     for (this.i = run; src.charAt(this.i as i64) !== quote;) {
       const c = src.charAt(this.i as i64);
-      if (c === "" || c === "\n") throw new CompileError("E0002", "unterminated string literal", start, this.i);
+      if (c === "" || c === "\n") throw catalogued("E0002", "lexer.unterminatedString", [], start, this.i);
       if (c === "\\") {
         const [escaped, end] = escape(src, this.i);
         value += src.slice(run as i64, this.i as i64) + escaped;
@@ -418,7 +418,7 @@ export class Lexer {
         break;
       }
     }
-    if (p === "") throw new CompileError("E0002", `unexpected character '${src.charAt(start as i64)}'`, start);
+    if (p === "") throw catalogued("E0002", "lexer.unexpectedCharacter", [src.charAt(start as i64)], start);
     this.i += p.length;
     const open = this.substitutions.length;
     if (open > 0 && p === "{") this.substitutions[open - 1] = this.substitutions[open - 1]! + 1;

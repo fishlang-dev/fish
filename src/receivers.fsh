@@ -1,7 +1,7 @@
 import { rustClassOf } from "./rust.fsh";
 import { copyFor, inheritedId, selfTyped, shownName } from "./classes.fsh";
 import { unsatisfied } from "./interfaces.fsh";
-import { CompileError, withFixes, type Fix } from "./diag.fsh";
+import { catalogued, CompileError, withFixes, type Fix } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
 import type { Expr, MatchArm, Span, TypeNode } from "./parser.fsh";
 import { bindings, made, missing } from "./match.fsh";
@@ -17,7 +17,7 @@ import { typeofTest } from "./narrow.fsh";
 import { intoMember } from "./unions.fsh";
 import { nextId, NodeSet } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode } from "./rebuild.fsh";
-import { type Call, type Context, article, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
+import { type Call, type Context, chainedNow, cloneRefused, cloneTypeNodes, collectionMember, declaredIn, declaresMember, identName, indexText, isArray, isClassType, isFixed, isInterface, isRefType, joinedScope, kindOf, literalText, recOf, restSuffix, unnarrowed, valueParam, writtenEmpty } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 
 // Members reached through a value: enum variants, copies and clones, receivers and the classes
@@ -46,7 +46,7 @@ export class Receivers<C extends Context> {
     const names = generic.names;
     const written = generic.node;
     const scope = generic.scope;
-    if (e.args.length !== written.params.length) throw new CompileError("E0501", `expected ${written.params.length} argument${written.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    if (e.args.length !== written.params.length) throw catalogued("E0501", written.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${written.params.length}`, `${e.args.length}`], e.start, e.end);
     let argTypes: Type[] = [];
     for (const a of e.args) argTypes.push(this.ctx.value(a));
     let bindings = new Map<string, Type>();
@@ -54,7 +54,7 @@ export class Receivers<C extends Context> {
       const least = written.typeParams.filter((p) => p.default === undefined).length;
       if (e.typeArgs.length < least || e.typeArgs.length > names.length) {
         const expected = least === names.length ? `${least}` : `${least}-${names.length}`;
-        throw new CompileError("E0106", `expected ${expected} type argument${expected === "1" ? "" : "s"}, but got ${e.typeArgs.length}`, e.start, e.end);
+        throw catalogued("E0106", expected === "1" ? "expr.expectedOneTypeArg" : "expr.expectedTypeArgs", [expected, `${e.typeArgs.length}`], e.start, e.end);
       }
       for (let i: usize = 0; i < e.typeArgs.length; i++) bindings.set(names[i]!, this.ctx.resolveType(e.typeArgs[i]!));
     } else {
@@ -72,19 +72,19 @@ export class Receivers<C extends Context> {
     for (let i: usize = 0; i < names.length; i++) {
       const n = names[i]!;
       const bound = bindings.get(n);
-      if ((bound === undefined)) throw new CompileError("E0104", `can't infer a type for '${n}' in this call of ${name}; pass it, as in '${(e.callee as { name?: string }).name ?? "f"}<i64>(...)'`, e.start, e.end);
+      if ((bound === undefined)) throw catalogued("E0104", "expr.inferTypeArg", [n, name, (e.callee as { name?: string }).name ?? "f"], e.start, e.end);
       const constraint = written.typeParams[i]!.constraint !== undefined ? cloneTypeNode(written.typeParams[i]!.constraint!) : undefined;
       if (constraint !== undefined) {
         const limit = this.ctx.resolveWith(constraint, joinedScope(scope, bindings));
         const reason = typeof limit !== "string" && this.typing().kindOf(limit) === "interface" ? unsatisfied(bound, limit as InterfaceType, this.ctx.members(), { start: e.start, end: e.end }) : this.ctx.tables().typing.fits(bound, limit) ? undefined : `'${this.typing().show(bound)}' is not a '${this.typing().show(limit)}'`;
-        if (reason !== undefined) throw new CompileError("E0107", `type '${this.typing().show(bound)}' does not satisfy the constraint '${this.typing().show(limit)}' of '${n}' in ${name}: ${reason}`, e.start, e.end);
+        if (reason !== undefined) throw catalogued("E0107", "expr.constraint", [this.typing().show(bound), this.typing().show(limit), n, name, reason], e.start, e.end);
       }
     }
     for (let i: usize = 0; i < e.args.length; i++) {
       const declared = this.ctx.resolveWith(written.params[i]!.type!, joinedScope(scope, bindings));
       // An optional parameter is an Option, as a call may leave it empty.
       const want = written.params[i]!.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : declared;
-      this.ctx.coerceAs(e.args[i]!, argTypes[i]!, want, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, argTypes[i]!, want, "expr.argumentNotAssignable", []);
     }
     const returns = this.ctx.resolveWith(written.returns, joinedScope(scope, bindings));
     const throws = written.throws !== undefined ? this.ctx.resolveWith(written.throws, joinedScope(scope, bindings)) : undefined;
@@ -147,10 +147,10 @@ export class Receivers<C extends Context> {
       member = true;
       if (m.payload !== undefined) payload = cloneTypeNodes(m.payload);
     }
-    if (!member) throw new CompileError("E0502", `property '${e.name}' does not exist on enum '${enumName}'${didYouMean(e.name, names)}`, e.start, e.end);
+    if (!member) throw catalogued("E0502", "expr.noEnumMember", [e.name, enumName, didYouMean(e.name, names)], e.start, e.end);
     if (typeArgs.length > 0 && typeArgs.length !== params.length) {
       const n = params.length;
-      throw new CompileError("E0707", `enum '${enumName}' takes ${n} type argument${n === 1 ? "" : "s"}`, e.start, e.end);
+      throw catalogued("E0707", n === 1 ? "expr.enumOneTypeArg" : "expr.enumTypeArgs", [enumName, `${n}`], e.start, e.end);
     }
     let bindings = new Map<string, Type>();
     const expected = typeArgs.length > 0 ? undefined : this.expectedVariant(e, named, given.slice());
@@ -168,14 +168,14 @@ export class Receivers<C extends Context> {
     let missing: string | undefined = undefined;
     for (const p of params) if (missing === undefined && !bindings.has(p)) missing = p;
     if (missing !== undefined) {
-      throw new CompileError("E0104", `can't tell what '${missing}' is for '${enumName}.${e.name}'; give it a declared type, like 'const x: ${enumName}<${params.join(", ")}> = ...' with real types`, e.start, e.end);
+      throw catalogued("E0104", "expr.inferVariantTypeArg", [missing, enumName, e.name, params.join(", ")], e.start, e.end);
     }
     let args: Type[] = [];
     for (const p of params) args.push(bindings.get(p)!);
     const instance = this.ctx.enumInstance(enumName, args, e);
     const found = instance.variants.get(e.name)!;
-    if (alone && this.typing().rec(found).fields.length > 0) throw new CompileError("E0503", `'${this.typing().rec(found).name}' holds ${this.typing().rec(found).fields.length === 1 ? "a value" : "values"}; build it with '${this.typing().rec(found).name}(...)'`, e.start, e.end);
-    if (!alone && this.typing().rec(found).fields.length === 0) throw new CompileError("E0503", `'${this.typing().rec(found).name}' holds nothing, so it isn't called; write '${this.typing().rec(found).name}'`, e.start, e.end);
+    if (alone && this.typing().rec(found).fields.length > 0) throw catalogued("E0503", this.typing().rec(found).fields.length === 1 ? "expr.variantHoldsValue" : "expr.variantHoldsValues", [this.typing().rec(found).name], e.start, e.end);
+    if (!alone && this.typing().rec(found).fields.length === 0) throw catalogued("E0503", "expr.variantNotCalled", [this.typing().rec(found).name], e.start, e.end);
     return found;
   }
 
@@ -237,10 +237,10 @@ export class Receivers<C extends Context> {
   // The compiler's copy of a value, or in an instance, the concrete class's own `clone()`.
   /** @throws {CompileError} */
   cloned(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: Type): { type: Type; what: string } {
-    if (e.args.length > 0 || e.typeArgs.length > 0) throw new CompileError("E0213", "'clone' takes no arguments", e.start, e.end);
+    if (e.args.length > 0 || e.typeArgs.length > 0) throw catalogued("E0213", "expr.cloneArgs", [], e.start, e.end);
     const stored = this.ctx.tables().typing.lower(receiver);
     // A generator runs once, through its frame, so there is no second one to make.
-    if (kindOf(this.typing(), stored) === "generator") throw new CompileError("E0213", "a generator can't be cloned: it runs once, and a copy would share its place in the run", e.start, e.end);
+    if (kindOf(this.typing(), stored) === "generator") throw catalogued("E0213", "expr.cloneGenerator", [], e.start, e.end);
     // A copy of a value holding references borrows what it does.
     if (this.typing().holdsRef(receiver)) this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
     if (stored !== receiver && isClassType(this.typing(), stored) && this.expecting().cls(stored).methods.has("clone")) {
@@ -267,37 +267,38 @@ export class Receivers<C extends Context> {
       if (r.kind === "dyn") dyn = true;
       if (r.kind === "future" && r.name.startsWith("promise await")) promised = true;
     }
-    if (permit) throw cloneRefused("can't clone a 'Semaphore' or a 'Permit', or a value holding one: a semaphore's slots are counted, so share it inside a shared value or a class instead", at, by);
+    if (permit) throw cloneRefused("expr.cloneSemaphore", [], at, by);
     let rust: ClassType | undefined = undefined;
     const behind = isRefType(this.typing(), stored) ? this.typing().rec(stored).to : stored;
     const reached = this.typing().partsOf(behind);
     for (const u of reached) if (rust === undefined && rustClassOf(this.typing(), u) !== undefined && isClassType(this.typing(), u)) rust = u;
     if (rust !== undefined) {
       const name = rustClassOf(this.ctx.tables().typing, rust)!.name;
-      if (this.expecting().cls(rust).methods.has("clone")) throw cloneRefused(`can't clone a value holding a Rust '${name}' as a whole; clone each '${name}' with its 'clone()'`, at, by);
-      throw cloneRefused(`can't clone a Rust '${name}'${rustClassOf(this.ctx.tables().typing, behind) !== undefined ? "" : ", or a value holding one,"} unless its class declares 'clone(): ${name}', which calls its Clone`, at, by);
+      if (this.expecting().cls(rust).methods.has("clone")) throw cloneRefused("expr.cloneRustEach", [name], at, by);
+      throw cloneRefused(rustClassOf(this.ctx.tables().typing, behind) !== undefined ? "expr.cloneRust" : "expr.cloneRustHolding", [name], at, by);
     }
     // An instance with a disposer is copied only as its class says, or two would be disposed.
     let disposed: ClassType | undefined = undefined;
     for (const u of reached) if (disposed === undefined && this.typing().disposable(u) && isClassType(this.typing(), u)) disposed = u;
     if (disposed !== undefined) {
       const name = this.typing().rec(disposed).name;
-      if (this.expecting().cls(disposed).methods.has("clone")) throw cloneRefused(`can't clone a value holding a '${name}' as a whole, since a '${name}' has a '[Symbol.dispose]' method and is copied only by its own 'clone()'; clone each '${name}' with its 'clone()'`, at, by);
-      throw cloneRefused(`can't clone a '${name}'${behind === disposed ? "" : ", or a value holding one"}: it has a '[Symbol.dispose]' method, which would then run for the copy too; declare 'clone(): ${name}' on the class to say what a copy is`, at, by);
+      if (this.expecting().cls(disposed).methods.has("clone")) throw cloneRefused("expr.cloneDisposableEach", [name], at, by);
+      throw cloneRefused(behind === disposed ? "expr.cloneDisposable" : "expr.cloneDisposableHolding", [name], at, by);
     }
     // An array method's copy of a Dyn may panic, which unwinds as a Dyn's own copy does; only
     // `clone()` written on a value holding one asks for its Dyns to be cloned one by one.
-    if (!dyns && kindOf(this.typing(), stored) !== "dyn" && dyn) throw cloneRefused("can't clone a value holding a Dyn, whose clone may fail at run time; clone its Dyns one by one", at, by);
+    if (!dyns && kindOf(this.typing(), stored) !== "dyn" && dyn) throw cloneRefused("expr.cloneDyn", [], at, by);
     const inner = this.typing().holdsInterior(stored);
     if (inner !== undefined) {
       const which = this.typing().rec(inner).which;
-      throw cloneRefused(`can't clone ${inner === stored ? "" : "a value holding "}${article(which)}, which is changed in place wherever it is shared; make a new one from what it holds`, at, by);
+      const an = /^[aeiou]/i.test(which);
+      throw cloneRefused(inner === stored ? (an ? "expr.cloneInteriorAn" : "expr.cloneInterior") : an ? "expr.cloneInteriorHoldingAn" : "expr.cloneInteriorHolding", [which], at, by);
     }
-    if (this.typing().holdsHandle(stored)) throw cloneRefused("can't clone a JoinHandle, or a value holding one: only one place can await a task's result, so pass the handle itself", at, by);
+    if (this.typing().holdsHandle(stored)) throw cloneRefused("expr.cloneHandle", [], at, by);
     // Its value is given once, so a copy awaited after the first would find nothing to give.
-    if (promised) throw cloneRefused("can't clone a Promise made with 'new Promise', or a value holding one: its value is given once, to one await; await it once and share the value", at, by);
+    if (promised) throw cloneRefused("expr.clonePromise", [], at, by);
     // Two mutable references to one thing can't be.
-    if (this.typing().holdsMut(type)) throw cloneRefused("can't clone a value holding a mutable reference ('Mut'), since the copy would change the same thing", at, by);
+    if (this.typing().holdsMut(type)) throw cloneRefused("expr.cloneMut", [], at, by);
   }
 
   // The type of a member call's receiver, unless it is `super` or a class's name.
@@ -342,7 +343,7 @@ export class Receivers<C extends Context> {
   // What a link of an optional chain gives: an Option of what it reads.
   /** @throws {CompileError} */
   optional(this: Mut<this>, t: Type, at: Ref<Span>): Type {
-    if (this.typing().holdsRef(t) && !isRefType(this.typing(), t)) throw unsupported("Options holding references", at);
+    if (this.typing().holdsRef(t) && !isRefType(this.typing(), t)) throw unsupported("unsupported.optionsHoldingReferences", at);
     return this.ctx.tables().typing.unionType([t, "null"]);
   }
 
@@ -351,7 +352,7 @@ export class Receivers<C extends Context> {
   unwrapped(this: Mut<this>, object: Ref<Expr>, written: boolean): Type {
     const option = this.ctx.value(object);
     if (!this.typing().isOption(option)) {
-      if (written) throw new CompileError("E0108", `'?.' reads through an Option, and this is a '${this.typing().show(option)}', which is never empty; use '.'`, object.start, object.end);
+      if (written) throw catalogued("E0108", "expr.optionalNeverEmpty", [this.typing().show(option)], object.start, object.end);
       return option;
     }
     const inner = this.held(option);
@@ -372,7 +373,7 @@ export class Receivers<C extends Context> {
     if (trait !== undefined && trait.kind === "interface") for (const m of trait.methods) if (found === undefined && m.name === callee.name) found = { ...m };
     if (found === undefined) {
       const names = this.memberNames(receiver);
-      throw new CompileError("E0502", `property '${shownName(callee.name)}' does not exist on type '${shown}'${didYouMean(callee.name, names)}`, callee.start, callee.end);
+      throw catalogued("E0502", "expr.noProperty", [shownName(callee.name), shown, didYouMean(callee.name, names)], callee.start, callee.end);
     }
     this.omittableCall(e, callee, found, shown);
     const what = `'${callee.name}'`;
@@ -388,17 +389,17 @@ export class Receivers<C extends Context> {
       if (!absent && throws !== undefined) this.ctx.raise(e, throws, what);
       return { type: typed.type, what };
     }
-    if (e.typeArgs.length > 0) throw new CompileError("E0106", "expected 0 type arguments", e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgsExpected", [], e.start, e.end);
     if (found.rest === true) {
       const packed = this.expecting().packRestOf(e, found.params.length);
       if (packed !== undefined && packed.kind === "call" && packed.callee.kind === "member") return this.traitCall(packed, packed.callee, receiver);
     }
     if (e.args.length !== found.params.length) {
-      throw new CompileError("E0501", `expected ${found.params.length} argument${found.params.length === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+      throw catalogued("E0501", found.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${found.params.length}`, `${e.args.length}`], e.start, e.end);
     }
     for (let i: usize = 0; i < e.args.length; i++) {
       const type = this.ctx.value(e.args[i]!);
-      this.ctx.coerceAs(e.args[i]!, type, found.params[i]!, "argument of type ", " is not assignable to parameter of type ", "");
+      this.ctx.coerceAs(e.args[i]!, type, found.params[i]!, "expr.argumentNotAssignable", []);
     }
     // A reference an interface's method returns borrows from its receiver, as may the future a
     // `Promise<T>` describes, which in the definition is checked as one borrowing it.
@@ -477,7 +478,7 @@ export class Receivers<C extends Context> {
     // A Dyn's table has no slot for a method no Dyn can call, so it can't say whether one is there.
     const generic = m.generic !== undefined;
     if (heldKind === "dyn" && (generic || (kindOf(this.typing(), m.returns) === "interface" && this.typing().promiseElement(m.returns) === undefined))) {
-      throw new CompileError("E0211", `'${m.name}' can't be called through a Dyn, ${generic ? "being generic" : "returning an interface type"}, so a Dyn can't tell whether it is there; take a type parameter bounded by '${traitName}' instead`, member.start, member.end);
+      throw catalogued("E0211", generic ? "expr.dynGeneric" : "expr.dynInterface", [m.name, traitName], member.start, member.end);
     }
     const when = tested ? (e.op === "===") === (named === "function") : e.op === "!==";
     const tables = this.ctx.tables();
@@ -491,13 +492,13 @@ export class Receivers<C extends Context> {
   /** @throws {CompileError} */
   omittableCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, m: Ref<Method>, shown: string): void {
     if (!e.optional) {
-      if ((m.omittable !== undefined) && !this.ctx.present(callee.object, m.name)) throw new CompileError("E0108", `'${m.name}' may be missing, since '${shown}' declares it optional; call it as '${this.placeText(callee)}?.()', or check '${this.placeText(callee)} !== undefined' first`, callee.start, callee.end);
+      if ((m.omittable !== undefined) && !this.ctx.present(callee.object, m.name)) throw catalogued("E0108", "expr.optionalMethod", [m.name, shown, this.placeText(callee)], callee.start, callee.end);
       return;
     }
-    if ((m.omittable === undefined)) throw new CompileError("E0505", `'${m.name}' is always there in '${shown}', so it is called without '?.'`, e.start, e.end);
-    if (this.linked(callee)) throw unsupported("optional calls in an optional chain", e);
-    if ((m.owned === true)) throw unsupported("optional calls of methods taking their object over", e);
-    if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("optional calls of methods giving a Promise", e);
+    if ((m.omittable === undefined)) throw catalogued("E0505", "expr.alwaysThereIn", [m.name, shown], e.start, e.end);
+    if (this.linked(callee)) throw unsupported("unsupported.optionalCallsInOptionalChain", e);
+    if ((m.owned === true)) throw unsupported("unsupported.optionalCallsMethodsTakingObjectOver", e);
+    if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("unsupported.optionalCallsMethodsGivingPromise", e);
     this.ctx.tables().optionalCalls.addId(e.id);
   }
 
@@ -534,11 +535,11 @@ export class Receivers<C extends Context> {
   takesOver(this: Mut<this>, object: Ref<Expr>, name: string): void {
     const type = this.ctx.held().types.get(object);
     if (type !== undefined && isRefType(this.typing(), type)) {
-      throw new CompileError("E0202", `can't call '${name}' through the reference '${this.placeText(object)}': it takes its object over, and a reference only borrows it; call it on the value itself`, object.start, object.end);
+      throw catalogued("E0202", "expr.consumeThroughReference", [name, this.placeText(object)], object.start, object.end);
     }
     const owns = this.ctx.st.self?.owned === true;
     if ((object.kind === "this" || object.kind === "super") && !owns) {
-      throw new CompileError("E0202", `can't call '${name}' on 'this' here: it takes its object over, and this method only borrows 'this'; declare 'this: Own<this>' to give it away`, object.start, object.end);
+      throw catalogued("E0202", "expr.consumeThis", [name], object.start, object.end);
     }
   }
 
@@ -553,15 +554,15 @@ export class Receivers<C extends Context> {
         const lid = this.localOfId(bare.id)?.localId;
         if (lid !== undefined) fixes = this.paramRefToMutFix(lid);
       }
-      throw withFixes(new CompileError("E0206", `cannot call '${name}' on '${this.placeText(object)}' because it is a shared reference ('Ref'), which only reads`, object.start, object.end), fixes);
+      throw withFixes(catalogued("E0206", "expr.callSharedReference", [name, this.placeText(object)], object.start, object.end), fixes);
     }
     if (object.kind === "conditional") {
-      throw new CompileError("E0212", `can't call '${name}' on a '?:', which would change a copy; call it in each branch`, object.start, object.end);
+      throw catalogued("E0212", "expr.mutateConditional", [name], object.start, object.end);
     }
     // `x!` gives a copy of what x holds, which a change wouldn't reach.
     const through = this.copied(object);
-    if ((through !== undefined)) throw new CompileError("E0212", `can't call '${name}' through '${through}', which would change a copy; check '!== null' first, or call it with '?.'`, object.start, object.end);
-    if (this.readCopy(object)) throw new CompileError("E0211", `'${name}' changes its object, and this one is read through a Dyn, which gives a copy; change it through a method`, object.start, object.end);
+    if ((through !== undefined)) throw catalogued("E0212", "expr.mutateThroughOption", [name, through], object.start, object.end);
+    if (this.readCopy(object)) throw catalogued("E0211", "expr.mutateThroughDyn", [name], object.start, object.end);
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     intoMember(tb.typing, object, tb.arenas.instanceOf(checking).types, `call '${name}' on`);
@@ -669,9 +670,9 @@ export class Receivers<C extends Context> {
     if (this.typing().field(base, e.name) === undefined) {
       const member = this.expecting().inheritedOf(base, "methods", e.name) ?? this.expecting().inheritedOf(base, "getters", e.name) ?? this.expecting().inheritedOf(base, "setters", e.name);
       if (member !== undefined) return undefined;
-      throw new CompileError("E0502", `'${this.typing().rec(base).name}' has no field '${e.name}'${didYouMean(e.name, this.memberNames(base))}`, e.start, e.end);
+      throw catalogued("E0502", "expr.noField", [this.typing().rec(base).name, e.name, didYouMean(e.name, this.memberNames(base))], e.start, e.end);
     }
-    if (!this.ctx.thisReady(e.object)) throw new CompileError("E0703", "'super' can't be used until every field is assigned", e.object.start, e.object.end);
+    if (!this.ctx.thisReady(e.object)) throw catalogued("E0703", "expr.superBeforeFields", [], e.object.start, e.object.end);
     const self: Expr = { id: nextId(this.ctx.tables().ids), kind: "this", start: e.object.start, end: e.object.end };
     return { id: nextId(this.ctx.tables().ids), kind: "member", object: self, name: e.name, optional: e.optional, start: e.start, end: e.end };
   }
@@ -683,7 +684,7 @@ export class Receivers<C extends Context> {
     const self = this.ctx.st.self?.type;
     const from = owner !== undefined && self !== undefined && this.typing().derives(self, owner) ? owner : self;
     const base = from === undefined ? undefined : this.typing().rec(from).base;
-    if (base === undefined) throw new CompileError("E0708", "'super' can only be used in a class that extends another", callee.start, callee.end);
+    if (base === undefined) throw catalogued("E0708", "expr.superWithoutBase", [], callee.start, callee.end);
     return base!;
   }
 
@@ -730,7 +731,7 @@ export class Receivers<C extends Context> {
 
   // Why a dictionary's entry can't be updated in place.
   dictWrite(this: Mut<this>, place: Ref<Expr>): CompileError {
-    return new CompileError("E0801", `a dictionary's entry is read as an Option, so it isn't updated in place; read it, then write it back, as in '${this.placeText(place)} = (${this.placeText(place)} ?? 0) + 1'`, place.start, place.end);
+    return catalogued("E0801", "expr.dictionaryEntryUpdate", [this.placeText(place)], place.start, place.end);
   }
 
   // `Color[n]`, an enum's reverse mapping: the name of the member whose value is n, or nothing
@@ -738,12 +739,12 @@ export class Receivers<C extends Context> {
   // members have no reverse mapping. It is checked as a `match` on n, so n is read once.
   /** @throws {CompileError} */
   enumReverse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>, name: string): Type {
-    if (e.optional) throw unsupported("optional index expressions", e);
-    if (this.ctx.enums().get(name)!.data !== undefined) throw new CompileError("E0502", `enum '${name}' holds data, so it has no reverse mapping; match on its value to name its member`, e.start, e.end);
+    if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
+    if (this.ctx.enums().get(name)!.data !== undefined) throw catalogued("E0502", "expr.enumReverseData", [name], e.start, e.end);
     this.ctx.enumMemberNames(name);
     const members = new Map<string, LiteralType>([...this.ctx.enums().get(name)!.members]);
     const { values, names } = reverseMapping(this.typing(), members);
-    if (values.length === 0) throw new CompileError("E0502", `enum '${name}' has only string members, so it has no reverse mapping`, e.start, e.end);
+    if (values.length === 0) throw catalogued("E0502", "expr.enumReverseStrings", [name], e.start, e.end);
     const at = { start: e.start, end: e.end };
     // A value the index's type can't hold, such as a negative one for a 'u8', never matches,
     // and as a pattern it would not fit the subject.
@@ -780,7 +781,7 @@ export class Receivers<C extends Context> {
     const through = this.ctx.value(e.object);
     this.ctx.exprsState.once.add(e.object.id);
     if ((this.expecting().dictOf(through) === undefined)) return false;
-    if (e.optional) throw unsupported("optional index expressions", e);
+    if (e.optional) throw unsupported("unsupported.optionalIndexExpressions", e);
     if (this.ctx.exprsState.writing === e.id) throw this.dictWrite(e);
     const key = this.expecting().dictKey(e.index);
     this.dictCall(e, e.object, "get", [key]);
@@ -799,10 +800,10 @@ export class Receivers<C extends Context> {
       const found = inheritedId(tb.arenas, tb.arenas.classOf(namedId), "statics", name);
       const property = found !== undefined ? undefined : this.expecting().staticOf(namedId, name);
       const shown = this.expecting().className(namedId);
-      if (property !== undefined) throw new CompileError("E0706", `'${name}' is a static ${property.field !== undefined ? "field" : "accessor"} of '${this.expecting().className(property.declaring)}', not a method; read it as '${shown}.${name}'`, callee.start, callee.end);
+      if (property !== undefined) throw catalogued("E0706", property.field !== undefined ? "expr.staticFieldNotMethod" : "expr.staticAccessorNotMethod", [name, this.expecting().className(property.declaring), shown], callee.start, callee.end);
       if (found === undefined) {
         const names = this.staticNames(namedId);
-        throw new CompileError("E0502", `property '${name}' does not exist on type 'typeof ${shown}'${didYouMean(name, names)}`, callee.start, callee.end);
+        throw catalogued("E0502", "expr.noStaticOn", [name, shown, didYouMean(name, names)], callee.start, callee.end);
       }
       this.bodyVisible(found, name, callee);
       return this.ctx.view().arenas.bodyOf(found);
@@ -816,12 +817,12 @@ export class Receivers<C extends Context> {
     const found = target !== undefined ? target.bodyId : undefined;
     if (found === undefined && className === "RequestCookies" && isClassType(this.typing(), type)) {
       const constructor = this.expecting().cls(type).constructor;
-      if (this.ctx.view().arenas.bodyOf(constructor).start >= STD_BASE && (name === "set" || name === "delete")) throw new CompileError("E0502", `a request's cookies can't be changed, so 'RequestCookies' has no method '${name}'; ${name} the cookie on the response instead, as 'res.cookies.${name}(...)'`, callee.start, callee.end);
+      if (this.ctx.view().arenas.bodyOf(constructor).start >= STD_BASE && (name === "set" || name === "delete")) throw catalogued("E0502", "expr.requestCookies", [name], callee.start, callee.end);
     }
     if (unknown) throw unnarrowed(callee);
     if (found === undefined) {
       const names = this.memberNames(type);
-      throw new CompileError("E0502", `'${this.typing().show(type)}' has no method '${name}'${didYouMean(name, names)}`, callee.start, callee.end);
+      throw catalogued("E0502", "expr.noMethod", [this.typing().show(type), name, didYouMean(name, names)], callee.start, callee.end);
     }
     this.bodyVisible(found, name, callee);
     const self = this.ctx.view().arenas.bodyOf(found).self!;
@@ -851,7 +852,7 @@ export class Receivers<C extends Context> {
   /** @throws {CompileError} */
   private superMethod(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): Ref<Body> {
     const base = this.superBase(callee);
-    if (!this.ctx.thisReady(callee.object)) throw new CompileError("E0703", "'super' can't be used until every field is assigned", callee.object.start, callee.object.end);
+    if (!this.ctx.thisReady(callee.object)) throw catalogued("E0703", "expr.superBeforeFields", [], callee.object.start, callee.object.end);
     const target = this.expecting().inheritedOf(base, "methods", callee.name);
     const targetId = target !== undefined ? target.bodyId : undefined;
     const abstract = target !== undefined && target.abstract !== undefined;
@@ -859,10 +860,10 @@ export class Receivers<C extends Context> {
     const copyOf = target !== undefined ? target.copyOf : undefined;
     if (targetId === undefined) {
       const names = this.memberNames(base);
-      throw new CompileError("E0502", `'${this.typing().rec(base).name}' has no method '${callee.name}'${didYouMean(callee.name, names)}`, callee.start, callee.end);
+      throw catalogued("E0502", "expr.noMethod", [this.typing().rec(base).name, callee.name, didYouMean(callee.name, names)], callee.start, callee.end);
     }
     let found = targetId;
-    if (abstract) throw new CompileError("E0701", `'${callee.name}' is abstract in '${this.typing().rec(declaredIn!).name}', so 'super.${callee.name}()' has nothing to run`, callee.start, callee.end);
+    if (abstract) throw catalogued("E0701", "expr.superAbstract", [callee.name, this.typing().rec(declaredIn!).name], callee.start, callee.end);
     // A template runs as this class's own copy of it, on this class's `this`.
     const original = copyOf !== undefined ? copyOf : found;
     const written = this.ctx.view().arenas.bodyOf(original);
@@ -878,7 +879,7 @@ export class Receivers<C extends Context> {
     // Inside a closure, `super` borrows the `this` the closure captures.
     this.ctx.noteThis(callee.object);
     if (mutable && !this.ctx.st.closing && !this.ctx.st.self!.mutable) {
-      throw withFixes(new CompileError("E0206", `cannot call '${callee.name}' on 'super' because 'this' is read-only here; declare 'this: Mut<this>'`, callee.start, callee.end), this.thisMutFix());
+      throw withFixes(catalogued("E0206", "expr.superReadOnly", [callee.name], callee.start, callee.end), this.thisMutFix());
     }
     // It may change any of this object's fields, as a method called on `this` may.
     if (mutable) this.ctx.exprsChangesThis("", `call '${callee.name}' on`, callee.object);

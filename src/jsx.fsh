@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { expression } from "./expressions.fsh";
 import { nextId } from "./ids.fsh";
 import { isToken } from "./lexer.fsh";
@@ -108,7 +108,7 @@ function collapsed(text: string): string {
 function name(c: Mut<Cursor>): Name {
   // Any word, since `class` and `for` are attributes.
   const first = c.token();
-  if (first.kind !== "ident") throw c.error("expected a tag's or an attribute's name");
+  if (first.kind !== "ident") throw c.error("parser.jsxName", []);
   c.next();
   let text = first.text;
   let end: usize = first.end;
@@ -168,7 +168,7 @@ function children(c: Mut<Cursor>, parts: Mut<Expr[]>, tag: string): void {
     c.next();
     if (tag !== "") {
       const closing = name(c);
-      if (closing.text !== tag) throw new CompileError("E0001", `expected '</${tag}>' to close '<${tag}>', found '</${closing.text}>'`, closing.start, closing.end);
+      if (closing.text !== tag) throw catalogued("E0001", "parser.jsxClose", [tag, closing.text], closing.start, closing.end);
     }
     c.expect(">");
     return;
@@ -232,7 +232,7 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
       const written = c.jsxAttribute();
       if (written !== undefined) value = literal(c, decoded(written.text), written.start, written.end);
       else {
-        if (!c.at("{")) throw c.error("expected an attribute's value, a string or '{...}'");
+        if (!c.at("{")) throw c.error("parser.jsxValue", []);
         c.next();
         value = expression(c);
         c.expect("}");
@@ -257,7 +257,7 @@ function element(c: Mut<Cursor>, parts: Mut<Expr[]>): Expr | undefined {
   if (!component) {
     fixed(c, parts, ">", end.start, end.end);
     if (VOID.includes(tag.text)) {
-      if (!closed) throw new CompileError("E0001", `'<${tag.text}>' has no content, so it is written '<${tag.text} />'`, tag.start, tag.end);
+      if (!closed) throw catalogued("E0001", "parser.jsxEmpty", [tag.text], tag.start, tag.end);
       return undefined;
     }
     if (!closed) children(c, parts, tag.text);

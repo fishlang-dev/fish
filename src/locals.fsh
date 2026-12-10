@@ -1,4 +1,4 @@
-import { CompileError, type Names } from "./diag.fsh";
+import { catalogued, CompileError, type Names } from "./diag.fsh";
 import type { ClassMember, Declarator, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { dup, forEachChild, nextId, nodeIdOf, reborrowNode, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneObjectProp, cloneParam, clonePattern, cloneStmt, cloneStmts, cloneTypeNode, cloneTypeParam, rebuiltClassMember, rebuiltStmt, rebuiltStmts } from "./rebuild.fsh";
@@ -271,15 +271,14 @@ class Hoister {
         const own = declaredWithin(local);
         const used = [...namesUsed(local)].find((u) => ctx.declared.has(u) && !own.has(u));
         if (used !== undefined) {
-          const whatKind = local.kind === "class" ? `class '${name}'` : `enum '${name}'`;
           if (this.hasCapture) this.capturedLocals.push([asLocal(local)!, used]);
-          else throw new CompileError("E0409", `the local ${whatKind} can't use '${used}' from the function around it, which it may outlive; ${local.kind === "class" ? "pass it to its constructor" : "use a constant from the top level"}`, local.start, local.end);
+          else throw catalogued("E0409", local.kind === "class" ? "locals.classOuterName" : "locals.enumOuterName", [name, used], local.start, local.end);
         }
         if (!this.hasCapture) {
           for (let j: usize = 0; j < pos; j++) {
             const sj: Ref<Stmt> = stmts[j]!;
             if (runsUse(sj, name)) {
-              throw new CompileError("E0403", `${what(local)} '${name}' is used before its declaration`, sj.start, sj.end);
+              throw catalogued("E0403", local.kind === "class" ? "locals.classBeforeDeclaration" : "locals.enumBeforeDeclaration", [name], sj.start, sj.end);
             }
           }
         }
@@ -398,10 +397,6 @@ function generics(stmts: Ref<Stmt[]>, localIndices: Ref<usize[]>, typeParams: Re
   return out;
 }
 
-function what(local: Ref<Stmt>): string {
-  return local.kind === "class" ? "class" : "enum";
-}
-
 // Type parameters seen inside a declaration that adds its own, an inner one hiding an outer.
 function shadowed(ctx: Ref<Context> | undefined, own: Ref<TypeParam[]>): TypeParam[] {
   let out: TypeParam[] = [];
@@ -508,7 +503,7 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
     const e: Ref<Expr> = peeked !== undefined ? peeked : written.node;
     if (r.values && e.kind === "new" && r.paramNames.length > 0 && e.callee.kind === "ident" && e.callee.name === from) {
       if (e.typeArgs.length === 0 && own > 0) {
-        throw new CompileError("E0104", `'${from}' is generic over the function's type parameters as well as its own, so write its type arguments here`, e.start, e.end);
+        throw catalogued("E0104", "locals.genericOverOuter", [from], e.start, e.end);
       }
       let cloned = cloneExpr(e);
       if (cloned.kind === "new") {
@@ -521,7 +516,7 @@ function rename(written: AnyNode, r: Ref<Rename>, rewrites: Mut<Rewrites>, ids: 
       return;
     } else if (r.values && e.kind === "instantiation" && r.paramNames.length > 0 && e.expr.kind === "ident" && e.expr.name === from) {
       if (e.typeArgs.length === 0 && own > 0) {
-        throw new CompileError("E0104", `'${from}' is generic over the function's type parameters as well as its own, so write its type arguments here`, e.start, e.end);
+        throw catalogued("E0104", "locals.genericOverOuter", [from], e.start, e.end);
       }
       let cloned = cloneExpr(e);
       if (cloned.kind === "instantiation") {
@@ -682,7 +677,7 @@ export const OBJECT_CLASS = "@object";
 // it declare, which its methods can't use.
 type Found = Span & { id: usize; props: ObjectProp[]; owner: usize | undefined; names: Set<string> };
 
-function bodyOwner(node: Ref<AnyNode>): boolean {
+export function bodyOwner(node: Ref<AnyNode>): boolean {
   if (node.of === "stmt") return node.node.kind === "function" && node.node.body !== undefined;
   if (node.of === "func") return node.node.body !== undefined;
   if (node.of === "expr") return node.node.kind === "arrow" || node.node.kind === "function";
@@ -728,7 +723,7 @@ function usedIn(node: AnyNode): Set<string> {
   return found;
 }
 
-class ObjectClasses {
+export class ObjectClasses {
   ids: Ids;
   found: Found[] = [];
   rewrites = new Rewrites();
@@ -788,7 +783,7 @@ class ObjectClasses {
       if (p.kind !== "method" && p.kind !== "get" && p.kind !== "set") continue;
       const own = declaredIn({ of: "objectProp", node: p });
       for (const u of usedIn({ of: "objectProp", node: p })) {
-        if (f.names.has(u) && !own.has(u)) throw new CompileError("E0409", `a method in an object literal can't use '${u}' from the function around it yet; give the object a property holding it, and read it as 'this.${u}'`, p.start, p.end);
+        if (f.names.has(u) && !own.has(u)) throw catalogued("E0409", "locals.objectMethodOuterName", [u], p.start, p.end);
       }
       const key = keyName(p.key);
       let body: Stmt[] = [];
@@ -918,7 +913,7 @@ export function lowerClassExpressions(program: Mut<Stmt[]>): void {
     const e = cloneExpr(d.init!);
     if (e.kind !== "class") return;
     if (e.name !== undefined && e.name !== name) {
-      failed = new CompileError("E0801", "class expressions with a name of their own are not supported yet", e.start, e.end);
+      failed = catalogued("E0801", "unsupported.namedClassExpressions", [], e.start, e.end);
       return;
     }
     rewrites.replaceStmt(s, { ...e, kind: "class", name, start: s.start, end: s.end, doc: s.doc });

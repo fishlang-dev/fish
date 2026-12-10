@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError, foundInstead } from "./diag.fsh";
 import { expression, sequence } from "./expressions.fsh";
 import { docText, isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
 import { atClass, atDeclarationKeyword, classDeclaration, decoratorList, exportDeclaration } from "./declarations.fsh";
@@ -162,7 +162,7 @@ export type PropertyName = string | Expr;
 
 export type TypeMember = Span & Id & (
   | { kind: "property"; name: PropertyName; optional: boolean; readonly: boolean; type: TypeNode | undefined; doc?: string }
-  | { kind: "method"; name: PropertyName; optional: boolean; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined; throws?: TypeNode; doc?: string }
+  | { kind: "method"; name: PropertyName; optional: boolean; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined; throws?: TypeNode; doc?: string; static?: true }
   | { kind: "call" | "construct"; typeParams: TypeParam[]; params: Param[]; returns: TypeNode | undefined }
   | { kind: "index"; readonly: boolean; params: Param[]; type: TypeNode }
   | { kind: "get" | "set"; name: PropertyName; params: Param[]; returns: TypeNode | undefined }
@@ -327,6 +327,8 @@ export type Func = Span & Id & {
   signature?: true;
   // `@blocking`: a call holds its thread until it returns, which an async function shouldn't do.
   blocking?: true;
+  // `@noPanic`: the checker proves its body can't panic.
+  noPanic?: true;
   // The LLVM attributes `@inline`, `@inline("always")`, `@inline("never")` and `@cold` ask for:
   // `inlinehint`, `alwaysinline`, `noinline` and `cold`.
   hints?: string[];
@@ -370,10 +372,11 @@ export function isReserved(name: string): boolean {
 export type Parse<T> = (c: Mut<Cursor>) => T;
 
 // How a token is named in an error.
-function describe(t: Ref<Token>): string {
-  if (t.kind === "eof") return "end of file";
-  if (t.kind === "string") return "a string literal";
-  return t.kind.startsWith("template") ? "a template literal" : `'${t.text}'`;
+// The catalog's message for `t`, as a parse error says it was found.
+function described(t: Ref<Token>): string {
+  if (t.kind === "eof") return "parser.endOfFile";
+  if (t.kind === "string") return "parser.stringLiteral";
+  return t.kind.startsWith("template") ? "parser.templateLiteral" : "parser.token";
 }
 
 // The parser's position in the token stream, shared by the grammar modules.
@@ -420,7 +423,7 @@ export class Cursor {
   enter(this: Mut<this>, cost: usize): void {
     if (this.depth + cost > NESTING) {
       const t = this.peek();
-      throw new CompileError("E0001", "this is nested too deeply to compile; split it into smaller parts", t.start, t.end);
+      throw catalogued("E0001", "parser.nested", [], t.start, t.end);
     }
     this.depth += cost;
   }
@@ -481,24 +484,25 @@ export class Cursor {
 
   /** @throws {CompileError} */
   expect(this: Mut<this>, text: string): Token {
-    if (!this.at(text)) throw this.error(`expected '${text}'`);
+    if (!this.at(text)) throw this.error("parser.expected", [text]);
     return this.next();
   }
 
   // A name that isn't a reserved word.
   /** @throws {CompileError} */
   ident(this: Mut<this>): Token {
-    if (this.peek().kind !== "ident") throw this.error("expected an identifier");
-    if (isReserved(this.peek().text)) throw this.error("expected a name");
+    if (this.peek().kind !== "ident") throw this.error("parser.identifier", []);
+    if (isReserved(this.peek().text)) throw this.error("parser.name", []);
     return this.next();
   }
 
   /** @throws {CompileError} */
-  error(this: Mut<this>, message: string, t: Token | undefined = undefined): CompileError {
+  error(this: Mut<this>, key: string, args: string[], t: Token | undefined = undefined): CompileError {
     const at = t === undefined ? this.token() : t!;
     // A template with an invalid escape is wrong first for that, wherever it was written.
     if (at.invalid !== undefined) return at.invalid;
-    return new CompileError("E0001", `${message}, found ${describe(at)}`, at.start, at.end);
+    const found = described(at);
+    return foundInstead(key, args, found, found === "parser.token" ? [at.text] : [], at.start, at.end);
   }
 
   // Items up to and including `close`, separated by commas, with an optional trailing comma.
@@ -637,7 +641,7 @@ export function parseExpression(src: string, ids: Mut<Ids>): Expr {
   let c = cursor(src, ids);
   try {
     const e = expression(c);
-    if (c.peek().kind !== "eof") throw c.error("expected the end of the expression");
+    if (c.peek().kind !== "eof") throw c.error("parser.expressionEnd", []);
     return e;
   } finally {
     ids.last = c.ids.last;
@@ -650,7 +654,7 @@ export function parseType(src: string, ids: Mut<Ids>): TypeNode {
   let c = cursor(src, ids);
   try {
     const t = type(c);
-    if (c.peek().kind !== "eof") throw c.error("expected the end of the type");
+    if (c.peek().kind !== "eof") throw c.error("parser.typeEnd", []);
     return t;
   } finally {
     ids.last = c.ids.last;
@@ -714,7 +718,7 @@ export function documentedThrows(c: Mut<Cursor>, at: usize, written: Ref<TypeNod
   }
   if (written === undefined) return doc;
   if (shape(src, doc) !== shape(src, written!)) {
-    throw new CompileError("E0602", `the JSDoc says '@throws {${shown}}' but the function says 'throws ${src.slice(written!.start as i64, written!.end as i64)}'; make them the same type, or keep one`, doc.start, doc.end);
+    throw catalogued("E0602", "parser.throwsDoc", [shown, src.slice(written!.start as i64, written!.end as i64)], doc.start, doc.end);
   }
   return undefined;
 }
@@ -830,7 +834,7 @@ function memberShape(src: string, m: Ref<TypeMember>): string {
   switch (m.kind) {
     case "property": return `property ${nameShape(src, m.name)} ${m.optional} ${m.readonly} ${optionalShape(src, m.type)}`;
     case "method":
-      return `method ${nameShape(src, m.name)} ${m.optional} <${typeParamShapes(src, m.typeParams)}>(${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)} throws ${optionalShape(src, m.throws)}`;
+      return `${m.static === true ? "static " : ""}method ${nameShape(src, m.name)} ${m.optional} <${typeParamShapes(src, m.typeParams)}>(${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)} throws ${optionalShape(src, m.throws)}`;
     case "call":
     case "construct":
       return `${m.kind} <${typeParamShapes(src, m.typeParams)}>(${paramShapes(src, m.params)}) ${optionalShape(src, m.returns)}`;
@@ -896,7 +900,7 @@ function typeAt(src: string, ids: Mut<Ids>, start: usize, end: usize): TypeNode 
   let c = cursor(src.slice(0, end as i64), ids, start);
   const t = c.attempt((c) => {
     const t = type(c);
-    if (c.peek().kind !== "eof") throw c.error("expected the end of the type");
+    if (c.peek().kind !== "eof") throw c.error("parser.typeEnd", []);
     return t;
   });
   ids.last = c.ids.last;
@@ -933,8 +937,8 @@ export function splitMarks(c: Ref<Cursor>, decorators: Expr[]): { macros: Expr[]
     }
     const name = markName(d)!;
     const strings = d.kind !== "call" || d.args.every((a) => a.kind === "string");
-    if (name === "mustUse" && (!strings || (d.kind === "call" && d.args.length > 1))) throw new CompileError("E1104", `'@mustUse' takes at most a note, as in '@mustUse("why")'`, d.start, d.end);
-    if (name !== "mustUse" && (!strings || d.kind !== "call" || d.args.length === 0)) throw new CompileError("E1104", `'@${name}' takes the names of warnings as strings, as in '@${name}("unused")'`, d.start, d.end);
+    if (name === "mustUse" && (!strings || (d.kind === "call" && d.args.length > 1))) throw catalogued("E1104", "parser.mustUseNote", [], d.start, d.end);
+    if (name !== "mustUse" && (!strings || d.kind !== "call" || d.args.length === 0)) throw catalogued("E1104", "parser.markNames", [name], d.start, d.end);
     marks.push(d);
   }
   return { macros, marks };
@@ -967,7 +971,7 @@ function hintOf(d: Ref<Expr>): string | undefined {
   const how = arg !== undefined && arg.kind === "string" ? arg.value : "";
   if (how === "always") return "alwaysinline";
   if (how === "never") return "noinline";
-  throw new CompileError("E1104", "'@inline' takes \"always\" or \"never\", or nothing for a hint the optimizer may pass over", d.start, d.end);
+  throw catalogued("E1104", "parser.inlineArg", [], d.start, d.end);
 }
 
 // A function, type alias, interface or enum after decorators, which Fish applies as macros
@@ -975,22 +979,31 @@ function hintOf(d: Ref<Expr>): string | undefined {
 /** @throws {CompileError} */
 export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
   const next = c.token(1);
-  // `@blocking` and `@probe` are no macros: the checker reads them, so they cost no macro round.
+  // `@blocking`, `@noPanic` and `@probe` are no macros: the checker reads them, so they cost no
+  // macro round.
   const blocking = given.some((d) => isMark(d, "blocking"));
+  const noPanic = given.some((d) => isMark(d, "noPanic"));
   const probe = given.some((d) => isMark(d, "probe"));
   let hints: string[] = [];
   for (const d of given) {
     const hint = hintOf(d);
     if (hint === undefined) continue;
-    if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw new CompileError("E1104", "a function takes one '@inline' and one '@cold'", d.start, d.end);
+    if (hints.includes(hint) || (hint !== "cold" && hints.some((h) => h !== "cold"))) throw catalogued("E1104", "parser.inlineCold", [], d.start, d.end);
     hints.push(hint);
   }
-  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isMark(d, "blocking") && !isMark(d, "probe") && !isHintMark(d)));
+  const { macros: decorators, marks } = splitMarks(c, given.filter((d) => !isMark(d, "blocking") && !isMark(d, "noPanic") && !isMark(d, "probe") && !isHintMark(d)));
   const foreign = c.at("declare") && isToken(next, "function");
+  const ambient = c.at("declare") && isToken(next, "interface") && !next.newlineBefore;
   const at = c.at("function") || (c.at("async") && isToken(next, "function") && !next.newlineBefore) || (c.at("type") && next.kind === "ident")
-    || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign;
-  if (!at) throw c.error("expected a class, function, type, interface or enum after decorators");
+    || c.at("interface") || c.at("enum") || (c.at("const") && isToken(next, "enum")) || foreign || ambient;
+  if (!at) throw c.error("parser.afterDecorators", []);
   let s = statement(c);
+  // `@component.import declare interface`: the decorators are the interface's.
+  if (s.kind === "declare" && s.body.kind === "interface") {
+    s.start = start;
+    s.body.decorators = decorators;
+    return s;
+  }
   if (s.kind === "declare" && s.body.kind === "function") {
     s.start = start;
     if (blocking) s.body.blocking = true;
@@ -999,16 +1012,18 @@ export function decorated(c: Mut<Cursor>, start: usize, given: Expr[]): Stmt {
     if (decorators.length > 0) s.body.decorators = decorators;
     return s;
   }
-  if (probe) throw new CompileError("E1104", "'@probe' marks a 'declare function', the tracepoint its calls fire, as in '@probe declare function requestDone(path: string, status: i64): void;'", start, s.end);
-  if (blocking && s.kind !== "function") throw new CompileError("E1104", "'@blocking' marks a function", start, s.end);
-  if (marks !== undefined && s.kind !== "function") throw new CompileError("E1104", `'@${markName(marks[0]!)!}' marks a function, a method or a class`, marks[0]!.start, marks[0]!.end);
-  if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw new CompileError("E1104", "'@inline' and '@cold' mark a function with a body", start, s.end);
+  if (probe) throw catalogued("E1104", "parser.probe", [], start, s.end);
+  if (blocking && s.kind !== "function") throw catalogued("E1104", "parser.blocking", [], start, s.end);
+  if (noPanic && s.kind !== "function") throw catalogued("E1104", "parser.noPanic", [], start, s.end);
+  if (marks !== undefined && s.kind !== "function") throw catalogued("E1104", "parser.markFunction", [markName(marks[0]!)!], marks[0]!.start, marks[0]!.end);
+  if (hints.length > 0 && (s.kind !== "function" || s.body === undefined)) throw catalogued("E1104", "parser.hintsBody", [], start, s.end);
   const id = nextId(c.ids);
   // Each kind is written to on its own, which Fish needs to write a field of a union.
   if (s.kind === "function") {
     s.id = id;
     s.start = start;
     if (blocking) s.blocking = true;
+    if (noPanic) s.noPanic = true;
     if (hints.length > 0) s.hints = hints;
     s.decorators = decorators.length > 0 ? decorators : undefined;
     if (marks !== undefined) s.marks = marks;
@@ -1060,7 +1075,7 @@ export function block(c: Mut<Cursor>): Stmt[] {
   return allowingIn(c, true, (c) => {
     let stmts: Stmt[] = [];
     while (!c.eat("}")) {
-      if (c.peek().kind === "eof") throw c.error("expected '}'");
+      if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
       stmts.push(statement(c));
     }
     return stmts;
@@ -1243,11 +1258,11 @@ function switchStatement(c: Mut<Cursor>): Stmt {
     const caseStart = c.peek().start;
     let test: Expr | undefined = undefined;
     if (c.eat("case")) test = sequence(c);
-    else if (!c.eat("default")) throw c.error("expected 'case' or 'default'");
+    else if (!c.eat("default")) throw c.error("parser.caseOrDefault", []);
     c.expect(":");
     let body: Stmt[] = [];
     while (!c.at("case") && !c.at("default") && !c.at("}")) {
-      if (c.peek().kind === "eof") throw c.error("expected '}'");
+      if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
       body.push(statement(c));
     }
     cases.push({ id: nextId(c.ids), test, body, start: caseStart, end: c.end() });
@@ -1272,7 +1287,7 @@ function tryStatement(c: Mut<Cursor>): Stmt {
     handler = block(c);
   }
   const finalizer = c.eat("finally") ? block(c) : undefined;
-  if (handler === undefined && finalizer === undefined) throw c.error("expected 'catch' or 'finally'");
+  if (handler === undefined && finalizer === undefined) throw c.error("parser.catchOrFinally", []);
   return { id: nextId(c.ids), kind: "try", block: tried, param, paramType, handler, finalizer, start, end: c.end() };
 }
 
@@ -1334,7 +1349,7 @@ function simpleStatement(c: Mut<Cursor>): Stmt {
   }
   if (c.at("throw")) {
     c.next();
-    if (c.peek().newlineBefore) throw new CompileError("E0004", "a line break is not allowed after 'throw'", start, c.peek().start);
+    if (c.peek().newlineBefore) throw catalogued("E0004", "parser.throwLineBreak", [], start, c.peek().start);
     const value = sequence(c);
     const valueEnd: usize = value.end;
     return { id: nextId(c.ids), kind: "throw", value, start, end: valueEnd };
@@ -1404,5 +1419,5 @@ function interfaceDeclaration(c: Mut<Cursor>): Interface {
 /** @throws {CompileError} */
 export function endStatement(c: Mut<Cursor>) {
   if (c.eat(";")) return;
-  if (!c.at("}") && !c.peek().newlineBefore && c.peek().kind !== "eof") throw c.error("expected ';'");
+  if (!c.at("}") && !c.peek().newlineBefore && c.peek().kind !== "eof") throw c.error("parser.expected", [";"]);
 }

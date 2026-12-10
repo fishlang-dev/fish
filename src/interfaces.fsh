@@ -1,6 +1,7 @@
 import type { Arenas, BodyId, ClassId, Body } from "./arenas.fsh";
 import { inheritedId, isLifetime } from "./classes.fsh";
 import type { CompileError } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
 import { TypeMap, TypeSet, type ClassType, type FunctionType, type InterfaceType, type Type, type Typing } from "./typing.fsh";
 
@@ -201,7 +202,7 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
       if (!members.typing().fits(gets, f.type)) return `types of property '${f.name}' are incompatible`;
       continue;
     }
-    if (own === undefined || (own.access ?? "public") !== "public") return missing(members.typing(), type, trait, "property", f.name);
+    if (own === undefined || (own.access ?? "public") !== "public") return missing(members.typing(), type, trait, "expr.missingProperty", f.name);
     if (!members.typing().fits(own.type, f.type)) return `types of property '${f.name}' are incompatible`;
   }
   for (const m of wanted.methods) {
@@ -236,8 +237,8 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
     if (m.omittable === true && method === undefined) return `property '${m.name}' of type '${members.typingView().show(type)}' is a field, where '${members.typingView().rec(trait).name}' declares an optional method`;
     if (m.omittable === true && access !== "public") return `method '${m.name}' is ${access === undefined ? "public" : access} in type '${members.typingView().show(type)}', where '${members.typingView().rec(trait).name}' declares it public`;
     // An object's fields hold values, and a callable held in one isn't a method yet.
-    if (t?.kind === "object") return `${missing(members.typing(), type, trait, "method", m.name)}; an object can't supply a method yet, so use a class`;
-    if (method === undefined || access !== "public") return missing(members.typing(), type, trait, "method", m.name);
+    if (t?.kind === "object") return missing(members.typing(), type, trait, "interfaces.missingMethodObject", m.name);
+    if (method === undefined || access !== "public") return missing(members.typing(), type, trait, "interfaces.missingMethod", m.name);
     if (members.arenas().bodyOf(method).throws !== undefined && m.throws === undefined) return `method '${m.name}' can throw, and an interface's methods can't declare errors yet`;
     // A generic method stands in for one with as many type parameters, compared with them
     // standing for the interface's.
@@ -267,8 +268,58 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
       return `method '${m.name}' returns a reference tied to lifetime '${r.life}' of a parameter, where '${members.typingView().rec(trait).name}' borrows from 'this'`;
     }
   }
+  return wanted.statics !== undefined ? staticsUnsatisfied(type, trait, c, members, at) : undefined;
+}
+
+// Why `type` lacks a static method `trait` declares, or undefined when it has each: a class's
+// public static method taking exactly its parameter types and returning a fitting type, `this`
+// in the interface's signature standing for the class. An interface has those it declares.
+/** @throws {CompileError} */
+function staticsUnsatisfied(type: Type, trait: InterfaceType, c: ClassId | undefined, members: Mut<Members>, at: Span): string | undefined {
+  const wanted = members.typingView().rec(trait);
+  const t = typeof type === "string" ? undefined : members.typingView().rec(type);
+  let swap = new TypeMap<Type, Type>();
+  swap.set(wanted.self!, type);
+  for (const m of wanted.statics!) {
+    const params = m.params.map((p) => members.replaced(p, swap));
+    const returns = members.replaced(m.returns, swap);
+    const throws = m.throws !== undefined ? members.replaced(m.throws, swap) : undefined;
+    if (t?.kind === "interface") {
+      const found = t.statics === undefined ? undefined : t.statics.find((x) => x.name === m.name);
+      if (found === undefined) return missing(members.typing(), type, trait, "interfaces.missingStaticMethod", m.name);
+      let own = new TypeMap<Type, Type>();
+      own.set(t.self!, type);
+      const given = found.params.map((p) => members.replaced(p, own));
+      const gives = members.replaced(found.returns, own);
+      const thrown = found.throws !== undefined ? members.replaced(found.throws, own) : undefined;
+      if (given.length !== params.length || given.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, gives, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) return `types of static method '${m.name}' are incompatible`;
+      continue;
+    }
+    if (c === undefined) return missing(members.typing(), type, trait, "interfaces.missingStaticNotClass", m.name);
+    const arenas = members.arenas();
+    const method = inheritedId(arenas, arenas.classOf(c), "statics", m.name);
+    if (method === undefined || members.arenas().bodyOf(method).access !== "public") return missing(members.typing(), type, trait, "interfaces.missingStaticMethod", m.name);
+    if (ownTypeParams(members.arenas().bodyOf(method)).length > 0) return `static method '${m.name}' is generic, where '${wanted.name}' declares it with no type parameters`;
+    const written = members.paramTypesOf(method);
+    const returned = members.returnOf(method, { start: at.start, end: at.end });
+    // std's FromRequest is made per request inside a route's async wrapper, which awaits it and
+    // answers what it throws, so its fromRequest may be async and may throw anything.
+    const lenient = wanted.name === "FromRequest";
+    const given = lenient ? settled(members, returned) : returned;
+    const thrown = lenient ? undefined : members.throwsOf(method);
+    if (written.length !== params.length || written.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, given, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) {
+      return `types of static method '${m.name}' are incompatible`;
+    }
+  }
   return undefined;
 }
+// What a value gives once awaited: a future's or a Promise's element, or the value itself.
+function settled(members: Mut<Members>, t: Type): Type {
+  const r = typeof t === "string" ? undefined : members.typingView().rec(t);
+  if (r !== undefined && r.kind === "future") return r.gives;
+  return members.typing().promiseElement(t) ?? t;
+}
+
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.
 /** @throws {CompileError} */
 function returnsFit(members: Mut<Members>, at: Span, actual: Type, expected: Type): boolean {
@@ -276,8 +327,9 @@ function returnsFit(members: Mut<Members>, at: Span, actual: Type, expected: Typ
   return r?.kind === "interface" ? unsatisfied(actual, expected as InterfaceType, members, at) === undefined : members.typing().fits(actual, expected);
 }
 
-function missing(typing: Mut<Typing>, type: Type, trait: InterfaceType, what: string, name: string): string {
-  return `${what} '${name}' is missing in type '${typing.show(type)}' but required in type '${typing.rec(trait).name}'`;
+// The catalog's message `key`: the member `name` of `trait` is missing in `type`.
+function missing(typing: Mut<Typing>, type: Type, trait: InterfaceType, key: string, name: string): string {
+  return message(key, [name, typing.show(type), typing.rec(trait).name]);
 }
 
 // A function's own type parameters' names, its lifetimes left out.

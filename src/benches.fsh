@@ -1,5 +1,5 @@
 import type { Compilation } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Loaded, Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
 import { liftedTest } from "./tests.fsh";
@@ -12,8 +12,6 @@ import { parse, type Expr, type Stmt } from "./parser.fsh";
 
 export type Bench = { name: string; module: { file: string; path: string }; index: usize };
 
-const SHAPE = `a benchmark is written as 'bench("name", () => { ... })' at the top level of a file, its name a string literal and its body taking no parameters`;
-
 type Found = { name: string; start: usize; end: usize };
 
 // The benchmark a top-level statement is, or undefined when it isn't a `bench(...)` call.
@@ -21,16 +19,16 @@ type Found = { name: string; start: usize; end: usize };
 export function benchOf(s: Ref<Stmt>): Found | undefined {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "bench") return undefined;
   const args: Ref<Expr[]> = s.expr.args;
-  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string") throw new CompileError("E1106", SHAPE, s.expr.start, s.expr.end);
+  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string") throw catalogued("E1106", "benches.shape", [], s.expr.start, s.expr.end);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
   if (name.kind !== "string") return undefined;
-  if (body.kind !== "arrow" && body.kind !== "function") throw new CompileError("E1106", SHAPE, s.expr.start, s.expr.end);
-  if (body.kind === "function" && body.generator) throw new CompileError("E1106", SHAPE, body.start, body.end);
-  if (body.typeParams.length > 0 || body.params.length > 0) throw new CompileError("E1106", SHAPE, body.start, body.end);
+  if (body.kind !== "arrow" && body.kind !== "function") throw catalogued("E1106", "benches.shape", [], s.expr.start, s.expr.end);
+  if (body.kind === "function" && body.generator) throw catalogued("E1106", "benches.shape", [], body.start, body.end);
+  if (body.typeParams.length > 0 || body.params.length > 0) throw catalogued("E1106", "benches.shape", [], body.start, body.end);
   // An await's time is mostly the executor's, which a loop of calls wouldn't measure fairly.
-  if (body.async) throw new CompileError("E1106", "a benchmark can't be async; its body runs synchronously, many times over", body.start, body.end);
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a benchmark's name is one line, so it can't hold a line break", name.start, name.end);
+  if (body.async) throw catalogued("E1106", "benches.async", [], body.start, body.end);
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "benches.nameLine", [], name.start, name.end);
   return { name: name.value, start: name.start, end: name.end };
 }
 
@@ -78,7 +76,7 @@ export function liftBenches(compilation: Mut<Compilation>, modules: Mut<Module[]
       }
       const name = found.name;
       const twin = benches.find((b) => b.name === name);
-      if (twin !== undefined) throw new CompileError("E1106", `there is already a benchmark named '${name}' in '${twin.module.file}'; give each benchmark a name of its own`, found.start, found.end);
+      if (twin !== undefined) throw catalogued("E1106", "benches.sameName", [name, twin.module.file], found.start, found.end);
       benches.push({ name, module: { file: module.file, path: module.path }, index: benches.length });
       const symbol = benchSymbol(name);
       compilation.names.madeUp.set(symbol, `the benchmark '${name}'`);

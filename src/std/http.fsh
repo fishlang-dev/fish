@@ -1118,6 +1118,8 @@ class Response {
   #stream: Lock<Dyn<AsyncGenerator<string>>[]>;
   // 1 once text() has read a streamed body, which no copy can then have.
   #read: Atomic<i64> = new Atomic(0);
+  // Set by __drop: serve closes the connection, or resets the HTTP/2 stream, without answering.
+  #dropped: boolean = false;
   // What takes the connection over once a 101 is sent: a WebSocket route's session, at most one.
   #upgrade: Lock<__wsUpgrade[]>;
   // The URL fetch got it from, or "" for one the program built.
@@ -1218,6 +1220,18 @@ class Response {
   // A network error, as Fetch's: status 0 and no body. serve answers it with a 500.
   static error(): Response {
     return new Response(null, { status: 0 });
+  }
+
+  // A network error serve answers by dropping the connection, as std:faults injects; a host that
+  // can't drop one answers it with a 500, as Response.error().
+  static __drop(): Response {
+    let res = new Response(null, { status: 0 });
+    res.#dropped = true;
+    return res;
+  }
+
+  __dropped(): boolean {
+    return this.#dropped;
   }
 
   get ok(): boolean {
@@ -1437,6 +1451,16 @@ type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHan
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
 // segments in any case; :params keep the case they were sent in.
 type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
+// A router's routes as a list, without its index or options: what mounting copies.
+type __routerList = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[] };
+type __routerVersion = { name: string; routes: __routerList };
+// A route of an API version whose response changed: the older version's prefix runs the newer
+// handler, and convert makes its response the older one's.
+type __routerConverted = { method: string; path: string; convert: (res: Response) => Promise<Response> };
+
+function __routerCopy(t: Ref<__routerList>): __routerList {
+  return { methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() };
+}
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
 // at once and only adding a route or middleware waits for them.
@@ -1447,6 +1471,13 @@ type __routerTable = { routes: RwLock<__routerRoutes>; middleware: RwLock<__rout
 // throws as a 500 that says nothing of it.
 interface IntoResponse {
   intoResponse(): Response;
+}
+
+// A value a route's handler takes as a parameter of its type, made from each request, as axum's
+// extractors are. Its fromRequest may be async and may throw; what it throws is answered as what
+// the handler throws is.
+interface FromRequest {
+  static fromRequest(req: Request): this;
 }
 
 // A running server, as serve gives it once it listens. Dropping it leaves the server running.
@@ -1940,6 +1971,12 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
         return;
       }
       const spent = Http1.budgetSpent(budget);
+      if (res.__dropped() && spent === 0) {
+        if (traced.length > 0) __traceServed(traced, 0);
+        done.abort();
+        await watching;
+        return;
+      }
       if (spent > 0) res = Http1.overBudget(spent);
       Http1.identify(res, limits.server, limits.serverTiming);
       Http1.ranged(res, range, ifRange);
@@ -2019,6 +2056,8 @@ class Router {
   // The innermost next, which runs the routes. Holding a Dyn also keeps a Router from being
   // cloned, since clones would share one table.
   private inner: __routerNext;
+  // The API versions added, oldest first, each with the routes its prefix serves, unmounted.
+  private versions: __routerVersion[];
 
   constructor(options?: RouterOptions) {
     // Named first: an empty array literal for a field of callables is typed 'never[]'.
@@ -2035,6 +2074,8 @@ class Router {
     const held = table.clone();
     this.table = table;
     this.inner = Router.routing(held, 1);
+    const versions: __routerVersion[] = [];
+    this.versions = versions;
   }
 
   // Routes a request from the first route, with no middleware but the routes' own groups', as
@@ -2118,17 +2159,26 @@ class Router {
   // Adds each of a child's routes at its path below the prefix, the child's '/' being the prefix
   // itself, for the host pattern given, or else the child's own. A static route's handler sees the
   // path with the prefix taken off, as it would unmounted.
-  private mount(this: Mut<this>, prefix: string, child: Router, host: string) {
-    let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
-    if (base.length > 1 && base[base.length - 1] === "") base.pop();
-    const drop = base.length as i64;
+  private mount(this: Mut<this>, prefix: string, child: Router, host: string) { this.place(prefix, Router.unmounted(child), host); }
+
+  // A copy of a router's routes, its middleware joined to each route's group, outermost first.
+  private static unmounted(child: Ref<Router>): __routerList {
     const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
-    const t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() }));
-    for (let i = 0; i < t.paths.length; i++) {
-      const own = t.paths[i].clone();
-      const path = own.length === 2 && own[1] === "" && drop > 1 ? base.clone() : base.concat(own.slice(1));
+    let t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() }));
+    for (let i = 0; i < t.groups.length; i++) {
       let group = outer.map((m) => m.clone());
       for (const m of t.groups[i]) group.push(m.clone());
+      t.groups[i] = group;
+    }
+    return t;
+  }
+
+  // Each of a router's routes added at its path below the prefix.
+  private place(this: Mut<this>, prefix: string, t: __routerList, host: string) {
+    const base = Router.prefixPath(prefix);
+    const drop = base.length as i64;
+    for (let i = 0; i < t.paths.length; i++) {
+      const path = Router.below(base, t.paths[i]);
       let handler = t.handlers[i].clone();
       if (t.prefixes[i]) {
         const inner = handler;
@@ -2141,6 +2191,7 @@ class Router {
       }
       const method = t.methods[i].clone();
       const prefixed = t.prefixes[i];
+      const group = t.groups[i].map((m) => m.clone());
       const answers = host.length > 0 ? host.clone() : t.hosts[i].clone();
       this.table.routes.update((mine) => {
         mine.methods.push(method);
@@ -2151,6 +2202,73 @@ class Router {
         mine.hosts.push(answers);
         Router.index(mine);
       });
+    }
+  }
+
+  private static prefixPath(prefix: string): string[] {
+    let base = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
+    if (base.length > 1 && base[base.length - 1] === "") base.pop();
+    return base;
+  }
+
+  // A route's split path under a prefix's, its '/' being the prefix itself.
+  private static below(base: Ref<string[]>, own: Ref<string[]>): string[] {
+    return own.length === 2 && own[1] === "" && base.length > 1 ? base.clone() : base.concat(own.slice(1));
+  }
+
+  // An API version, Stripe-style: the router's routes mounted under '/<name>', and after them the
+  // routes of the version added before this one that this one doesn't redefine. Each converted
+  // route, one both define whose response changed, is served under the older version's prefix by
+  // this version's handler, its response converted down; the checker writes `converted` from the
+  // converter functions passed here, and checks each version's responses against the last's.
+  version(this: Mut<this>, name: string, router: Router, converted?: __routerConverted[]) {
+    let own = Router.unmounted(router);
+    if (this.versions.length > 0) {
+      const last = this.versions.length - 1;
+      const older = Router.prefixPath(this.versions[last].name);
+      if (converted !== undefined) for (const c of converted!) this.convertDown(older, own, c);
+      const before = __routerCopy(this.versions[last].routes);
+      for (let i = 0; i < before.paths.length; i++) {
+        const key = before.methods[i] + " " + before.paths[i].join("/");
+        let taken = false;
+        for (let j = 0; j < own.paths.length; j++) if (own.methods[j] + " " + own.paths[j].join("/") === key) taken = true;
+        if (taken) continue;
+        own.methods.push(before.methods[i].clone());
+        own.paths.push(before.paths[i].clone());
+        own.handlers.push(before.handlers[i].clone());
+        own.prefixes.push(before.prefixes[i]);
+        own.groups.push(before.groups[i].map((m) => m.clone()));
+        own.hosts.push(before.hosts[i].clone());
+      }
+    }
+    this.place(name, __routerCopy(own), "");
+    this.versions.push({ name: name, routes: own });
+  }
+
+  // The older version's route for a converted method and path, made to run the newer handler and
+  // convert what it answers.
+  private convertDown(this: Mut<this>, older: Ref<string[]>, own: Ref<__routerList>, c: Ref<__routerConverted>) {
+    const split = (c.path.startsWith("/") ? c.path : "/" + c.path).split("/");
+    const key = split.join("/");
+    for (let j = 0; j < own.paths.length; j++) {
+      if (own.methods[j] !== c.method || own.paths[j].join("/") !== key) continue;
+      const inner = own.handlers[j].clone();
+      const convert = c.convert.clone();
+      const handler: ServeHandler = async (r: Request) => {
+        const res = await inner(r);
+        const down = await convert(res);
+        return down;
+      };
+      const group = own.groups[j].map((m) => m.clone());
+      const at = Router.below(older, split).join("/");
+      this.table.routes.update((mine) => {
+        for (let k = 0; k < mine.paths.length; k++) {
+          if (mine.methods[k] !== c.method || mine.paths[k].join("/") !== at) continue;
+          mine.handlers[k] = handler.clone();
+          mine.groups[k] = group.map((m) => m.clone());
+        }
+      });
+      return;
     }
   }
 
@@ -2189,8 +2307,11 @@ class Router {
   // then has the connection's messages and sends on it until it returns, which closes it with
   // 1000 unless it was closed already. The route runs inside middleware as any route does, so
   // middleware can refuse a request with an ordinary response before anything is upgraded.
+  // A client offering subprotocols is answered with the first of them the route's protocols
+  // option lists; the handler reads what was offered from the request.
   ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
-    this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), ""));
+    const protocols = __wsProtocolsOf(options);
+    this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), protocols, ""));
   }
 
   // A WebSocket route speaking a typed protocol: the client's messages are JSON of In and the
@@ -2201,15 +2322,16 @@ class Router {
     const typed: __wsHandler = async (ws: ServerWebSocket, req: Request) => {
       await handler(new ChannelSocket<In, Out>(ws), req);
     };
-    this.add("GET", path, Router.upgrading(typed, __wsLimitsOf(options), "fish.v" + String(version)));
+    const none: string[] = [];
+    this.add("GET", path, Router.upgrading(typed, __wsLimitsOf(options), none, "fish.v" + String(version)));
   }
 
-  // The route answering a WebSocket upgrade, with `protocol` the subprotocol the client must offer
-  // when it isn't empty.
-  private static upgrading(handler: __wsHandler, limits: __wsLimits, protocol: string): ServeHandler {
+  // The route answering a WebSocket upgrade, choosing among `protocols` the first a client offers,
+  // or with `protocol` the subprotocol the client must offer when it isn't empty.
+  private static upgrading(handler: __wsHandler, limits: __wsLimits, protocols: string[], protocol: string): ServeHandler {
     return async (req: Request) => {
       if (protocol !== "" && !__wsOffered(req, protocol)) return new Response("this channel speaks the WebSocket subprotocol '" + protocol + "', which the client didn't offer\n", { status: 400 });
-      let res = __wsHandshake(req);
+      let res = __wsHandshake(req, protocols);
       if (res.status !== 101) return res;
       if (protocol !== "") res.headers.set("sec-websocket-protocol", protocol.clone());
       const run = handler.clone();
@@ -2866,14 +2988,16 @@ function __staticType(path: string): string {
 
 // WebSockets over HTTP/1.1, as RFC 6455 has a server speak them: text and binary messages, each
 // whole however the client fragmented it, pings answered with pongs, and the close handshake.
-// Extensions such as permessage-deflate and subprotocols are never agreed to.
+// Extensions such as permessage-deflate are never agreed to; a subprotocol is when the route
+// lists it.
 
 // A WebSocket route's limits. maxMessageSize is the most bytes one message may take, past which
 // the connection is closed with 1009; maxBuffered the most bytes sends and pongs may queue for a client
 // that reads slowly, past which it is closed with 1013; idleTimeout how long the client may send
 // nothing before it is pinged, and as long again before it is dropped, in milliseconds, 0 for
-// never. The defaults are 16 MiB, 16 MiB and two minutes.
-type WebSocketOptions = { maxMessageSize?: i64; maxBuffered?: i64; idleTimeout?: i64 };
+// never. The defaults are 16 MiB, 16 MiB and two minutes. protocols are the subprotocols the route
+// speaks, none by default.
+type WebSocketOptions = { maxMessageSize?: i64; maxBuffered?: i64; idleTimeout?: i64; protocols?: string[] };
 type __wsLimits = { maxMessageSize: i64; maxBuffered: i64; idleTimeout: i64 };
 type __wsWhy = { code: i64; reason: string; heard: boolean };
 type __wsUpgrade = (conn: TcpStream, start: u8[], stop: AbortSignal) => Promise<void>;
@@ -2925,6 +3049,24 @@ function __wsLeave(id: i64, room: string | null) {
       if (rooms[at].members.length === 0) rooms.splice(i, 1);
     }
   });
+}
+
+function __wsProtocolsOf(options: Ref<WebSocketOptions | null>): string[] {
+  if (options === null) return [];
+  const listed = options.protocols.clone();
+  if (listed === null) return [];
+  return listed.clone();
+}
+
+// The first subprotocol a client offers that the route lists, or null for none; protocol names
+// are case-sensitive tokens.
+function __wsChosen(offered: string | null, protocols: Ref<string[]>): string | null {
+  if (offered === null) return null;
+  for (const part of offered.split(",")) {
+    const name = part.trim();
+    if (protocols.includes(name)) return name;
+  }
+  return null;
 }
 
 function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
@@ -3179,7 +3321,7 @@ class WebSocketSender {
 // The handshake's answer: a 101 accepting the key, a 405 to a HEAD request, which reaches GET
 // routes, a 426 to a request that isn't an upgrade to WebSocket version 13, or a 400 for a key
 // that isn't 16 bytes in base64.
-function __wsHandshake(req: Ref<Request>): Response {
+function __wsHandshake(req: Ref<Request>, protocols: Ref<string[]>): Response {
   if (req.method !== "GET") {
     let allow = new Headers();
     allow.set("allow", "GET");
@@ -3202,6 +3344,8 @@ function __wsHandshake(req: Ref<Request>): Response {
   if (accept === null) return new Response("Internal Server Error\n", { status: 500 });
   headers.set("upgrade", "websocket");
   headers.set("sec-websocket-accept", accept);
+  const chosen = __wsChosen(req.headers.get("sec-websocket-protocol"), protocols);
+  if (chosen !== null) headers.set("sec-websocket-protocol", chosen);
   return new Response(null, { status: 101, headers: headers });
 }
 

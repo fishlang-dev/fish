@@ -294,6 +294,8 @@ static void fsh_dump_install(void) {
   fcntl(fsh_dump_pipe[0], F_SETFD, FD_CLOEXEC);
   fcntl(fsh_dump_pipe[1], F_SETFD, FD_CLOEXEC);
   fcntl(fsh_dump_pipe[1], F_SETFL, O_NONBLOCK);
+  // The runtime's own, open for the whole run, so a checked test isn't told it left them open.
+  for (int i = 0; i < 2; i++) if (fsh_dump_pipe[i] < FSH_FDS) fsh_fds_before[fsh_dump_pipe[i]] = 1;
   pthread_t waiter;
   if (pthread_create(&waiter, NULL, fsh_dump_waiter, NULL) != 0) return;
   pthread_detach(waiter);

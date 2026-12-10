@@ -25,7 +25,8 @@ function codesIn(e: Ref<Expr> | undefined): string[] | undefined {
   return [...then, ...other];
 }
 
-// The code each `new CompileError` in the compiler's source gives.
+// The code each `new CompileError` and each `catalogued(...)` in the compiler's source gives.
+// `catalogued` itself constructs with its caller's code, which its call sites give.
 function codesGiven(): Site[] {
   let found: Site[] = [];
   let files: string[] = [];
@@ -42,10 +43,20 @@ function codesGiven(): Site[] {
     } catch (e) {
       assert(false, `${f} doesn't parse: ${e.message}`);
     }
+    let passing: [usize, usize] | undefined = undefined;
     walk({ of: "stmts", node: program }, (n) => {
-      if (n.of !== "expr" || n.node.kind !== "new") return;
+      if (n.of === "stmt" && n.node.kind === "function" && n.node.name === "catalogued") passing = [n.node.start, n.node.end];
+      if (n.of !== "expr") return;
+      if (n.node.kind === "call") {
+        const called: Ref<Expr> = n.node.callee;
+        if (called.kind !== "ident" || called.name !== "catalogued") return;
+        found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(n.node.args[0]) });
+        return;
+      }
+      if (n.node.kind !== "new") return;
       const callee: Ref<Expr> = n.node.callee;
       if (callee.kind !== "ident" || callee.name !== "CompileError") return;
+      if (passing !== undefined && n.node.start >= passing![0] && n.node.end <= passing![1]) return;
       const first: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[0] : undefined;
       // A comptime note is a CompileError for its rendering only, with no code to explain.
       if (first !== undefined && first.kind === "ident" && first.name === "NOTE") return;

@@ -1,0 +1,575 @@
+import { bodyOf, type InstanceId, type LocalId } from "./arenas.fsh";
+import type { Tables } from "./compilation.fsh";
+import { catalogued, compileErrors, noted, type CompileError } from "./diag.fsh";
+import type { Expr, ObjectProp, Pattern, Span, Stmt } from "./parser.fsh";
+import { stdModuleAt } from "./program.fsh";
+import { STD_BASE } from "./std.fsh";
+import type { Type } from "./typing.fsh";
+
+// Request data reaching the text of an SQL query, a shell command or 'Html.raw' is refused while
+// compiling. A value's taint is a mask of where it may come from, two bits for each origin: the
+// request, then each parameter of the function it is in. Of the two, the first is the data as it
+// came and the second the same data HTML-escaped, which only the HTML sink takes. The pass is
+// flow-insensitive: a local holds everything ever assigned to it. Each function the program writes
+// keeps a summary of its locals, what it returns and which of its parameters reach a sink, and every
+// function is looked at again until no summary changes.
+
+type Taint = { mask: i64; from: Span | undefined };
+type SinkKind = "sql" | "shell" | "html";
+type Sink = { kind: SinkKind; at: Span };
+type Summary = { locals: Map<LocalId, Taint>; returns: Taint; sinks: Map<i64, Sink> };
+type State = { summaries: Map<InstanceId, Summary>; changed: boolean; errors: Map<usize, CompileError>; id: InstanceId; sum: Summary };
+
+// The raw bit of every origin, and the escaped bit of every origin. 30 origins fit in an i64.
+// ponytail: a parameter past the 29th carries no taint of its own; widen the mask if that matters.
+const RAW: i64 = 0x1555555555555555;
+const ESCAPED: i64 = 0x2aaaaaaaaaaaaaaa;
+const REQUEST: i64 = 3;
+const ORIGINS: i64 = 30;
+
+// std's functions taking text whose second argument and after are bound, never read as code: the
+// first argument is the sink. By module ("" for the prelude) and name.
+const SINKS = new Map<string, SinkKind>([
+  ["std:sqlite|Database.exec", "sql"],
+  ["std:sqlite|Database.run", "sql"],
+  ["std:sqlite|Database.query", "sql"],
+  ["std:sqlite|Database.queryOne", "sql"],
+  ["std:sqlite|Database.prepare", "sql"],
+  ["std:postgres|Pool.exec", "sql"],
+  ["std:postgres|Pool.execute", "sql"],
+  ["std:postgres|Pool.query", "sql"],
+  ["std:postgres|Pool.queryOne", "sql"],
+  ["std:postgres|Conn.run", "sql"],
+  ["std:postgres|Conn.simple", "sql"],
+  ["std:child_process|execSync", "shell"],
+  ["std:child_process|execSyncText", "shell"],
+  ["|Html.static raw", "html"],
+]);
+
+// std's calls that run a query of their own beside those taking SQL text: a prepared statement's,
+// and a std:query builder's compiled query.
+const READS = new Set(["std:sqlite|Statement.all", "std:sqlite|Statement.get", "std:sqlite|Statement.run", "std:sqlite|Statement.iterate", "std:sqlite|Database.executeQuery", "std:postgres|Pool.executeQuery"]);
+
+// Whether a call of `callee` is a round trip to a database: std:sqlite's or std:postgres's.
+export function isQueryCall(tables: Ref<Tables>, callee: InstanceId): boolean {
+  if (!stdBody(tables, callee)) return false;
+  const key = `${stdModuleAt(tables.files, bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start) ?? ""}|${stdName(tables, callee)}`;
+  return SINKS.get(key) === "sql" || READS.has(key);
+}
+
+// A std function's name as its symbol gives it, without an instance's number or a module's suffix.
+function stdName(tables: Ref<Tables>, callee: InstanceId): string {
+  return tables.arenas.instanceOf(callee).symbol.replace(/#.*$/, "").replace(/-fsh\d+/g, "");
+}
+
+// What escapes text for HTML, which clears it for 'Html.raw' alone.
+const ESCAPES = new Set(["escapeXml", "escapeHtml", "Html.static escape"]);
+
+// std methods that store their arguments in the receiver.
+const STORES = new Set(["push", "unshift", "set", "add", "append", "splice", "fill", "insert"]);
+
+function none(): Taint {
+  return { mask: 0, from: undefined };
+}
+
+function joined(a: Ref<Taint>, b: Ref<Taint>): Taint {
+  return { mask: a.mask | b.mask, from: a.from !== undefined ? fromOf(a) : fromOf(b) };
+}
+
+// Where a taint's request data was read, copied.
+function fromOf(t: Ref<Taint>): Span | undefined {
+  return t.from !== undefined ? { start: t.from.start, end: t.from.end } : undefined;
+}
+
+// The same data after HTML escaping: each raw bit becomes its escaped bit.
+function escapedOf(t: Ref<Taint>): Taint {
+  return { mask: ((t.mask & RAW) << 1) | (t.mask & ESCAPED), from: fromOf(t) };
+}
+
+// Refuses request data reaching a sink of a program's function; a parameter's data reaching it
+// becomes the function's summary, for its callers to check what they pass.
+/** @throws {CompileError} */
+export function taint(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
+  let own: InstanceId[] = [];
+  for (const id of compiled) {
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (i.retired !== true && !inStd(tables, b.start) && !tables.generated.has(b)) own.push(id);
+  }
+  let st: State = { summaries: new Map<InstanceId, Summary>(), changed: true, errors: new Map<usize, CompileError>(), id: 0 as InstanceId, sum: fresh() };
+  // ponytail: rounds bounded by a constant; each adds bits to a finite mask, so few are ever needed.
+  for (let round = 0; st.changed && round < 64; round++) {
+    st.changed = false;
+    for (const id of own) summarize(tables, st, id);
+  }
+  if (st.errors.size === 0) return;
+  let found = [...st.errors.values()];
+  found.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  if (found.length === 1) throw found.pop()!;
+  throw compileErrors(found);
+}
+
+function fresh(): Summary {
+  return { locals: new Map<LocalId, Taint>(), returns: none(), sinks: new Map<i64, Sink>() };
+}
+
+// Looks at one function again from its summary so far, its parameters each their own origin and a
+// closure's captures what they hold where it is written.
+function summarize(tables: Ref<Tables>, st: Mut<State>, id: InstanceId): void {
+  const i = tables.arenas.instanceOf(id);
+  const b = bodyOf(tables.arenas, i);
+  const known = st.summaries.get(id);
+  st.id = id;
+  if (known === undefined) st.changed = true;
+  st.sum = known !== undefined ? known : fresh();
+  for (let k: i64 = 0; k < (b.params.length as i64) && k + 1 < ORIGINS; k++) {
+    const local = i.locals.get(b.params[k as usize]!);
+    if (local !== undefined) bind(st, local, { mask: 1 << (2 * (k + 1)), from: undefined });
+  }
+  if (i.captures !== undefined && b.closure !== undefined) {
+    const outer = st.summaries.get(b.closure.parent);
+    if (outer !== undefined) {
+      for (const [inner, from] of i.captures) {
+        if (from === "this") continue;
+        const t = outer.locals.get(from);
+        if (t !== undefined) bind(st, inner, { mask: t.mask & REQUEST, from: t.from });
+      }
+    }
+  }
+  statements(tables, st, b.body);
+  st.summaries.set(id, st.sum.clone());
+}
+
+function bind(st: Mut<State>, local: LocalId, t: Ref<Taint>): void {
+  if (t.mask === 0) return;
+  const was = st.sum.locals.get(local);
+  const now = was !== undefined ? joined(was, t) : joined(t, none());
+  if (was === undefined || now.mask !== was.mask) {
+    st.sum.locals.set(local, now);
+    st.changed = true;
+  }
+}
+
+function statements(tables: Ref<Tables>, st: Mut<State>, list: Ref<Stmt[]>): void {
+  for (const s of list) statement(tables, st, s);
+}
+
+function statement(tables: Ref<Tables>, st: Mut<State>, s: Ref<Stmt>): void {
+  const i = tables.arenas.instanceOf(st.id);
+  switch (s.kind) {
+    case "expr":
+      value(tables, st, s.expr);
+      return;
+    case "let": {
+      let t = none();
+      for (const d of s.declarations) if (d.init !== undefined) t = joined(t, value(tables, st, d.init));
+      const local = i.locals.get(s);
+      if (local !== undefined) bind(st, local, t);
+      return;
+    }
+    case "return": {
+      if (s.value === undefined) return;
+      const t = value(tables, st, s.value);
+      const now = joined(st.sum.returns, t);
+      if (now.mask !== st.sum.returns.mask) {
+        st.sum.returns = now;
+        st.changed = true;
+      }
+      return;
+    }
+    case "throw":
+      value(tables, st, s.value);
+      return;
+    case "if":
+      value(tables, st, s.cond);
+      statements(tables, st, s.then);
+      if (s.else !== undefined) statements(tables, st, s.else);
+      return;
+    case "while":
+    case "doWhile":
+      value(tables, st, s.cond);
+      statements(tables, st, s.body);
+      return;
+    case "for":
+      if (s.init !== undefined) statement(tables, st, s.init);
+      if (s.test !== undefined) value(tables, st, s.test);
+      if (s.update !== undefined) value(tables, st, s.update);
+      statements(tables, st, s.body);
+      return;
+    case "forOf":
+    case "forIn": {
+      const t = value(tables, st, s.right);
+      const local = i.locals.getById(s.left.id);
+      if (local !== undefined) bind(st, local, t);
+      statements(tables, st, s.body);
+      return;
+    }
+    case "switch":
+      value(tables, st, s.discriminant);
+      for (const c of s.cases) {
+        if (c.test !== undefined) value(tables, st, c.test);
+        statements(tables, st, c.body);
+      }
+      return;
+    case "labeled":
+      statement(tables, st, s.body);
+      return;
+    case "try":
+      statements(tables, st, s.block);
+      if (s.handler !== undefined) statements(tables, st, s.handler);
+      if (s.finalizer !== undefined) statements(tables, st, s.finalizer);
+      return;
+    case "block":
+    case "unsafe":
+    case "comptime":
+      statements(tables, st, s.body);
+      return;
+    default:
+      return;
+  }
+}
+
+// What an expression's value may hold. Its parts are always looked at, for what they assign and
+// pass to sinks; a value whose type can hold no text, as a number or a literal, holds nothing.
+function value(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
+  const t = parts(tables, st, e);
+  const type = tables.arenas.instanceOf(st.id).types.get(e);
+  if (type === undefined) return t;
+  if (isRequest(tables, type)) return joined(t, { mask: 1, from: { start: e.start, end: e.end } });
+  return textless(tables, type) ? none() : t;
+}
+
+function parts(tables: Ref<Tables>, st: Mut<State>, e: Ref<Expr>): Taint {
+  const i = tables.arenas.instanceOf(st.id);
+  switch (e.kind) {
+    case "ident": {
+      const local = i.locals.get(e);
+      const t = local !== undefined ? st.sum.locals.get(local) : undefined;
+      return t !== undefined ? joined(t, none()) : none();
+    }
+    case "template":
+      return all(tables, st, e.exprs);
+    case "tagged": {
+      const t = joined(value(tables, st, e.tag), value(tables, st, e.template));
+      // std:query's templates bind each value as a parameter.
+      const callee = i.calls.get(e);
+      if (callee !== undefined && stdModuleAt(tables.files, bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).start) === "std:query") return none();
+      return t;
+    }
+    case "spread":
+      return value(tables, st, e.value);
+    case "array": {
+      let t = none();
+      for (const x of e.elements) if (x !== undefined) t = joined(t, value(tables, st, x));
+      return t;
+    }
+    case "object": {
+      let t = none();
+      for (const p of e.props) t = joined(t, prop(tables, st, p));
+      return t;
+    }
+    case "member": {
+      const t = value(tables, st, e.object);
+      const getter = i.calls.get(e);
+      return getter !== undefined ? joined(t, called(tables, st, getter, [])) : t;
+    }
+    case "index": {
+      // A lookup by key gives what the collection holds, whatever the key, as a table of allowed
+      // values is read.
+      value(tables, st, e.index);
+      return value(tables, st, e.object);
+    }
+    case "call":
+      return call(tables, st, e);
+    case "new": {
+      let args: Taint[] = [];
+      if (e.args !== undefined) args = each(tables, st, e.args);
+      const ctor = i.calls.get(e);
+      if (ctor !== undefined && !stdBody(tables, ctor)) called(tables, st, ctor, args);
+      let t = none();
+      for (const a of args) t = joined(t, a);
+      return t;
+    }
+    case "instantiation":
+    case "nonNull":
+    case "unsafe":
+    case "as":
+    case "satisfies":
+    case "assertion":
+    case "matches":
+      return value(tables, st, e.expr);
+    case "matchesPattern": {
+      const t = value(tables, st, e.expr);
+      pattern(tables, st, e.pattern, t);
+      return t;
+    }
+    case "throw":
+      value(tables, st, e.value);
+      return none();
+    case "unary":
+    case "update":
+      return value(tables, st, e.operand);
+    case "binary":
+      return joined(value(tables, st, e.left), value(tables, st, e.right));
+    case "conditional":
+      // Only what it chooses between, so a choice of literals holds nothing.
+      value(tables, st, e.cond);
+      return joined(value(tables, st, e.then), value(tables, st, e.else));
+    case "assign": {
+      const t = value(tables, st, e.value);
+      const into = e.op === "=" ? none() : value(tables, st, e.target);
+      store(tables, st, e.target, t);
+      return joined(t, into);
+    }
+    case "destructure": {
+      const t = value(tables, st, e.value);
+      pattern(tables, st, e.pattern, t);
+      return t;
+    }
+    case "pipe":
+      return joined(value(tables, st, e.value), value(tables, st, e.body));
+    case "match": {
+      const subject = value(tables, st, e.subject);
+      let t = none();
+      for (const arm of e.arms) {
+        pattern(tables, st, arm.pattern, subject);
+        if (arm.guard !== undefined) value(tables, st, arm.guard);
+        if (arm.body.kind === "block") statement(tables, st, arm.body);
+        else t = joined(t, value(tables, st, arm.body));
+      }
+      return t;
+    }
+    case "sequence": {
+      let t = none();
+      for (const x of e.exprs) t = value(tables, st, x);
+      return t;
+    }
+    case "yield":
+      if (e.value !== undefined) value(tables, st, e.value);
+      return none();
+    default:
+      return none();
+  }
+}
+
+function prop(tables: Ref<Tables>, st: Mut<State>, p: Ref<ObjectProp>): Taint {
+  switch (p.kind) {
+    case "property":
+      if (typeof p.key !== "string") value(tables, st, p.key);
+      return value(tables, st, p.value);
+    case "spread":
+      return value(tables, st, p.value);
+    case "shorthand": {
+      const local = tables.arenas.instanceOf(st.id).locals.get(p);
+      const t = local !== undefined ? st.sum.locals.get(local) : undefined;
+      return t !== undefined ? joined(t, none()) : none();
+    }
+    default:
+      return none();
+  }
+}
+
+function each(tables: Ref<Tables>, st: Mut<State>, exprs: Ref<Expr[]>): Taint[] {
+  let out: Taint[] = [];
+  for (const x of exprs) out.push(value(tables, st, x));
+  return out;
+}
+
+function all(tables: Ref<Tables>, st: Mut<State>, exprs: Ref<Expr[]>): Taint {
+  let t = none();
+  for (const x of exprs) t = joined(t, value(tables, st, x));
+  return t;
+}
+
+// Gives a place what is written to it: a local, or the local a field or element is reached from.
+// A field of `this` isn't followed.
+function store(tables: Ref<Tables>, st: Mut<State>, target: Ref<Expr>, t: Ref<Taint>): void {
+  if (target.kind === "member" || target.kind === "index") store(tables, st, target.object, t);
+  else if (target.kind === "nonNull") store(tables, st, target.expr, t);
+  if (target.kind !== "ident") return;
+  const local = tables.arenas.instanceOf(st.id).locals.get(target);
+  if (local !== undefined) bind(st, local, t);
+}
+
+// Binds the names a pattern declares to what it takes apart.
+function pattern(tables: Ref<Tables>, st: Mut<State>, p: Ref<Pattern>, t: Ref<Taint>): void {
+  switch (p.kind) {
+    case "ident": {
+      const local = tables.arenas.instanceOf(st.id).locals.getById(p.id);
+      if (local !== undefined) bind(st, local, t);
+      return;
+    }
+    case "object":
+      for (const x of p.props) pattern(tables, st, x.value, t);
+      if (p.rest !== undefined) pattern(tables, st, p.rest, t);
+      return;
+    case "array":
+      for (const x of p.elements) if (x !== undefined) pattern(tables, st, x, t);
+      if (p.rest !== undefined) pattern(tables, st, p.rest, t);
+      return;
+    case "default":
+      const given = value(tables, st, p.value);
+      pattern(tables, st, p.target, joined(t, given));
+      return;
+    case "expr":
+      store(tables, st, p.expr, t);
+      return;
+    case "typed":
+      pattern(tables, st, p.target, t);
+      return;
+    case "at":
+      pattern(tables, st, p.target, t);
+      pattern(tables, st, p.pattern, t);
+      return;
+    case "template":
+      for (const h of p.holes) pattern(tables, st, h, t);
+      return;
+    case "variant":
+      if (p.args !== undefined) for (const a of p.args) pattern(tables, st, a, t);
+      return;
+    case "or":
+      for (const x of p.patterns) pattern(tables, st, x, t);
+      return;
+    default:
+      return;
+  }
+}
+
+function call(tables: Ref<Tables>, st: Mut<State>, e: Ref<Extract<Expr, { kind: "call" }>>): Taint {
+  const i = tables.arenas.instanceOf(st.id);
+  const receiver = e.callee.kind === "member" ? value(tables, st, e.callee.object) : value(tables, st, e.callee);
+  const args = each(tables, st, e.args);
+  let given = joined(receiver, none());
+  for (const a of args) given = joined(given, a);
+  // A Map's or a Set's lookup gives what it holds, whatever the key.
+  if (e.callee.kind === "member" && (e.callee.name === "get" || e.callee.name === "has") && keyed(tables, i.types.get(e.callee.object))) return receiver;
+  const callee = i.calls.get(e);
+  if (callee !== undefined && !stdBody(tables, callee)) return called(tables, st, callee, args);
+  // A built-in method, as an array's, has no callee; it still stores and calls back as std's do.
+  let name = "";
+  if (callee !== undefined) {
+    const b = bodyOf(tables.arenas, tables.arenas.instanceOf(callee));
+    const module = stdModuleAt(tables.files, b.start) ?? "";
+    name = stdName(tables, callee);
+    if (module === "" && b.name === "trusted") return none();
+    if (module === "std:query") return none();
+    const sink = SINKS.get(`${module}|${name}`);
+    if (sink !== undefined && args.length > 0) reach(st, sink, { start: e.args[0]!.start, end: e.args[0]!.end }, args[0]!);
+  }
+  if (e.callee.kind === "member" && STORES.has(e.callee.name)) {
+    let stored = none();
+    for (const a of args) stored = joined(stored, a);
+    store(tables, st, e.callee.object, stored);
+  }
+  // A closure given to std is called with what std holds: its receiver and the other arguments.
+  for (const a of e.args) {
+    const closure = closureAt(tables, st.id, a);
+    if (closure !== undefined) {
+      let params: Taint[] = [];
+      for (let k: usize = 0; k < bodyOf(tables.arenas, tables.arenas.instanceOf(closure)).params.length; k++) params.push(joined(given, none()));
+      given = joined(given, called(tables, st, closure, params));
+    }
+  }
+  return ESCAPES.has(name) ? escapedOf(given) : given;
+}
+
+// The closure written at `e` in the instance `id`, when it is one.
+function closureAt(tables: Ref<Tables>, id: InstanceId, e: Ref<Expr>): InstanceId | undefined {
+  if (e.kind !== "arrow" && e.kind !== "function") return undefined;
+  const inner = tables.arenas.instanceOf(id).inner;
+  if (inner === undefined) return undefined;
+  for (const c of inner) {
+    const x = tables.arenas.instanceOf(c);
+    const b = bodyOf(tables.arenas, x);
+    if (x.retired !== true && b.closure !== undefined && b.closure.parent === id && b.start === e.start) return c;
+  }
+  return undefined;
+}
+
+// A call of a program's function with these arguments: its parameters' data reaching its sinks
+// checked against what is passed, and what it returns in terms of what is passed.
+function called(tables: Ref<Tables>, st: Mut<State>, callee: InstanceId, args: Ref<Taint[]>): Taint {
+  const sum = st.summaries.get(callee);
+  if (sum === undefined) return none();
+  const params = bodyOf(tables.arenas, tables.arenas.instanceOf(callee)).params;
+  for (const [bit, sink] of sum.sinks) {
+    const t = passed(params.length, params.length > 0 && params[params.length - 1]!.rest, args, (bit >> 1) - 1);
+    reach(st, sink.kind, sink.at, (bit & 1) === 1 ? escapedOf(t) : t);
+  }
+  let out: Taint = { mask: sum.returns.mask & REQUEST, from: sum.returns.from };
+  for (let o: i64 = 1; o < ORIGINS; o++) {
+    const raw = (sum.returns.mask >> (2 * o)) & 1;
+    const escaped = (sum.returns.mask >> (2 * o + 1)) & 1;
+    if (raw === 0 && escaped === 0) continue;
+    const t = passed(params.length, params.length > 0 && params[params.length - 1]!.rest, args, o - 1);
+    if (raw === 1) out = joined(out, t);
+    if (escaped === 1) out = joined(out, escapedOf(t));
+  }
+  return out;
+}
+
+// What a call passes for parameter `k`: its argument, or every argument from there on for a rest
+// parameter.
+function passed(count: usize, rest: boolean, args: Ref<Taint[]>, k: i64): Taint {
+  if (rest && k === (count as i64) - 1) {
+    let t = none();
+    for (let j = k; j < (args.length as i64); j++) t = joined(t, args[j as usize]!);
+    return t;
+  }
+  return k < (args.length as i64) ? joined(args[k as usize]!, none()) : none();
+}
+
+// Data reaching a sink of kind `kind` written at `at`: refused when it is the request's, and
+// otherwise recorded as the parameter's that brought it. Escaped data reaches only an HTML sink.
+function reach(st: Mut<State>, kind: SinkKind, at: Ref<Span>, t: Ref<Taint>): void {
+  for (let bit: i64 = 0; bit < 2 * ORIGINS; bit++) {
+    if (((t.mask >> bit) & 1) === 0 || ((bit & 1) === 1 && kind === "html")) continue;
+    if (bit < 2) {
+      if (!st.errors.has(at.start)) st.errors.set(at.start, refusal(kind, at, fromOf(t)));
+    } else if (!st.sum.sinks.has(bit)) {
+      st.sum.sinks.set(bit, { kind, at: { start: at.start, end: at.end } });
+      st.changed = true;
+    }
+  }
+}
+
+function refusal(kind: SinkKind, at: Ref<Span>, from: Span | undefined): CompileError {
+  let e = catalogued("E0514", kind === "sql" ? "taint.sql" : kind === "shell" ? "taint.shell" : "taint.html", [], at.start, at.end);
+  if (from !== undefined) e.note = noted("taint.source", [], from.start, from.end);
+  return e;
+}
+
+// Whether a type is std's Request, or a reference to one.
+function isRequest(tables: Ref<Tables>, t: Type): boolean {
+  if (typeof t === "string") return false;
+  const r = tables.typing.recRef(t);
+  if (r.kind === "ref") return isRequest(tables, r.to);
+  return r.kind === "class" && r.name === "Request";
+}
+
+// Whether a type's values can hold no text: numbers, booleans, literals and unions of them.
+function textless(tables: Ref<Tables>, t: Type): boolean {
+  if (typeof t === "string") return t !== "string";
+  const r = tables.typing.recRef(t);
+  if (r.kind === "literal") return true;
+  if (r.kind === "ref") return textless(tables, r.to);
+  if (r.kind === "brand") return textless(tables, r.base);
+  if (r.kind === "union") return r.members.every((m) => textless(tables, m));
+  return false;
+}
+
+// Whether a type is a Map or a Set, or a reference to one.
+function keyed(tables: Ref<Tables>, t: Type | undefined): boolean {
+  if (t === undefined || typeof t === "string") return false;
+  const r = tables.typing.recRef(t);
+  if (r.kind === "ref") return keyed(tables, r.to);
+  return r.kind === "map";
+}
+
+function stdBody(tables: Ref<Tables>, id: InstanceId): boolean {
+  return inStd(tables, bodyOf(tables.arenas, tables.arenas.instanceOf(id)).start);
+}
+
+function inStd(tables: Ref<Tables>, offset: usize): boolean {
+  return offset >= STD_BASE || stdModuleAt(tables.files, offset) !== undefined;
+}

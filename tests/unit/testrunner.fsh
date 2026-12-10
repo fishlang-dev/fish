@@ -323,6 +323,92 @@ test("a test calling skip is reported as skipped with its reason, counted apart,
   removed(root);
 }, { timeout: 60_000 });
 
+// Tests that leave a block, a task and a file behind, each once checked and once marked.
+function leaving(): string {
+  return `import { openSync } from "std:fs";
+declare function fsh_rt_alloc(size: i64): MutPtr<u8>;
+function main() {}
+async function forever(): Promise<void> {
+  await sleep(100000);
+}
+async function nap(): Promise<void> {
+  await sleep(1);
+}
+function opened() {
+  try {
+    openSync("fish.toml", "r");
+  } catch (e) {
+    assert(false, e.message);
+  }
+}
+test("frees what it made", async () => {
+  const xs = [1, 2, 3];
+  await spawn(nap());
+  assert(xs.length === 3);
+});
+test("leaks a block", () => {
+  unsafe { fsh_rt_alloc(8); }
+});
+test("leaks a block it may", () => {
+  unsafe { fsh_rt_alloc(8); }
+}, { leaks: false });
+test("leaves a task running", async () => {
+  spawn(forever());
+  await sleep(20);
+});
+test("leaves a task running it may", async () => {
+  spawn(forever());
+  await sleep(20);
+}, { timeout: 5000, leaks: false });
+test("leaves a file open", () => {
+  opened();
+});
+test("leaves a file open it may", () => {
+  opened();
+}, { leaks: false });
+`;
+}
+
+test("a test leaving a block live, a task running or a file open at its end fails, unless marked leaks: false", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "leaving", [["src/main.fsh", leaving()]]);
+  const got = fishcTest(dir, []);
+  const hint = "this test left the above behind at its end; free it, or give the test '{ leaks: false }' when that is expected";
+  const lines = got.out.split("\n");
+  same(lines.filter((l) => l.startsWith("ok ") || l.startsWith("FAIL ") || l.includes(" passed, ")).join("\n"), [
+    "ok src/main.fsh > frees what it made",
+    "FAIL src/main.fsh > leaks a block",
+    "ok src/main.fsh > leaks a block it may",
+    "FAIL src/main.fsh > leaves a task running",
+    "ok src/main.fsh > leaves a task running it may",
+    "FAIL src/main.fsh > leaves a file open",
+    "ok src/main.fsh > leaves a file open it may",
+    "4 passed, 3 failed",
+  ].join("\n"), "the verdicts");
+  assert(lines.includes("fish: leaked 1 allocations"), `the block:\n${got.out}`);
+  assert(lines.includes("fish: left 1 task running when main ended"), `the task:\n${got.out}`);
+  assert(lines.some((l) => /^fish: left 1 file open: fd \d+$/.test(l)), `the file:\n${got.out}`);
+  assert(lines.filter((l) => l === hint).length === 3, `the hint:\n${got.out}`);
+  assert(got.code === 1, `exited with ${got.code}`);
+  removed(root);
+}, { timeout: 60_000 });
+
+test("a test's leak check is taken out of its environment, so a program it runs isn't checked as the test is", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "passing", [["src/main.fsh", 'function main() {}\ntest("sees no check asked", () => {\n  assert(process.env["FISH_LEAK_CHECK"] === undefined, "FISH_LEAK_CHECK is set");\n});\n']]);
+  equal(fishcTest(dir, []), { code: 0, out: "ok src/main.fsh > sees no check asked\n1 passed, 0 failed\n", err: "" }, "fishc test");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("a test's options are refused unless they are a timeout and leaks: false", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "badoptions", [["src/main.fsh", 'function main() {}\ntest("a", () => {}, { leaks: "no" });\n']]);
+  const got = fishcTest(dir, []);
+  assert(got.err.includes("a test's options are '{ timeout: <ms>, leaks: false }'"), `stderr:\n${got.err}`);
+  assert(got.code !== 0, `exited with ${got.code}`);
+  removed(root);
+}, { timeout: 60_000 });
+
 test("a failing test with no output is told by its exit code or signal", () => {
   const root = scratch("fish-test-");
   const dir = pkg(root, "silent", [["src/main.fsh", `${system()}test("exits", () => {\n  process.exit(3);\n});\ntest("is killed", () => {\n  unsafe { system(cString("kill -9 $PPID")); }\n});\n`]]);
@@ -515,6 +601,59 @@ test("hooks run around each test of their file, the after hooks even when a test
     removed(root);
   }
 }, { timeout: 60_000 });
+
+function grouped(): string {
+  return `function main() {}
+const SEEN = new Lock<string[]>([]);
+function note(what: string) {
+  SEEN.update((l) => { l.push(what); });
+}
+function seen(): string {
+  return SEEN.update((l) => l.join(","));
+}
+beforeEach(() => {
+  note("outer before");
+});
+afterEach(() => {
+  console.log("hooks saw " + seen());
+});
+describe("math", () => {
+  afterEach(() => {
+    note("math after");
+  });
+  beforeEach(() => {
+    note("math before");
+  });
+  it("adds", () => {
+    note("adds");
+    throw new Error("shown");
+  });
+  describe("deep", () => {
+    test("nests", () => {});
+    it.each([[1], [2]])("case %i", (n: i64) => {});
+  });
+});
+it("stands alone", () => {
+  throw new Error("alone");
+});
+`;
+}
+
+test("describe groups tests under its name, its hooks reaching only its own tests, outer before hooks first and inner after hooks first", () => {
+  const root = scratch("fish-groups-");
+  try {
+    const dir = pkg(root, "groups", [["src/main.fsh", grouped()]]);
+    const got = fishcTest(dir, []);
+    assert(got.code === 1, `the run's exit code: ${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > math adds\nhooks saw outer before,math before,adds,math after\n"), `the group's hooks ran inside the file's:\n${shown(got)}`);
+    assert(got.out.includes("ok src/main.fsh > math deep nests\n"), `a nested group's test is named by both groups:\n${shown(got)}`);
+    assert(got.out.includes("ok src/main.fsh > math deep case 1\n") && got.out.includes("ok src/main.fsh > math deep case 2\n"), `it.each inside a group:\n${shown(got)}`);
+    assert(got.out.includes("FAIL src/main.fsh > stands alone\nhooks saw outer before\n"), `a group's hooks don't reach a test outside it:\n${shown(got)}`);
+    assert(got.out.includes("3 passed, 2 failed\n"), `the counts:\n${shown(got)}`);
+  } finally {
+    removed(root);
+  }
+});
 
 function documentedLib(): string {
   return `/** Adds two numbers.

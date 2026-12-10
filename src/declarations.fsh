@@ -52,7 +52,7 @@ function enumDeclaration(c: Mut<Cursor>): Stmt {
   const members = c.list((c): EnumMember => {
     const jsdoc = c.doc();
     const t = c.next();
-    if (t.kind !== "ident" && t.kind !== "string") throw c.error("expected a member name", t);
+    if (t.kind !== "ident" && t.kind !== "string") throw c.error("parser.memberName", [], t);
     const payload = c.eat("(") ? c.list((c) => type(c), ")") : undefined;
     const init = c.eat("=") ? expression(c) : undefined;
     return { id: nextId(c.ids), name: t.text, init, payload, start: t.start, end: c.end(), doc: jsdoc };
@@ -104,7 +104,7 @@ export function classNode(c: Mut<Cursor>, start: usize, abstract: boolean, decor
   c.expect("{");
   let members: ClassMember[] = [];
   while (!c.eat("}")) {
-    if (c.peek().kind === "eof") throw c.error("expected '}'");
+    if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
     if (!c.eat(";")) members.push(classMember(c));
   }
   const { macros, marks } = splitMarks(c, decorators);
@@ -224,7 +224,7 @@ export function decoratorList(c: Mut<Cursor>): Expr[] {
       e = { id: nextId(c.ids), kind: "ident", name: first.text, start: first.start, end: first.end };
       while (c.eat(".")) {
         const name = c.next();
-        if (name.kind !== "ident" && name.kind !== "private") throw c.error("expected a property name", name);
+        if (name.kind !== "ident" && name.kind !== "private") throw c.error("parser.propertyName", [], name);
         const eStart: usize = e.start;
         e = { id: nextId(c.ids), kind: "member", object: e, name: name.text, optional: false, start: eStart, end: name.end };
       }
@@ -249,7 +249,7 @@ function memberName(c: Mut<Cursor>): PropertyName {
 /** @throws {CompileError} */
 function endMember(c: Mut<Cursor>) {
   if (c.eat(";") || c.at("}") || c.peek().newlineBefore) return;
-  throw c.error("expected ';'");
+  throw c.error("parser.expected", [";"]);
 }
 
 /** @throws {CompileError} */
@@ -329,13 +329,13 @@ export function specifiers(c: Mut<Cursor>): Specifier[] {
 /** @throws {CompileError} */
 export function specifierName(c: Mut<Cursor>): string {
   const t = c.next();
-  if (t.kind !== "ident" && t.kind !== "string") throw c.error("expected a name", t);
+  if (t.kind !== "ident" && t.kind !== "string") throw c.error("parser.name", [], t);
   return t.text;
 }
 
 /** @throws {CompileError} */
 export function moduleName(c: Mut<Cursor>): string {
-  if (c.peek().kind !== "string") throw c.error("expected a module name");
+  if (c.peek().kind !== "string") throw c.error("parser.moduleName", []);
   return c.next().text;
 }
 
@@ -347,7 +347,7 @@ export function exportDeclaration(c: Mut<Cursor>, start: usize, decorators: Expr
     const classStart = decorators.length > 0 ? start : c.peek().start;
     const all = [...decorators, ...decoratorList(c)];
     if (atClass(c)) return { id: nextId(c.ids), kind: "exportDefault", declaration: classDeclaration(c, classStart, all), value: undefined, start, end: c.end() };
-    if (all.length > 0) throw c.error("expected a class after decorators");
+    if (all.length > 0) throw c.error("parser.classAfterDecorators", []);
     if (c.at("function") || (c.at("async") && isToken(c.peek(1), "function") && !c.peek(1).newlineBefore)) {
       return { id: nextId(c.ids), kind: "exportDefault", declaration: func(c, true), value: undefined, start, end: c.end() };
     }

@@ -4,6 +4,8 @@ declare function fishdev_host_port(): i64;
 declare function fishdev_host_hostname(): Ptr<u8>;
 declare function fishdev_host_call(request: Ptr<u8>): Ptr<u8>;
 declare function fishdev_host_free(text: Ptr<u8>): void;
+declare function fishdev_host_page(): Ptr<u8>;
+declare function fishdev_host_state(): Ptr<u8>;
 type __DevReply = { status: i64; headers: string[][]; body: string };
 async function __devAsked(req: Request): Promise<string> {
   const bytes = await req.bytes();
@@ -27,6 +29,13 @@ function __devAnswered(text: string): Response throws JsonError | TypeError {
   for (const pair of r.headers) if (pair.length === 2) headers.append(pair[0]!.clone(), pair[1]!.clone());
   return new Response(u8.fromBase64(r.body), { status: r.status, headers });
 }
+// The dashboard's page, or with `state` what it shows, as JSON.
+function __devDashboard(state: boolean): string {
+  const given = unsafe { state ? fishdev_host_state() : fishdev_host_page() };
+  const text = unsafe { fromCString(given) };
+  unsafe { fishdev_host_free(given) };
+  return text;
+}
 function __devStart(control: string): i64 {
   return unsafe { fishdev_host_start(cString(control)) };
 }
@@ -37,7 +46,18 @@ async function __devHost(control: string): Promise<void> throws IoError {
   const shown = hostname === "0.0.0.0" ? "localhost" : hostname.clone();
   // No idle or header timeout: a connection the host keeps waits out each reload's build, which can
   // take longer than serve's defaults.
-  const server = await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => console.error("[fishc] serving on http://" + shown + ":" + String(info.port)) }, async (req: Request) => {
+  const server = await serve({ hostname, port, idleTimeout: 0, headerTimeout: 0, onListen: (info: ServeInfo) => {
+    const at = "http://" + shown + ":" + String(info.port);
+    console.error("[fishc] serving on " + at);
+    console.error("[fishc] dashboard on " + at + "/_fishc");
+  } }, async (req: Request) => {
+    if (req.path === "/_fishc" || req.path === "/_fishc/state") {
+      const state = req.path === "/_fishc/state";
+      let headers = new Headers();
+      headers.set("content-type", state ? "application/json" : "text/html; charset=utf-8");
+      headers.set("cache-control", "no-store");
+      return new Response(__devDashboard(state), { status: 200, headers });
+    }
     const asked = await __devAsked(req);
     const given = await spawnBlocking(() => __devCall(asked));
     try {

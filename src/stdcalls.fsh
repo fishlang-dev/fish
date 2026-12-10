@@ -22,6 +22,7 @@ import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 import { Constants } from "./constants.fsh";
 import { Rendering } from "./rendering.fsh";
+import { simpleKey } from "./typefns.fsh";
 
 const I64_MAX_TEXT = "9223372036854775807";
 
@@ -573,6 +574,12 @@ export class StdCalls<H extends CodegenHost> {
         this.host.startBlock(ok);
         return n;
       }
+      // A debug build's `dbg(x)` header: its place, then x as written.
+      if (e.callee.kind === "ident" && e.callee.name === "dbg at") {
+        const place = this.host.where({ start: e.start, end: e.end });
+        const header = `[${place}] ${this.host.tables.dbgTexts.get(e) ?? ""} =`;
+        return this.host.text(header);
+      }
       // The group a `taskGroup` call hands its closure.
       if (e.callee.kind === "ident" && e.callee.name === "task group") {
         const made = this.host.temp();
@@ -689,7 +696,11 @@ export class StdCalls<H extends CodegenHost> {
         const bits = this.cells().keyBits(v, key);
         const strings = this.host.tables.typing.lower(key) === "string" ? 1 : 0;
         const made = this.host.temp();
-        this.host.emit(`${made} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 ${strings})`);
+        if (simpleKey(this.host.tables.typing, key)) this.host.emit(`${made} = call i64 @fsh_rt_key_hash(i64 ${bits}, i32 ${strings})`);
+        else {
+          const [hash] = this.cells().keyFunctions(key);
+          this.host.emit(`${made} = call i64 @fsh_rt_key_hash_by(i64 ${bits}, ptr ${hash})`);
+        }
         return made;
       }
       if (e.callee.kind === "ident" && e.callee.name === "nowMs" && !this.host.cur().calls.has(e)) {

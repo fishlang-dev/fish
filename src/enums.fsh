@@ -1,5 +1,5 @@
 import type { Compilation, Tables } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { EnumMember, Expr, Span, TypeParam } from "./parser.fsh";
 import { nextId, renumberExpr, Rewrites, walkWhile, type Ids } from "./nodes.fsh";
 import { cloneEnumMember, cloneExpr, rebuiltExpr } from "./rebuild.fsh";
@@ -20,7 +20,7 @@ export type PendingEnum = { node: EnumNode; id: usize; names: Set<string>; settl
 // arguments, since its payload types may name its type parameters.
 // `eq` marks one that `@derive(Eq)` lets `===` compare, and `json` one `@derive(Json)` lets
 // `JSON` write and read.
-export type DataEnum = { name: string; id: usize; params: string[]; members: EnumMember[]; at: Span; eq: boolean; json: boolean };
+export type DataEnum = { name: string; id: usize; params: string[]; members: EnumMember[]; at: Span; eq: boolean; hash: boolean; json: boolean };
 export type EnumInstance = { type: Type; variants: Map<string, VariantType> };
 
 type EnumNode = Span & { name: string; const: boolean; typeParams: TypeParam[]; members: EnumMember[]; derives?: string[] };
@@ -40,7 +40,7 @@ export function declareEnum(compilation: Mut<Compilation>, node: Ref<EnumNode>):
   if (node.typeParams.length > 0 || node.members.some((m) => m.payload !== undefined)) return dataEnum(node, compilation.counts.enums++);
   let seen = new Set<string>();
   for (const m of node.members) {
-    if (seen.has(m.name)) throw new CompileError("E0707", `duplicate enum member '${m.name}'`, m.start, m.end);
+    if (seen.has(m.name)) throw catalogued("E0707", "enums.duplicateMember", [m.name], m.start, m.end);
     seen.add(m.name);
   }
   const id = compilation.counts.enums++;
@@ -65,7 +65,7 @@ export function settleEnum<H extends EnumHost>(host: Mut<H>, name: string): void
   const p = info.pending;
   if (p.settling) {
     const [start, end] = innermost(host.tables, p.node);
-    throw new CompileError("E0707", `enum '${p.node.name}' is used while its members are being computed; give its members values that don't depend on the enum itself`, start, end);
+    throw catalogued("E0707", "enums.usedWhileComputed", [p.node.name], start, end);
   }
   host.enums.set(name, { type: info.type, members: new Map(), pending: { node: cloneEnumNode(p.node), id: p.id, names: new Set([...p.names]), settling: true } });
   let done = false;
@@ -105,7 +105,7 @@ export function enumMemberOf<H extends EnumHost>(host: Mut<H>, name: string, mem
   }
   if (p.names.has(member) && !info.members.has(member)) {
     const [start, end, inner] = innermost(host.tables, p.node);
-    throw new CompileError("E0707", `enum member '${inner}' uses '${p.node.name}.${member}', which isn't computed yet; an initializer can only use members declared before it, and no value can depend on itself`, start, end);
+    throw catalogued("E0707", "enums.memberNotComputed", [inner, p.node.name, member], start, end);
   }
   return info.members.get(member);
 }
@@ -150,9 +150,9 @@ function innermost(compilation: Ref<Compilation>, node: Ref<EnumNode>): [usize, 
 // it has an initializer of its own.
 /** @throws {CompileError} */
 function member(compilation: Mut<Compilation>, node: Ref<EnumNode>, id: usize, m: Ref<EnumMember>, value: bigint | string | undefined, members: Mut<Map<string, LiteralType>>): bigint | undefined {
-  if (value === undefined) throw new CompileError("E0707", `enum member '${m.name}' must have an initializer`, m.start, m.end);
+  if (value === undefined) throw catalogued("E0707", "enums.memberNeedsInitializer", [m.name], m.start, m.end);
   if (typeof value === "bigint" && (value > I64_MAX || value < -I64_MAX - 1n)) {
-    throw new CompileError("E0707", `enum member '${m.name}' is ${value}, which does not fit in i64`, m.start, m.end);
+    throw catalogued("E0707", "enums.memberOverflow", [m.name, `${value}`], m.start, m.end);
   }
   members.set(m.name, compilation.typing.literalType(value, { enum: node.name, member: m.name, id }));
   return typeof value === "bigint" ? value + 1n : undefined;
@@ -184,8 +184,8 @@ function computed<H extends EnumHost>(host: Mut<H>, node: Ref<EnumNode>, m: Ref<
     host.tables.enumInits.pop();
   }
   if (typeof value === "bigint" || typeof value === "string") return value;
-  if (typeof value === "number") throw new CompileError("E0707", `enum member '${m.name}' is ${value}, a float; a numeric enum holds i64 values, so give it an integer`, init.start, init.end);
-  throw new CompileError("E0707", `enum member '${m.name}' must be an integer or a string`, init.start, init.end);
+  if (typeof value === "number") throw catalogued("E0707", "enums.memberFloat", [m.name, `${value}`], init.start, init.end);
+  throw catalogued("E0707", "enums.memberIntegerOrString", [m.name], init.start, init.end);
 }
 
 // A copy of an initializer with the enum's own bare member names qualified. Functions inside
@@ -214,13 +214,13 @@ function qualified(ids: Mut<Ids>, init: Ref<Expr>, enumName: string, names: Ref<
 function dataEnum(node: Ref<EnumNode>, id: usize): EnumInfo {
   let seen = new Set<string>();
   for (const m of node.members) {
-    if (seen.has(m.name)) throw new CompileError("E0707", `duplicate enum member '${m.name}'`, m.start, m.end);
+    if (seen.has(m.name)) throw catalogued("E0707", "enums.duplicateMember", [m.name], m.start, m.end);
     seen.add(m.name);
-    if (m.init !== undefined) throw new CompileError("E0707", `enum '${node.name}' mixes members with values and members holding data; split it into two enums`, m.start, m.end);
+    if (m.init !== undefined) throw catalogued("E0707", "enums.mixedMembers", [node.name], m.start, m.end);
   }
   const params = node.typeParams.map((p) => p.name);
   const derives: string[] = node.derives !== undefined ? [...node.derives] : [];
-  return { type: "never", members: new Map(), data: { name: node.name, id, params, members: node.members.map((m) => cloneEnumMember(m)), at: { start: node.start, end: node.end }, eq: derives.includes("Eq"), json: derives.includes("Json") } };
+  return { type: "never", members: new Map(), data: { name: node.name, id, params, members: node.members.map((m) => cloneEnumMember(m)), at: { start: node.start, end: node.end }, eq: derives.includes("Eq"), hash: derives.includes("Hash"), json: derives.includes("Json") } };
 }
 
 const I64_MAX = (1n << 63n) - 1n;

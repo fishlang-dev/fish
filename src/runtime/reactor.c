@@ -145,6 +145,7 @@ static void fsh_io_wait(int fd, int32_t writing, fsh_task *task) {
     }
     __atomic_fetch_add(&task->refs, 1, __ATOMIC_RELAXED);
     in->items[in->count++] = (fsh_interest){ writing, task };
+    fsh_tl_io(task, fd, writing, 1, 0);
   }
 #ifdef __APPLE__
   // A kqueue filter is armed for the socket alone, whoever else waits on it, so the system call
@@ -171,6 +172,7 @@ static void fsh_io_take(int fd, int32_t readable, int32_t writable, int32_t clos
     if (!(closing || (it->writing ? writable : readable))) { i++; continue; }
     woken = realloc(woken, (count + 1) * sizeof *woken);
     woken[count++] = it->task;
+    fsh_tl_io(it->task, fd, it->writing, 0, closing);
     in->items[i] = in->items[--in->count];
   }
 #if !defined(__APPLE__) && !defined(_WIN32)
@@ -188,6 +190,7 @@ static void fsh_io_forget(int fd) { fsh_io_take(fd, 0, 0, 1); }
 static void fsh_io_ready(int fd, int32_t readable, int32_t writable) { fsh_io_take(fd, readable, writable, 0); }
 
 static void *fsh_io_loop(void *arg) {
+  FSH_TL_ROLE("reactor");
   for (;;) {
 #ifdef __APPLE__
     struct kevent events[64];

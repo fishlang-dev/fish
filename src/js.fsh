@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func, Interface, JsName, Param, PropertyName, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
 import type { Declared } from "./typings.fsh";
 import { nextId, renumberStmt, Rewrites, walk, type Ids } from "./nodes.fsh";
@@ -9,10 +9,6 @@ export type { JsName };
 // Types a declaration file writes that Fish has under another name: TypeScript's one number
 // type is an f64, and a value it leaves untyped is an opaque JS handle.
 const LOWERED = new Map<string, string>([["number", "f64"], ["any", "JsValue"], ["unknown", "JsValue"], ["object", "JsValue"]]);
-
-function kindShown(kind: string): string {
-  return kind === "namespace" || kind === "exportAll" ? "a namespace" : "a declaration";
-}
 
 // The declaration a name stands for, as a statement of the program: a copy of it under that name,
 // its types lowered to Fish's and marked as JS. A function stays one, a const becomes a function
@@ -62,7 +58,7 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
       return shape;
     }
     default:
-      throw new CompileError("E1005", `'${name}' from '${specifier}' is ${kindShown(d.kind)}, which can't be imported from a package yet`, at.start, at.end);
+      throw catalogued("E1005", d.kind === "namespace" || d.kind === "exportAll" ? "js.namespaceImport" : "js.declarationImport", [name, specifier], at.start, at.end);
   }
 }
 

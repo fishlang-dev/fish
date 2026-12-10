@@ -161,8 +161,81 @@ function count<K>(xs: K[]): Map<K, i64> {
 }
 function main() { console.log(count<number>([0.5, -0.0, 0.0, 0.5])); }
 // case: map_key_object
-// error: a 'Map' is keyed by strings or numbers, or unions of their literals, not 'P'; objects as keys aren't supported yet
+// error: a 'Map' is keyed by strings or numbers, or unions of their literals, not 'P'; a tuple, or a class or an enum with '@derive(Hash, Eq)', is a key when everything in it is, and a float never is
 class P {} function main() { const m = new Map<P, i64>(); }
+// case: map_key_class_hash
+// expect: 2 10 30 true false
+// expect: 1 -1
+// expect: 2
+@derive(Hash, Eq)
+class Point {
+  constructor(public x: i64, public y: i64) {}
+}
+@derive(Hash, Eq)
+class Named {
+  constructor(public name: string, public at: Point) {}
+}
+function main() {
+  let m = new Map<Point, i64>();
+  m.set(new Point(1, 2), 10);
+  m.set(new Point(2, 1), 20);
+  m.set(new Point(2, 1), 30);
+  console.log(m.size, m.get(new Point(1, 2)) ?? 0, m.get(new Point(2, 1)) ?? 0, m.has(new Point(1, 2)), m.has(new Point(3, 3)));
+  m.delete(new Point(2, 1));
+  console.log(m.size, m.get(new Point(2, 1)) ?? -1);
+  let s = new Set<Named>();
+  s.add(new Named("a", new Point(0, 0)));
+  s.add(new Named("a", new Point(0, 0)));
+  s.add(new Named("a", new Point(0, 1)));
+  console.log(s.size);
+}
+// case: map_key_tuple
+// expect: 2 3 -1
+// expect: x,1 y,2
+// expect: 2 2
+function main() {
+  let m = new Map<[string, i32], i64>();
+  m.set(["x", 1], 1);
+  m.set(["y", 2], 2);
+  m.set(["x", 1], 3);
+  console.log(m.size, m.get(["x", 1]) ?? 0, m.get(["x", 2]) ?? -1);
+  console.log([...m.keys()].map((k) => `${k[0]},${k[1]}`).join(" "));
+  const copy = m.clone();
+  let s = new Set<[i64, boolean]>([[1, true], [1, false], [1, true]]);
+  console.log(copy.size, s.size);
+}
+// case: map_key_enum_hash
+// expect: 3 move say stop
+// expect: none
+@derive(Hash, Eq)
+enum Cmd { Move(i64, i64), Say(string), Stop }
+function main() {
+  let m = new Map<Cmd, string>();
+  m.set(Cmd.Move(1, 2), "move");
+  m.set(Cmd.Say("hi"), "say");
+  m.set(Cmd.Stop, "stop");
+  m.set(Cmd.Move(1, 2), "move");
+  console.log(m.size, m.get(Cmd.Move(1, 2)) ?? "", m.get(Cmd.Say("hi")) ?? "", m.get(Cmd.Stop) ?? "");
+  console.log(m.get(Cmd.Move(2, 1)) ?? "none");
+}
+// case: map_key_hash_needs_eq
+// error: 'derive(Hash)' needs 'Eq' beside it, as in '@derive(Hash, Eq)'
+@derive(Hash)
+class P { x: i64 = 1; }
+function main() {}
+// case: map_key_class_without_hash
+// error: a 'Map' is keyed by strings or numbers, or unions of their literals, not 'P'
+@derive(Eq)
+class P { x: i64 = 1; }
+function main() { const m = new Map<P, i64>(); }
+// case: map_key_tuple_float
+// error: a 'Set' holds strings or numbers, or unions of their literals, not '[i64, number]'
+function main() { const s = new Set<[i64, f64]>(); }
+// case: map_key_enum_without_hash
+// error: a 'Map' is keyed by strings or numbers, or unions of their literals, not 'Cmd'
+@derive(Eq)
+enum Cmd { Move(i64, i64), Stop }
+function main() { const m = new Map<Cmd, i64>(); }
 // case: map_keys
 // expect: 3 2 false true n,s
 // expect: 2 2

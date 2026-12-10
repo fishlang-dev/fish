@@ -21,7 +21,7 @@ export function runBuildScript(from: ScriptSettings, script: string, at: Span): 
   try {
     return buildScriptSource(from, script, at);
   } catch (e) {
-    return { error: new CompileError("E0911", `the build script '${script}' couldn't run: ${(e as Error).message}`, start, end), looked: [script] };
+    return { error: new CompileError("E0913", `the build script '${script}' couldn't run: ${(e as Error).message}`, start, end), looked: [script] };
   }
 }
 
@@ -44,7 +44,7 @@ export function buildScriptSource(from: ScriptSettings, script: string, at: Span
   for (const f of compilation.looked) looked.push(f);
   let l: Loaded = loaded!;
   const found = buildDeclaration(l.modules[0]!.statements);
-  if (found === undefined) return { error: new CompileError("E0911", `the build script '${script}' exports no 'function build(): string', which gives the source of 'build:'`, at.start, at.end), looked };
+  if (found === undefined) return { error: new CompileError("E0913", `the build script '${script}' exports no 'function build(): string', which gives the source of 'build:'`, at.start, at.end), looked };
   if (!found!.plain) return { error: shapeError(script, at), looked };
   const start = found!.start;
   let program: Stmt[] = [];
@@ -97,12 +97,12 @@ function buildDeclaration(statements: Ref<Stmt[]>): { start: usize; plain: boole
 }
 
 function shapeError(script: string, at: Ref<Span>): CompileError {
-  return new CompileError("E0911", `the build script '${script}' must export 'function build(): string', which takes nothing and gives the source of 'build:'`, at.start, at.end);
+  return new CompileError("E0913", `the build script '${script}' must export 'function build(): string', which takes nothing and gives the source of 'build:'`, at.start, at.end);
 }
 
 // The script's own error, rendered against its own files, at the import that ran it.
 function failed(e: Ref<CompileError>, script: string, text: string, at: Ref<Span>): CompileError {
-  return new CompileError("E0911", `the build script '${script}' failed:\n\n${formatError(e, script, text)}`, at.start, at.end);
+  return new CompileError("E0913", `the build script '${script}' failed:\n\n${formatError(e, script, text)}`, at.start, at.end);
 }
 
 // The checked script, as the host comptime runs its `build` in: every function in it is checked.

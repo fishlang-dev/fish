@@ -8,7 +8,7 @@ import type { InstanceId } from "./arenas.fsh";
 import type { NodeSet } from "./nodes.fsh";
 import { benchOf } from "./benches.fsh";
 import { fuzzOf } from "./fuzz.fsh";
-import { hookOf, testOf } from "./tests.fsh";
+import { groupOf, hookOf, testOf } from "./tests.fsh";
 import type { Emitted } from "./emit.fsh";
 
 // What `fishc watch` keeps from one build for the next: the checked program, what its checker held
@@ -69,7 +69,7 @@ export function reloaded(kept: Mut<Kept>, index: usize, text: string): { stateme
   parsed.statements.reverse();
   while (parsed.statements.length > 0) {
     const s = parsed.statements.pop()!;
-    if (testOf(s) === undefined && hookOf(s) === undefined && fuzzOf(s) === undefined && benchOf(s) === undefined) statements.push(s);
+    if (!groupOf(s) && testOf(s) === undefined && hookOf(s) === undefined && fuzzOf(s) === undefined && benchOf(s) === undefined) statements.push(s);
   }
   let linked = relinkedFile(kept.checked.tables.ids, kept.loaded, index, text, statements, false);
   if (linked.fallback !== undefined) return linked;
