@@ -257,6 +257,8 @@ export const STD_MODULES: Record<string, string> = {
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
+  // node:http's createServer, its requests answered by serve.
+  http: readText("src/std/modules/http.fsh"),
   // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.
   "timers/promises": readText("src/std/modules/timers-promises.fsh"),
   // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.

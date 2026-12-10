@@ -1977,6 +1977,8 @@ function fileTypes(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map<s
 // std:timers/promises' setTimeout and setInterval, each linked to the function its call's shape
 // names: `Value` when it is given a value, and setTimeout's `Abortable` when it is given options,
 // which only then can throw. An `undefined` or `null` value is dropped, as Node passes on nothing.
+// std:http's createServer given an async listener written in place is linked to createServerAsync,
+// as a function type can't be either sync or async.
 class TimerShapes implements Scoping {
   files: Map<string, { from: usize; name: string }> = new Map<string, { from: usize; name: string }>();
   taken: Set<string> = new Set<string>();
@@ -1994,16 +1996,22 @@ class TimerShapes implements Scoping {
   visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
     if (x.of !== "expr") return false;
     const n = x.node;
-    if (n.kind !== "call" || n.args.length < 2 || n.args.some((a) => a.kind === "spread")) return false;
+    if (n.kind !== "call" || n.args.length < 1 || n.args.some((a) => a.kind === "spread")) return false;
     const callee: Ref<Expr> = n.callee;
     if (callee.kind !== "ident" || hidden.has(callee.name)) return false;
     const target = this.files.get(callee.name);
     if (target === undefined) return false;
-    const given: Ref<Expr> = n.args[1]!;
-    const value = !((given.kind === "ident" && given.name === "undefined") || given.kind === "null");
-    if (!value) this.edits.dropped.set(n.id, 1);
-    const options = target.name === "setTimeout" && n.args.length > 2;
-    const name = `${target.name}${value ? "Value" : ""}${options ? "Abortable" : ""}`;
+    let name = target.name;
+    if (target.name === "createServer") {
+      const listener: Ref<Expr> = n.args[0]!;
+      if ((listener.kind === "arrow" || listener.kind === "function") && listener.async) name = "createServerAsync";
+    } else if (n.args.length >= 2) {
+      const given: Ref<Expr> = n.args[1]!;
+      const value = !((given.kind === "ident" && given.name === "undefined") || given.kind === "null");
+      if (!value) this.edits.dropped.set(n.id, 1);
+      const options = target.name === "setTimeout" && n.args.length > 2;
+      name = `${target.name}${value ? "Value" : ""}${options ? "Abortable" : ""}`;
+    }
     if (name === target.name) return false;
     const alias = `${callee.name}:${name}`;
     if (!this.taken.has(alias)) {
@@ -2021,6 +2029,7 @@ function timerShapes(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map
   for (const [alias, imp] of imports) {
     w.taken.add(alias);
     if (modules[imp.from]!.path === "std:timers/promises" && (imp.name === "setTimeout" || imp.name === "setInterval")) w.files.set(alias, { from: imp.from, name: imp.name });
+    if (modules[imp.from]!.path === "std:http" && imp.name === "createServer") w.files.set(alias, { from: imp.from, name: imp.name });
   }
   if (w.files.size === 0) return;
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
