@@ -6,9 +6,12 @@ import { resolve } from "node:path";
 // integer `#define`s constants; what can't cross yet is listed with the reason.
 
 // The parts of clang's JSON AST read here; the rest of each node is left out as it is parsed.
-type CLoc = { file?: string; line?: i64; col?: i64; spellingLoc?: CLoc; expansionLoc?: CLoc };
-type CQual = { qualType: string; desugaredQualType?: string };
-type CNode = {
+export type CLoc = { file?: string; line?: i64; col?: i64; spellingLoc?: CLoc; expansionLoc?: CLoc };
+export type CQual = { qualType: string; desugaredQualType?: string };
+// The declaration a name refers to, as an expression gives it.
+export type CDecl = { id?: string; kind?: string; name?: string; type?: CQual };
+// `fishc port --from-c` reads function bodies too, through the fields after `inline`.
+export type CNode = {
   id?: string;
   kind: string;
   name?: string;
@@ -21,9 +24,17 @@ type CNode = {
   variadic?: boolean;
   isImplicit?: boolean;
   storageClass?: string;
-  value?: string;
+  value?: string | i64;
   isBitfield?: boolean;
   inline?: boolean;
+  opcode?: string;
+  castKind?: string;
+  isArrow?: boolean;
+  isPostfix?: boolean;
+  referencedDecl?: CDecl;
+  argType?: CQual;
+  computeLHSType?: CQual;
+  hasElse?: boolean;
 };
 
 // What a header gives: the Fish text, and each declaration left out with why.
@@ -191,7 +202,7 @@ class Binder {
 }
 
 // How clang spells each C number and boolean, as Fish's sized types for LP64 targets.
-const SCALARS = new Map<string, string>([
+export const SCALARS = new Map<string, string>([
   ["signed char", "i8"], ["unsigned char", "u8"], ["short", "i16"], ["unsigned short", "u16"],
   ["int", "i32"], ["unsigned int", "u32"], ["long", "i64"], ["unsigned long", "u64"],
   ["long long", "i64"], ["unsigned long long", "u64"], ["__int128", "i128"], ["unsigned __int128", "u128"],
@@ -202,12 +213,12 @@ const SCALARS = new Map<string, string>([
 export const RESERVED = new Set<string>(["this", "new", "class", "function", "default", "delete", "in", "of", "let", "var", "const", "enum", "export", "import", "type", "interface", "match", "comptime", "yield", "await", "async", "typeof", "instanceof", "void", "null", "true", "false", "super", "with", "package", "private", "public", "protected", "static", "unsafe", "move"]);
 
 // A node's children.
-function innerOf(n: Ref<CNode>): CNode[] {
+export function innerOf(n: Ref<CNode>): CNode[] {
   return n.inner !== undefined ? n.inner.clone() : [];
 }
 
 // A node's type as the header writes it; typedef names are expanded where it is read.
-function typeOf(n: Ref<CNode>): string {
+export function typeOf(n: Ref<CNode>): string {
   if (n.type === undefined) return "";
   return n.type.qualType;
 }
@@ -229,7 +240,10 @@ function paramsStart(shape: string): i64 {
 // An enum member's value, when the header writes one.
 function constantOf(m: Ref<CNode>): bigint | undefined {
   const parts = innerOf(m);
-  for (const x of parts) if (x.kind === "ConstantExpr" && x.value !== undefined) return integerOf(x.value!, 10);
+  for (const x of parts) {
+    const v = x.value;
+    if (x.kind === "ConstantExpr" && typeof v === "string") return integerOf(v, 10);
+  }
   return undefined;
 }
 
@@ -249,7 +263,7 @@ function fileOf(loc: Ref<CLoc | undefined>): string | undefined {
 // The file each of the translation unit's declarations is in. Clang names a location's file only
 // when it differs from the location printed before it, in the order it prints them: a node's
 // `loc`, then its `range`, then its children.
-function filesOf(decls: Ref<CNode[]>): string[] {
+export function filesOf(decls: Ref<CNode[]>): string[] {
   let out: string[] = [];
   let seen: Seen = { file: "" };
   for (const d of decls) {
@@ -313,16 +327,23 @@ function defines(text: string): string[] {
 }
 
 // The name a typedef right after an anonymous struct or enum gives it.
-function typedefAfter(decls: Ref<CNode[]>, i: usize): string | undefined {
+export function typedefAfter(decls: Ref<CNode[]>, i: usize): string | undefined {
   if (i + 1 >= decls.length) return undefined;
   const next: Ref<CNode> = decls[i + 1]!;
   return next.kind === "TypedefDecl" ? next.name : undefined;
 }
 
+// A translation unit from clang's JSON AST. Clang writes a child it leaves out, such as a `for`
+// loop's missing condition, as `{}` on a line of its own, which is given a kind here.
+/** @throws {JsonError} */
+export function parseUnit(ast: string): CNode {
+  return JSON.parse<CNode>(ast.replace(/^(\s*)\{\}(,?)$/gm, '$1{"kind":"Null"}$2'));
+}
+
 // The bindings for `header`, from clang's JSON AST of it, `ast`, and its text.
 /** @throws {JsonError} */
 export function bindings(ast: string, header: string, text: string, charSigned: boolean): Bound {
-  let unit = JSON.parse<CNode>(ast);
+  let unit = parseUnit(ast);
   let binder = new Binder(charSigned);
   let decls: CNode[] = [];
   if (unit.inner !== undefined) decls = unit.inner!;
