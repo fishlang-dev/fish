@@ -8,7 +8,8 @@ import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
 import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
-import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
+import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, lazyState, literalTexts, quoted, stmtKey } from "./emit.fsh";
+import { madeConst } from "./startup.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
 import { Futures } from "./futures.fsh";
@@ -1066,6 +1067,10 @@ export class Statements<H extends CodegenHost> {
         return;
       }
       case "let": {
+        if (madeConst(s) !== undefined) {
+          this.makeConst(s);
+          return;
+        }
         const local = this.host.resolved(s);
         this.reserve(local);
         const slot4 = this.slot(local);
@@ -1083,6 +1088,36 @@ export class Statements<H extends CodegenHost> {
         return;
       }
     }
+  }
+
+  // A top-level const's making at start-up: its value stored in its global, when comptime refused
+  // to compute it; nothing, when comptime did.
+  makeConst(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "let" }>>) {
+    const name = madeConst(s);
+    let c: InstanceId | undefined = undefined;
+    for (const made of this.host.startUpConsts) if (this.host.bodyAt(made).name === name) c = made;
+    if (c === undefined) return;
+    const local = this.host.resolved(s);
+    const given = this.host.loc(local).type;
+    const gives = this.host.inst(c!).returns;
+    const init: Ref<Expr> = s.declarations[0]!.init!;
+    let kept = "";
+    // Another const's value, read where it lives, is copied out.
+    if (this.host.isRef(given)) {
+      const at = this.host.value(init, false);
+      const loaded = this.host.temp();
+      const shape = this.host.llvm(gives);
+      this.host.emit(`${loaded} = load ${shape}, ptr ${at}`);
+      kept = this.copied(loaded, gives);
+    } else {
+      const v = this.transfers().owned(init);
+      kept = given === gives ? v : this.host.convert(v, given, gives);
+    }
+    const global = this.host.constantGlobal(c!);
+    const shape = this.host.llvm(gives);
+    this.host.emit(`store ${shape} ${kept}, ptr ${global}`);
+    this.host.emit(`store atomic i32 2, ptr ${lazyState(global)} release, align 4`);
+    this.transfers().settle();
   }
 
   // Notes the indexes a counting loop's condition proves in bounds. Its counter can't be negative:
