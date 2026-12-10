@@ -343,7 +343,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 64, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 62, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -943,7 +943,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ["b.ts", 'import { URL } from "node:url";\nimport qs from "querystring";\n'],
   ]);
   same(features(url), '[[],["Node built-ins"]]', "url");
-  list(builtinsOf(survey(url)), ["querystring 1 std:querystring, for parse, stringify, escape and unescape false", "url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false"], "the built-ins");
+  list(builtinsOf(survey(url)), ["url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false", "querystring 0 std:querystring, for parse, stringify, escape and unescape false"], "the built-ins");
   done(url);
 });
 
@@ -968,9 +968,9 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "tty 2 Terminal detection and styled text true",
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
-    "http 1 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
     "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
+    "http 0 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
   ], "the built-ins");
   const text = formatReport(r);
   for (const line of [
@@ -1006,7 +1006,7 @@ test("optional and rest tuple elements are portable, wherever the rest is; one b
 });
 
 test("node:fs, fs/promises and util are std, and a util member std lacks waits on Node built-ins", () => {
-  const dir = project([["a.ts", 'import { readFileSync } from "node:fs";\n'], ["b.ts", 'import { readFile } from "node:fs/promises";\nreadFile("x");\n'], ["c.ts", 'import { parseArgs, format } from "node:util";\n'], ["d.ts", 'import { promisify } from "node:util";\n']]);
+  const dir = project([["a.ts", 'import { readFileSync } from "node:fs";\n'], ["b.ts", 'import { readFile } from "node:fs/promises";\nreadFile("x");\n'], ["c.ts", 'import { parseArgs, format } from "node:util";\n'], ["d.ts", 'import { callbackify } from "node:util";\n']]);
   same(features(dir), '[[],[],[],["Node built-ins"]]', "the features");
   done(dir);
 });
