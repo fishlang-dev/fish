@@ -491,9 +491,30 @@ function handlesD(): string {
 `;
 }
 
-// A package declaring the fixture's Rust types, its entry the imports and then `program`.
+// Whether `program` names `name` as a whole word.
+function mentions(program: string, name: string): boolean {
+  const word = /[A-Za-z0-9_$]/;
+  let at = program.indexOf(name);
+  while (at >= 0) {
+    const end = (at as usize) + name.length;
+    const before = at > 0 ? program[(at - 1) as usize]! : " ";
+    const after = end < program.length ? program[end]! : " ";
+    if (!word.test(before) && !word.test(after)) return true;
+    at = program.indexOf(name, at + 1);
+  }
+  return false;
+}
+
+// The import line of the names `program` uses, so none is warned of as unused. A program using
+// none still imports them all, so the build reads the declarations it is checking.
+function imports(names: string[], program: string): string {
+  const used = names.filter((n) => mentions(program, n));
+  return `import { ${(used.length > 0 ? used : names).join(", ")} } from "rust:demo";\n`;
+}
+
+// A package declaring the fixture's Rust types, its entry the imports it uses and then `program`.
 function handles(root: string, program: string, decls: string = handlesD()): string {
-  return pkg(root, [["src/rust.fsh", decls], ["src/main.fsh", `import { Counter, Bare, Racy, total, consume, drops, bump_counter } from "rust:demo";\n` + program]]);
+  return pkg(root, [["src/rust.fsh", decls], ["src/main.fsh", imports(["Counter", "Bare", "Racy", "total", "consume", "drops", "bump_counter"], program) + program]]);
 }
 
 test("a Rust type's constructor, statics and methods of each receiver are calls of its shim", () => {
@@ -1169,7 +1190,7 @@ function vectorsD(): string {
 
 test("arrays cross to Rust as vectors and slices and back, Rust values moved both ways and dropped once", () => {
   const root = scratch("fish-rust-");
-  const dir = pkg(root, [["src/rust.fsh", vectorsD()], ["src/main.fsh", `import { Counter, sum, lenVec, doubled, flags, words, statics, joined, ownedJoin, counters, totalAll, maybeList, countOpt, drops } from "rust:demo";
+  const dir = pkg(root, [["src/rust.fsh", vectorsD()], ["src/main.fsh", `import { sum, lenVec, doubled, flags, words, statics, joined, ownedJoin, counters, totalAll, maybeList, countOpt, drops } from "rust:demo";
 
 function main() {
   const xs: i64[] = [1, 2, 3];
@@ -1299,7 +1320,7 @@ test("a Rust value Fish holds can't borrow what the call was given, and one that
   }
   const dir = pkg(root, [
     ["src/rust.fsh", `declare module "rust:demo" {\n  @rust("borrow::Owner") export class Owner {\n    get(): string;\n  }\n  @rust("borrow::owned") export function owned(s: string): Owner[];\n  @rust("borrow::owned_err") export function ownedErr(s: string): i64 throws Owner;\n}\n`],
-    ["src/main.fsh", `import { Owner, owned, ownedErr } from "rust:demo";\nfunction main() {\n  const hs = owned("abc" + "def");\n  const junk = "zzzzzz" + "yyyyyy";\n  try {\n    console.log(ownedErr("e" + "rr"));\n  } catch (e) {\n    console.log(hs[0].get(), e.get(), junk);\n  }\n}\n`],
+    ["src/main.fsh", `import { owned, ownedErr } from "rust:demo";\nfunction main() {\n  const hs = owned("abc" + "def");\n  const junk = "zzzzzz" + "yyyyyy";\n  try {\n    console.log(ownedErr("e" + "rr"));\n  } catch (e) {\n    console.log(hs[0].get(), e.get(), junk);\n  }\n}\n`],
   ]);
   clean(fishc(dir, ["build"]), "the build");
   sameOut(checked(dir), 0, "abcdef err zzzzzzyyyyyy\n", "", "the program");
@@ -1333,7 +1354,7 @@ function borrowD(member: string, looks: boolean): string {
 function borrowBuild(root: string, member: string, use: string, looks: boolean): [string, Ran] {
   const dir = pkg(root, [
     ["src/rust.fsh", borrowD(member, looks)],
-    ["src/main.fsh", `import { Counter, Peek, Look, Item, Bag${looks ? ", looks" : ""} } from "rust:demo";\nfunction main() {\n  ${use}\n}\n`],
+    ["src/main.fsh", imports(["Counter", "Peek", "Look", "Item", "Bag", "looks"], use) + `function main() {\n  ${use}\n}\n`],
   ]);
   return [dir, fishc(dir, ["build"])];
 }

@@ -18,7 +18,7 @@ import { loadEnvCall } from "./loadenv.fsh";
 import { objectsCall, parseCsvCall, recordsCall } from "./csv.fsh";
 import { parseTomlCall, readTextNow, tomlConstant, tomlShape } from "./tomlread.fsh";
 import { holesOf, quoted } from "./quote.fsh";
-import { holdsNull } from "./defaults.fsh";
+import { foreignDefaults, holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
@@ -399,6 +399,8 @@ export class Calls<C extends Context> {
     if (target.foreign === true && target.variadic !== true && e.args.length < target.params.length && !e.args.some((a) => a.kind === "spread")) {
       const left: Ref<Param> = target.params[e.args.length]!;
       if (left.default !== undefined || left.optional) {
+        // The call may be checked before the declaration, so a default it can't copy is refused here.
+        foreignDefaults(target.params, target.rust !== undefined);
         let args: Expr[] = [];
         for (const a of e.args) args.push(cloneExpr(a));
         for (let i = e.args.length; i < target.params.length; i++) {

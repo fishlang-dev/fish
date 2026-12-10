@@ -1,7 +1,7 @@
 import type { Tables } from "./compilation.fsh";
 import { nextId, Rewrites, walk, type Ids } from "./nodes.fsh";
 import { CompileError } from "./diag.fsh";
-import type { Expr, Param, Stmt, TypeNode } from "./parser.fsh";
+import type { Expr, Param, Span, Stmt, TypeNode } from "./parser.fsh";
 import { cloneExpr, cloneParam, clonePattern, cloneStmt, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import type { Type, Typing } from "./typing.fsh";
 
@@ -157,4 +157,24 @@ export function holdsNull(typing: Ref<Typing>, t: Type): boolean {
   if (typeof t === "string") return t === "null";
   const r = typing.rec(t);
   return r.kind === "union" && r.members.includes("null");
+}
+
+// A C or Rust function's defaults, which each call leaving them out is given in its place: so
+// each is a literal, naming nothing the caller might not see, on a trailing parameter.
+/** @throws {CompileError} */
+export function foreignDefaults(params: Ref<Param[]>, rust: boolean): void {
+  let defaulted: Span | undefined = undefined;
+  for (const p of params) {
+    if (p.default === undefined) {
+      if (defaulted !== undefined && !p.optional && !p.rest) throw new CompileError("E0408", "a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments", defaulted!.start, defaulted!.end);
+      continue;
+    }
+    defaulted = { start: p.start, end: p.end };
+    if (p.optional) throw new CompileError("E0408", "a parameter can't be both optional and have a default; the default already lets callers leave it out", p.start, p.end);
+    if (p.rest) throw new CompileError("E0408", "a rest parameter can't have a default; it is an empty array when nothing is passed", p.start, p.end);
+    const d: Ref<Expr> = p.default;
+    const x: Ref<Expr> = d.kind === "unary" && d.op === "-" ? d.operand : d;
+    const literal = x.kind === "int" || x.kind === "float" || (d === x && (x.kind === "bool" || x.kind === "string" || x.kind === "null"));
+    if (!literal) throw new CompileError(rust ? "E1004" : "E1002", `a ${rust ? "Rust" : "C"} function's default is given in place of the argument at each call leaving it out, so it is a literal, as in '= 0'`, d.start, d.end);
+  }
 }

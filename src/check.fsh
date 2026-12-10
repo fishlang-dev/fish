@@ -23,7 +23,7 @@ import { unsatisfied, type Members, type Refused } from "./interfaces.fsh";
 import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
-import { lowerDefaults, writtenName } from "./defaults.fsh";
+import { foreignDefaults, lowerDefaults, writtenName } from "./defaults.fsh";
 import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
@@ -804,26 +804,6 @@ function declareEnumIn(tables: Mut<Tables>, top: Mut<TopLevel>, decls: Ref<Decla
   typeName(e.name, { start: e.start, end: e.end }, decls.aliases.has(e.name) || namedIn(top, decls, e.name));
   const declared = declareEnum(tables, e);
   top.enums.set(e.name, declared);
-}
-
-// A C or Rust function's defaults, which each call leaving them out is given in its place: so
-// each is a literal, naming nothing the caller might not see, on a trailing parameter.
-/** @throws {CompileError} */
-function foreignDefaults(params: Ref<Param[]>, code: string, language: string): void {
-  let defaulted: Span | undefined = undefined;
-  for (const p of params) {
-    if (p.default === undefined) {
-      if (defaulted !== undefined && !p.optional && !p.rest) throw new CompileError("E0408", "a parameter with a default has to come after the required ones, since Fish calls leave out only trailing arguments", defaulted!.start, defaulted!.end);
-      continue;
-    }
-    defaulted = { start: p.start, end: p.end };
-    if (p.optional) throw new CompileError("E0408", "a parameter can't be both optional and have a default; the default already lets callers leave it out", p.start, p.end);
-    if (p.rest) throw new CompileError("E0408", "a rest parameter can't have a default; it is an empty array when nothing is passed", p.start, p.end);
-    const d: Ref<Expr> = p.default;
-    const x: Ref<Expr> = d.kind === "unary" && d.op === "-" ? d.operand : d;
-    const literal = x.kind === "int" || x.kind === "float" || (d === x && (x.kind === "bool" || x.kind === "string" || x.kind === "null"));
-    if (!literal) throw new CompileError(code, `a ${language} function's default is given in place of the argument at each call leaving it out, so it is a literal, as in '= 0'`, d.start, d.end);
-  }
 }
 
 // A C or Rust function's body, which the program declares and doesn't write.
@@ -3096,7 +3076,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (f.throws !== undefined) throw new CompileError("E1002", "a C function can't throw; C reports failures in its result", f.throws.start, f.throws.end);
     if (f.returnType === undefined) throw new CompileError("E1002", "a C function needs its return type written, 'void' if it returns nothing", f.start, f.end);
     const instance = this.tables.arenas.instanceOf(id);
-    foreignDefaults(f.params, "E1002", "C");
+    foreignDefaults(f.params, false);
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
@@ -3207,7 +3187,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (f.self !== undefined || f.owner !== undefined) {
       for (const p of f.params) if (p.optional || p.default !== undefined) throw unsupported("optional and default parameters on Rust methods", p);
     }
-    foreignDefaults(f.params, "E1004", "Rust");
+    foreignDefaults(f.params, true);
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
