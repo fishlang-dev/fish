@@ -1,7 +1,7 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
-import { crossingOf, rustClassOf } from "./rust.fsh";
+import { crossingOf, rustClassOf, rustInstanceSymbol } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { catalogued, copyNames, copyNote, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
 import { taint } from "./taint.fsh";
@@ -3243,8 +3243,29 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   rustSignature(this: Mut<this>, id: InstanceId): void {
     const f = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
     const constructor = f.self?.constructor === true;
-    if (f.typeParams !== undefined && f.typeParams.length > 0) throw unsupported("unsupported.genericRustFunctions", { start: f.start, end: f.end });
     if (f.generator === true || f.async === true) throw catalogued("E1004", f.async === true ? "check.rustAsync" : "check.rustGenerator", [f.name], f.start, f.end);
+    for (const p of f.params) if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("unsupported.restOptionalDefaultAndComptimeParameters", p);
+    if (f.returnType === undefined && !constructor) throw catalogued("E1004", "check.rustReturnType", [f.name], f.start, f.end);
+    const typeParams = typeParamsOf(f);
+    let scope = this.instancing().scopeOf(id);
+    // A generic one gets a shim per set of type arguments it is called with, as only then is what
+    // crosses known; its definition, never compiled, is typed only from its declaration.
+    if (typeParams.length > 0 && !this.tables.arenas.instanceOf(id).concrete) {
+      const params = this.instancing().paramTypes(id, scope.clone());
+      const returns = constructor ? f.owner! : f.returnType !== undefined ? this.resolver().resolveIn(scope, f.returnType) : "void";
+      let record = this.tables.arenas.instanceMut(id);
+      record.signature = [...params];
+      record.returns = returns;
+      this.done.add(id);
+      return;
+    }
+    // What its type parameters stand for, as plain types, since Rust sees no Fish placeholders.
+    for (const [n, t] of [...scope]) scope.set(n, this.tables.typing.lower(t));
+    // Each type argument is named in the shim's call, so it must be a Rust type a value can be.
+    for (const p of typeParams) {
+      const t = scope.get(p.name);
+      if (t !== undefined) this.crossesToRust(t, true, f.name, p, "check.rustTypeArgument");
+    }
     // A Rust `Result`'s `Err` is thrown: as Fish's `Error`, made from its Display text, or as the
     // Rust type it is, declared as a class.
     if (f.throws !== undefined) {
@@ -3258,19 +3279,13 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
         record.throws = error;
       }
     }
-    if (f.returnType === undefined && !constructor) throw catalogued("E1004", "check.rustReturnType", [f.name], f.start, f.end);
-    const scope = this.instancing().scopeOf(id);
-    const params = this.instancing().paramTypes(id, scope);
-    for (let i: usize = 0; i < f.params.length; i++) {
-      const p: Ref<Param> = f.params[i]!;
-      if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("unsupported.restOptionalDefaultAndComptimeParameters", p);
-      this.crossesToRust(params[i]!, false, f.name, p);
-    }
+    const params = this.instancing().paramTypes(id, scope.clone());
+    for (let i: usize = 0; i < f.params.length; i++) this.crossesToRust(params[i]!, false, f.name, f.params[i]!);
     {
       let made = this.tables.arenas.instanceMut(id);
       made.signature = [...params];
     }
-    const returns = f.returnType !== undefined ? this.resolver().resolveType(f.returnType) : "void";
+    const returns = f.returnType !== undefined ? this.resolver().resolveIn(scope, f.returnType) : "void";
     if (returns !== "void") this.crossesToRust(returns, true, f.name, { start: f.returnType!.start, end: f.returnType!.end });
     // A constructor gives the handle to the value it made.
     const gives = constructor ? f.owner! : returns;
@@ -3285,16 +3300,17 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     for (const t of params) shown.push(this.tables.typing.show(t));
     const throws = this.tables.arenas.instanceOf(id).throws;
     const types = `(${shown.join(", ")}): ${this.tables.typing.show(gives)}${throws !== undefined ? ` throws ${this.tables.typing.show(throws)}` : ""}`;
-    const other = this.rustTypes.get(f.rust!.symbol);
+    const symbol = rustInstanceSymbol(f.rust!, this.tables.arenas.instanceOf(id).symbol);
+    const other = this.rustTypes.get(symbol);
     if (other !== undefined && other !== types) throw catalogued("E1004", "check.rustDeclaredElsewhere", [f.rust!.crate, f.rust!.path, other], f.start, f.end);
-    this.rustTypes.set(f.rust!.symbol, types);
+    this.rustTypes.set(symbol, types);
     this.done.add(id);
   }
 
   /** @throws {CompileError} */
-  private crossesToRust(this: Mut<this>, t: Type, giving: boolean, name: string, at: Ref<Span>): void {
+  private crossesToRust(this: Mut<this>, t: Type, giving: boolean, name: string, at: Ref<Span>, key: string = giving ? "check.rustCantGive" : "check.rustCantTake"): void {
     const why = crossingOf(this.tables.typing, t, giving);
-    if (typeof why === "string") throw catalogued("E1004", giving ? "check.rustCantGive" : "check.rustCantTake", giving ? [name, this.tables.typing.show(t), why] : [this.tables.typing.show(t), why], at.start, at.end);
+    if (typeof why === "string") throw catalogued("E1004", key, key === "check.rustCantTake" ? [this.tables.typing.show(t), why] : [name, this.tables.typing.show(t), why], at.start, at.end);
   }
 
   // A package's function's signature, from its declaration: what it takes and gives must cross
