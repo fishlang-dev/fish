@@ -23,6 +23,7 @@ import { liftBenches } from "./benches.fsh";
 import { liftFuzz } from "./fuzz.fsh";
 import { liftTests } from "./tests.fsh";
 import { FILE_SPAN } from "./program.fsh";
+import { topologyFileOf } from "./topology.fsh";
 
 // What one program is checked with: everything a check of it needs that is not the check itself.
 // A kept check is passed in and handed back rather than held here, since it is an owned value

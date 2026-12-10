@@ -2,13 +2,17 @@
 // one async method per route added to the router before the call, named and shaped as `fishc
 // client` writes them, and the call made a `new` of it. The class starts the body declaring the
 // router, so hoisting makes it program-wide and the types its handlers name are in sight. A
-// route's types are those its handler writes, as the router reads them.
-import type { RouteRow } from "./compilation.fsh";
+// route's types are those its handler writes, as the router reads them. `client<typeof service>()`
+// does the same for a service, a top-level function returning the router it declares, from any
+// file, its calls going to that router linked in or over HTTP as the topology file says.
+import type { RouteRow, SqlSchemaFile } from "./compilation.fsh";
 import { catalogued, noted, type CompileError } from "./diag.fsh";
 import { bodyOwner, ObjectClasses } from "./locals.fsh";
 import { nextId, nodeIdOf, renumberTypeNode, respanClassMember, Rewrites, someNode, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type Param, type Stmt, type TypeNode } from "./parser.fsh";
+import type { SourceFile } from "./program.fsh";
 import { cloneClassMember, cloneExpr, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
+import { servicePlaces } from "./topology.fsh";
 
 const VERBS = ["get", "post", "put", "patch", "delete"];
 
@@ -48,6 +52,13 @@ type Handler = { params: Param[]; returns: TypeNode | undefined; async: boolean 
 // body type its handler reads, and what it answers with: JSON of `answer`, nothing, or its own
 // response.
 type ClientRoute = { method: string; path: string; params: string[]; body: TypeNode | undefined; answer: TypeNode | undefined; gives: "json" | "void" | "response" };
+// A service: a top-level function taking nothing that declares a router and returns it. `router`
+// is the one it returns, `calls` and `routers` those of its body, `end` where its return is, and
+// `written` the name its file declares it by, which the topology file names it by.
+type Service = { router: Declared; calls: Expr[]; routers: Declared[]; end: usize; written: string };
+// How a service client reaches its service: the function making its router and the URL the
+// topology gives it, "" when it is linked into this binary.
+type Reach = { fn: string; url: string };
 
 // The router a call `client<typeof X>(...)` names, if it is one.
 function clientTarget(e: Ref<Expr>): string | undefined {
@@ -92,11 +103,12 @@ function pathText(path: string): string {
   return parts.join(" + ");
 }
 
-function methodText(r: Ref<ClientRoute>, name: string, i: usize): string {
+function methodText(r: Ref<ClientRoute>, name: string, i: usize, service: boolean): string {
   let params: string[] = [];
   for (const p of r.params) params.push(`${ident(p)}: string`);
   if (r.body !== undefined) params.push(`body: fsh_body${i}`);
-  const sent = `await fsh_send(this.base, ${JSON.stringify(r.method.toUpperCase())}, ${pathText(r.path)}, ${r.body !== undefined ? "JSON.stringify(body)" : "null"})`;
+  const sender = service ? "fsh_call(this.link, this.base, this.timeout, " : "fsh_send(this.base, ";
+  const sent = `await ${sender}${JSON.stringify(r.method.toUpperCase())}, ${pathText(r.path)}, ${r.body !== undefined ? "JSON.stringify(body)" : "null"})`;
   const head = `  async ${name}(${params.join(", ")}): Promise<${r.gives === "json" ? `fsh_answer${i}` : r.gives === "void" ? "void" : "Response"}> throws fsh_error {\n`;
   if (r.gives === "void") return `${head}    ${sent};\n  }\n`;
   if (r.gives === "response") return `${head}    return ${sent};\n  }\n`;
@@ -113,15 +125,27 @@ class RouterClients {
   // The client calls lowered, by id, and the errors found.
   lowered = new Set<usize>();
   errors: CompileError[] = [];
+  // The program's services by name, the topology file, what it says once read, and each top-level
+  // function's name as its file writes it.
+  services = new Map<string, Service>();
+  topology: SqlSchemaFile | undefined;
+  places: Map<string, string> | undefined = undefined;
+  shown: Map<string, string>;
 
-  constructor(lastId: usize) {
+  constructor(lastId: usize, topology: SqlSchemaFile | undefined, shown: Map<string, string>) {
     this.c = new ObjectClasses(lastId);
+    this.topology = topology;
+    this.shown = shown;
   }
 
   // The program's top-level declarations a client reads.
   declarations(this: Mut<this>, program: Ref<Stmt[]>): void {
     for (const top of program) {
       const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
+      if (s.kind === "function" && s.body !== undefined && s.typeParams.length === 0 && s.params.length === 0) {
+        const made = serviceIn(s.body!, this.shown.get(s.name) ?? s.name);
+        if (made !== undefined) this.services.set(s.name, made!);
+      }
       if (s.kind === "function" && s.body !== undefined && s.typeParams.length === 0) this.handlers.set(s.name, { params: s.params.map((p) => cloneParam(p)), returns: s.returnType === undefined ? undefined : cloneTypeNode(s.returnType!), async: s.async });
       if (s.kind === "let") for (const d of s.declarations) {
         if (d.target.kind !== "ident" || d.init === undefined) continue;
@@ -139,7 +163,7 @@ class RouterClients {
   // The clients of the routers `body` declares, made at its start.
   owner(this: Mut<this>, n: Ref<AnyNode>, body: Ref<Stmt[]>): void {
     const routers = routersOf(body);
-    if (routers.length === 0) return;
+    if (routers.length === 0 && this.services.size === 0) return;
     let calls: Expr[] = [];
     walk({ of: "stmts", node: body }, (m) => {
       if (m.of !== "expr") return;
@@ -152,7 +176,11 @@ class RouterClients {
       const target = clientTarget(call);
       if (target === undefined || this.lowered.has(call.id)) continue;
       const router = declaredBefore(routers, target, call.start);
-      if (router === undefined) continue;
+      if (router === undefined) {
+        const made = this.serviceClient(call, target!);
+        if (made !== undefined) classes.push(made!);
+        continue;
+      }
       this.lowered.add(call.id);
       if (call.kind !== "call" || call.args.length !== 1 || call.args[0]!.kind === "spread") {
         this.errors.push(catalogued("E0512", "routeclient.baseUrl", [target], call.start, call.end));
@@ -168,6 +196,35 @@ class RouterClients {
       }
     }
     if (classes.length > 0) this.c.startWith(n, classes);
+  }
+
+  // The client of the service `target` names, when it names one, with the call made a `new` of it.
+  serviceClient(this: Mut<this>, call: Ref<Expr>, target: string): Stmt | undefined {
+    const found = this.services.get(target);
+    if (found === undefined) return undefined;
+    const s = copiedService(found!);
+    this.lowered.add(call.id);
+    if (call.kind !== "call" || call.args.length > 0) {
+      this.errors.push(catalogued("E0512", "routeclient.serviceArgs", [s.written], call.start, call.end));
+      return undefined;
+    }
+    let routes: ClientRoute[] = [];
+    this.routesOf(s.router, s.end, s.calls, s.routers, routes);
+    try {
+      const url = this.placeOf(s.written, call);
+      return this.clientClass(call, routes, { fn: target, url });
+    } catch (e) {
+      this.errors.push(e);
+      return undefined;
+    }
+  }
+
+  // The URL the topology file gives the service it names `name`, "" when it is linked.
+  /** @throws {CompileError} */
+  placeOf(this: Mut<this>, name: string, call: Ref<Expr>): string {
+    if (this.topology === undefined) return "";
+    if (this.places === undefined) this.places = servicePlaces(this.topology!, call.start, call.end);
+    return this.places!.get(name) ?? "";
   }
 
   // The routes added to `router` before `before`, each method and path once, the first standing
@@ -211,9 +268,12 @@ class RouterClients {
 
   // The class a client call makes, with the call made a `new` of it.
   /** @throws {CompileError} */
-  clientClass(this: Mut<this>, call: Ref<Expr>, routes: Ref<ClientRoute[]>): Stmt | undefined {
+  clientClass(this: Mut<this>, call: Ref<Expr>, routes: Ref<ClientRoute[]>, reach?: Reach): Stmt | undefined {
     const name = `@client${call.id}`;
     let text = `class fsh_client {\n  base: string;\n  constructor(base: string) {\n    this.base = base;\n  }\n`;
+    // A service client is made with nothing: the topology decided where its calls go, to the
+    // service's router built for it or to the URL, and `timeout` gives up on a call, 0 never.
+    if (reach !== undefined) text = `class fsh_client {\n  base: string;\n  timeout: i64 = 0;\n  link: ServeHandler | undefined;\n  constructor() {\n    this.base = ${JSON.stringify(reach.url)};\n    this.link = ${reach.url === "" ? "fsh_service().handler()" : "undefined"};\n  }\n`;
     let used = new Set<string>();
     for (let i: usize = 0; i < routes.length; i++) {
       const r: Ref<ClientRoute> = routes[i]!;
@@ -225,7 +285,7 @@ class RouterClients {
         k++;
       }
       used.add(method);
-      text += methodText(r, method, i);
+      text += methodText(r, method, i, reach !== undefined);
     }
     text += "}\n";
     const at = { start: call.start, end: call.end };
@@ -249,10 +309,14 @@ class RouterClients {
         if (e.name === "fsh_error") rewrites.replace(e, { ...e, name: this.error });
         else if (e.name === "fsh_send") rewrites.replace(e, { ...e, name: "router client send" });
         else if (e.name === "fsh_segment") rewrites.replace(e, { ...e, name: "router client segment" });
+        else if (e.name === "fsh_call") rewrites.replace(e, { ...e, name: "router service send" });
+        else if (e.name === "fsh_service" && reach !== undefined) rewrites.replace(e, { ...e, name: reach.fn });
       }
     });
     rebuiltStmts(out, rewrites);
-    if (call.kind === "call") this.c.rewrites.replaceAt(call.id, { id: call.id, kind: "new", callee: { id: nextId(this.c.ids), kind: "ident", name, start: at.start, end: at.end }, typeArgs: [], args: [cloneExpr(call.args[0]!)], start: at.start, end: at.end });
+    let args: Expr[] = [];
+    if (reach === undefined && call.kind === "call") args.push(cloneExpr(call.args[0]!));
+    if (call.kind === "call") this.c.rewrites.replaceAt(call.id, { id: call.id, kind: "new", callee: { id: nextId(this.c.ids), kind: "ident", name, start: at.start, end: at.end }, typeArgs: [], args, start: at.start, end: at.end });
     return out.shift()!;
   }
 
@@ -295,6 +359,47 @@ function routersOf(body: Ref<Stmt[]>): Declared[] {
     }
   }
   return routers;
+}
+
+// The service a top-level function's body makes, when it declares a router and ends returning it.
+function serviceIn(body: Ref<Stmt[]>, written: string): Service | undefined {
+  if (body.length === 0) return undefined;
+  const last: Ref<Stmt> = body[body.length - 1]!;
+  if (last.kind !== "return" || last.value === undefined) return undefined;
+  const returned: Ref<Expr> = last.value!;
+  if (returned.kind !== "ident") return undefined;
+  const routers = routersOf(body);
+  const router = declaredBefore(routers, returned.name, last.start);
+  if (router === undefined) return undefined;
+  let calls: Expr[] = [];
+  walk({ of: "stmts", node: body }, (m) => {
+    if (m.of !== "expr") return;
+    const on = receiverOf(m.node);
+    if (on !== undefined && routers.some((r) => r.name === on)) calls.push(cloneExpr(m.node));
+  });
+  return { router: router!, calls, routers, end: last.start, written };
+}
+
+function copiedService(s: Ref<Service>): Service {
+  return { router: { ...s.router }, calls: s.calls.map((c) => cloneExpr(c)), routers: s.routers.map((r) => ({ ...r })), end: s.end, written: s.written };
+}
+
+// Each top-level function's name as its file declares it, by the name linking gave it.
+export function writtenNames(program: Ref<Stmt[]>, files: Ref<SourceFile[]>, names: Ref<Map<usize, Map<string, string>> | undefined>): Map<string, string> {
+  let out = new Map<string, string>();
+  if (names === undefined) return out;
+  for (const top of program) {
+    const s: Ref<Stmt> = top.kind === "export" ? top.body : top;
+    if (s.kind !== "function") continue;
+    const at = s.start;
+    const file = files.findLast((f) => at >= f.base);
+    if (file === undefined) continue;
+    const by = names.get(file.base);
+    if (by === undefined) continue;
+    const written = by.get(s.name);
+    if (written !== undefined) out.set(s.name, written!);
+  }
+  return out;
 }
 
 // Each function body of the program, with the node it belongs to.
@@ -470,20 +575,23 @@ export function routeTables(program: Ref<Stmt[]>): RouteRow[] {
   return rows;
 }
 
-// Each `client<typeof router>(baseUrl)` made an instance of its router's client class. A program
+// Each `client<typeof router>(baseUrl)` made an instance of its router's client class, and each
+// `client<typeof service>()` one of its service's, reaching it where `topology` says. A program
 // declaring its own `client` keeps it.
 /** @throws {CompileError} */
-export function lowerRouterClients(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
+export function lowerRouterClients(ids: Mut<Ids>, program: Stmt[], topology: SqlSchemaFile | undefined, shown: Map<string, string>): Stmt[] {
   const any = someNode({ of: "stmts", node: program }, (n) => n.of === "expr" && clientTarget(n.node) !== undefined);
   if (!any || program.some((s) => declaresClient(s))) return program;
-  let l = new RouterClients(ids.last);
+  let l = new RouterClients(ids.last, topology, shown);
   l.declarations(program);
   eachBody(program, (n, body) => l.owner(n, body));
   if (l.errors.length > 0) throw l.errors.shift()!;
   walk({ of: "stmts", node: program }, (n) => {
     if (n.of !== "expr" || l.errors.length > 0) return;
     const target = clientTarget(n.node);
-    if (target !== undefined && !l.lowered.has(n.node.id)) l.errors.push(catalogued("E0512", "routeclient.notRouter", [target!], n.node.start, n.node.end));
+    if (target === undefined || l.lowered.has(n.node.id)) return;
+    const bare = n.node.kind === "call" && n.node.args.length === 0;
+    l.errors.push(catalogued("E0512", bare ? "routeclient.notService" : "routeclient.notRouter", [target!], n.node.start, n.node.end));
   });
   if (l.errors.length > 0) throw l.errors.shift()!;
   ids.last = l.c.ids.last;

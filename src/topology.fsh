@@ -1,10 +1,10 @@
 // The topology file: which of a workspace's services are linked into the binary being built and
 // which are reached over HTTP, by the name each service function is declared with.
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import type { SqlSchemaFile } from "./compilation.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
-import { findManifest, inManifest, parseToml } from "./manifest.fsh";
+import { findManifest, parseToml } from "./manifest.fsh";
 import { workspaceAbove } from "./workspace.fsh";
 
 export const TOPOLOGY = "topology.toml";
@@ -50,7 +50,7 @@ export function topologyFileOf(entry: string): SqlSchemaFile | undefined {
 // "" when it is linked into this binary; none when there is no file. A file FISH_TOPOLOGY names
 // that can't be read is an error at `start`..`end`, the client needing it; any other is an error
 // in the file.
-/** @throws {CompileError | IoError} */
+/** @throws {CompileError} */
 export function servicePlaces(file: Ref<SqlSchemaFile>, start: usize, end: usize): Map<string, string> {
   if (file.text === undefined && file.written === "") return new Map<string, string>();
   if (file.text === undefined) throw catalogued("E0516", "topology.unreadable", [file.written], start, end);
@@ -58,7 +58,12 @@ export function servicePlaces(file: Ref<SqlSchemaFile>, start: usize, end: usize
   try {
     return placesIn(text);
   } catch (e) {
-    throw inManifest(e, file.path, text);
+    // Shown against the topology file, as a manifest's errors are against it.
+    if (e.sources.length === 0) {
+      const shown = relative(resolve(), file.path);
+      e.sources = [{ base: 0, src: text, file: shown !== "" ? shown : file.path }];
+    }
+    throw e;
   }
 }
 
