@@ -20,7 +20,7 @@ import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } fr
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -75,7 +75,8 @@ import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type Lef
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
-import { bindHeader } from "./bindc.fsh";
+import { bindHeader, type Bound } from "./bindc.fsh";
+import { bindCrate } from "./bindrust.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
@@ -3402,14 +3403,35 @@ function explainFile(file: string, only: string | undefined, lines: string | und
 // on stderr.
 function bindFile(header: string, out: string | undefined, flags: string[]): never {
   try {
-    const bound = bindHeader(header, process.env.CC ?? "clang", flags);
-    if (out === undefined) process.stdout.write(bound.source);
-    else writeFileSync(out!, bound.source);
-    for (const line of bound.skipped) console.error(`skipped ${line}`);
+    writeBound(bindHeader(header, process.env.CC ?? "clang", flags), out);
   } catch (e) {
     fail(`fishc bind: ${e instanceof Error ? e.message : (e as { message: string }).message}`);
   }
   return process.exit(0);
+}
+
+// `fishc bind rust`: the bindings of a crate the package in the current directory, or one above
+// it, lists under [rust-dependencies], written to `out` or printed.
+function bindRust(crate: string, out: string | undefined): never {
+  const found = findManifest(process.cwd()) ?? fail(`fishc bind rust: no ${MANIFEST} here or in any directory above; list '${crate}' under [rust-dependencies] in a package's ${MANIFEST}`);
+  try {
+    const manifest = loadManifest(found!);
+    let dependency: RustDependency | undefined = undefined;
+    if (manifest.rustDependencies !== undefined) for (const d of manifest.rustDependencies!) if (dependency === undefined && d.name === crate) dependency = { ...d };
+    if (dependency === undefined) fail(`fishc bind rust: '${crate}' isn't under [rust-dependencies] in ${found!}; add it with 'fishc add --rust ${crate}' or by hand`);
+    writeBound(bindCrate(dependency!, manifest.dir), out);
+  } catch (e) {
+    fail(`fishc bind rust: ${e instanceof Error ? e.message : (e as { message: string }).message}`);
+  }
+  return process.exit(0);
+}
+
+// Bindings written to `out`, or printed, and what was left out listed on stderr.
+/** @throws {IoError} */
+function writeBound(bound: Bound, out: string | undefined): void {
+    if (out === undefined) process.stdout.write(bound.source);
+    else writeFileSync(out!, bound.source);
+    for (const line of bound.skipped) console.error(`skipped ${line}`);
 }
 
 // What `fishc openapi`'s flags ask of its document.
@@ -4976,7 +4998,11 @@ async function main(): Promise<void> {
     witFile(named!);
   }
   if (command === "bind") {
-    if (positionals.length < 3 || positionals[1] !== "c" || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
+    if (positionals.length < 3 || (positionals[1] !== "c" && positionals[1] !== "rust") || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("bind"));
+    if (positionals[1] === "rust") {
+      if (positionals.length !== 3) fail(usageOf("bind"));
+      bindRust(positionals[2]!, values.out);
+    }
     bindFile(positionals[2]!, values.out, positionals.slice(3));
   }
   if (command === "compare") {

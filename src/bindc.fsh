@@ -198,8 +198,8 @@ const SCALARS = new Map<string, string>([
   ["float", "f32"], ["double", "f64"], ["_Bool", "boolean"], ["bool", "boolean"],
 ]);
 
-// Names a parameter can't take in Fish, which a C header may give one.
-const RESERVED = new Set<string>(["this", "new", "class", "function", "default", "delete", "in", "of", "let", "var", "const", "enum", "export", "import", "type", "interface", "match", "comptime", "yield", "await", "async", "typeof", "instanceof", "void", "null", "true", "false", "super", "with", "package", "private", "public", "protected", "static", "unsafe", "move"]);
+// Names a parameter or declaration can't take in Fish, which a C header or a Rust crate may give one.
+export const RESERVED = new Set<string>(["this", "new", "class", "function", "default", "delete", "in", "of", "let", "var", "const", "enum", "export", "import", "type", "interface", "match", "comptime", "yield", "await", "async", "typeof", "instanceof", "void", "null", "true", "false", "super", "with", "package", "private", "public", "protected", "static", "unsafe", "move"]);
 
 // A node's children.
 function innerOf(n: Ref<CNode>): CNode[] {
