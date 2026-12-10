@@ -1656,6 +1656,10 @@ export class Typing {
     this.jsError = t;
   }
 
+  jsErrorType(): Type | undefined {
+    return this.jsError;
+  }
+
   // What a declared type is when JS gives it: an object, as a handle of its shape, inside unions,
   // arrays and tuples too, and a promise as a Fish future of what it fulfills with.
   jsView(this: Mut<this>, t: Type): Type {

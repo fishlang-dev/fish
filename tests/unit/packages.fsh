@@ -50,6 +50,7 @@ export function keep(f) { kept = f; }
 export function fire(s) { return kept === null ? "none" : kept(s); }
 export function forget() { kept = null; }
 export function misuse(f) { return f("not a number"); }
+export function guarded(f) { try { return f("x"); } catch (e) { return "caught " + e.name + ": " + e.message; } }
 export async function plusOne(p) { const v = await p; return v + 1; }
 export function ignore(p) { return "ignored"; }
 export function never() { return new Promise(() => {}); }
@@ -127,6 +128,7 @@ export declare function keep(f: (s: string) => string): void;
 export declare function fire(s: string): string;
 export declare function forget(): void;
 export declare function misuse(f: (n: number) => number): number;
+export declare function guarded(f: (s: string) => string): string;
 export declare function plusOne(p: Promise<number>): Promise<number>;
 export declare function ignore(p: Promise<void>): string;
 export declare function never(): Promise<string>;
@@ -618,6 +620,37 @@ test("a callback holding what isn't Send is refused, and one JS gives the wrong 
   const root = scratch("fish-packages-");
   same(refusal(root, "p0", `import { keep } from "esm";\nfunction main() {\n  const c = new Cell<i64>(0);\n  keep((s) => { c.set(1); return s; });\n}\n`), "main.fsh:4:8: error[E0303]: a '(s: string) => string' may cross to another thread, so it can't hold a 'Cell<i64>', which changes without a lock", "a Cell in a callback");
   panicked(run(root, "p1", `import { misuse } from "esm";\nfunction main() {\n  console.log(misuse((n) => n + 1));\n}\n`), "panicked at main.fsh:3:22:\na callback was given a string, where its declaration says 'number'\n", "a misused callback");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("a callback that throws raises a JS exception, which JS catches or lets out as the call's JsError", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { guarded, mapped } from "esm";
+class TooLong extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TooLong";
+  }
+}
+function short(s: string): string throws TooLong {
+  if (s.length > 0) throw new TooLong(\`'\${s}' is too long\`);
+  return s;
+}
+function main(): void throws JsError {
+  console.log(guarded((s) => { throw new TooLong(s + "!"); }));
+  console.log(guarded(short));
+  console.log(guarded((s) => { if (s === "x") throw "plain"; return s; }));
+  try {
+    const got = mapped(["a", "b"], (s) => { if (s === "b") throw new TooLong(s); return s; });
+    console.log(got);
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("caught TooLong: x!\ncaught TooLong: 'x' is too long\ncaught undefined: undefined\nJsError b\n"), "the program");
+  const undeclared = refusal(root, "p1", `import { mapped } from "esm";\nfunction main() {\n  mapped(["a"], (s) => { throw new Error(s); });\n}\n`);
+  assert(undeclared.startsWith("main.fsh:3:3: error[E0602]: 'main' must declare 'throws JsError'"), `a call not declaring the JsError: ${undeclared}`);
   removed(root);
 }, { timeout: 30_000 });
 

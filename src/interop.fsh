@@ -1961,13 +1961,31 @@ export class Interop<C extends Context> {
       const expected = required === params.length ? `${required}` : `${required}-${params.length}`;
       throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${count}`], e.start, e.end);
     }
-    for (let i: usize = 0; i < count; i++) this.jsArg(e.kind === "call" ? e.args[i]! : e.args![i]!, params[i]!);
+    for (let i: usize = 0; i < count; i++) this.jsArg(e.kind === "call" ? e.args[i]! : e.args![i]!, params[i]!, e.kind === "call");
+    if (e.kind === "call") this.jsThrown(e, e.args, e.callee.kind === "member" ? `'${e.callee.name}'` : "the call");
+  }
+
+  // A call given a callback that throws throws a JsError: JS gets the callback's error as an
+  // exception, and one it lets out of the call comes back as the call's.
+  /** @throws {CompileError} */
+  jsThrown(this: Mut<this>, e: Ref<Expr>, args: Ref<Expr[]>, what: string): void {
+    for (const a of args) {
+      if (!this.ctx.tables().jsThrowing.has(a)) continue;
+      const r = recOf(this.typing(), this.ctx.held().types.get(a));
+      if ((r?.kind === "closure" || r?.kind === "function") && r.throws !== undefined) {
+        this.ctx.raise(e, this.typing().jsErrorType()!, what);
+        return;
+      }
+    }
   }
 
   // An argument given to a JS declaration's parameter.
   /** @throws {CompileError} */
-  private jsArg(this: Mut<this>, a: Ref<Expr>, param: Type): void {
+  private jsArg(this: Mut<this>, a: Ref<Expr>, param: Type, call: boolean): void {
     if (a.kind === "spread") throw catalogued("E1005", "expr.jsSpread", [], a.start, a.end);
+    // A callback a call gives may throw.
+    const p = recOf(this.typing(), param);
+    if (call && p?.kind === "dyn" && this.typing().callableOf.has(p.of)) this.ctx.tables().jsThrowing.addId(a.id);
     this.ctx.expect(a, param);
     const given = this.ctx.value(a);
     this.ctx.coerceAs(a, given, param, "expr.argumentNotAssignable", []);

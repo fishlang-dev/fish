@@ -2676,6 +2676,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.jsValues().fromJs(box, type, what, at);
   }
 
+  thrownToJs(this: Mut<this>, v: string, type: Type): string {
+    return this.jsValues().thrownToJs(v, type);
+  }
+
+  jsText(this: Mut<this>, v: string, type: Type): string {
+    return this.rendering().jsText(v, type);
+  }
+
   box(this: Mut<this>, v: string, type: Type, to: DynType): string {
     return this.dynamic().box(v, type, to);
   }
