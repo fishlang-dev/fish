@@ -5471,12 +5471,14 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const args = [this.cx.tables.typing.show(throws), this.cx.tables.typing.show(expected), givenThrows !== undefined ? this.cx.tables.typing.show(givenThrows) : ""];
       throw catalogued("E0602", givenThrows !== undefined ? "check.closureThrowsGiven" : "check.closureThrowsGivenNothing", args, e.throws.start, e.throws.end);
     }
-    // An async one's future throws, which a function type giving a Promise can't say yet.
+    // An async one's future throws, which only a function type whose Promise throws as much takes.
     const failing = futureOf !== undefined ? this.cx.tables.typing.rec(futureOf).throws : undefined;
-    if (expected !== undefined && givenReturns !== undefined && failing !== undefined && !this.cx.tables.typing.openThrows.has(expected) && this.cx.tables.typing.promiseElement(givenReturns) !== undefined) {
+    const promised = givenReturns !== undefined ? this.cx.tables.typing.promiseThrows(givenReturns) : undefined;
+    if (expected !== undefined && givenReturns !== undefined && failing !== undefined && !this.cx.tables.typing.openThrows.has(expected) && this.cx.tables.typing.promiseElement(givenReturns) !== undefined && !(promised !== undefined && this.cx.tables.typing.fits(failing, promised))) {
       const raised = this.cx.tables.arenas.instanceOf(innerId).raisedAt;
       const at = e.throws !== undefined ? { start: e.throws.start, end: e.throws.end } : raised !== undefined ? { start: raised.start, end: raised.end } : { start: e.start, end: e.end };
-      throw catalogued("E0602", "check.asyncClosureThrows", [this.cx.tables.typing.show(failing), this.cx.tables.typing.show(expected)], at.start, at.end);
+      const args = [this.cx.tables.typing.show(failing), this.cx.tables.typing.show(expected), promised !== undefined ? this.cx.tables.typing.show(promised) : ""];
+      throw catalogued("E0602", promised !== undefined ? "check.asyncClosureThrowsOther" : "check.asyncClosureThrows", args, at.start, at.end);
     }
     // Each call's future works on its own copy of the captures, so a change would be lost.
     const changed = e.async && this.cx.tables.arenas.instanceOf(innerId).changed!.size > 0 ? { ...this.cx.localOf([...this.cx.tables.arenas.instanceOf(innerId).changed!][0]!) } : undefined;

@@ -2258,6 +2258,7 @@ export class Interop<C extends Context> {
       const element = lr !== undefined && lr.kind === "array" ? lr.element : undefined;
       const er = recOf(this.typing(), element);
       if (er === undefined || er.kind !== "dyn" || this.typing().promiseElement(er.of) === undefined || !isArray(this.typing(), t)) throw catalogued("E0305", "expr.combinerArrayType", [`${kind}`, this.typing().show(t)], list.start, list.end);
+      if (this.typing().promiseThrows(element!) !== undefined) throw unsupported("unsupported.combinersOverThrowingPromiseArrays", list, [`${kind}`]);
       this.ctx.tables().combinedCalls.addId(e.id);
       // Boxed futures throw nothing, so an `any` over them fails only when the array is empty,
       // with no errors, typed as null.

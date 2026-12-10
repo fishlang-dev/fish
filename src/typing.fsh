@@ -902,9 +902,9 @@ export class Typing {
     return this.isPlainJs(r?.kind === "ref" ? r.to : t);
   }
 
-  private thrownBy(f: FutureType | HandleType | DynType): Type | undefined {
+  thrownBy(f: FutureType | HandleType | DynType): Type | undefined {
     const r = this.rec(f);
-    return r.kind === "dyn" ? undefined : r.throws;
+    return r.kind === "dyn" ? this.promiseThrows(f) : r.throws;
   }
 
   // The part of a type that keeps `===` from comparing its values, or undefined when every part
@@ -1633,6 +1633,7 @@ export class Typing {
           // A Fish future given to JS is a promise of what it gives.
           const promised = this.promiseElement(r.kind === "dyn" ? r.of : t);
           if (promised === undefined) return "Fish has no JS form for it";
+          if (this.promiseThrows(t) !== undefined) return "a Promise that throws isn't supported yet; catch inside the async function";
           return r.kind === "dyn" ? (promised === "void" ? undefined : this.uncrossableIn(promised, within)) : "Promises crossing between Fish and JS aren't supported yet";
         }
       default:
@@ -1773,13 +1774,11 @@ export class Typing {
     const r = this.rec(t);
     if ((r.kind !== "function" && r.kind !== "closure") || r.generic !== undefined) return t;
     if (r.kind === "function") return this.callableType(t as FunctionType);
-    // An async closure gives a Promise, as a written `() => Promise<T>` does. One whose future
-    // throws has no written form yet, so it stays as it is, for its holder to refuse.
+    // An async closure gives a Promise, as a written `() => Promise<T> throws E` does.
     const gives = this.recOf(r.returns);
     const future = gives?.kind === "future" ? gives : undefined;
-    if (future?.throws !== undefined) return t;
     // What it gives widens as a `let` would, so `() => "a"` and `() => "b"` meet as `() => string`.
-    const returns = future !== undefined ? this.promiseInterface(future.gives) : this.widenLet(r.returns);
+    const returns = future !== undefined ? this.promiseInterface(future.gives, future.throws) : this.widenLet(r.returns);
     const fn = this.functionType(r.params.map((_, i) => `p${i}`), r.params, returns, r.throws);
     // Shown as the closure was written, with its own parameter names, when that is still its type.
     return returns === r.returns ? this.callableFrom({ ...this.rec(fn), name: r.name }) : this.callableType(fn);
@@ -2052,18 +2051,29 @@ export class Typing {
 
   private promises = new Map<string, InterfaceType>();
   private promised = new TypeMap<InterfaceType, Type>();
+  // What awaiting a `Promise<T> throws E` a function type gives can throw.
+  private promiseErrors = new TypeMap<InterfaceType, Type>();
 
   // `Promise<T>`: any future giving a `T` once awaited, as TypeScript's type of an async result is.
-  promiseInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = this.part(t);
+  // With `throws`, one whose await may throw it, as a function type giving it writes.
+  promiseInterface(this: Mut<this>, t: Type, throws?: Type): InterfaceType {
+    const key = throws === undefined ? this.part(t) : `${this.part(t)} throws ${this.part(throws)}`;
     let found = this.promises.get(key);
     if (found === undefined) {
       const shown = this.show(t);
-      found = this.interfaceType(`Promise<${shown}>`);
+      found = this.interfaceType(throws === undefined ? `Promise<${shown}>` : `Promise<${shown}> throws ${this.show(throws)}`);
       this.promises.set(key, found);
       this.promised.set(found, t);
+      if (throws !== undefined) this.promiseErrors.set(found, throws);
     }
     return found;
+  }
+
+  // What awaiting a `Promise<T>`, or a boxed one, can throw.
+  promiseThrows(t: Type): Type | undefined {
+    const r = this.recOf(t);
+    const of = r?.kind === "dyn" ? r.of : t;
+    return this.kindOf(of) === "interface" ? this.promiseErrors.get(of as InterfaceType) : undefined;
   }
 
   // The boxed future a Dyn's async method gives: a `Promise<T>` that borrows the Dyn's value, so
@@ -2501,8 +2511,10 @@ export class Typing {
     const gives = this.promised.get(of);
     if (gives !== undefined) {
       const lowered = this.lower(gives);
-      if (lowered === gives) return undefined;
-      if (!this.borrowing.has(of)) return this.promiseInterface(lowered);
+      const thrown = this.promiseErrors.get(of);
+      const loweredThrown = thrown === undefined ? undefined : this.lower(thrown);
+      if (lowered === gives && loweredThrown === thrown) return undefined;
+      if (!this.borrowing.has(of)) return this.promiseInterface(lowered, loweredThrown);
       const lent = this.lentPromise(lowered);
       return this.rec(lent).of;
     }
@@ -3425,10 +3437,12 @@ export class Typing {
     const gives = r.kind === "interface" ? this.promised.get(t as InterfaceType) : undefined;
     if (gives !== undefined) {
       const rep = this.replaced(gives, swap);
-      if (rep === gives) return t;
+      const thrown = this.promiseErrors.get(t as InterfaceType);
+      const repThrown = thrown === undefined ? undefined : this.replaced(thrown, swap);
+      if (rep === gives && repThrown === thrown) return t;
       if (!this.borrowing.has(t as InterfaceType)) {
         const held = this.heldArgument(rep);
-        return this.promiseInterface(held);
+        return this.promiseInterface(held, repThrown);
       }
       this.lentPromise(rep);
       return this.lent.get(this.part(rep))!;
@@ -3860,7 +3874,8 @@ export class Typing {
     // A future fits the `Promise<T>` describing it, as an async function's result.
     if (tk === "interface" && this.promised.has(to as InterfaceType) && fk === "future") {
       const fr = this.rec(from as FutureType);
-      return fr.throws === undefined && this.lower(fr.gives) === this.lower(this.promised.get(to as InterfaceType)!);
+      const thrown = this.promiseErrors.get(to as InterfaceType);
+      return (fr.throws === undefined || (thrown !== undefined && this.fits(fr.throws, thrown))) && this.lower(fr.gives) === this.lower(this.promised.get(to as InterfaceType)!);
     }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
     // a mutable one also lends itself as shared. Lifetimes are checked on their own.

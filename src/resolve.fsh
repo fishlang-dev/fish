@@ -786,11 +786,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
 
   // What a function type's `throws` clause names, as a declared function's may name.
   /** @throws {CompileError} */
-  private thrownBy(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "function" }>>, returns: Type): Type | undefined {
+  private thrownBy(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "function" }>>): Type | undefined {
     if (t.throws === undefined) return undefined;
     const thrown: Ref<TypeNode> = t.throws;
-    // An async function's error comes at the `await`, with its future, not from the call.
-    if (this.host.tables.typing.promiseElement(returns) !== undefined) throw unsupported("unsupported.functionTypesGivingPromiseThrow", thrown);
     const error = this.resolveType(t.throws!);
     if (error === "void") throw catalogued("E0118", "check.throwsVoid", [], thrown.start, thrown.end);
     if (this.host.tables.typing.holdsRef(error)) throw unsupported("unsupported.errorsHoldingReferences", thrown);
@@ -928,8 +926,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const p of t.params) names.push(paramName(p));
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
-      const thrown = this.thrownBy(t, returns);
-      const fn = this.host.tables.typing.functionType(names, params, returns, thrown);
+      const thrown = this.thrownBy(t);
+      // An async function's error comes at the `await`, with its future, not from the call: the
+      // Promise it gives carries it.
+      const gives = this.host.tables.typing.promiseElement(returns);
+      const promise = thrown !== undefined && gives !== undefined ? this.host.tables.typing.promiseInterface(gives, thrown) : undefined;
+      const fn = promise !== undefined ? this.host.tables.typing.functionType(names, params, promise, undefined) : this.host.tables.typing.functionType(names, params, returns, thrown);
       if ([this.host.tables.typing.rec(fn).returns, ...this.host.tables.typing.rec(fn).params].some((t) => this.host.tables.typing.holdsPattern(t))) throw unsupported("unsupported.templateLiteralPatternTypesInFunction", t);
       return fn;
     }

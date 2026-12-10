@@ -1372,9 +1372,17 @@ export class Expecting<C extends Context> {
     const r = recOf(this.typing(), t);
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
-    if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) return described;
+    if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) {
+      const thrown = this.typing().promiseThrows(promise!);
+      if (thrown !== undefined) this.ctx.raise(e, thrown, "this Promise");
+      return described;
+    }
     if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("unsupported.awaitsPromiseTParameters", e.operand);
-    if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) return this.typing().promiseElement(r.of)!;
+    if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) {
+      const thrown = this.typing().promiseThrows(t);
+      if (thrown !== undefined) this.ctx.raise(e, thrown, "this Promise");
+      return this.typing().promiseElement(r.of)!;
+    }
     if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw catalogued("E0305", "expr.awaitPromise", [this.typing().show(t)], e.operand.start, e.operand.end);
     const gives = r.gives;
     const throws = r.throws;

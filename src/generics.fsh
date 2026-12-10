@@ -1388,7 +1388,9 @@ function rebound<H extends InstancingHost>(host: Mut<H>, bound: Bound, decided: 
   }
   if (promised !== undefined) {
     const gives = host.replaced(promised, decided);
-    return host.tables.typing.promiseInterface(gives);
+    const thrown = host.tables.typing.promiseThrows(bound);
+    const throws = thrown === undefined ? undefined : host.replaced(thrown, decided);
+    return host.tables.typing.promiseInterface(gives, throws);
   }
   const b = host.tables.typing.rec(bound);
   return b.kind === "function" || (b.kind === "interface" && b.generic !== undefined) ? host.replaced(bound, decided) as Bound : bound;
