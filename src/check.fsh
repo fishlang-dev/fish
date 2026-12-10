@@ -39,6 +39,7 @@ import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
+import { START_UP } from "./startup.fsh";
 import { deprecation, unstability } from "./docs.fsh";
 import { Control } from "./control.fsh";
 
@@ -796,7 +797,7 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
       }
       if (s.kind === "let" && isUsing(s.keyword)) throw catalogued("E0404", "check.topUsing", [s.keyword], s.start, s.end);
       if (s.kind === "let") throw catalogued("E0404", "check.topLet", [], s.start, s.end);
-      // Top-level code with side effects belongs in main(); the migration lint moves it there.
+      // Top-level code runs at start-up, but a library has none, and a `return` or a jump has nothing to leave.
       if (s.kind !== "function") throw catalogued("E0404", "check.topLevelDeclarations", [], s.start, s.end);
       const rust = tables.rust.names.get(s);
       if (rust !== undefined) {
@@ -6031,6 +6032,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     // An error comptime code doesn't catch is a compile error where it runs, so it may throw any.
     if (this.f().comptime !== undefined || this.state.comptimeDepth > 0) return;
+    // Nothing calls the start-up code to take an error, so one it lets out panics where raised.
+    if (this.f().name === START_UP && this.f().closure === undefined && this.f().self === undefined) {
+      this.raised(at, { from: type, to: type });
+      return;
+    }
     if (this.state.built) throw catalogued("E0602", "check.constructorThrowsLate", [], span.start, span.end);
     if (this.state.inferring !== undefined) {
       this.state.inferring!.push([at, type]);

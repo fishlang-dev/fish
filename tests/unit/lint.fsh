@@ -45,10 +45,6 @@ function reject(rule: string): string {
   return message(`migrate.reject${rule}`, []);
 }
 
-function guidedG7(): string {
-  return "top-level code runs when the module loads, which Fish doesn't do; move it into 'main()', or into a 'Lazy<T>' for a value made once";
-}
-
 function compat(): string {
   return '[package]\nname = "ported"\nversion = "0.1.0"\nedition = "ts-compat"\n';
 }
@@ -121,7 +117,7 @@ test("directories and the package are searched as fishc fmt searches them, nativ
   const all = lint(join(pkg, "src", "deep"), []);
   assert(all.code === 1, `exit code ${all.code}`);
   same(linesOf(all.out, (l) => l.includes("reject")), `one.fsh:1:1: reject R1: ${reject("R1")}`, "the rejects");
-  assert(all.out.endsWith("2 to change in 1 file\n"), `stdout: ${all.out}`);
+  assert(all.out.endsWith("1 to change in 1 file\n"), `stdout: ${all.out}`);
   const named = lint(top, ["searched/src"]);
   same(linesOf(named.out, (l) => l.includes("reject")), `searched/src/deep/one.fsh:1:1: reject R1: ${reject("R1")}`, "the rejects, named");
   done(top);
@@ -133,7 +129,7 @@ test("a file that doesn't parse is reported as a build reports it, and the rest 
   ran(
     lint(pkg, []),
     1,
-    `src/b.fsh:1:1: reject R3: ${reject("R3")}\n 1 | delete o.k;\n   | ^^^^^^^^^^\nsrc/b.fsh:1:1: guided G7: ${guidedG7()}\n 1 | delete o.k;\n   | ^^^^^^^^^^\n2 to change in 1 file\n`,
+    `src/b.fsh:1:1: reject R3: ${reject("R3")}\n 1 | delete o.k;\n   | ^^^^^^^^^^\n1 to change in 1 file\n`,
     "src/a.fsh:1:7: error[E0001]: expected an identifier, found '='\n 1 | const = ;\n   |       ^\n",
     "lint",
   );
@@ -195,12 +191,11 @@ test("the auto rules are reported with the change each would make", () => {
       "src/main.fsh:6:15: auto A9: the function expression becomes an arrow function, as it doesn't use its own 'this'",
       "src/main.fsh:9:18: auto A5: 'p' is only read here, so it is borrowed as 'Ref<Point>'; the marker asks you to confirm it",
       `src/main.fsh:12:1: reject R3: ${reject("R3")}`,
-      `src/main.fsh:12:1: guided G7: ${guidedG7()}`,
     ].join("\n"),
     "the hits",
   );
   assert(run.out.includes(" 1 | var total = 0;\n   | ^^^\n"), `stdout: ${run.out}`);
-  assert(run.out.endsWith("8 to change in 1 file\n"), `stdout: ${run.out}`);
+  assert(run.out.endsWith("7 to change in 1 file\n"), `stdout: ${run.out}`);
   done(top);
 });
 
@@ -229,11 +224,10 @@ delete user.age;
       "src/main.fsh:4:15: guided A3: '==' converts between types, which Fish doesn't; compare with '===' once both sides have the same type",
       "src/main.fsh:9:29: guided A5: an ownership type the lint inserted: check it, then remove the marker",
       `src/main.fsh:12:1: reject R3: ${reject("R3")}`,
-      `src/main.fsh:12:1: guided G7: ${guidedG7()}`,
     ].join("\n"),
     "what is left",
   );
-  assert(run.out.endsWith("4 to change in 1 file\n"), `stdout: ${run.out}`);
+  assert(run.out.endsWith("3 to change in 1 file\n"), `stdout: ${run.out}`);
   done(top);
 });
 

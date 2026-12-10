@@ -114,7 +114,7 @@ test("each rule counts what the sample shows", () => {
   list(nonzero(survey(sample())), sorted([
     "parse: 1", "R1: 1", "R2: 1", "R3: 1", "declarators: 1",
     "decorators: 1",
-    "G1: 3", "G6: 1", "G7: 1", "G8: 1", "G10: 1", "A1: 1", "A2: 1", "A3: 1", "A4: 1", "A8: 1", "A9: 1",
+    "G1: 3", "G6: 1", "G8: 1", "G10: 1", "A1: 1", "A2: 1", "A3: 1", "A4: 1", "A8: 1", "A9: 1",
   ]), "counts");
 });
 
@@ -199,7 +199,7 @@ test("forms that look alike are told apart", () => {
   countsAre("const g = function* () { yield 1; };\n", ["generatorExpressions: 1"]);
   countsAre("declare const DEV: boolean;\nlet a = 1;\nexport let b = 2;\nfor (const x of [1]) {}\n", ["A4: 2"]);
   countsAre("export function f(): i64 { return 1; }\nexport const x = 1;\nexport interface I {}\n", []);
-  countsAre('"use strict";\nsetup();\n', ["G7: 1"]);
+  countsAre('"use strict";\nsetup();\n', []);
   countsAre("for (const [k, v] of m) {}\nfor (const { x, y: z } of ps) {}\nfor (const [a = 1, [b], ...c] of q) {}\nfor await (const { d: { e } = f, ...g } of r) {}\n", []);
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
@@ -611,7 +611,7 @@ test("a comparison lists the rules that moved, the furthest first, a new rule fr
     const then = readReport(JSON.stringify(survey(dir)));
     writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.table(f, 1) && console.table(g, 2) && console.table(h, 3);\ndelete o.k;\n");
     const c = compare(then, survey(dir));
-    list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "G7 0 1 1", "R3 0 1 1"], "the rules");
+    list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "R3 0 1 1"], "the rules");
     assert(c.then.counts.reject === 0, `then rejects ${c.then.counts.reject}`);
     assert(c.now.counts.reject === 1, `now rejects ${c.now.counts.reject}`);
     const text = formatComparison(c);
