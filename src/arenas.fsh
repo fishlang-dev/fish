@@ -376,7 +376,8 @@ export type Body = Span & Id & {
   // `move`: it captures everything by value.
   // A nested function's closure knows its own name, which its body calls itself by.
   // `made`: the checker wrote it around a function given as a value or a timer's callback.
-  closure?: { value?: Expr; parent: InstanceId; expected?: FunctionType; move: boolean; unsafe?: boolean; self?: string; made?: true; givesRefs?: true };
+  // `jsThrows`: given to JS, it throws what its body does, which JS gets as an exception.
+  closure?: { value?: Expr; parent: InstanceId; expected?: FunctionType; move: boolean; unsafe?: boolean; self?: string; made?: true; givesRefs?: true; jsThrows?: true };
 };
 
 // A field as declared: its annotation, its initializer, or both give its type.

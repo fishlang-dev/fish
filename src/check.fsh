@@ -4325,7 +4325,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const late = this.f().params.find((p, i) => !p.optional && !p.rest && this.f().params.slice(0, i).some((q) => q.optional));
     if (late !== undefined) throw catalogued("E0408", "check.requiredAfterOptional", [], late.start, late.end);
     const contextual = this.f().closure?.expected;
-    this.state.contextual = this.f().closure !== undefined && this.f().throws === undefined && this.f().closure!.self === undefined && this.f().async !== true && contextual !== undefined && !this.cx.tables.typing.openThrows.has(contextual) ? contextual : undefined;
+    // One given to JS throws what it throws: JS gets it as an exception, whatever it is.
+    const open = contextual !== undefined && (this.cx.tables.typing.openThrows.has(contextual) || this.f().closure!.jsThrows === true);
+    this.state.contextual = this.f().closure !== undefined && this.f().throws === undefined && this.f().closure!.self === undefined && this.f().async !== true && contextual !== undefined && !open ? contextual : undefined;
     const fresh: [Expr | Stmt, Type][] = [];
     this.state.inferring = this.f().closure !== undefined && this.f().throws === undefined && this.f().closure!.self === undefined && this.state.contextual === undefined ? fresh : undefined;
     const throwsNode = this.f().throws === undefined ? undefined : cloneTypeNode(this.f().throws!);
@@ -5424,9 +5426,10 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const self = this.cx.tables.nestedFunctions.get(e);
     const made: true | undefined = this.cx.tables.madeArrows.has(e) ? true : undefined;
     const givesRefs: true | undefined = this.cx.tables.elementArrows.has(e) ? true : undefined;
+    const jsThrows: true | undefined = this.cx.tables.jsThrowing.has(e) ? true : undefined;
     const name = this.f().name;
     const bodyId = this.cx.tables.arenas.addBody({
-      id: bodyNodeId, name, params, returnType: e.returnType === undefined ? undefined : cloneTypeNode(e.returnType), throws: e.throws === undefined ? undefined : cloneTypeNode(e.throws), start: e.start, end: e.end, async: e.async ? true : undefined, closure: { value, parent, expected, move: e.move || owning, unsafe, self, made, givesRefs },
+      id: bodyNodeId, name, params, returnType: e.returnType === undefined ? undefined : cloneTypeNode(e.returnType), throws: e.throws === undefined ? undefined : cloneTypeNode(e.throws), start: e.start, end: e.end, async: e.async ? true : undefined, closure: { value, parent, expected, move: e.move || owning, unsafe, self, made, givesRefs, jsThrows },
       body: stmts,
     }).bodyId;
     let siblings: usize = 0;
@@ -5561,7 +5564,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const given = expected !== undefined ? this.cx.tables.typing.rec(expected) : undefined;
     const givenThrows = given !== undefined ? given.throws : undefined;
     const givenReturns = given !== undefined ? given.returns : undefined;
-    if (expected !== undefined && givenReturns !== undefined && throws !== undefined && e.throws !== undefined && !this.cx.tables.typing.openThrows.has(expected) && !(givenThrows !== undefined && this.cx.tables.typing.fits(throws, givenThrows))) {
+    if (expected !== undefined && givenReturns !== undefined && throws !== undefined && e.throws !== undefined && !this.cx.tables.typing.openThrows.has(expected) && jsThrows !== true && !(givenThrows !== undefined && this.cx.tables.typing.fits(throws, givenThrows))) {
       const args = [this.cx.tables.typing.show(throws), this.cx.tables.typing.show(expected), givenThrows !== undefined ? this.cx.tables.typing.show(givenThrows) : ""];
       throw catalogued("E0602", givenThrows !== undefined ? "check.closureThrowsGiven" : "check.closureThrowsGivenNothing", args, e.throws.start, e.throws.end);
     }

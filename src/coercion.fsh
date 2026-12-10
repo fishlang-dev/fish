@@ -1153,7 +1153,10 @@ export class Coercion<C extends Context> {
       if (c?.kind === "function" || c?.kind === "param") return;
       throw new CompileError("E0101", message, e.start, e.end);
     }
-    if (!this.ctx.tables().typing.fits(type, fn)) throw new CompileError("E0101", message, e.start, e.end);
+    // One given to JS may throw: JS gets its error as an exception.
+    const f = this.typing().rec(fn);
+    const taking = c.throws !== undefined && this.ctx.tables().jsThrowing.has(e) ? this.ctx.tables().typing.functionType(f.names.slice(), f.params.slice(), f.returns, c.throws) : fn;
+    if (!this.ctx.tables().typing.fits(type, taking)) throw new CompileError("E0101", message, e.start, e.end);
     const body = this.ctx.closureBody(type as ClosureType);
     // A call through a stored callable passes every argument, with no default to fall back on.
     const closureBody = this.ctx.view().arenas.instanceOf(body).body;

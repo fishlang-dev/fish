@@ -1116,6 +1116,7 @@ async function main(): Promise<void> throws IoError {
 // expect:   },
 // expect:   url: '',
 // expect:   redirected: false,
+// expect:   type: 'default',
 // expect:   cookies: CookieMap {}
 // expect: }
 // expect: true
@@ -1139,6 +1140,49 @@ async function* one(): AsyncGenerator<string> { yield "x"; }
 async function main() {
   const res = new Response(one());
   const copy = res.clone();
+}
+// case: http_body_used
+// expect: false false default
+// expect: true false
+// expect: none false
+// expect: got body false
+// expect: pulled true
+// expect: streamed false true
+// expect: request false true
+// expect: request stream false true
+// expect: error 0
+// A body is used once read, through text() or bytes() or a chunk pulled from body, and a
+// response or request with no body never is; a clone starts unread. A response the program builds
+// is of type "default", Response.error()'s "error".
+async function* one(): AsyncGenerator<string> { yield "x"; }
+async function* bytes(): AsyncGenerator<u8[]> { yield [120]; }
+
+async function main() {
+  const res = new Response("hi");
+  const copy = res.clone();
+  console.log(res.bodyUsed, copy.bodyUsed, res.type);
+  await res.text();
+  console.log(res.bodyUsed, copy.bodyUsed);
+  const empty = new Response(null);
+  await empty.text();
+  console.log("none", empty.bodyUsed);
+  const body = copy.body;
+  console.log("got body", copy.bodyUsed);
+  if (body !== null) for await (const chunk of body) console.log("pulled", copy.bodyUsed);
+  const streamed = new Response(one());
+  const before = streamed.bodyUsed;
+  await streamed.bytes();
+  console.log("streamed", before, streamed.bodyUsed);
+  const req = new Request("http://example.test/", { method: "POST", body: "q" });
+  const unread = req.bodyUsed;
+  await req.text();
+  console.log("request", unread, req.bodyUsed);
+  const sent = new Request("http://example.test/", { method: "POST", body: ReadableStream.from(bytes()) });
+  const was = sent.bodyUsed;
+  await sent.bytes();
+  console.log("request stream", was, sent.bodyUsed);
+  const failed = Response.error();
+  console.log(failed.type, failed.status);
 }
 // case: http_sse_lines
 // expect: data: a|data: b||data: c|data: d|data: e||event: xdata: injected|id: 12|data: z||

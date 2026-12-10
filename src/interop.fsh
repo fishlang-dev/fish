@@ -1963,13 +1963,31 @@ export class Interop<C extends Context> {
       const expected = required === params.length ? `${required}` : `${required}-${params.length}`;
       throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${count}`], e.start, e.end);
     }
-    for (let i: usize = 0; i < count; i++) this.jsArg(e.kind === "call" ? e.args[i]! : e.args![i]!, params[i]!);
+    for (let i: usize = 0; i < count; i++) this.jsArg(e.kind === "call" ? e.args[i]! : e.args![i]!, params[i]!, e.kind === "call");
+    if (e.kind === "call") this.jsThrown(e, e.args, e.callee.kind === "member" ? `'${e.callee.name}'` : "the call");
+  }
+
+  // A call given a callback that throws throws a JsError: JS gets the callback's error as an
+  // exception, and one it lets out of the call comes back as the call's.
+  /** @throws {CompileError} */
+  jsThrown(this: Mut<this>, e: Ref<Expr>, args: Ref<Expr[]>, what: string): void {
+    for (const a of args) {
+      if (!this.ctx.tables().jsThrowing.has(a)) continue;
+      const r = recOf(this.typing(), this.ctx.held().types.get(a));
+      if ((r?.kind === "closure" || r?.kind === "function") && r.throws !== undefined) {
+        this.ctx.raise(e, this.typing().jsErrorType()!, what);
+        return;
+      }
+    }
   }
 
   // An argument given to a JS declaration's parameter.
   /** @throws {CompileError} */
-  private jsArg(this: Mut<this>, a: Ref<Expr>, param: Type): void {
+  private jsArg(this: Mut<this>, a: Ref<Expr>, param: Type, call: boolean): void {
     if (a.kind === "spread") throw catalogued("E1005", "expr.jsSpread", [], a.start, a.end);
+    // A callback a call gives may throw.
+    const p = recOf(this.typing(), param);
+    if (call && p?.kind === "dyn" && this.typing().callableOf.has(p.of)) this.ctx.tables().jsThrowing.addId(a.id);
     this.ctx.expect(a, param);
     const given = this.ctx.value(a);
     this.ctx.coerceAs(a, given, param, "expr.argumentNotAssignable", []);
@@ -2101,8 +2119,9 @@ export class Interop<C extends Context> {
     return found;
   }
 
-  // `c.signal` on a controller, another handle to its signal, and `signal.aborted`, whether
-  // its controller has aborted: values computed by the runtime, not fields.
+  // `c.signal` on a controller, another handle to its signal, `signal.aborted`, whether
+  // its controller has aborted, and a channel's `length`, `capacity` and `isClosed`: values
+  // computed by the runtime, not fields.
   /** @throws {CompileError} */
   blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): Type {
     if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsThroughNamedValues", e, [this.typing().rec(t).which]);
@@ -2113,6 +2132,8 @@ export class Interop<C extends Context> {
     if (this.typing().rec(t).which === "AbortSignal" && e.name === "reason") return this.ctx.tables().typing.unionType(["string", "null"]);
     if (this.typing().rec(t).which === "TaskGroup" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if ((this.typing().rec(t).which === "TcpListener" || this.typing().rec(t).which === "UdpSocket") && e.name === "port") return "i64";
+    if (this.typing().rec(t).which === "Channel" && (e.name === "length" || e.name === "capacity")) return "i64";
+    if (this.typing().rec(t).which === "Channel" && e.name === "isClosed") return "boolean";
     throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(t), ""], e.start, e.end);
   }
 

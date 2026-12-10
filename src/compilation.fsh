@@ -325,6 +325,9 @@ export type Tables = {
   // The name JavaScript gives each arrow, from where it is written or the function it stands for,
   // which `console.log` prints it under.
   arrowNames: NodeMap<Expr, string>;
+  // The arguments given for a package's callback parameters, which may throw: JS gets the error
+  // as an exception, and the call throws a JsError.
+  jsThrowing: NodeSet<Expr>;
   // The arrows written as the callback of an array's `map` or `reduce`, which may give references.
   elementArrows: NodeSet<Expr>;
   // The `fill length` checks that panic on a negative length.
@@ -621,6 +624,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
+    jsThrowing: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),
     fileCalls: new NodeSet<Expr>(),

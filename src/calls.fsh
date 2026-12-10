@@ -694,6 +694,7 @@ export class Calls<C extends Context> {
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
     if (target.js) for (const a of e.args) this.interop().givenToJs(a, this.ctx.held().types.get(a)!);
+    if (target.js) this.interop().jsThrown(e, e.args, `'${target.name}'`);
     // An async function's call only makes its future; its error comes at the `await`.
     // The error a call raises is the implementation's own, since that is what it gives, or what
     // an abstract declaration says it may.
@@ -813,6 +814,7 @@ export class Calls<C extends Context> {
     const r = recOf(this.typing(), t);
     if (r?.kind === "function") {
       const want = js ? this.ctx.tables().typing.jsTakes(t as FunctionType) : t!;
+      if (js) this.ctx.tables().jsThrowing.addId(a.id);
       this.ctx.expect(a, want);
     }
     // A `new Promise` given for a `Promise<T>` parameter takes its T from there.

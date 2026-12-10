@@ -1,16 +1,3 @@
-// What the URI functions throw for a lone surrogate to encode or a malformed escape to decode.
-class URIError {
-  name: string = "URIError";
-  message: string;
-  cause: Dyn<ErrorLike> | null = null;
-  #frames: u64[] = __stackCapture();
-  constructor(message?: string, options?: ErrorOptions) {
-    this.message = message ?? "";
-    this.cause = options?.cause ?? null;
-  }
-  get stack(): string { return __stackText(this.name, this.message, this.#frames); }
-}
-
 function encodeURIComponent(text: string): string throws URIError { return __uriEncode(text, false); }
 function encodeURI(text: string): string throws URIError { return __uriEncode(text, true); }
 function decodeURIComponent(text: string): string throws URIError { return __uriDecode(text, false); }
