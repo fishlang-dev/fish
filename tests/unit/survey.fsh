@@ -926,7 +926,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ["b.ts", 'import { test } from "node:test";\nimport http from "node:http";\nimport { Console } from "console";\n'],
     ["c.ts", "class A { constructor() {} }\n"],
   ]);
-  same(features(second), '[["Terminal detection and styled text"],["Jest-style test API","The rest of console","node:http server shim"],[]]', "re-exports and other built-ins");
+  same(features(second), '[["Terminal detection and styled text"],["Jest-style test API","The rest of console"],[]]', "re-exports and other built-ins");
   assert(scanFiles(second)[2]!.findings.length === 0, "c.ts has findings");
   done(second);
   // zlib's whole-buffer calls are std's, brotli's included.
@@ -968,7 +968,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "tty 2 Terminal detection and styled text true",
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
-    "http 1 node:http server shim true",
+    "http 1 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
     "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
   ], "the built-ins");
@@ -976,7 +976,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
   for (const line of [
     "  tty                 2 files  planned: Terminal detection and styled text",
     "  dgram               1 file   in std: UdpSocket",
-    "  http                1 file   planned: node:http server shim",
+    "  http                1 file   in std: std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address",
     "  vm                  1 file   nothing planned",
     "  net                 1 file   in std: std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ]) assert(text.includes(line), `missing ${line} in:\n${text}`);
