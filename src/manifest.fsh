@@ -46,6 +46,11 @@ export const CAPABILITIES: Capability[] = ["net", "fs", "ffi", "unsafe", "spawn"
 
 export const MANIFEST = "fish.toml";
 
+// Whether `text` is written as [package]'s version is: semver with no build metadata.
+export function versionForm(text: string): boolean {
+  return /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/.test(text);
+}
+
 // A package name: lowercase letters, digits and '-', starting with a letter, as npm's and cargo's.
 export const NAME_RULE = "a package name is lowercase letters, digits and '-', starting with a letter, at most 64 characters";
 export const validName = (name: string) => /^[a-z][a-z0-9-]{0,63}$/.test(name);
@@ -92,7 +97,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const name = required(pkg, "name");
   if (!validName(name.value)) throw catalogued("E0905", "manifest.nameRule", [], name.start, name.end);
   const version = required(pkg, "version");
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/.test(version.value)) {
+  if (!versionForm(version.value)) {
     throw catalogued("E0905", "manifest.versionForm", [], version.start, version.end);
   }
   if (parseVersion(version.value) === undefined) throw catalogued("E0905", "manifest.versionTooLarge", [], version.start, version.end);
@@ -611,14 +616,14 @@ export function inManifest(e: CompileError, file: string, given?: string): Compi
 // [dependencies], and its `.gitignore`.
 export type PackageTemplate = { files: { path: string; text: string }[]; manifest: string; ignore: string };
 
-// A new package named `name` in `dir`: its manifest, and the template's files, or else a greeting
-// entry, and a `.gitignore`, each only where there is none, so a directory already holding code
-// keeps it.
+// A new package named `name` in `dir`: its manifest, with `notes` under its [dependencies], and
+// the template's files, or else a greeting entry, and a `.gitignore`, each only where there is
+// none, so a directory already holding code keeps it.
 /** @throws {IoError} */
-export function createPackage(dir: string, name: string, template?: PackageTemplate): void {
+export function createPackage(dir: string, name: string, template?: PackageTemplate, version: string = "0.1.0", notes: string = ""): void {
   mkdirSync(join(dir, "src"), { recursive: true });
   const tables = template !== undefined ? template.manifest : "";
-  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n${tables}\n[dependencies]\n`);
+  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "${version}"\n${tables}\n[dependencies]\n${notes}`);
   if (template !== undefined) {
     for (const f of template.files) {
       const at = join(dir, f.path);

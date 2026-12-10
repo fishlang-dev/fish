@@ -116,6 +116,21 @@ test("fishc init makes a package where it is run, keeping code already there", (
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc init beside a package.json carries over its name, version and dependencies", () => {
+  const root = scratch("fish-cli-");
+  const pkg = `{ "name": "@acme/shop", "version": "2.1.0", "dependencies": { "express": "^4.18.2" }, "devDependencies": { "left-pad": "^1.3.0" }, "optionalDependencies": {} }`;
+  const shop = dir(root, "web", [["package.json", pkg]]);
+  ran(fishcIn(shop, ["init"]), 0, "created the package 'shop' 2.1.0 from package.json\nno Fish counterpart, noted in fish.toml: left-pad\n", "", "fishc init");
+  const notes = "# From package.json, as `fishc survey` sorts them:\n# express ^4.18.2: in std, serve and Router\n# left-pad ^1.3.0 (dev): no Fish counterpart, not installed\n";
+  same(read(join(shop, "fish.toml")), `[package]\nname = "shop"\nversion = "2.1.0"\n\n[dependencies]\n${notes}`, "the manifest");
+  assert(fishcIn(shop, ["build"]).code === 0, "the build failed");
+  const odd = dir(root, "odd", [["package.json", `{ "name": "my_app", "version": "1.0" }`]]);
+  const rule = "a package name is lowercase letters, digits and '-', starting with a letter, at most 64 characters";
+  ran(fishcIn(odd, ["init"]), 2, "", `fishc init: package.json's name 'my_app' isn't a package name: ${rule}; give one, as in 'fishc init my-app'\n`, "an npm name Fish can't take");
+  ran(fishcIn(odd, ["init", "mine"]), 0, "created the package 'mine' 0.1.0 from package.json\n", "", "a version Fish can't take");
+  removed(root);
+}, { timeout: 30_000 });
+
 test("new and init refuse bad names and overwriting", () => {
   const root = scratch("fish-cli-");
   const here = dir(root, "refusals", [["taken/file.txt", "x"]]);

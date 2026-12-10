@@ -482,6 +482,40 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
   return lines;
 }
 
+// A package.json's `name`, its npm scope dropped, and its `version`, each left out where it isn't
+// a string or the file can't be read.
+export function packageIdentity(path: string): { name?: string; version?: string } {
+  try {
+    let read = JSON.parse<{ name?: string; version?: string }>(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    const name = read.name;
+    if (name !== undefined && name.startsWith("@") && name.includes("/")) read.name = name.slice(name.indexOf("/") + 1);
+    return read;
+  } catch (_e) {
+    return {};
+  }
+}
+
+// What `fishc init` notes under a new fish.toml's [dependencies] for a package.json's
+// dependencies: Fish has no packages by npm's names, so each is a comment saying what replaces it,
+// and `missing` names those nothing in Fish replaces, rather than guessing one.
+export function dependencyNotes(d: Ref<Dependencies>): { lines: string[]; missing: string[] } {
+  let lines: string[] = [];
+  let missing: string[] = [];
+  if (d.list.length > 0) lines.push("# From package.json, as `fishc survey` sorts them:");
+  for (const x of d.list) {
+    const e: Ref<Equivalent | undefined> = x.equivalent;
+    const dev = x.dev ? " (dev)" : "";
+    let what = "";
+    if (e !== undefined) what = e.planned ? `planned, ${e.name}` : `in std, ${e.name}`;
+    else {
+      what = `no Fish counterpart, ${groupTitle(x.group)}`;
+      missing.push(x.name);
+    }
+    lines.push(`# ${x.name} ${x.version}${dev}: ${what}`.replace(/[\r\n]/g, " "));
+  }
+  return { lines, missing };
+}
+
 // A dependency list's size, its dev dependencies and the workspaces it was read from, as in
 // `12, 3 dev, 4 workspaces`.
 export function dependencyCounts(d: Ref<Dependencies>): string {
