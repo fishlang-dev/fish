@@ -468,6 +468,8 @@ export const STD_MODULES: Record<string, string> = {
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
   process: readText("src/std/modules/process.fsh"),
+  // node:querystring's parse and stringify, with Node's escaping and its custom separators.
+  querystring: readText("src/std/modules/querystring.fsh"),
   // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
