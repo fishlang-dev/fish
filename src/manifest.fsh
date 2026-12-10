@@ -26,7 +26,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // classes are checked against and `Html.stylesheet()` shakes. `i18nSource`: the source locale's
 // messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; dir: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -67,7 +67,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "toolchain"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -147,7 +147,34 @@ export function readManifest(src: string, dir: string): Manifest {
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
+  const toolchain = toolchainIn(pkg);
+  if (toolchain !== undefined) made.toolchain = toolchain;
   return made;
+}
+
+// `toolchain = "0.1.5"` under [package]: the fishc release the package is built with, one exact
+// version.
+/** @throws {CompileError} */
+function toolchainIn(pkg: Ref<Table>): string | undefined {
+  const found = textIn(pkg.keys, "toolchain", true);
+  if (found === undefined) return undefined;
+  if (parseVersion(found.value) === undefined || /^v|\+/.test(found.value)) throw catalogued("E0905", "manifest.toolchainForm", [found.value], found.start, found.end);
+  return found.value;
+}
+
+// The toolchain a manifest's text pins, or undefined when it pins none or isn't TOML, which the
+// command reading it reports.
+/** @throws {CompileError} */
+export function pinnedToolchain(src: string): string | undefined {
+  let tables: Map<string, Table | Table[]> = new Map();
+  try {
+    tables = parseToml(src);
+  } catch (_e) {
+    return undefined;
+  }
+  const pkg = tables.get("package");
+  if (pkg === undefined || Array.isArray(pkg)) return undefined;
+  return toolchainIn(pkg);
 }
 
 // `unstable = ["fast-io", ...]` under [package]: the features whose `@unstable` APIs of other

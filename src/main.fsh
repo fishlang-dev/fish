@@ -21,7 +21,7 @@ import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } fr
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -81,7 +81,7 @@ import { bindCrate } from "./bindrust.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
-import { upgrade } from "./upgrade.fsh";
+import { toolchainBinary, upgrade } from "./upgrade.fsh";
 import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, richCode, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
 import { answered, completion, cursorOf, displayed, executeOf, failure, inspection, install, Kernel, readConnection, type Message } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
@@ -4724,8 +4724,35 @@ function dbDiff(from: string, to: string, dialect: string | undefined, out: stri
   return process.exit(0);
 }
 
+// The fishc release the package around the working directory pins with `toolchain`, when that
+// isn't this fishc: fetched and checked the first time, as `fishc upgrade` fetches one. Undefined
+// when nothing is pinned, this is the pinned version, a pinned fishc started this one, or the
+// command is `upgrade`, which moves the global fishc whatever a package pins.
+/** @throws {IoError} */
+function pinnedFishc(): { version: string; binary: string } | undefined {
+  if (Bun.argv[2] === "upgrade") return undefined;
+  const manifest = findManifest(process.cwd());
+  if (manifest === undefined) return undefined;
+  const src = readFileSync(manifest!, "utf8");
+  let version: string | undefined = undefined;
+  try {
+    version = pinnedToolchain(src);
+  } catch (e) {
+    console.error(painted(e, manifest!, src));
+    process.exit(1);
+  }
+  if (version === undefined || version! === VERSION || process.env.FISHC_TOOLCHAIN === version!) return undefined;
+  try {
+    return { version: version!, binary: toolchainBinary(version!) };
+  } catch (e) {
+    return fail(`fishc: ${manifest!} pins fishc ${version!}, which couldn't be installed: ${e.message}`);
+  }
+}
+
 /** @throws {Error | IoError | JsonError} */
 async function main(): Promise<void> {
+  const pinned = pinnedFishc();
+  if (pinned !== undefined) process.exit(ranProgram("/usr/bin/env", [`FISHC_TOOLCHAIN=${pinned!.version}`, pinned!.binary, ...Bun.argv.slice(2)]));
   if (Bun.argv.length === 3 && Bun.argv[2] === "lsp") {
     await serveLsp();
     return;

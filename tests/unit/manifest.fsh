@@ -4,7 +4,7 @@
 // dependency is compared without its span, its `start` and `end` stripped.
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { TomlDatetime, TomlFloat } from "../../src/toml.fsh";
-import { aliasTargets, parseToml, readManifest, type Dependency, type Manifest, type PathAlias, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
+import { aliasTargets, parseToml, pinnedToolchain, readManifest, type Dependency, type Manifest, type PathAlias, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
 
 // The first line of the error a manifest gives, as the CLI prints it.
 function refused(src: string): string {
@@ -137,7 +137,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   has(refused(`[package]\nname = "a"\nversion = "01.0.0"\n`), "a version is MAJOR.MINOR.PATCH", "a leading zero");
   is(refused(`[package]\nname = 1\nversion = "1.0.0"\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "a number name");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nentry = "main.ts"\n`), `fish.toml:4:9: error[E0905]: the entry is a .fsh file, as in entry = "src/main.fsh"`, "a .ts entry");
-  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable", "a misspelled key");
+  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, toolchain", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an unknown table");
@@ -352,4 +352,21 @@ test("an alias that isn't a bare specifier with one '*', or a path that leaves t
   has(refused(`${head}"@/*" = []\n`), "an alias names a path", "an empty list");
   is(refused(`${head}"db" = "src/*.fsh"\n`), "fish.toml:5:8: error[E0905]: 'db' has no '*', so its path has none either", "a star in an exact alias's path");
   has(refused(`${head}"@/*" = "src/*/*"\n`), "a path has at most one '*'", "two stars in a path");
+});
+
+test("a toolchain pins one exact fishc release", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  is(manifest(`${head}toolchain = "0.1.5"\n`).toolchain ?? "none", "0.1.5", "a release");
+  is(manifest(`${head}toolchain = "0.2.0-rc.1"\n`).toolchain ?? "none", "0.2.0-rc.1", "a prerelease");
+  is(manifest(head).toolchain ?? "none", "none", "no pin");
+  is(refused(`${head}toolchain = "^0.1"\n`), `fish.toml:4:13: error[E0905]: '^0.1' isn't a fishc version; pin one exact release, as in toolchain = "0.1.5"`, "a range");
+  has(refused(`${head}toolchain = "v0.1.5"\n`), "isn't a fishc version", "a tag");
+  has(refused(`${head}toolchain = "0.1.5+local"\n`), "isn't a fishc version", "build metadata");
+  has(refused(`${head}toolchain = 1\n`), "'toolchain' is a string", "a number");
+  try {
+    is(pinnedToolchain(`${head}toolchain = "0.1.5"\n`) ?? "none", "0.1.5", "read alone");
+    is(pinnedToolchain("[package\n") ?? "none", "none", "TOML the command reports");
+  } catch (e) {
+    assert(false, `the pin was refused: ${e.message}`);
+  }
 });
