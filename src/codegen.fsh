@@ -2572,6 +2572,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return new StdCalls(this);
   }
 
+  predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string): void {
+    this.stdCalls().predicateCheck(e, answer);
+  }
+
   evaluation(this: Mut<this>): Evaluation<Codegen> {
     return new Evaluation(this);
   }

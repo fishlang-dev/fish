@@ -250,12 +250,15 @@ export function hints(checked: Ref<Checked>, loaded: Ref<Loaded>, text: string, 
   let found = new Map<usize, Hint>();
   let lines = new Lines();
   const arenas: Ref<Arenas> = checked.tables.arenas;
-  const names = loaded.modules.length === 0 ? new Map<string, Span>() : unannotated(loaded.modules[0]!);
+  let names = new Map<string, Span>();
+  if (loaded.modules.length > 0) unannotated(loaded.modules[0]!.statements, names);
   let typed = new Map<string, [Type, boolean]>();
   for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
     const instance = arenas.instanceOf(i as InstanceId);
     const definition = !instance.concrete;
     const body = bodyOf(arenas, instance);
+    // A body an edit checked again isn't in the module as first loaded, only in the arena.
+    if (here(sources, body.end) <= text.length) unannotated(body.body, names);
     if (body.comptime === "const" && body.name.startsWith("const ")) settle(typed, `${body.start}:${body.name.slice(6)}`, instance.returns, definition);
     for (const [node, local] of instance.locals.entries()) {
       if (!checked.tables.declarations.has(node.id)) continue;
@@ -303,13 +306,13 @@ function settle(typed: Mut<Map<string, [Type, boolean]>>, key: string, type: Typ
   typed.set(key, [type, definition]);
 }
 
-// Where the name of each declarator in `m` worth a type hint is written, keyed as the checker keys
-// the binding: by the start of the statement it was split into, the declarator's own for all but
-// the first, or the declarator's for a top-level const, and the name. As TypeScript does, a
-// `const` whose value says its type, a literal, `new`, an object or an assertion, isn't hinted.
-function unannotated(m: Ref<Module>): Map<string, Span> {
-  let out = new Map<string, Span>();
-  for (const s of m.statements) {
+// Where the name of each declarator in `statements` worth a type hint is written, added to `out`,
+// keyed as the checker keys the binding: by the start of the statement it was split into, the
+// declarator's own for all but the first, or the declarator's for a top-level const, and the name.
+// As TypeScript does, a `const` whose value says its type, a literal, `new`, an object or an
+// assertion, isn't hinted.
+function unannotated(statements: Ref<Stmt[]>, out: Mut<Map<string, Span>>) {
+  for (const s of statements) {
     walk({ of: "stmt", node: s }, (n) => {
       if (n.of !== "stmt" || n.node.kind !== "let") return;
       const st = n.node;
@@ -322,7 +325,6 @@ function unannotated(m: Ref<Module>): Map<string, Span> {
       }
     });
   }
-  return out;
 }
 
 function plain(e: Ref<Expr>): boolean {

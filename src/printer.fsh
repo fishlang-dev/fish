@@ -1736,10 +1736,11 @@ class Printer {
     return id >= 0 ? this.commented(id as usize, doc, src) : doc;
   }
 
-  // The node with id `id` as written from `start` to `end`, when a `prettier-ignore` comment leads
-  // it, as Prettier's printIgnored; the comments inside it print with it. Else undefined.
+  // The node with id `id` as written from `start` to `until`, when a `prettier-ignore` comment leads
+  // it, as Prettier's printIgnored; the comments inside it print with it. Else undefined. A
+  // statement's span stops before its `;`, which the text kept still needs.
   /** @throws {Error | CompileError} */
-  kept(this: Mut<this>, id: usize, start: usize, end: usize, src: string): Doc | undefined {
+  kept(this: Mut<this>, id: usize, start: usize, until: usize, src: string, statement = false): Doc | undefined {
     const list = this.attached.byNode.get(id);
     if (list === undefined) return undefined;
     let ignored = false;
@@ -1749,6 +1750,9 @@ class Printer {
       if (this.attached.all[i]!.placement === "leading" && value.trim() === "prettier-ignore") ignored = true;
     }
     if (!ignored) return undefined;
+    let end = until;
+    while (statement && (charAt(src, end) === " " || charAt(src, end) === "\t")) end++;
+    end = statement && charAt(src, end) === ";" ? end + 1 : until;
     for (let i: usize = 0; i < this.attached.all.length; i++) {
       const c: Ref<Comment> = this.attached.all[i]!.comment;
       if (c.start >= start && c.end <= end) this.attached.all[i]!.printed = true;
@@ -1867,7 +1871,7 @@ class Printer {
   /** @throws {Error | CompileError} */
   statement(this: Mut<this>, path: Ref<At<"stmt">>, src: string): Doc {
     const s = path.node;
-    const doc = this.kept(s.id, s.start, s.end, src) ?? this.statementDoc(path, src);
+    const doc = this.kept(s.id, s.start, s.end, src, true) ?? this.statementDoc(path, src);
     return this.commented(s.id, doc, src);
   }
 
@@ -3945,7 +3949,7 @@ class Printer {
       case "set": {
         const name = this.propertyKey(m.name, from, m.modifiers.length + 1, path, src, m.name !== "constructor");
         const head = [decorators, ordered(m.modifiers, methodOrder), `${m.kind} `, "", name, ""];
-        return this.memberFunction(head, m.id, noTypeParams, m.params, m.returnType, none, m.body, path, src);
+        return this.memberFunction(head, m.id, noTypeParams, m.params, m.returnType, m.throws, m.body, path, src);
       }
       case "constructor": {
         const head = [decorators, ordered(m.modifiers, methodOrder), "", "", "constructor", ""];
