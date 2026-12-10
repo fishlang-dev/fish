@@ -1,9 +1,9 @@
 // Security advisories in a registry index: read in process from a directory laid out as an index,
 // and `fishc audit` and `fishc build`'s warnings run as the native fishc against a local git index.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { auditReport, fromNpm, npmInstalled, type Audit } from "../../src/advisories.fsh";
 import { advisoriesIn, affecting } from "../../src/registry_index.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";

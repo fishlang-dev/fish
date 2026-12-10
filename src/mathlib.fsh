@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash, randomUUID } from "std:crypto";
+import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { availableParallelism, tmpdir } from "std:os";
+import { basename, dirname, join } from "std:path";
 import { runBuildScript } from "./buildscript.fsh";
 import { newSession, type Session } from "./compilation.fsh";
 import { scalarUses } from "./layout.fsh";
@@ -93,8 +94,8 @@ function clangVersion(session: Mut<BuildSession>): string {
   const cc = session.cc ?? "clang";
   const known = session.clang;
   if (known !== undefined && (session.clangCc ?? "clang") === cc) return known;
-  const clang = Bun.spawnSync([cc, "--version"]);
-  if (clang.exitCode !== 0) throw new Error(`${cc} failed:\n${new TextDecoder().decode(clang.stderr)}`);
+  const clang = spawnSync(cc, ["--version"]);
+  if (clang.status !== 0) throw new Error(`${cc} failed:\n${new TextDecoder().decode(clang.stderr)}`);
   const version = new TextDecoder().decode(clang.stdout);
   session.clang = version;
   session.clangCc = cc;
@@ -161,7 +162,7 @@ export type Shared = "hit" | "miss" | "down";
 /** @throws {Error | IoError} */
 function curl(args: string[]): string {
   if (Bun.which("curl") === null) throw new Error("FISH_SHARED_CACHE names a URL, which needs the curl command; install curl");
-  const got = Bun.spawnSync(["curl", "-q", "--silent", "--proto", "=https,http", "--max-time", "120", "--write-out", "%{http_code}", ...args], { stdout: "pipe", stderr: "pipe" });
+  const got = spawnSync("curl", ["-q", "--silent", "--proto", "=https,http", "--max-time", "120", "--write-out", "%{http_code}", ...args]);
   const code = new TextDecoder().decode(got.stdout).trim();
   return code === "" ? "000" : code;
 }
@@ -277,8 +278,8 @@ function machineMemory(): i64 {
       const found = /^MemTotal:\s+(\d+) kB/m.exec(readFileSync("/proc/meminfo", "utf8"));
       return found === null ? 0 : (parseInt(found[1]!) ?? 0) * 1024;
     }
-    const asked = Bun.spawnSync(["sysctl", "-n", "hw.memsize"]);
-    return asked.exitCode === 0 ? parseInt(new TextDecoder().decode(asked.stdout).trim()) ?? 0 : 0;
+    const asked = spawnSync("sysctl", ["-n", "hw.memsize"]);
+    return asked.status === 0 ? parseInt(new TextDecoder().decode(asked.stdout).trim()) ?? 0 : 0;
   } catch (_e) {
     return 0;
   }
@@ -339,7 +340,7 @@ function compiledTogether(cc: string, units: Ref<Unit[]>, outs: Ref<string[]>, w
     }
     writeFileSync(join(work, "units"), scripts.join(""));
     writeFileSync(join(work, "run.sh"), SCHEDULER);
-    Bun.spawnSync(["sh", join(work, "run.sh"), `${budget}`, `${cores}`, join(work, "units")]);
+    spawnSync("sh", [join(work, "run.sh"), `${budget}`, `${cores}`, join(work, "units")]);
     let failed: string | undefined = undefined;
     for (let k: usize = 0; k < wanted.length; k++) {
       const at = join(work, `${k}`);
@@ -433,7 +434,7 @@ export async function objectAsync(u: Ref<Unit>, out: string, cc = "clang"): Prom
     if (!mine) {
       // ponytail: polled, as another process holds the lock and nothing tells this one it is
       // released; a wait on the compile itself if many builds contend.
-      await Bun.sleep(20);
+      await sleep(20);
       continue;
     }
     try {

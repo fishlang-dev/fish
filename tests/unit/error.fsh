@@ -1,8 +1,8 @@
 // Errors printed by Fish against node's, node's stacks cut to their first line as Fish has none:
 // the same program, its types stripped for node by Bun's transpiler, as recorded.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function compare(name: string, source: string): void {

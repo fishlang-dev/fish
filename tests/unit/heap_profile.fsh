@@ -1,8 +1,8 @@
 // `fishc build --heap-profile`: live memory sampled by allocation site, written as pprof on
 // SIGUSR1 and at exit, and `fishc heap diff` saying what grew between two snapshots.
-import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

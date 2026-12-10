@@ -2,8 +2,8 @@
 // tables in tests/fixtures/node were taken from Node v24.10.0's tests: each case a Fish expression
 // giving a string, and the string Node's test holds the same call to. os is checked here, from the
 // cases its test makes of the environment and of the machine.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { built, read, removed, root, same, scratch, text } from "./support.fsh";
 
 type Case = { call: string; expected: string };

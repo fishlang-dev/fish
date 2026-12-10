@@ -1,8 +1,8 @@
 // The files comptime may read: those a package's `fish.toml` lists under `[comptime] reads`, as
 // globs relative to the package's directory. Each matching file is part of what a check and a
 // script's build are keyed by, so changing one rebuilds what read it.
-import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, realpathSync, statSync } from "std:fs";
+import { join, relative, resolve, sep } from "std:path";
 import { message } from "./messages.fsh";
 
 // A package's directory, by its real path, and the globs its manifest lets comptime read.

@@ -1,8 +1,8 @@
 // Build scripts: the entry package's build.fsh, whose build() runs while compiling and gives the
 // source of the module "build:", reading files only as [comptime] reads lets it.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, fishc, removed, same, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

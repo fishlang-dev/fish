@@ -3,9 +3,9 @@
 // checked against where clang -O0 puts them. On an arm64 Mac, a program built with `--backend
 // native` also runs and prints what the clang build prints, and an object from each backend link
 // and call each other with aggregates both ways.
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { Lowering } from "../../src/arm64.fsh";
 import { Ir } from "../../src/irread.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";

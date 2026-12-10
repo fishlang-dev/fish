@@ -2,9 +2,9 @@
 // wasmtime, and the browser loader serving every WASI call a built module imports. The runs need
 // Homebrew's wasi-libc and wasi-runtimes (or FISH_SYSROOT) and wasmtime on PATH, and are skipped
 // without them.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { resolveTarget, threading, type Target } from "../../src/target.fsh";
 import { browserFiles, loader, WASI_CALLS } from "../../src/wasi.fsh";
 import { fishc, removed, same, scratch, text } from "./support.fsh";
@@ -76,7 +76,7 @@ test("a wasm build refuses what a module can't be", () => {
 
 // Whether a wasm32-wasip1 build and wasmtime are both here.
 function ready(): boolean {
-  if (Bun.which("wasmtime") === null) return false;
+  if (which("wasmtime") === null) return false;
   return thrown(() => resolveTarget("wasm32-wasip1", process.env.FISH_SYSROOT)) === "";
 }
 

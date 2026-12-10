@@ -1,7 +1,7 @@
 // `fishc mcp` run as the native fishc: messages written to its stdin one per line, and its answers
 // read back one per line, in the order asked.
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, scratch } from "./support.fsh";
 
 const SRC = `export function total(xs: i64[]): i64 {

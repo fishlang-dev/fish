@@ -1,6 +1,6 @@
 // std:sanitize over hostile inputs: with links and images allowed, no output holds a script or
 // style tag, an event handler or a javascript: URL, and sanitizing the output again changes nothing.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { sanitizeHtml } from "std:sanitize";

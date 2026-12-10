@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "std:fs";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "std:path";
 import { catalogued, CompileError } from "./diag.fsh";
 import { listedFiles, type Reads } from "./reads.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";

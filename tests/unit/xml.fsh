@@ -1,6 +1,6 @@
 // std:xml: text and attribute values the builder writes read back the same, whole and fed one
 // character at a time.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { XmlBuilder, XmlParser, parseXml, type XmlEvent } from "std:xml";

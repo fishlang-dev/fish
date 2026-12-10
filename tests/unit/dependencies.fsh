@@ -1,9 +1,9 @@
 // Path and git dependencies, package privacy and fish.lock, each
 // through `fishc build` run as the native fishc in a scratch directory of the test's own. The Bun
 // test's concurrent builds are four background jobs of one shell.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
 // A build's exit code and the first line of its stderr.

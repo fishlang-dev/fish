@@ -8,9 +8,9 @@
 // `--seed <n> --count 1` gives one back. A program the interpreter stops at its step or depth
 // limit is only counted. Each program that differs, or that fishc refused, is written to `--keep`
 // (default a new temporary directory, named in the report) as `<seed>.fsh`, with the difference.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { availableParallelism, tmpdir } from "std:os";
+import { join } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
 import { comptimeFailure, difference, nativeEnding, program, type Ending } from "./fuzzprograms.fsh";
 

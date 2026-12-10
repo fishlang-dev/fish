@@ -1,5 +1,5 @@
 import type { Tables } from "./compilation.fsh";
-import assert from "node:assert";
+import assert from "std:assert";
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
 import { catalogued, CompileError, copyFixes, copyNotes, noted, withFixes, type BorrowEvent, type Fix, type Note } from "./diag.fsh";
 import { ENGLISH, message } from "./messages.fsh";

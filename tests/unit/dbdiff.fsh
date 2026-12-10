@@ -1,7 +1,7 @@
 // `fishc db diff`: table types and databases compared, the SQL between them, renames asked about,
 // then the command against a SQLite file, its migration applied and diffed again.
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { Database } from "std:sqlite";
 import { databaseTables, diffSql, typeTables, type Table } from "../../src/dbdiff.fsh";
 import type { DbColumn } from "../../src/dbpull.fsh";

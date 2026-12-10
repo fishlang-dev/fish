@@ -1,8 +1,8 @@
 // `fishc fuzz`: top-level `fuzz()` blocks stripped from normal builds, compiled with libFuzzer,
 // and run to find panics and uncaught errors with reproducing inputs.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

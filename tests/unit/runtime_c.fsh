@@ -1,8 +1,8 @@
 // The runtime's C units, as builds put them together, clean under -Wall -Wextra -Werror and under
 // clang's static analyzer in each configuration a build compiles them in. Units whose library this
 // machine lacks are left out.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { JS_NATIVE } from "../../src/js_native.fsh";
 import { BROTLI_NATIVE, brotliStub, NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, ZLIB_NATIVE } from "../../src/native.fsh";
 import { findBrotli, findOpenSsl, HOST_TARGET } from "../../src/target.fsh";

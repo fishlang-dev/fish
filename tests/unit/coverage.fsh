@@ -1,8 +1,8 @@
 // `fishc test --coverage`: the MD5 LLVM keys a coverage mapping by, the table read from llvm-cov's
 // lcov, and a package's tests run with coverage through the native fishc.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { coverageTable, lineRuns, md5Low } from "../../src/coverage.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 

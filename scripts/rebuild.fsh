@@ -3,9 +3,9 @@
 // a leaf file and in a core file. The compiler that builds is given as a command, so the same runs
 // time the native fishc and Bun's.
 //   fishc run scripts/rebuild.fsh -- <mirror src> <out dir> <fishc command>...
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 
 function timed(label: string, src: string, cache: string, compiler: Ref<string[]>, args: string[]) {
   // /usr/bin/time -l reports peak memory; env gives the run its own cache directory.

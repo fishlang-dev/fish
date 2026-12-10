@@ -1,5 +1,6 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync } from "std:fs";
+import { resolve } from "std:path";
 
 // `fishc bind c <header.h>`: a C header's declarations as Fish, read from clang's JSON AST. Its
 // functions become `declare function`s, its structs `@c` classes, its enums Fish enums and its
@@ -417,8 +418,8 @@ const SCALARS_FISH = new Set<string>(["i8", "i16", "i32", "i64", "i128", "u8", "
 /** @throws {Error | IoError | JsonError} */
 export function bindHeader(header: string, cc: string, args: string[]): Bound {
   const text = readFileSync(header, "utf8");
-  const run = Bun.spawnSync([cc, "-x", "c", "-fsyntax-only", "-Xclang", "-ast-dump=json", ...args, header], { stdout: "pipe", stderr: "pipe" });
-  if (run.exitCode !== 0) throw new Error(`${cc} couldn't read '${header}':\n${new TextDecoder().decode(run.stderr)}`);
+  const run = spawnSync(cc, ["-x", "c", "-fsyntax-only", "-Xclang", "-ast-dump=json", ...args, header]);
+  if (run.status !== 0) throw new Error(`${cc} couldn't read '${header}':\n${new TextDecoder().decode(run.stderr)}`);
   const signed = !(process.platform === "linux" && process.arch === "arm64");
   return bindings(new TextDecoder().decode(run.stdout), header, text, signed);
 }

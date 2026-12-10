@@ -1,7 +1,7 @@
 // Typed routes: the route table a check fills in, the OpenAPI document made from it, and
 // `fishc openapi` run as the native fishc.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { analyze, indented } from "../../src/main.fsh";
 import { docsPage } from "../../src/apidocs.fsh";
 import { breakingChanges } from "../../src/breaking.fsh";

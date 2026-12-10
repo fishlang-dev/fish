@@ -1,7 +1,7 @@
 // Where users get stuck: what the language server records about errors outliving edits, and the
 // note it adds to the costliest.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { costliest, costsJson, noteFor, readCosts, Stuck, type Cost } from "../../src/stuck.fsh";
 import { removed, same, scratch } from "./support.fsh";
 

@@ -6,8 +6,8 @@
 import type { Reads } from "./reads.fsh";
 import { MANIFEST, readableFiles, readsOf, sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
-import { readFileSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { readFileSync, realpathSync } from "std:fs";
+import { join, resolve } from "std:path";
 import type { InstanceId } from "./arenas.fsh";
 import { expanded, sourced } from "./analysis.fsh";
 import { checkKeeping, recheckKept, type Checked, type CheckerParts } from "./check.fsh";

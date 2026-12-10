@@ -1,9 +1,9 @@
 // Where a finished check lives on disk, and how a later process knows the one it finds was made
 // from this program by this compiler. The state itself is written after the envelope; this file is
 // only the key and the wrapper, so a check that cannot be read is a miss rather than a failure.
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "std:crypto";
+import { existsSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { partial, type Unit } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
 import { CompileError, shown, type Names } from "./diag.fsh";

@@ -1,8 +1,8 @@
 // The std `fs` module's blocking calls against node's: the same calls
 // in a directory of their own, output compared.
-import { spawnSync } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { chmodSync, lstatSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, onSystem, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 // What `setup` makes in a directory: a directory with its parents, a file and its text, a symlink

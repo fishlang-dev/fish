@@ -6,9 +6,9 @@
 // driver, given the server's pid and the file its stderr goes to, waits for its port, acts as its
 // clients, stops it with SIGTERM, and writes what it saw to a file once done: one fact per line, a
 // name, a tab and a JSON string.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, readFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, removed, root, same, scratch, text } from "./support.fsh";
 
 function server(): string {

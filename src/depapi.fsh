@@ -1,7 +1,7 @@
 // `fishc survey --deps`: each dependency's exports, as its declarations give them, sorted into
 // those Fish can type through a package's declarations and those it refuses, with why.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { analyze } from "./analysis.fsh";
 import type { Checked } from "./check.fsh";
 import { newSession } from "./compilation.fsh";

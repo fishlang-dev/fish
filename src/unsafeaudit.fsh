@@ -1,7 +1,7 @@
 // `fishc audit-unsafe`: each package of a program with its unsafe blocks, its calls into C and the
 // capabilities it uses, and which packages fish.lock added or updated since an earlier lockfile.
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "std:fs";
+import { join } from "std:path";
 import { described, usesOf } from "./capabilities.fsh";
 import { LOCKFILE, lockChanges, type Package } from "./dependencies.fsh";
 import { locate, type CompileError } from "./diag.fsh";

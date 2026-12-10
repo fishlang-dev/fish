@@ -12,8 +12,8 @@
 // `--cases` narrows Autobahn's cases, as in `1.*,2.*`. The fishc is `build/fishc` unless `--fishc`
 // names another; `--out` is `build/interop` unless named. Exits 1 when any case or test failed or a
 // sanitizer reported anything, 2 when it can't run.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
 import { summary, table, tally, type Results, type Run } from "./interopresults.fsh";
 

@@ -3,9 +3,9 @@
 // becomes a top-level constant served from memory as `router.static(..., { embed: true })` serves
 // a directory. Every file read is added to those loading looked at, which key the build, so an
 // edit to the frontend builds the binary again.
-import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "std:crypto";
+import { readdirSync, readFileSync, statSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { browserBundle } from "./bundle.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { frontendOf } from "./manifest.fsh";

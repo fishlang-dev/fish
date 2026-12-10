@@ -1,7 +1,7 @@
 // The golden runner's build cache: which programs it keeps, and what their keys hold.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { buildKey, cacheable, keep, keptBuild } from "../goldencache.fsh";
 import type { Outcome, Program } from "../harness.fsh";
 

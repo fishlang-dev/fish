@@ -1,7 +1,7 @@
 // The compiler's source names its numbers with Fish's types, because Fish reads `number` as
 // `f64`, which can't index an array or mix with a length.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { parse, type Stmt } from "../../src/parser.fsh";
 import { walk } from "../../src/nodes.fsh";
 import { read, root } from "./support.fsh";

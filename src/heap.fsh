@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { gunzipSync } from "node:zlib";
+import { readFileSync } from "std:fs";
+import { gunzipSync } from "std:zlib";
 
 // `fishc heap diff`: what grew between two pprof heap profiles, as `--heap-profile` builds write
 // them, by allocation site, the innermost frame of each sample.

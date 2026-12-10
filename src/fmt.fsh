@@ -1,8 +1,8 @@
 // `fishc fmt`: Fish files formatted in place, checked for CI, or piped through.
 
-import { randomBytes } from "node:crypto";
-import { accessSync, closeSync, constants, type Dirent, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { randomBytes } from "std:crypto";
+import { accessSync, closeSync, constants, type Dirent, fchmodSync, fstatSync, ftruncateSync, linkSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "std:fs";
+import { basename, dirname, join, relative, resolve, sep } from "std:path";
 import { CompileError, formatError } from "./diag.fsh";
 import { MANIFEST } from "./manifest.fsh";
 import { forEachChild, type AnyNode, type Ids } from "./nodes.fsh";

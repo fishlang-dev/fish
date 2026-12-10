@@ -1,6 +1,6 @@
 // `fishc eval`: a configuration file's default export computed while compiling and written as
 // JSON, YAML or TOML, with imports, types and asserts as in any program.
-import { join } from "node:path";
+import { join } from "std:path";
 import { written, type Data } from "../../src/eval.fsh";
 import { fishc, removed, same, scratch, write } from "./support.fsh";
 

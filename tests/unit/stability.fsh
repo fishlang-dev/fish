@@ -1,8 +1,8 @@
 // `@unstable` APIs of another package, used only when the using package's fish.toml enables their
 // feature, through `fishc check` run as the native fishc on packages written to a scratch directory.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishcPath, removed, scratch, text } from "./support.fsh";
 
 type Got = { code: i64; err: string };

@@ -1,4 +1,4 @@
-import { relative } from "node:path";
+import { relative } from "std:path";
 import { catalogued, CompileError, locate } from "./diag.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func, Interface, JsName, Param, PropertyName, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
 import type { Declared } from "./typings.fsh";

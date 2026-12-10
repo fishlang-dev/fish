@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError, copyNotes } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";

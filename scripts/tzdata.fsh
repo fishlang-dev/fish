@@ -2,8 +2,8 @@
 // fallback, each TZif file with its version 1 data left out (the 64-bit data after it says the
 // same), in base64, a zone's links sharing its text.
 //   fishc run scripts/tzdata.fsh [-- <zoneinfo dir>]
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 
 // A version 2 or later file from its second header on, behind a first header counting nothing.
 function slim(bytes: u8[]): u8[] {

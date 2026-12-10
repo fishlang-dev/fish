@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import { bestPattern } from "./typings.fsh";
 
 // Where a JS import leads, as Node resolves it: a file by its real path, one of Node's or Bun's

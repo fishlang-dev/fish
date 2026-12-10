@@ -9,9 +9,9 @@
 // and every line and column above it stays where tsc saw it. The fishc is `build/fishc` unless
 // `--fishc` names another. A pattern keeps the cases whose name contains it; `--verbose` lists each
 // case the two disagree on, and `--json` prints the summary as one JSON object.
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { basename, join, resolve } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
 import { fishCodes, fishLines, matched, tscLines, verdict } from "./verdicts.fsh";
 

@@ -1,5 +1,5 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { relative } from "node:path";
+import { readFileSync, realpathSync } from "std:fs";
+import { relative } from "std:path";
 import { locate } from "./diag.fsh";
 import { fishFiles } from "./fmt.fsh";
 import { resolveSpecifier } from "./modules.fsh";

@@ -1,7 +1,7 @@
 // `fishc ownership-diff`: which changes between two revisions' ownership are reported, how they
 // read, and the command run on a scratch git repository as the native fishc.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { changesJson, changesText, ownershipChanges, type Owned } from "../../src/ownerdiff.fsh";
 import { fishc, ranFor, removed, same, scratch } from "./support.fsh";
 

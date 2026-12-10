@@ -1,9 +1,9 @@
 // Codegen names what it generates from what it stands for, so editing
 // a program leaves the IR of std's functions, and of the constants and glue they use, exactly as
 // it was.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { bodyOf } from "../../src/arenas.fsh";
 import { analyze, compile } from "../../src/main.fsh";
 import { programMade, STD_BASE } from "../../src/std.fsh";

@@ -1,6 +1,6 @@
 import type { Reads } from "./reads.fsh";
-import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "std:child_process";
+import { readFileSync } from "std:fs";
 import { Arenas, type BodyId, type InstanceId, type LocalId, type DynTable } from "./arenas.fsh";
 import { copyNames, type BorrowEvent, type CompileError, type Names } from "./diag.fsh";
 import { Generated, Rewrites, NodeMap, NodeSet, type Ids } from "./nodes.fsh";

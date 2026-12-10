@@ -1,9 +1,8 @@
 // `fishc jupyter`: the wire format in process through the compiler's jupyter module, and a whole
 // session through the fishc binary, as a Jupyter client talks to it.
-import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, spawn, type ChildProcess } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { answered, completion, cursorOf, dataDir, displayed, executeOf, failure, framed, greeting, imageType, inspection, kernelSpec, pointsAt, ready, received, sent, signature, tableOf, unitsAt, Wire, type Message } from "../../src/jupyter.fsh";
 import { fishcPath, removed, same, scratch } from "./support.fsh";
 
@@ -191,9 +190,9 @@ test("fishc jupyter answers a client's kernel_info, heartbeat and cells, keeping
   } catch (e) {
     assert(false, e.message);
   }
-  let child: Subprocess | null = null;
+  let child: ChildProcess | null = null;
   try {
-    child = Bun.spawn([fishcPath(), "jupyter", connection], { cwd: root, stdout: "ignore", stderr: "ignore" });
+    child = spawn(fishcPath(), ["jupyter", connection], { cwd: root, stdio: "ignore" });
   } catch (e) {
     assert(false, `can't run fishc: ${e.message}`);
   }

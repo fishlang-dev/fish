@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "std:fs";
+import { dirname, relative, resolve, sep } from "std:path";
 import { CompileError, copyNames, locate, sourceOf, type Fix, type FixKind, type Source, type TextEdit } from "./diag.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import { Queries } from "./queries.fsh";

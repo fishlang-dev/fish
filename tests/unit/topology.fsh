@@ -1,6 +1,6 @@
 // The topology file: each service's place read from it, and the files it refuses.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { placesIn, topologyFileOf } from "../../src/topology.fsh";
 import { removed, same, scratch } from "./support.fsh";
 

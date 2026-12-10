@@ -1,8 +1,8 @@
 // std:toml and the TOML 1.0 parser it shares with fish.toml: the parser's values in process, and
 // parseToml<T>(readText(path)) read while compiling in a package whose fish.toml lists the file.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { tomlDocument, TomlDatetime, TomlFloat, type TomlValue } from "../../src/toml.fsh";
 import { built, fishc, removed, same, scratch, text } from "./support.fsh";
 

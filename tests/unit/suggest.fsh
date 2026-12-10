@@ -1,7 +1,7 @@
 // Did-you-mean suggestions for misspelled names.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CompileError } from "../../src/diag.fsh";
 import { analyze } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";

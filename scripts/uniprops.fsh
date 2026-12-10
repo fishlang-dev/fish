@@ -3,8 +3,8 @@
 // properties are a recorded answer, kept with the tests' other reference answers;
 // scripts/references.fsh records them anew.
 //   fishc run scripts/uniprops.fsh
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { recordedProperties } from "./proptables.fsh";
 import { encodeRanges } from "../src/regex.fsh";
 

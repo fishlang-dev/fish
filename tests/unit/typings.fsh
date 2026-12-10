@@ -2,8 +2,8 @@
 // typings module, and the refusals a program's imports get, from `fishc check`, which loads the
 // program without building it. JSON is written as text, since Fish's JSON.stringify sorts an
 // object's keys and `exports` conditions keep their order.
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { mkdirSync, symlinkSync, writeFileSync } from "std:fs";
+import { dirname, join, relative } from "std:path";
 import { exportsOf, findTypings } from "../../src/typings.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

@@ -1,9 +1,9 @@
 // Standard input that a `// stdin:` directive can't give, written in timed
 // pieces by a Node child process feeding the program's stdin through a pipe, or a regular file
 // rather than a pipe.
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 function echo(): string {

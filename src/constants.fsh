@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { compile as compileRegex, parsePattern, type RegexSyntaxError } from "./regex.fsh";
 import { CompileError } from "./diag.fsh";
 import { memberOf } from "./comptime.fsh";

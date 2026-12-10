@@ -3,9 +3,9 @@
 // without them: FISH_TEST_IOS_SIM names a simulator by UDID, FISH_TEST_ANDROID_EMU an Android
 // virtual device (started here when no device is attached), and FISH_TEST_RN a react-native
 // package directory, whose headers the Turbo Module is compiled against.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { jniName, mobileOf, typeName, type Mobile } from "../../src/mobile.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

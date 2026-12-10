@@ -2,8 +2,8 @@
 // scripts/referencepages.fsh lists, and the contents page. tests/unit/reference.fsh fails when a
 // page there isn't what this writes, so run this after changing a program a page shows.
 //   fishc run scripts/reference.fsh
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { PAGES, indexText, pageText } from "./referencepages.fsh";
 
 function main(): void throws IoError {

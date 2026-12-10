@@ -16,10 +16,10 @@
 // build with debug info in place of the release build, to reproduce a compiler crash under either.
 //   fishc run scripts/build.fsh -- [-o <fishc>] [--stage0 <fishc>|<tarball>] [--record] [--source <tree>] [--leaks]
 //                                  [--sanitize address|thread] [--debug]
-import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { spawnSync } from "std:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
+import { createHash } from "std:crypto";
 import { cacheDir, hostKey, pinned, stage0Digest, tarballName, treeOf, unpacked, written, type Pinned } from "./stage0.fsh";
 
 // The value after `flag` in the arguments, or undefined.

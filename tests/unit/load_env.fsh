@@ -1,8 +1,8 @@
 // std:env's loadEnv<T>(): a .env file in the working directory read as dotenv reads it, under the
 // process's own variables.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { loadEnv } from "std:env";

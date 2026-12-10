@@ -19,9 +19,9 @@
 //
 // Bun runs as many programs at once as the machine has cores, or `--jobs`. `--json` prints the
 // summary as one JSON object in place of the report.
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
+import { availableParallelism, tmpdir } from "std:os";
+import { join } from "std:path";
 import { binaryName, directive, environment, programsOf, ran, type Program } from "../tests/harness.fsh";
 
 const PREAMBLE = 'import { formatWithOptions as __format } from "node:util";\nconsole.log = (...values: unknown[]) => { process.stdout.write(__format({}, ...values) + "\\n"); };\n';

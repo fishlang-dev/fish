@@ -1,6 +1,6 @@
 // `fishc layout`: a type named in a program, laid out as codegen lays it out.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError } from "../../src/diag.fsh";
 import { formatLayouts, layoutsOf, type Layout } from "../../src/typelayout.fsh";
 import { removed, scratch } from "./support.fsh";

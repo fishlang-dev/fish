@@ -8,11 +8,11 @@
 // `--tarball <path>` checks a tarball on disk instead of downloading it, and `--no-fixpoint` leaves
 // the fixpoint out, which an hour and a half shorter run is only for trying the script.
 //   fishc run scripts/promote.fsh -- <version> [--tarball <path>] [--no-fixpoint]
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join, resolve } from "std:path";
+import { createHash } from "std:crypto";
 import { hostKey, pinned, stage0Digest, tarballName, unpacked, written, type Pinned } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");

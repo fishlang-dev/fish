@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { catalogued, CompileError } from "./diag.fsh";
 import { dup, nextId, renumberParam, renumberTypeNode, Rewrites, walkWhile, type Ids } from "./nodes.fsh";
 import type { ClassMember, ClassNode, Expr, Func, Param, Span, Stmt, TypeNode } from "./parser.fsh";

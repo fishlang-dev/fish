@@ -1,8 +1,8 @@
 // The npm bundler, in process: what a JS file imports and exports as its tokens say, where Node
 // resolves an import, a .ts file's JavaScript with its types erased, and the bundle the engine
 // loads, with the refusals a package gets.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join, relative } from "std:path";
 import { browserBundle, bundle, bundleKept, npmPartsIn, NPM_MARK, type NpmPart } from "../../src/bundle.fsh";
 import { eraseTypes } from "../../src/erase.fsh";
 import { scanJs } from "../../src/jsimports.fsh";

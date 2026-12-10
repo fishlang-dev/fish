@@ -1,8 +1,9 @@
 // Deterministic simulation testing: FISH_SIM_SEED single-threaded runtime, virtual clocks,
 // seeded PRNG/scheduling, virtual TCP + fault injection (std:sim), deadlock detection, and
 // `fishc test --sim [--seed <n>] [--seeds <count>]`.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {
@@ -23,13 +24,9 @@ function envWith(extra: [string, string][]): { [name: string]: string } {
 }
 
 function runBin(bin: string, cwd: string, extra: [string, string][]): { code: i64; out: string; err: string } {
-  try {
-    const ran = Bun.spawnSync([bin], { cwd, env: envWith(extra), stdout: "pipe", stderr: "pipe" });
-    return { code: ran.exitCode ?? -1, out: text(ran.stdout), err: text(ran.stderr) };
-  } catch (e) {
-    assert(false, `can't run ${bin}: ${e.message}`);
-    return { code: -1, out: "", err: "" };
-  }
+  const ran = spawnSync(bin, [], { cwd, env: envWith(extra) });
+  assert(ran.error === null, `can't run ${bin}: ${ran.error?.message ?? ""}`);
+  return { code: ran.status ?? -1, out: text(ran.stdout), err: text(ran.stderr) };
 }
 
 test("FISH_SIM_SEED replays concurrent tasks, PRNG, clocks, and virtual TCP identically and explores interleavings across seeds", () => {

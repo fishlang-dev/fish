@@ -1,8 +1,8 @@
 // SQL checked while compiling: a schema file's CREATE TABLE statements read as tables, std:query's
 // sql templates checked against them, and packages whose fish.toml names a schema built and run.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { readManifest } from "../../src/manifest.fsh";
 import type { Span } from "../../src/parser.fsh";
 import { checkQuery, parseSchema, type SqlTable } from "../../src/sql.fsh";

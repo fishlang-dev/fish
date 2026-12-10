@@ -1,8 +1,8 @@
 // `fishc build --trace-runtime`: the async runtime's spawns, polls, wakeups and socket waits
 // written at exit as Chrome's Trace Event JSON.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, read, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

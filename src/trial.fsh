@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { readFileSync } from "std:fs";
+import { relative } from "std:path";
 import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
 import { CompileError, locate } from "./diag.fsh";

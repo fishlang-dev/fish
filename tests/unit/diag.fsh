@@ -1,6 +1,6 @@
 // A group is made with `compileErrors`, since a `CompileErrors` isn't taken
 // where a `CompileError` is.
-import { join } from "node:path";
+import { join } from "std:path";
 import { CompileError, compileErrors, diagnosticsJson, formatError, githubAnnotations, shown } from "../../src/diag.fsh";
 import { errorsOf } from "../../src/lsp.fsh";
 import { read, root, same } from "./support.fsh";

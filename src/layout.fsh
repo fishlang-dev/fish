@@ -1,5 +1,5 @@
 import type { Builder } from "./arithmetic.fsh";
-import assert from "node:assert";
+import assert from "std:assert";
 import { category, ofKind, typeofTest } from "./narrow.fsh";
 import type { Expr } from "./parser.fsh";
 import { rustClassOf } from "./rust.fsh";

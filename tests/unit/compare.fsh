@@ -1,7 +1,8 @@
 // `fishc compare`: the comparison in process, and the command run as the native fishc with a fake
 // `bun` on PATH, a shell script running the "original" with sh, so no test needs Bun.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { chmodSync, mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { comparison } from "../../src/compare.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
@@ -18,22 +19,18 @@ test("streams that match are same, and the first differing line is shown quoted"
 });
 
 function compareIn(dir: string, args: string[], path: string, stdin: string): [i64, string, string] {
-  try {
-    const run = Bun.spawnSync([fishcPath(), "compare", ...args], { cwd: dir, env: { PATH: path, HOME: process.env.HOME ?? "" }, stdin: new TextEncoder().encode(stdin) });
-    return [run.exitCode ?? -1, text(run.stdout), text(run.stderr)];
-  } catch (e) {
-    assert(false, `can't run ${fishcPath()}: ${e.message}`);
-    return [-1, "", ""];
-  }
+  const run = spawnSync(fishcPath(), ["compare", ...args], { cwd: dir, env: { PATH: path, HOME: process.env.HOME ?? "" }, input: stdin });
+  assert(run.error === null, `can't run ${fishcPath()}: ${run.error?.message ?? ""}`);
+  return [run.status ?? -1, text(run.stdout), text(run.stderr)];
 }
 
 test("fishc compare runs both with the same arguments and stdin", () => {
   const dir = scratch("fish-compare-");
   const bin = join(dir, "bin");
   try {
-    Bun.spawnSync(["mkdir", bin]);
+    mkdirSync(bin);
     writeFileSync(join(bin, "bun"), "#!/bin/sh\nshift\nexec sh \"$@\"\n");
-    Bun.spawnSync(["chmod", "+x", join(bin, "bun")]);
+    chmodSync(join(bin, "bun"), 0o755);
     writeFileSync(join(dir, "same.ts"), "printf '%s\\n' \"$@\"\ncat\n");
     writeFileSync(join(dir, "other.ts"), "echo nope >&2\nexit 3\n");
     writeFileSync(join(dir, "port.fsh"), 'import { readFileSync } from "node:fs";\nfunction main(): void throws IoError {\n  for (const a of process.argv.slice(2)) console.log(a);\n  process.stdout.write(new TextDecoder().decode(readFileSync(0)));\n}\n');

@@ -4,10 +4,9 @@
 // target is tested in process; the runtime's compile flags are read from what the native fishc
 // hands clang; and every build is the native fishc's. The fetch test's server is a Node child
 // process.
-import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, spawn as spawnChild, type ChildProcess } from "std:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { hostTarget, instrumented, resolveTarget, sanitizedTarget, staticTarget, type Target } from "../../src/target.fsh";
 import { fishc, removed, runtimeArgs, same, scratch, text } from "./support.fsh";
 
@@ -493,9 +492,9 @@ test("an address-sanitized fetch sends the method, headers and body it was given
   same(madePeer.err, "", "building the server");
   const portFile = join(root, "port");
   const seenFile = join(root, "seen");
-  let node: Subprocess | null = null;
+  let node: ChildProcess | null = null;
   try {
-    node = Bun.spawn([join(peer, "server"), portFile, seenFile], { stdout: "ignore", stderr: "ignore" });
+    node = spawnChild(join(peer, "server"), [portFile, seenFile], { stdio: "ignore" });
   } catch (e) {
     assert(false, `can't start the server: ${e.message}`);
   }

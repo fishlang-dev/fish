@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError } from "./diag.fsh";

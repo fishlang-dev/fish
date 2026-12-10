@@ -1,7 +1,7 @@
 // `fishc explain-borrows`: what the move checker logs for it, how the log is rendered, and the
 // command run as the native fishc.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError, type BorrowEvent } from "../../src/diag.fsh";
 import { explainBorrows, explainHtml, explainJson, lineRange } from "../../src/explain.fsh";
 import { analyze } from "../../src/main.fsh";

@@ -1,9 +1,9 @@
 // The `fishc` commands, run as the native fishc. Each test makes its own
 // directory and removes it at its end. `indented` alone is called in process, with Node's
 // `JSON.stringify` as its reference.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, statSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { indented } from "../../src/main.fsh";
 import { COMMANDS, completionScript, flagsOf, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
 import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, type Ran } from "./support.fsh";

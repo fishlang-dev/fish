@@ -1,8 +1,8 @@
 // A @durable function's run resumed by a new process after the one running it died between two
 // awaits, its steps in a SQLite file: what it recorded isn't run again, and a finished run's id
 // starts afresh.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = String.raw`import { Durable, SqliteStore } from "std:durable";

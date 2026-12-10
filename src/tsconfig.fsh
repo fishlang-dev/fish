@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync } from "std:fs";
+import { dirname, join, relative, resolve, sep } from "std:path";
 import type { TsOptions } from "./migrate.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 

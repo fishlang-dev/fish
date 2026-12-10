@@ -1,9 +1,9 @@
 // Where users get stuck: the language server keeps, on this machine only, how often each error code
 // was hit and how many edits it outlived, and notes the explainer or fix on the errors that have
 // cost the most edits. The record is a JSON file nothing sends anywhere.
-import { readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { homedir } from "std:os";
+import { join } from "std:path";
 import { CODES } from "./codes.fsh";
 import { isOwnershipCode } from "./fix.fsh";
 import { message } from "./messages.fsh";

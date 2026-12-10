@@ -1,8 +1,8 @@
 // `fishc build -g`, DWARF line tables mapping the program's instructions to `.fsh` lines and
 // variables describing its parameters and locals, each IR read from the native fishc's `--emit-llvm`.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, fishcPath, ran, removed, same, scratch, text, type Ran } from "./support.fsh";
 
 function program(): string {
@@ -183,7 +183,7 @@ test("fishc run -g runs the program", () => {
 }, { timeout: 120_000 });
 
 test("lldb stops at a breakpoint on a .fsh line", () => {
-  if (Bun.which("lldb") === null) {
+  if (which("lldb") === null) {
     skip("no lldb on PATH");
   }
   const root = scratch("fish-debuginfo-");
@@ -198,7 +198,7 @@ test("lldb stops at a breakpoint on a .fsh line", () => {
 }, { timeout: 120_000 });
 
 test("lldb shows a parameter's and a local's values", () => {
-  if (Bun.which("lldb") === null) {
+  if (which("lldb") === null) {
     console.log("skip: no lldb on PATH");
     return;
   }
@@ -214,7 +214,7 @@ test("lldb shows a parameter's and a local's values", () => {
 
 // A timed build compiles and links in two clang calls, which on macOS must still leave a .dSYM.
 test("lldb resolves a .fsh breakpoint in a build timed with --timings", () => {
-  if (Bun.which("lldb") === null) {
+  if (which("lldb") === null) {
     skip("no lldb on PATH");
   }
   const root = scratch("fish-debuginfo-");

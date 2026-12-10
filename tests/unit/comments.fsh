@@ -1,6 +1,6 @@
 // Comments kept by the lexer, with their spans, wherever they are written.
-import { readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, statSync } from "std:fs";
+import { join } from "std:path";
 import { lexer, type Comment } from "../../src/lexer.fsh";
 import { isDoc } from "../../src/docs.fsh";
 import { parseWithComments } from "../../src/parser.fsh";

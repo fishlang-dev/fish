@@ -3,7 +3,7 @@
 // where each may apply as it walks the file's bodies; a hit is kept only when the program still
 // checks with its edit made. Then its concurrency rule: awaits in a row that could run together
 // under `Promise.all`, kept when the program checks written that way.
-import { resolve } from "node:path";
+import { resolve } from "std:path";
 import { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { cachedSession } from "./mathlib.fsh";

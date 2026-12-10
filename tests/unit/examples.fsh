@@ -1,10 +1,9 @@
 // The programs in examples/, each built with the native fishc from its own package and run as a
 // user would: the CLIs with arguments and input, the service in the background, asked over HTTP.
 // A new example without a run here fails the first test.
-import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, spawn, type ChildProcess } from "std:child_process";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, ran, removed, root, same, scratch, text } from "./support.fsh";
 
 const SMOKED = ["greeter", "hello", "search", "wordcount"];
@@ -87,9 +86,9 @@ test("the greeter example serves a greeting and a health check", async () => {
   const dir = scratch("fish-examples-");
   const greeter = built("greeter", dir);
   const err = join(dir, "greeter.err");
-  let child: Subprocess | null = null;
+  let child: ChildProcess | null = null;
   try {
-    child = Bun.spawn(["sh", "-c", `PORT=0 exec "$0" 2> ${JSON.stringify(err)}`, greeter], { stdout: "ignore", stderr: "ignore" });
+    child = spawn("sh", ["-c", `PORT=0 exec "$0" 2> ${JSON.stringify(err)}`, greeter], { stdio: "ignore" });
   } catch (e) {
     assert(false, `can't run the greeter: ${e.message}`);
   }

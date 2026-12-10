@@ -1,8 +1,8 @@
 // Runs `fishc lint` as the native fishc. Each test makes its own
 // directory and removes it at its end.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 import { message } from "../../src/messages.fsh";
 import { fishc, ran, read, same, type Ran } from "./support.fsh";
 

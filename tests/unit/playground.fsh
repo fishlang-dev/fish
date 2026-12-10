@@ -1,7 +1,7 @@
 // The playground: the compiler's answers in process, through the entry its wasm build runs, and
 // the share server built and run as the native fishc builds it, driven with curl.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { answer, type Answer } from "../../src/playground.fsh";
 import { fishc, freePort, removed, root, same, scratch, text } from "./support.fsh";
 

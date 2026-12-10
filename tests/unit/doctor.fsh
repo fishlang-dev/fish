@@ -1,6 +1,6 @@
 // `fishc doctor`: the version parsing it decides by, and the command run on this machine, which
 // builds Fish, so its required checks pass.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { clangArch, clangMajor } from "../../src/doctor.fsh";
 import { fishcPath, same, text } from "./support.fsh";
 

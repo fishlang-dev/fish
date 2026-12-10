@@ -2,10 +2,10 @@
 // from the Unicode Character Database at the version src/casemap.fsh's case tables record, so
 // the runtime's tables agree on one Unicode. The database's files are downloaded with curl.
 //   fishc run scripts/unicode.fsh
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CASEMAP_UNICODE } from "../src/casemap.fsh";
 
 const DIGITS = "0123456789abcdef";

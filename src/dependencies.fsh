@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
-import { tmpdir } from "node:os";
-import { fileURLToPath } from "node:url";
-import { gunzipSync } from "node:zlib";
+import { spawnSync } from "std:child_process";
+import { createHash, randomUUID } from "std:crypto";
+import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { dirname, join, relative, resolve } from "std:path";
+import { tmpdir } from "std:os";
+import { fileURLToPath } from "std:url";
+import { gunzipSync } from "std:zlib";
 import { catalogued, CompileError } from "./diag.fsh";
 import { firstLine, git as run } from "./git.fsh";
 import { openIndex, registryUrl, resolveVersions, Unresolved, type Index, type IndexEntry, type Request } from "./registry_index.fsh";
@@ -623,8 +624,8 @@ function download(url: string): Uint8Array {
   if (Bun.which("curl") === null) throw new Error("downloading needs the curl command, which isn't on PATH; install curl");
   // `-q` first keeps the user's ~/.curlrc out of it, and a time limit keeps a stalled server from
   // holding the build forever.
-  const got = Bun.spawnSync(["curl", "-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", String(MAX_DOWNLOAD), "--max-time", "600", "--", url], { stdout: "pipe", stderr: "pipe" });
-  if (got.exitCode !== 0) {
+  const got = spawnSync("curl", ["-q", "--fail", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", String(MAX_DOWNLOAD), "--max-time", "600", "--", url]);
+  if (got.status !== 0) {
     const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
     throw new Error(`can't download ${url}: ${said !== "" ? said : "curl failed"}`);
   }

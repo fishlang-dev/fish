@@ -2,8 +2,8 @@
 // Messages are JSON-RPC, one per line each way. Each tool answers with what the command of its
 // name computes: `fishc check`'s diagnostics as `fishc build --json` writes them, `fishc type`,
 // `fishc explain-borrows`, `fishc survey --json` and `fishc fix`.
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "std:fs";
+import { dirname, relative, resolve } from "std:path";
 import { VERSION } from "./commands.fsh";
 import { CompileError, diagnosticsJson, formatError } from "./diag.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";

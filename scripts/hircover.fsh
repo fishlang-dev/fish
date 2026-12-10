@@ -3,9 +3,9 @@
 // program that doesn't check is passed over: it has no instances to lower.
 //
 //   fishc run scripts/hircover.fsh -- [<entry>...]
-import { mkdtempSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, readdirSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { programsOf } from "../tests/harness.fsh";
 import { buildFor, newCompilation, newSession } from "../src/compilation.fsh";
 import { checkedSource } from "../src/queries.fsh";

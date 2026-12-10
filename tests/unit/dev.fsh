@@ -2,10 +2,9 @@
 // background, a client holding one connection open while a handler changes under it. A Fish
 // child's output comes whole once it ends, so fishc dev's stderr is written to a file and read as
 // it grows. Each test kills what it started before it checks anything.
-import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, spawn, type ChildProcess } from "std:child_process";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { stateShapes } from "../../src/dev.fsh";
 import { fishcPath, removed, same, scratch } from "./support.fsh";
 
@@ -76,9 +75,9 @@ async function asked(socket: Ref<TcpStream>, want: string): Promise<string> {
   }
 }
 
-function spawned(cmd: string[], cwd: string): Subprocess | null {
+function spawned(cmd: string[], cwd: string): ChildProcess | null {
   try {
-    return Bun.spawn(cmd.clone(), { cwd, stdout: "ignore", stderr: "ignore" });
+    return spawn(cmd[0]!, cmd.slice(1), { cwd, stdio: "ignore" });
   } catch (e) {
     assert(false, `can't run ${cmd[0]}: ${e.message}`);
     return null;

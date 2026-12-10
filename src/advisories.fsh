@@ -1,6 +1,7 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { randomUUID } from "std:crypto";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import type { NpmPart } from "./bundle.fsh";
 import { lockedRegistry, LOCKFILE } from "./dependencies.fsh";
 import { CompileError } from "./diag.fsh";
@@ -239,10 +240,10 @@ function fetchNpm(installed: Ref<Installed[]>): void {
   const response = join(dir, `response.${randomUUID()}`);
   writeFileSync(request, `{${body.join(",")}}`);
   const url = `${npmRegistry()}/-/npm/v1/security/advisories/bulk`;
-  const got = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", "67108864", "--max-time", "60", "-X", "POST", "-H", "content-type: application/json", "--data-binary", `@${request}`, "-o", response, "-w", "%{http_code}", "--", url], { stdout: "pipe", stderr: "pipe" });
+  const got = spawnSync("curl", ["-q", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", "67108864", "--max-time", "60", "-X", "POST", "-H", "content-type: application/json", "--data-binary", `@${request}`, "-o", response, "-w", "%{http_code}", "--", url]);
   rmSync(request, { force: true });
   const status = new TextDecoder().decode(got.stdout).trim();
-  if (got.exitCode !== 0 || status !== "200") {
+  if (got.status !== 0 || status !== "200") {
     rmSync(response, { force: true });
     const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
     throw new Error(`can't read npm's advisories from '${url}': ${said !== "" ? said : `it answered ${status}`}`);

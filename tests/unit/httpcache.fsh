@@ -1,5 +1,5 @@
 // std:httpcache behind serve: a repeated GET over TCP is answered from the cache, with an Age.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { cache } from "std:httpcache";

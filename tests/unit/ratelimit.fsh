@@ -1,5 +1,5 @@
 // std:ratelimit behind serve: requests over TCP are keyed by the peer's address.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { rateLimit } from "std:ratelimit";

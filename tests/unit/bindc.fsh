@@ -1,8 +1,8 @@
 // `fishc bind c`: a C header's declarations read through clang as Fish, and a program built on
 // what it wrote calling C.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
+import { spawnSync } from "std:child_process";
 import { bindHeader } from "../../src/bindc.fsh";
 import { built, fishc, removed, same, scratch } from "./support.fsh";
 

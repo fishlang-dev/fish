@@ -1,8 +1,9 @@
 // `fishc build --python`: the stub, entry and C half generated for a file's exports, in process,
 // and a module built by the native fishc and imported by python3 when one with python3-config is
 // on PATH.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
+import { spawnSync, which } from "std:child_process";
 import { pythonOf, type PythonModule } from "../../src/python.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
@@ -89,7 +90,7 @@ test("what can't cross to Python is refused, naming why", () => {
 });
 
 test("fishc build --python writes a module python3 imports, and its stub", () => {
-  if (Bun.which("python3-config") === null || Bun.which("python3") === null) return;
+  if (which("python3-config") === null || which("python3") === null) return;
   const root = scratch("fish-python-");
   try {
     builds(root);
@@ -123,8 +124,8 @@ function builds(root: string): void {
   assert(existsSync(join(root, "sample.abi3.so")), "no sample.abi3.so");
   same(readFileSync(join(root, "sample.pyi"), "utf8"), sampleModule().pyi, "the stub beside it");
   writeFileSync(join(root, "calls.py"), CALLS);
-  const ran = Bun.spawnSync(["python3", "calls.py"], { cwd: root });
-  same(`${ran.exitCode ?? -1} ${new TextDecoder().decode(ran.stdout)}${new TextDecoder().decode(ran.stderr)}`, "0 ok\n", "python3 importing it");
+  const ran = spawnSync("python3", ["calls.py"], { cwd: root });
+  same(`${ran.status ?? -1} ${new TextDecoder().decode(ran.stdout)}${new TextDecoder().decode(ran.stderr)}`, "0 ok\n", "python3 importing it");
   const named = fishc(root, ["build", "--python", "sample.fsh", "-o", "not-a-name.abi3.so"]);
   assert(named.code === 1 && named.err.includes("a Python module's name is an identifier"), `a module name that isn't an identifier: ${named.err}`);
 }

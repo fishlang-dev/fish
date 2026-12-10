@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import type { ClassMember, ClassNode, Func } from "./parser.fsh";
 import type { Type, Typing, RustClass } from "./typing.fsh";
 import type { NodeMap } from "./nodes.fsh";

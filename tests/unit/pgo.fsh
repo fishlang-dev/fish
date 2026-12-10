@@ -1,8 +1,8 @@
 // Profile-guided optimization through the CLI: an instrumented build, its run's profile, and a
 // release build optimized with it.
-import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, ran, removed, scratch, text } from "./support.fsh";
 
 const PROGRAM = `function score(n: i64): i64 {

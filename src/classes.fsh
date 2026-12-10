@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import type { Tables } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, ClassNode, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";

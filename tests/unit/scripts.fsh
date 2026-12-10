@@ -1,8 +1,8 @@
 // `fishc <file.fsh>` and `#!/usr/bin/env fishc` scripts, run as the native fishc, and the cache
 // that keeps a script's binary between runs.
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { chmodSync, existsSync, statSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { scriptDir } from "../../src/scripts.fsh";
 import { fishcPath, removed, root as repo, same, scratch, text } from "./support.fsh";
 

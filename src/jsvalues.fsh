@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { type InstanceId } from "./arenas.fsh";
 import { toFloat } from "./comptime.fsh";
 import type { Expr, JsName, Span } from "./parser.fsh";

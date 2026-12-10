@@ -1,8 +1,8 @@
 // The compiler's tar module: archives it packs for `fishc publish` and unpacks for `fishc build`,
 // read back by itself and by the system's tar, and the archives it refuses.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { MAX_ENTRIES, tar, untar, type TarFile } from "../../src/tar.fsh";
 import { removed, same, scratch, text } from "./support.fsh";
 

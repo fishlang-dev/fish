@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { createHash } from "std:crypto";
+import { readFileSync } from "std:fs";
+import { basename } from "std:path";
 import type { NpmPart } from "./bundle.fsh";
 import { VERSION } from "./commands.fsh";
 import { CompileError } from "./diag.fsh";

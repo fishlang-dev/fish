@@ -1,5 +1,5 @@
 // std:log's lines on stderr: the level filter, fields and the request ID serve gives each task.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import * as log from "std:log";

@@ -2,9 +2,9 @@
 // document. The server is a Fish program of its own, below as text, built once per fishc through the
 // script cache and run with the document's path, the port and the seed; it validates each request
 // against the document and answers with JSON its response schema accepts.
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "std:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { cacheDir } from "./target.fsh";
 
 // The server's source. It holds no backtick, backslash or dollar-brace, so it is kept here as written.
@@ -12,7 +12,7 @@ const SERVER = `// The mock server 'fishc mock' runs: an OpenAPI 3.1 document's 
 // from their response schemas, after the path, the required query parameters and the JSON body
 // are checked against the document. The same seed, method and path give the same answer.
 //   server <document.json> <port> <seed>
-import { readFileSync } from "node:fs";
+import { readFileSync } from "std:fs";
 
 // A linear congruential generator over 31 bits, small enough that no step overflows an i64.
 type Rng = { state: i64 };

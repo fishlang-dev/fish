@@ -3,9 +3,9 @@
 // Node, and as a Lambda bootstrap in AWS's runtime interface emulator. The runs need wasmtime and
 // the WASI sysroot, FISH_TEST_NODE=1 and node, or a musl sysroot in FISH_TEST_SYSROOT_MUSL_ARM64 or
 // FISH_TEST_SYSROOT_MUSL_AMD64 and Docker, and are skipped without them.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { crc32, zipped } from "../../src/serverless.fsh";
 import { hostTriple, resolveTarget, type Target } from "../../src/target.fsh";
 import { fishc, freePort, removed, same, scratch, text } from "./support.fsh";
@@ -73,7 +73,7 @@ const APP = `async function main(): Promise<void> throws IoError {
 type Answer = { status: i64; headers: string[][]; body: string };
 
 function wasmReady(): boolean {
-  if (Bun.which("wasmtime") === null) return false;
+  if (which("wasmtime") === null) return false;
   return thrown(() => resolveTarget("edge", process.env.FISH_SYSROOT)) === "";
 }
 
@@ -113,7 +113,7 @@ test("an edge module answers a request under wasmtime", () => {
 });
 
 test("an edge module answers a Workers-style fetch in Node", () => {
-  if (process.env.FISH_TEST_NODE !== "1" || Bun.which("node") === null || !wasmReady()) {
+  if (process.env.FISH_TEST_NODE !== "1" || which("node") === null || !wasmReady()) {
     skip("the Workers-style loader runs under Node, with FISH_TEST_NODE=1, node and the WASI sysroot");
   }
   const dir = edgeBuild();
@@ -129,7 +129,7 @@ console.log(res.status, res.headers.get("x-made-by"), await res.text());
 });
 
 function docker(): boolean {
-  if (Bun.which("docker") === null) return false;
+  if (which("docker") === null) return false;
   return spawnSync("docker", ["info"]).status === 0;
 }
 
@@ -139,7 +139,7 @@ test("a Lambda bootstrap answers an invocation in the runtime interface emulator
   // The emulator runs natively for this machine's architecture when there's a sysroot for it.
   const armFirst = arm !== "" && (amd === "" || (hostTriple() ?? "").startsWith("aarch64"));
   const sysroot = armFirst ? arm : amd;
-  if (sysroot === "" || !docker() || Bun.which("unzip") === null || Bun.which("curl") === null) {
+  if (sysroot === "" || !docker() || which("unzip") === null || which("curl") === null) {
     skip("running a Lambda bootstrap needs FISH_TEST_SYSROOT_MUSL_ARM64 or _AMD64, Docker, unzip and curl");
   }
   const dir = scratch("fish-lambda-");

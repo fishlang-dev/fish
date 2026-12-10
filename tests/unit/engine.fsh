@@ -1,9 +1,9 @@
 // The vendored JS engine, and programs that call it through the
 // compiler's own test hook `std:engine`, which only a session that allows it compiles, so these
 // programs are compiled in process. The build under AddressSanitizer is `sanitized`.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { JS_NATIVE } from "../../src/js_native.fsh";
 import { buildAsync, callsEngine, compile, engineDir, engineSources } from "../../src/main.fsh";

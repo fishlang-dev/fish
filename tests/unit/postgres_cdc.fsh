@@ -2,8 +2,8 @@
 // installed: a slot made, two committed transactions read as typed rows and acked, a truncate read
 // after a reconnect with the acked ones not resent, and the slot dropped. tests/programs/postgres_cdc
 // covers the protocol against a fake walsender.
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { spawnSync } from "std:child_process";
+import { existsSync } from "std:fs";
 import { built, freePort, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { PostgresError, Replication, RowError } from "std:postgres";

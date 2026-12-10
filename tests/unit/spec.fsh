@@ -1,6 +1,6 @@
 // The specification under docs/spec/ links each rule to the golden programs tagged with it, as
 // scripts/speclinks.fsh writes them, and every rule has a normative program checking it.
-import { join } from "node:path";
+import { join } from "std:path";
 import { allTags, chaptersIn, failedIn, linked, problems, scores, tagsOf, type Chapter, type Tag } from "../../scripts/specpages.fsh";
 import { read, root, same } from "./support.fsh";
 

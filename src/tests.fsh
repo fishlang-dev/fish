@@ -1,7 +1,7 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { readFileSync, realpathSync } from "std:fs";
+import { availableParallelism } from "std:os";
 import type { Subprocess } from "bun";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative } from "std:path";
 import type { Reporter } from "./coverage.fsh";
 import type { Compilation } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
@@ -1091,7 +1091,7 @@ async function exitOf(exited: Promise<i64>, at: usize): Promise<Event> {
 }
 
 async function pastLimit(ms: i64, at: usize): Promise<Event> {
-  await Bun.sleep(ms);
+  await sleep(ms);
   return { kind: "timeout", at };
 }
 

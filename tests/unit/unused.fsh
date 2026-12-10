@@ -1,7 +1,7 @@
 // `fishc unused` over packages written to fresh directories, removed at each test's end.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 import { formatUnused, unused, type Unused } from "../../src/unused.fsh";
 import { fishc, ran, same } from "./support.fsh";
 

@@ -1,6 +1,6 @@
 // `fishc survey --node-std`: Node's modules read from a made-up `@types/node` and compared with std.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { arityText, covers, formatNodeCoverage, nodeCoverage, type NodeModuleCoverage } from "../../src/nodestd.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

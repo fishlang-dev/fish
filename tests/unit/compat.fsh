@@ -1,7 +1,7 @@
 // The public API a package's lib exports, and the changes between two versions that break code
 // written against the older, in process through the compiler's compat module.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { breakingChanges, publicApi } from "../../src/compat.fsh";
 import { removed, same, scratch } from "./support.fsh";
 

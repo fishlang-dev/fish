@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync } from "std:fs";
 import { roleOf, roles, targeted } from "./roles.fsh";
 import { featureOf, featuresOf, scanFiles, type FileScan, type RuleFeature } from "./survey.fsh";
 import { trial, type Tried } from "./trial.fsh";

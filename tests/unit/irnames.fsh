@@ -2,8 +2,8 @@
 // IR is built from a program-wide counter or a source offset. Each test builds a program to IR,
 // edits it somewhere else, builds it again, and compares the functions the edit didn't touch. An
 // edit keeps every line where it was, as a panic's location is rightly its line.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishc, removed, scratch } from "./support.fsh";
 
 function write(path: string, contents: string): void {

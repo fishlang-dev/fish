@@ -1,5 +1,5 @@
 // std:session behind serve: the session cookie a response sets brings the session back over TCP.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { session } from "std:session";

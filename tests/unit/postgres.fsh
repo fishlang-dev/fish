@@ -3,9 +3,9 @@
 // when one is installed. Each scripted server is told a scenario, writes its URL once it listens, and
 // keeps what it saw on disk: the statements, its connection counts, and any protocol rule the client
 // broke.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, fishc, freePort, read, removed, root, same, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

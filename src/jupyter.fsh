@@ -1,7 +1,7 @@
-import { createHmac, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { createHmac, randomUUID } from "std:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { homedir } from "std:os";
+import { join } from "std:path";
 
 // `fishc jupyter`: Jupyter's messaging protocol (version 5.3) over ZMTP 3.0, the framing ZeroMQ
 // speaks, with its NULL mechanism and each message signed with HMAC-SHA256 under the connection

@@ -1,8 +1,8 @@
 // JavaScript's case mapping as recorded: the tables scripts/casemap.fsh writes src/casemap.fsh from,
 // and the unit tests check it against. They are Bun's answer to the script below, recorded with the
 // tests' other reference answers by scripts/references.fsh, which is where Bun is run.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "std:fs";
+import { join } from "std:path";
 
 // The mappings and properties as JavaScript has them: each simple mapping a pair, each special one
 // its code point then what it maps to, and each property a list of inclusive ranges.

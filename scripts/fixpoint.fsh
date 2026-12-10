@@ -6,10 +6,10 @@
 // alone; `--compare <a.ll> <b.ll>` does only that, for two IR files already printed.
 //   fishc run scripts/fixpoint.fsh -- --from <fishc> [--out <dir>]
 //   fishc run scripts/fixpoint.fsh -- --compare <a.ll> <b.ll>
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { definesIn } from "../src/emit.fsh";
 
 // The value after `flag` in the arguments, or undefined.

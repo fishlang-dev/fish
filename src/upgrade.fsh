@@ -3,11 +3,11 @@
 // `fishc` link in FISHC_BIN_DIR, or beside the fishc on PATH, moved to it. FISHC_RELEASES names
 // where releases come from, a URL or a directory laid out as GitHub's releases are, so the command
 // can be tried against local files.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 import { compare, parseVersion } from "./semver.fsh";
 
 export const RELEASES = "https://github.com/fishlang-dev/fish/releases";

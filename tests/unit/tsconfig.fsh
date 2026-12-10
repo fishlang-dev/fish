@@ -1,8 +1,8 @@
 // tsconfig.json as the migration lint reads it. Each test that writes files makes its own
 // directory and removes it at its end.
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 import { aliasOf, findTsConfig, matchPath, plainJson, readTsConfig, tsOptions } from "../../src/tsconfig.fsh";
 import { same } from "./support.fsh";
 

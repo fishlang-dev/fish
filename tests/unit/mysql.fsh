@@ -1,6 +1,6 @@
 // std:mysql against a real MySQL or MariaDB, when FISH_MYSQL_URL names one; skipped otherwise. The
 // golden program tests/programs/mysql runs against a stand-in server every time.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 // A temporary table, so nothing outlives the connection; the pool is held to one connection, which

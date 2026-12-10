@@ -4,10 +4,10 @@
 // set: `again` starts this test binary on the same test, FISH_CACHE_TEST_ROOT naming the directory
 // the parent made, and fails with the child's output. Each session parses std itself, so there is no
 // parsed-tree cache to test. The slower tests take two-minute limits.
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
-import { argv } from "node:process";
+import { spawnSync, which } from "std:child_process";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "std:fs";
+import { basename, join } from "std:path";
+import { argv } from "std:process";
 import { catalogued, CompileError, formatError, noted, shown } from "../../src/diag.fsh";
 import { build, buildAsync, compile, engineDir, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { buildSession, cachedObject, cachedObjectAsync, files, mathObjectsAsync, objectAsync, type Unit } from "../../src/mathlib.fsh";
@@ -181,7 +181,7 @@ test("an object cache that can't be written fails the build once, naming it", as
 
 // `dir` made once a build has had a moment to find it missing.
 async function appearing(dir: string): Promise<string> {
-  await Bun.sleep(200);
+  await sleep(200);
   made(dir);
   return "";
 }
@@ -334,7 +334,7 @@ test("builds running at once compile each object once", async () => {
     const bin = join(r, "shim");
     const log = join(r, "clang.log");
     made(bin);
-    const clang = Bun.which("clang");
+    const clang = which("clang");
     assert(clang !== null, "no clang on PATH");
     write(join(bin, "clang"), `#!/bin/sh\necho "$@" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(clang!)} "$@"\n`);
     try {

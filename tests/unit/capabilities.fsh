@@ -1,8 +1,8 @@
 // Capabilities a dependency states and the program grants it, through `fishc check` run as the
 // native fishc on packages written to a scratch directory of the test's own.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishcPath, removed, scratch, text } from "./support.fsh";
 
 // A check's exit code and the first line of its stderr.

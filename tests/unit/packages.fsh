@@ -2,9 +2,9 @@
 // command line. The build under AddressSanitizer is `fishc build --sanitize address`, which
 // instruments the program, std, the runtime and the engine, and runs with FISH_LEAKS=1; a compile
 // error is the first line fishc prints, as `formatError` gives it.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishc, removed, same, scratch, text } from "./support.fsh";
 
 // Packages a test's project has in node_modules: their JS and declarations.

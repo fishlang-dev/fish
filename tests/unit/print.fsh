@@ -1,7 +1,7 @@
 // Values printed by a Fish program and by the same program in
 // JavaScript under node, which must print the same text. A data enum has no JavaScript form, so its
 // line is written out.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function fish(): string {

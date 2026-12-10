@@ -2,10 +2,10 @@
 // with each case in a JSON file, for what JavaScript makes of each case. The corpora are seeded
 // with integer arithmetic and draw a case's text before its pattern is tried, so they hold
 // different cases from Bun's, as many of them.
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build } from "../../src/main.fsh";
 import { compile, parsePattern, type RegexTables } from "../../src/regex.fsh";

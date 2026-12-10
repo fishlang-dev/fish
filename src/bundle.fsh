@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
-import { readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { createHash } from "std:crypto";
+import { readFileSync, realpathSync } from "std:fs";
+import { basename, dirname, join, relative } from "std:path";
 import { catalogued, CompileError, locate } from "./diag.fsh";
 import { eraseTypes } from "./erase.fsh";
 import { scanJs, type JsScan } from "./jsimports.fsh";

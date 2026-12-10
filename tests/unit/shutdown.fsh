@@ -4,9 +4,9 @@
 // pid and the file its stderr goes to, waits for the program's ready lines, sends its signals, acts
 // as its clients, and writes what it saw to a file once done: one fact per line, a name, a tab and
 // a JSON string.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, readFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 // What a program's run gave: its exit code or the signal that ended it, its stdout and stderr, and

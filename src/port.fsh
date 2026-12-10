@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { dirname, join, relative, resolve } from "std:path";
 import { analyze } from "./analysis.fsh";
 import { newSession } from "./compilation.fsh";
 import { CompileError, locate, sourceOf } from "./diag.fsh";

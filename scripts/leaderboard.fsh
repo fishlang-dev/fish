@@ -2,8 +2,8 @@
 // --record kept in benchmarks/rankings and the pins in benchmarks/corpus.json. It only writes
 // files; docs/leaderboard.md says how a release publishes them.
 //   fishc run scripts/leaderboard.fsh -- [--rankings <dir>] [--out <dir>]
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { readCorpus, type Corpus } from "./pinned.fsh";
 import { ordered, page, readRelease, type Release } from "./standings.fsh";
 

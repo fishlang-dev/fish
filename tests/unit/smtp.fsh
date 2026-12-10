@@ -1,6 +1,6 @@
 // std:smtp with secure: true speaks TLS from the connection's start, as port 465 does, against a
 // server built on tls.listen with the test certificates.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { readFileSync } from "node:fs";

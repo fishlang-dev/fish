@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { type InstanceId } from "./arenas.fsh";
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";

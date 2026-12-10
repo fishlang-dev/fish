@@ -1,7 +1,7 @@
 // `fishc lsp`: the Language Server Protocol's JSON-RPC over stdin and stdout.
-import { closeSync, openSync, writeSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { closeSync, openSync, writeSync } from "std:fs";
+import { basename, dirname, relative, resolve } from "std:path";
+import { fileURLToPath, pathToFileURL } from "std:url";
 import type { Checked } from "./check.fsh";
 import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";

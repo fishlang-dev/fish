@@ -1,9 +1,9 @@
 // `--target js`: the module and `.d.ts` a build writes, the forms it refuses, and, with
 // FISH_TEST_NODE=1 and node, what the module does under Node: its output, a panic's lines and its
 // exit code. Without them the runs are skipped.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { heldAs, jsName, memberOf, memberText } from "../../src/jsgen.fsh";
 import { fishc, removed, same, scratch, text } from "./support.fsh";
 
@@ -35,7 +35,7 @@ function builtJs(source: string, flags: string[]): string {
 }
 
 function nodeReady(): boolean {
-  return process.env.FISH_TEST_NODE === "1" && Bun.which("node") !== null;
+  return process.env.FISH_TEST_NODE === "1" && which("node") !== null;
 }
 
 type NodeRun = { code: i64; out: string; err: string };

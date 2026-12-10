@@ -1,9 +1,9 @@
 // What stage 0 is: the commit stage0.toml pins and the digest its binary is checked against.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "std:fs";
+import { homedir, tmpdir } from "std:os";
+import { join } from "std:path";
 
 // stage0.toml: the release stage 0 is, the commit it was cut from, where releases are downloaded
 // from, and each target's digest of its fishc and sha256 of its tarball.

@@ -1,10 +1,10 @@
 // `fishc sandbox`: an OS sandbox profile allowing what a program uses and denying the rest. The
 // capabilities come from the program's source, as dependencies' are checked, or with --learn from
 // what a run of the built program did, recorded by `src/runtime/sandbox_learn.c` preloaded into it.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join, resolve } from "std:path";
 import { readText } from "std:comptime";
 import { expanded, sourced } from "./analysis.fsh";
 import { programUses } from "./capabilities.fsh";

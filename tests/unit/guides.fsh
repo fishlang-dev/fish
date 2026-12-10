@@ -1,8 +1,8 @@
 // The guides under docs/: each example marked `ts run` is built and run, and must print the
 // `text` block after it; each marked `ts error` must fail to build with a message holding it.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, fishc, read, removed, root, same, scratch, text } from "./support.fsh";
 
 type Example = { kind: string; line: i64; source: string; expected: string };

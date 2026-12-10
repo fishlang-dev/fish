@@ -1,8 +1,8 @@
 // The registry server in registry/, built with the native fishc and driven from one shell: a token,
 // publishing, the index fishc reads, search, info, downloads with counts, yanking, and `fishc add`
 // resolving through `--registry`. Each step prints one line the test compares.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { fishc, fishcPath, freePort, removed, root, same, scratch, text } from "./support.fsh";
 
 const SCRIPT = String.raw`set -u

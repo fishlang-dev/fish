@@ -1,7 +1,7 @@
 // Rules the compiler's own source keeps so it compiles as Fish: typed default parameters and no
 // module state, found by walking each file's tree with the generated walker.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { walk } from "../../src/nodes.fsh";
 import { parse, type Expr, type Stmt } from "../../src/parser.fsh";
 import { read, root } from "./support.fsh";

@@ -4,10 +4,10 @@
 // nothing.
 // The shim's name checks run in process through the compiler's rust module; a name it refuses
 // panics, so that check runs in a child process `again` starts on the same test.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { argv } from "node:process";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
+import { argv } from "std:process";
 import { rustSymbol, trusted } from "../../src/rust.fsh";
 import { manifest as cargoToml } from "../../src/rustshim.fsh";
 import type { RustCrate } from "../../src/modules.fsh";

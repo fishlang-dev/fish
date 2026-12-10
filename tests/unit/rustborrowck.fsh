@@ -1,7 +1,7 @@
 // tests/programs/rustborrowck.fsh translates Rust's borrow-checker tests into Fish. Each case must
 // give rustc's verdict on the original, or name the entry of docs/spec/memory.md's ledger of
 // divergences it follows from; the ledger names only entries some case uses, and few cases diverge.
-import { join } from "node:path";
+import { join } from "std:path";
 import { read, root, same } from "./support.fsh";
 
 type Case = { name: string; rust: string; rustc: string; fish: string; divergence: string };

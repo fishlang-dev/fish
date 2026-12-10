@@ -1,9 +1,10 @@
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, normalize, relative, resolve, sep } from "node:path";
-import { gunzipSync, gzipSync } from "node:zlib";
-import type { ZlibError } from "node:zlib";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join, normalize, relative, resolve, sep } from "std:path";
+import { gunzipSync, gzipSync } from "std:zlib";
+import type { ZlibError } from "std:zlib";
 import { MAX_DOWNLOAD, MAX_UNPACKED, unpacked } from "./dependencies.fsh";
 import { breakingChanges, publicApi, type ApiEntry } from "./compat.fsh";
 import { firstLine, git } from "./git.fsh";
@@ -414,8 +415,8 @@ export function upload(packed: Ref<Packed>): string {
   try {
     writeFileSync(headers, `authorization: Bearer ${token}\nfish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}content-type: application/gzip\n`);
     const target = `${base}/api/v1/packages/${name}/${version}`;
-    const sent = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--fail-with-body", "--proto", "=https,http", "--max-time", "600", "-X", "PUT", "-H", `@${headers}`, "--data-binary", `@${packed.file}`, "--", target], { stdout: "pipe", stderr: "pipe" });
-    if (sent.exitCode !== 0) {
+    const sent = spawnSync("curl", ["-q", "--silent", "--show-error", "--fail-with-body", "--proto", "=https,http", "--max-time", "600", "-X", "PUT", "-H", `@${headers}`, "--data-binary", `@${packed.file}`, "--", target]);
+    if (sent.status !== 0) {
       const body = text(sent.stdout).trim();
       const said = body !== "" ? body : text(sent.stderr).trim().replace(/^curl: \(\d+\) /, "");
       throw new Error(`the registry refused ${name} ${version}: ${said}`);
@@ -442,8 +443,8 @@ export function submit(prepared: Ref<Prepared>, manifest: Ref<Manifest>, fork: s
   const slug = githubSlug(index);
   /** @throws {Error | IoError} */
   function gh(args: string[]): string {
-    const done = Bun.spawnSync(["gh", ...args], { cwd: prepared.clone, stdout: "pipe", stderr: "pipe" });
-    if (done.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${firstLine(text(done.stderr))}; the release is still prepared on ${prepared.branch}`);
+    const done = spawnSync("gh", args.clone(), { cwd: prepared.clone });
+    if (done.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${firstLine(text(done.stderr))}; the release is still prepared on ${prepared.branch}`);
     return text(done.stdout).trim();
   }
   // An empty --fork names no fork to make, though the push still goes to it.

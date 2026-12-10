@@ -1,8 +1,8 @@
 // Where `fishc <file.fsh>` keeps a script's binary between runs, and how a run knows the binary it
 // finds was built from the script as it is now, by this fishc.
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "std:crypto";
+import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { compilerDigest } from "./checkcache.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
 import { findManifest, readableFiles, readsFor } from "./manifest.fsh";

@@ -1,8 +1,8 @@
 // `fishc build --addon`: the declarations and wrappers generated for a file's exports, in process,
 // and an addon built by the native fishc. Loading one takes Node or Bun, which no test runs; the
 // declarations are what a JavaScript caller sees, so they are what is checked here.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { addonOf, type Addon } from "../../src/addon.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

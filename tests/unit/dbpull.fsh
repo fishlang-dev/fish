@@ -1,8 +1,8 @@
 // `fishc db pull`: columns as Fish types, then the command against a SQLite file, a fake Postgres
 // server that answers its one query, and a throwaway real Postgres when one is installed.
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, spawn as spawnChild } from "std:child_process";
+import { existsSync, readFileSync } from "std:fs";
+import { join } from "std:path";
 import { Database } from "std:sqlite";
 import { fishType, tableTypes, type DbColumn } from "../../src/dbpull.fsh";
 import { fishc, fishcPath, freePort, pgBin, ran, removed, same, scratch, text } from "./support.fsh";
@@ -155,7 +155,7 @@ test("fishc db pull reads a Postgres server's columns through std:postgres", asy
     const listener = await TcpListener.bind("127.0.0.1", 0);
     const url = `postgres://fish@127.0.0.1:${listener.port}/app`;
     spawn(fakePostgres(listener, [["person", "id", "int8", "0"], ["person", "nick", "varchar", "1"], ["person", "active", "bool", "0"]]));
-    const child = Bun.spawn([fishcPath(), "db", "pull", url], { stdout: "pipe", stderr: "pipe" });
+    const child = spawnChild(fishcPath(), ["db", "pull", url], { stdio: ["ignore", "pipe", "pipe"] });
     const stdout = new Response(child.stdout);
     const stderr = new Response(child.stderr);
     const [code, out, err] = await Promise.all([child.exited, stdout.text(), stderr.text()]);
