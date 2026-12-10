@@ -494,7 +494,10 @@ export class Dynamic<H extends CodegenHost> {
       if (this.host.tables.typing.leafOf.get(type as FutureType)?.method === "next") return this.nextSlots(type as FutureType, n);
       const instance = this.host.futureOf.get(type as FutureType)!;
       this.host.cancelled.add(instance);
-      return [this.host.symbol(instance), this.futures().cancelSymbol(instance)];
+      const thrown = this.host.tables.typing.promiseThrows(to);
+      const own = this.host.tables.typing.rec(type as FutureType).throws;
+      const poll = thrown === undefined || (own !== undefined && this.host.tables.typing.lower(own) === this.host.tables.typing.lower(thrown)) ? this.host.symbol(instance) : this.pollRelay(`@"fsh.dyn.${n}.poll"`, type as FutureType, to, instance);
+      return [poll, this.futures().cancelSymbol(instance)];
     }
     if (isDyn(this.host.tables.typing, type)) return [this.relayThunk(`@"fsh.dyn.${n}.call"`, type, this.host.tables.typing.rec(this.host.tables.typing.rec(to).of).methods[0]!)];
     const r = this.host.recOf(type);
@@ -515,6 +518,46 @@ export class Dynamic<H extends CodegenHost> {
       made.push(f.readonly === true ? "null" : this.fieldSetThunk(`@"fsh.dyn.${n}.set ${quoted(f.name)}"`, type, f, setter, fields[i]));
     }
     return made;
+  }
+
+  // A boxed future's poll where its Promise throws more than the future does: the future's own
+  // poll, its error, when it has one, converted to the Promise's.
+  pollRelay(this: Mut<this>, name: string, future: FutureType, to: DynType, instance: InstanceId): string {
+    const shape = this.futures().boxedShape(to);
+    this.thunk(name, this.host.pollType(shape), (cg) => {
+      const [raw, tag, made] = [cg.temp(), cg.temp(), cg.temp()];
+      const call = `call ${cg.pollType(future)} ${cg.symbol(instance)}(ptr %p, ptr %cx)`;
+      new Transfers(cg).unwinding(call, raw);
+      cg.emit(`${tag} = extractvalue ${cg.pollType(future)} ${raw}, 0`);
+      cg.emit(`${made} = insertvalue ${cg.pollType(shape)} zeroinitializer, i8 ${tag}, 0`);
+      let out = made;
+      const gives = cg.tables.typing.rec(future).gives;
+      if (gives !== "void") {
+        const [v, next] = [cg.temp(), cg.temp()];
+        cg.emit(`${v} = extractvalue ${cg.pollType(future)} ${raw}, 1`);
+        cg.emit(`${next} = insertvalue ${cg.pollType(shape)} ${out}, ${cg.llvm(gives)} ${v}, 1`);
+        out = next;
+      }
+      const own = cg.tables.typing.rec(future).throws;
+      if (own === undefined) {
+        cg.emit(`ret ${cg.pollType(shape)} ${out}`);
+        return;
+      }
+      const thrown = cg.tables.typing.rec(shape).throws!;
+      const [failed, isFailed, ok] = [cg.temp(), cg.label(), cg.label()];
+      cg.emit(`${failed} = icmp eq i8 ${tag}, 2`);
+      cg.emit(`br i1 ${failed}, label %${isFailed}, label %${ok}`);
+      cg.startBlock(ok);
+      cg.emit(`ret ${cg.pollType(shape)} ${out}`);
+      cg.startBlock(isFailed);
+      const [error, next] = [cg.temp(), cg.temp()];
+      cg.emit(`${error} = extractvalue ${cg.pollType(future)} ${raw}, 2`);
+      const converted = cg.convert(error, own, thrown);
+      const line = `${next} = insertvalue ${cg.pollType(shape)} ${out}, ${cg.llvm(thrown)} ${converted}, 2`;
+      cg.emit(line);
+      cg.emit(`ret ${cg.pollType(shape)} ${next}`);
+    }, ["ptr %cx"]);
+    return name;
   }
 
   // A boxed async generator's `next()`: its future, borrowing the generator in the block, boxed.

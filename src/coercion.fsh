@@ -1125,7 +1125,8 @@ export class Coercion<C extends Context> {
       throw r?.kind === "future" ? catalogued("E0101", "expr.storeAsyncCall", [message], e.start, e.end) : new CompileError("E0101", message, e.start, e.end);
     }
     if (this.ctx.tables().typing.lower(r.gives) !== this.ctx.tables().typing.lower(this.typing().promiseElement(this.typing().rec(to).of)!)) throw new CompileError("E0101", message, e.start, e.end);
-    if (r.throws !== undefined) throw catalogued("E0602", "expr.storedFutureThrows", [this.typing().show(to), this.typing().show(r.throws)], e.start, e.end);
+    const thrown = this.typing().promiseThrows(to);
+    if (r.throws !== undefined && !(thrown !== undefined && this.ctx.tables().typing.fits(r.throws, thrown))) throw catalogued("E0602", "expr.storedFutureThrows", [this.typing().show(to), this.typing().show(r.throws)], e.start, e.end);
     const blocker = this.interop().unsent(type);
     if ((blocker !== undefined)) throw catalogued("E0303", "expr.storedFutureHolds", [this.typing().show(to), this.typing().show(blocker)], e.start, e.end);
     // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
@@ -1406,7 +1407,8 @@ export class Coercion<C extends Context> {
     const made = this.ctx.tables().typing.lower(given);
     const fr = recOf(this.typing(), made);
     if (fr?.kind !== "future") throw unsupported("unsupported.dynMethodsGivingPromiseIsntAsync", at);
-    if (fr.throws !== undefined) {
+    const thrown = lent ? undefined : this.typing().promiseThrows(returns);
+    if (fr.throws !== undefined && !(thrown !== undefined && this.ctx.tables().typing.fits(fr.throws, thrown))) {
       const targetBody = this.ctx.view().arenas.instanceOf(target).body;
       const named = this.ctx.view().arenas.bodyOf(targetBody).name;
       throw catalogued("E0602", "expr.dynPromiseThrows", [named, this.typing().show(fr.throws)], at.start, at.end);
