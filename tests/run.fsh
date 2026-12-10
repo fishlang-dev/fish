@@ -21,6 +21,7 @@
 //   // mode: release    build with --release
 //   // mode: overflow-checks  build with --overflow-checks, beside --release to keep its panics
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
+//   // mode: all-errors  build with --all-errors: errors that follow from another are shown, not folded
 //   // mode: parse      only parse; passing means it parsed
 //   // mode: llvm       build with --emit-llvm and run nothing; the IR is checked by:
 //   // ir: <text>       text that must appear in the emitted IR
@@ -165,6 +166,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
       if (p.src.includes("// mode: release")) args.push("--release");
       if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
       if (p.src.includes("// mode: abort")) args.push("--panic=abort");
+      if (p.src.includes("// mode: all-errors")) args.push("--all-errors");
       for (const l of directive(p.src, "link")) {
         args.push("--link");
         args.push(l.split(" ")[0]!);
