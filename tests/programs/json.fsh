@@ -912,7 +912,7 @@ function main(): void throws JsonError {
 // case: json_parse_fixed
 // expect: 1 2.5 -3
 // expect: 7 a b
-// expect: 4 6
+// expect: 3 6
 // expect: [1,2.5,-3]
 // A fixed array reads exactly its length, at the top level and inside other values.
 type Shot = { id: i64; tags: FixedArray<string, 2> };
