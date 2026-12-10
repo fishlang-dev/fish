@@ -1054,7 +1054,10 @@ export type Free = Map<string, string>;
 // A quote's value, and a clone of one, holds `quote`, naming its entries in the quote tables.
 export type Record = { kind: "record"; type: ObjectType | ClassType; fields: Map<string, Value>; quote?: usize };
 
-export type Items = { kind: "array"; items: Value[]; quote?: usize };
+// `storage`, stamped while `fishc test --check-unsafe` runs when a raw pointer is first taken into
+// the array, names its buffer: growing, shrinking or replacing the array leaves it unstamped, so a
+// pointer taken before then is known to dangle.
+export type Items = { kind: "array"; items: Value[]; quote?: usize; storage?: usize };
 
 // A data-carrying enum's member and its payload.
 export type Variant = { kind: "variant"; type: VariantType; args: Value[] };
@@ -1084,10 +1087,17 @@ export type Place =
   | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
   | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
 
+// A raw pointer while `fishc test --check-unsafe` interprets unsafe code: the place it points into,
+// an array's when `inArray` and the value's own otherwise, or none for a null pointer; the element
+// it is at and how many the allocation holds; the serial of the call the place lives in, as a
+// returned call's frame index is used again; the array's storage stamp; and the size and alignment
+// of what it points at, which an address made from it counts bytes by.
+export type Pointer = { kind: "pointer"; to: Place | undefined; inArray: boolean; index: bigint; length: bigint; serial: usize; storage: usize; size: bigint; align: bigint };
+
 // A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
 // null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
 // so a JS reference stands for one.
-export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
+export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place | Pointer;
 
 export type Kind = "Map" | "Set" | "Array" | "Error" | "RawJSON";
 

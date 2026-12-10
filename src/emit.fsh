@@ -1,6 +1,6 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
 import { type Checked } from "./check.fsh";
-import { crossed as rustCrossing, trusted, type Crossing } from "./rust.fsh";
+import { crossed as rustCrossing, rustInstanceSymbol, type Crossing } from "./rust.fsh";
 import { CompileError, type Source } from "./diag.fsh";
 import { isMember } from "./comptime.fsh";
 import { RUNTIME, type PrintHost } from "./runtime.fsh";
@@ -380,7 +380,7 @@ export interface CodegenHost extends PrintHost {
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean;
   // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
   // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void;
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type[]): void;
   // `String.fromCharCode` and `String.fromCodePoint` over their gathered array, a temporary the
   // statement releases.
   stringBuilt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, kind: "units" | "points"): string;
@@ -693,7 +693,7 @@ export function argumentKeys(typing: Ref<Typing>, bindings: Ref<Map<string, Type
 // An instance's name in the IR, from the names `symbolNames` gave the compilation's instances.
 export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<InstanceId, string>>) => {
   const b = bodyOf(arenas, i);
-  return b.rust !== undefined ? `@"${trusted(b.rust).symbol}"` : b.foreign === true ? `@"${quoted(b.name)}"` : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;
+  return b.rust !== undefined ? `@"${rustInstanceSymbol(b.rust, i.symbol)}"` : b.foreign === true ? `@"${quoted(b.name)}"` : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.

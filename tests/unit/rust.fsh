@@ -203,6 +203,64 @@ test("a package builds and runs with a Rust crate's functions", () => {
   removed(root);
 }, { timeout: 120_000 });
 
+// Declarations of the fixture's generic functions and a generic method, and `main`.
+function generic(main: string): [string, string][] {
+  return [
+    ["src/rust.fsh", `declare module "rust:demo" {
+  export function largest<T>(xs: Ref<T[]>): T;
+  export function widen<T, U>(x: T): U;
+  export function keep<T>(x: T): T;
+  export class Counter {
+    constructor(start: i64);
+    get(): i64;
+    plus<T>(n: T): i64;
+  }
+}
+`],
+    ["src/main.fsh", main],
+  ];
+}
+
+test("a generic Rust function gets a shim per set of type arguments it is called with", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, generic(`import { largest, widen, keep, Counter } from "rust:demo";
+
+function biggest<T>(xs: Ref<T[]>): T {
+  return largest(xs);
+}
+
+function main() {
+  const xs: i64[] = [3, 9, 4];
+  const fs: f64[] = [1.5, 0.5];
+  const c = new Counter(5);
+  console.log(largest(xs), largest(fs), biggest(xs), widen<i32, i64>(7), keep<string>("hi"), keep(new Counter(2)).get(), c.plus<i32>(3), c.plus<u8>(4));
+}
+`));
+  const code = ir(dir);
+  for (const declared of [/declare i64 @"fsh_rust_4demo7largest_g[A-Za-z0-9_]+"\(ptr, i64, ptr\)/, /declare double @"fsh_rust_4demo7largest_g[A-Za-z0-9_]+"\(ptr, i64, ptr\)/, /declare i64 @"fsh_rust_4demo5widen_g[A-Za-z0-9_]+"\(i32, ptr\)/]) {
+    assert(declared.test(code), `the IR has no ${declared.source}`);
+  }
+  same(String(code.match(/declare i64 @"fsh_rust_4demo7Counter4plus_g/g)?.length ?? 0), "2", "the generic method's instances");
+  const run = fishc(dir, ["build"]);
+  same(run.err, "", "the build's stderr");
+  assert(run.code === 0, `the build exited with ${run.code}`);
+  sameOut(checked(dir), 0, "9 1.5 9 7 hi 2 8 9\n", "", "the program");
+  removed(root);
+}, { timeout: 180_000 });
+
+test("a generic Rust function's type argument is refused where it can't be a Rust type", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, generic(`import { keep, Counter } from "rust:demo";
+
+function main() {
+  const c = new Counter(1);
+  keep<Ref<Counter>>(c);
+}
+`));
+  has(refused(dir), "rust.fsh:4:24: error[E1004]: the Rust function 'keep' can't take 'Ref<Counter>' as a type argument: ", "a borrow");
+  removed(root);
+}, { timeout: 120_000 });
+
 // A package calling `top`, a crate with a build script that depends on `inner`, another path crate.
 function layered(root: string): string {
   return pkg(root, [

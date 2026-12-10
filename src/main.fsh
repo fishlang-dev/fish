@@ -1252,7 +1252,7 @@ export type BuiltTests = { tests: Test[]; ran: Map<usize, Outcome> };
 // `fishc test --coverage`, built as one module, as the counters' mapping lives in one. `read` gives
 // a file's text before the disk does, as a mutant's is.
 /** @throws {CompileError | Error | IoError | JsonError} */
-export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false, read?: (path: string) => string | undefined): BuiltTests {
+export function buildTests(session: BuildSession, dir: string, files: Ref<string[]>, out: string, release = false, interpret = false, wanted: string | undefined = undefined, docs = false, coverage = false, debug = false, read?: (path: string) => string | undefined, checkUnsafe = false): BuiltTests {
   // The harness is read as the manifest's path, which every package has and no `.fsh` file is, so
   // the files' names are written from the package's directory.
   const entry = join(dir, MANIFEST);
@@ -1282,7 +1282,7 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   let checked = checkedProgram(compilation, program, false, loaded.sources).checked;
   if (interpret) {
     let host = new ReplHost(checked.tables);
-    ran = interpreted(host, checked.instances, tests, functions, wanted, { src, file: relative(process.cwd(), entry), names, sources: loaded.sources });
+    ran = interpreted(host, checked.instances, tests, functions, wanted, { src, file: relative(process.cwd(), entry), names, sources: loaded.sources }, checkUnsafe);
     const instances = checked.instances;
     const warnings = checked.warnings;
     checked = { instances, tables: host.tables, warnings };
@@ -1312,8 +1312,9 @@ type Rendering = { src: string; file: string; names: Names; sources: Ref<Source[
 // Runs each of `tests` whose name holds `wanted`, or every one, in the comptime interpreter,
 // `functions` naming the function each is linked as: one that returns passes; one that panics,
 // fails an assert or throws fails with where it did; one doing what comptime code can't, such as
-// I/O, has no outcome, left for its native build.
-function interpreted(host: Mut<ReplHost>, instances: Ref<InstanceId[]>, tests: Ref<Test[]>, functions: Ref<string[]>, wanted: string | undefined, shown: Ref<Rendering>): Map<usize, Outcome> {
+// I/O, has no outcome, left for its native build. With `checkUnsafe` its `unsafe` code runs with
+// raw pointers checked, and a test left for its native build is named as not checked, with why.
+function interpreted(host: Mut<ReplHost>, instances: Ref<InstanceId[]>, tests: Ref<Test[]>, functions: Ref<string[]>, wanted: string | undefined, shown: Ref<Rendering>, checkUnsafe: boolean): Map<usize, Outcome> {
   let ids = new Map<string, InstanceId>();
   for (const id of instances) ids.set(host.tables.arenas.instanceOf(id).symbol, id);
   let ran = new Map<usize, Outcome>();
@@ -1324,8 +1325,9 @@ function interpreted(host: Mut<ReplHost>, instances: Ref<InstanceId[]>, tests: R
     if (id === undefined) continue;
     const body = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id));
     const site: Span = { start: body.start, end: body.end };
-    const run = comptimeTest(host, id, site);
+    const run = comptimeTest(host, id, site, checkUnsafe);
     if (run.kind === "passed") ran.set(t.index, { passed: true, output: "" });
+    else if (run.kind === "refused" && checkUnsafe) console.error(`not checked: ${t.name} runs natively, as ${run.reason}`);
     else if (run.kind === "failed") ran.set(t.index, { passed: false, output: `${formatError(sourced(run.error, copyNames(shown.names), shown.sources), shown.file, shown.src, run.label)}\n` });
   }
   return ran;
@@ -1555,7 +1557,7 @@ function shardFiles(dir: string, files: Ref<string[]>, index: usize, count: usiz
 async function testFiles(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
   let running = new Set<i32>();
   try {
-    const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined);
+    const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined, false, undefined, options.checkUnsafe);
     const tests = built.tests;
     if (tests.length === 0) {
       console.log("no tests found");
@@ -4812,6 +4814,7 @@ async function main(): Promise<void> {
           clear: { type: "boolean" },
           debounce: { type: "string" },
           interpret: { type: "boolean" },
+          "check-unsafe": { type: "boolean" },
           fn: { type: "string" },
           line: { type: "string" },
           top: { type: "string" },
@@ -5320,7 +5323,11 @@ async function main(): Promise<void> {
   if (command === "test") {
     // Tests are built to unwind, so `--panic=abort` is refused rather than ignored.
     const usage = usageOf("test");
-    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "coverage" && k !== "coverage-reporter" && k !== "mutate" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "bail" && k !== "shuffle" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (values.interpret === true || values.shard !== undefined))) fail(usage);
+    // Checking unsafe code is interpreting the tests with raw pointers followed, so it is refused
+    // beside whatever --interpret is.
+    const interpreting = values.interpret === true || values["check-unsafe"] === true;
+    if (values.interpret === true && values["check-unsafe"] === true) fail(usage);
+    if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "release" && k !== "timeout" && k !== "jobs" && k !== "sim" && k !== "seed" && k !== "seeds" && k !== "no-doc" && k !== "flag" && k !== "watch" && k !== "interpret" && k !== "check-unsafe" && k !== "coverage" && k !== "coverage-reporter" && k !== "mutate" && k !== "debug" && k !== "out" && k !== "show-output" && k !== "offline" && k !== "shard" && k !== "repeat" && k !== "failed" && k !== "fail-on-skip" && k !== "bail" && k !== "shuffle" && k !== "update" && k !== "comptime-steps" && k !== "comptime-depth") || values.panic !== "unwind" || (values.watch === true && (interpreting || values.shard !== undefined))) fail(usage);
     // A debug build is made for a debugger to run, so it takes only where it goes and the release flag.
     const debugging = values.debug === true || values.out !== undefined;
     if (debugging && (values.debug !== true || values.out === undefined || flags.some((k) => k !== "panic" && k !== "release" && k !== "debug" && k !== "out" && k !== "flag" && k !== "offline"))) fail(usage);
@@ -5328,17 +5335,17 @@ async function main(): Promise<void> {
     const reporter = values["coverage-reporter"];
     if (reporter !== undefined && values.coverage !== true) fail("fishc test: --coverage-reporter chooses how --coverage reports; give --coverage too");
     if (reporter !== undefined && reporter !== "text" && reporter !== "lcov") fail(`fishc test: --coverage-reporter is 'text' or 'lcov', not '${reporter}'`);
-    if (values.coverage === true && (values.watch === true || values.interpret === true)) fail("fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret");
+    if (values.coverage === true && (values.watch === true || interpreting)) fail("fishc test: --coverage counts a native build's run; it can't be given with --watch or --interpret");
     if (values.coverage === true) options.coverage = reporter === "lcov" ? "lcov" : "text";
     // Each mutant is a fresh native build of the same tests, so modes that change which tests run or
     // how are refused rather than half applied.
-    const alone = ["watch", "interpret", "coverage", "sim", "repeat", "failed", "shard", "update", "debug", "out"];
-    if (values.mutate === true && flags.some((k) => alone.includes(k))) fail("fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --coverage, --sim, --repeat, --failed, --shard, --update or -g");
+    const alone = ["watch", "interpret", "check-unsafe", "coverage", "sim", "repeat", "failed", "shard", "update", "debug", "out"];
+    if (values.mutate === true && flags.some((k) => alone.includes(k))) fail("fishc test: --mutate runs the tests against each mutant of the code; it can't be given with --watch, --interpret, --check-unsafe, --coverage, --sim, --repeat, --failed, --shard, --update or -g");
     if (values["no-doc"] === true) options.docs = false;
     if (values.timeout !== undefined) options.timeout = wholeNumber(values.timeout) ?? fail(`fishc test: --timeout takes a whole number of milliseconds above 0, not '${values.timeout}'`);
     if (values.jobs !== undefined) options.jobs = wholeNumber(values.jobs) ?? fail(`fishc test: --jobs takes a whole number of tests above 0, not '${values.jobs}'`);
     if (values.repeat !== undefined) options.repeat = wholeNumber(values.repeat) ?? fail(`fishc test: --repeat takes a whole number of runs above 0, not '${values.repeat}'`);
-    if (values.repeat !== undefined && (values.sim === true || values.interpret === true)) fail("fishc test: --repeat runs each native test again to find one that fails only sometimes; it can't be given with --sim or --interpret");
+    if (values.repeat !== undefined && (values.sim === true || interpreting)) fail("fishc test: --repeat runs each native test again to find one that fails only sometimes; it can't be given with --sim or --interpret");
     if (values.failed === true && (file !== undefined || values.shard !== undefined || values.watch === true)) fail("fishc test: --failed runs every test that failed in the last run; it can't be given with a file, a filter, --shard or --watch");
     options.failed = values.failed === true;
     options.failOnSkip = values["fail-on-skip"] === true;
@@ -5347,7 +5354,8 @@ async function main(): Promise<void> {
     if (values.bail === true && options.update) fail("fishc test: --bail stops before every test has run, so it can't be given with --update");
     options.bail = values.bail === true;
     if (values.shard !== undefined) options.shard = parseShard(values.shard) ?? fail(`fishc test: --shard takes <index>/<count>, the index from 1 to the count, as in '--shard 2/4', not '${values.shard}'`);
-    options.interpret = values.interpret === true;
+    options.interpret = interpreting;
+    options.checkUnsafe = values["check-unsafe"] === true;
     options.showOutput = values["show-output"] === true;
     if (values.sim === true) {
       options.sim = true;

@@ -1464,6 +1464,11 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
       else if (s.default !== undefined) bindIn(l.imports, s.default, to, "default", { start: s.start, end: s.end });
       if (s.named !== undefined) {
         for (const sp of s.named) {
+          if (modules[to]!.path === "std:path" && (sp.name === "posix" || sp.name === "win32")) {
+            if (sp.name === "win32") throw catalogued("E0902", "modules.pathWin32", [], sp.start, sp.end);
+            spaces.set(sp.alias !== undefined ? sp.alias : sp.name, { from: to, explicit: true });
+            continue;
+          }
           if (modules[to]!.path === "std:buffer" && sp.name === "Buffer") {
             if (sp.alias !== undefined && sp.alias !== "Buffer") throw catalogued("E0907", "modules.bufferGlobal", [], sp.start, sp.end);
             continue;
@@ -1700,6 +1705,12 @@ class Spaces implements Scoping {
       }
       if (callee.kind === "member") {
         const owner: Ref<Expr> = callee.object;
+        const posix = this.posixOf(owner, hidden);
+        if (posix !== undefined) {
+          this.rewrite(callee, posix, false);
+          for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
+          return true;
+        }
         if (owner.kind === "ident" && this.spaces.has(owner.name) && !hidden.has(owner.name)) {
           this.rewrite(callee, owner.name, false);
           for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
@@ -1724,6 +1735,9 @@ class Spaces implements Scoping {
     }
     if (n.kind === "member") {
       const object: Ref<Expr> = n.object;
+      const posix = this.posixOf(object, hidden);
+      if (posix !== undefined) return this.rewrite(n, posix, true);
+      if (n.name === "win32" && this.pathSpace(object, hidden) !== undefined) return this.fail(catalogued("E0902", "modules.pathWin32", [], n.start, n.end));
       if (object.kind === "ident" && !hidden.has(object.name) && this.spaces.has(object.name)) return this.rewrite(n, object.name, true);
       if (object.kind === "member" && (object.name === "stdout" || object.name === "stderr") && n.name !== "write" && n.name !== "isTTY") {
         const owner: Ref<Expr> = object.object;
@@ -1752,6 +1766,18 @@ class Spaces implements Scoping {
     }
     const name = n.kind === "member" ? n.name : "";
     return { id: nextId(this.ids), kind: "string", value: name, start: n.start, end: n.end };
+  }
+
+  // The name of a whole `std:path` an expression reads, if it does.
+  pathSpace(n: Ref<Expr>, hidden: Ref<Set<string>>): string | undefined {
+    if (n.kind !== "ident" || hidden.has(n.name)) return undefined;
+    const space = this.spaces.get(n.name);
+    return space !== undefined && space.path === "std:path" ? n.name : undefined;
+  }
+
+  // `path.posix` is `path` itself, Fish's path being POSIX's on every target.
+  posixOf(n: Ref<Expr>, hidden: Ref<Set<string>>): string | undefined {
+    return n.kind === "member" && n.name === "posix" && !n.optional ? this.pathSpace(n.object, hidden) : undefined;
   }
 
   exportsHave(owner: string, name: string): boolean {

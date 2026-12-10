@@ -847,3 +847,88 @@ test("--shuffle runs and reports the tests in a seeded order, printing the seed,
   same(fishcTest(dir, ["--shuffle", "--seed", seed![1]]).out, drawn.out, "a drawn seed given back");
   removed(root);
 }, { timeout: 60_000 });
+
+// Tests whose unsafe code is wrong in each way --check-unsafe finds, one of them right, and one
+// calling C, which the interpreter can't run.
+function unsafeTests(): string {
+  return `declare function abs(x: i32): i32;
+function main() {}
+function dangling(): Ptr<i64> {
+  const x = 7;
+  return ptrOf(x);
+}
+function other(): i64 {
+  const y = 8;
+  return y;
+}
+test("sums in bounds", () => {
+  const xs = [10, 20, 30, 40];
+  const p = ptrOf(xs[0]);
+  let total = 0;
+  for (let i = 0; i < 4; i++) total += unsafe { p.offset(i).read() };
+  assert(total === 100);
+  const a = unsafe { p as usize };
+  const q = unsafe { (a + 8) as Ptr<i64> };
+  assert(unsafe { q.read() } === 20);
+  assert(q === ptrOf(xs[1]));
+});
+test("reads past the end", () => {
+  const xs = [10, 20];
+  const p = ptrOf(xs[0]);
+  assert(unsafe { p.offset(2).read() } !== 0);
+});
+test("offsets past the end", () => {
+  const x = 5;
+  const p = ptrOf(x);
+  assert(!unsafe { p.offset(2).isNull() });
+});
+test("reads a returned call's local", () => {
+  const p = dangling();
+  assert(other() === 8);
+  assert(unsafe { p.read() } === 7);
+});
+test("writes into an array after it grew", () => {
+  let xs = [1, 2];
+  const p = mutPtrOf(xs[1]);
+  xs.push(3);
+  unsafe { p.write(9); }
+});
+test("reads a misaligned address", () => {
+  const xs = [1, 2];
+  const a = unsafe { ptrOf(xs[0]) as usize };
+  const p = unsafe { (a + 1) as Ptr<i64> };
+  assert(unsafe { p.read() } !== 0);
+});
+test("reads null", () => {
+  const p = unsafe { nullPtr<i64>() };
+  assert(unsafe { p.read() } !== 0);
+});
+test("calls C", () => {
+  assert(unsafe { abs(-5) } === 5);
+});
+`;
+}
+
+test("--check-unsafe runs unsafe code in the interpreter, failing a test at its out-of-bounds access, use after free, misaligned or null pointer, and names the tests it couldn't check", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "unsafe", [["src/main.fsh", unsafeTests()]]);
+  const got = fishcTest(dir, ["--check-unsafe"]);
+  assert(got.code === 1, shown(got));
+  const wanted: [string, string][] = [
+    ["reads past the end", "undefined behavior: out-of-bounds access: element 2 of an allocation of 2"],
+    ["offsets past the end", "undefined behavior: out-of-bounds pointer arithmetic: offset 2 from element 0 of an allocation of 1"],
+    ["reads a returned call's local", "undefined behavior: use after free: the pointer points at a local of a call that has returned"],
+    ["writes into an array after it grew", "undefined behavior: use after free: the array the pointer points into grew, shrank or was replaced"],
+    ["reads a misaligned address", "undefined behavior: misaligned pointer: byte 1 of its allocation, for a value aligned to 8 bytes"],
+    ["reads null", "undefined behavior: null pointer dereference"],
+  ];
+  for (const [name, message] of wanted) {
+    const at = got.out.indexOf(`FAIL src/main.fsh > ${name}\n`);
+    assert(at >= 0 && got.out.indexOf(message, at) > at, `${name}:\n${shown(got)}`);
+  }
+  assert(got.out.includes("ok src/main.fsh > sums in bounds\n") && got.out.includes("ok src/main.fsh > calls C\n") && got.out.endsWith("2 passed, 6 failed\n"), shown(got));
+  assert(got.err.includes("not checked: calls C runs natively, as the C function 'abs' can't run while compiling"), shown(got));
+  const both = fishcTest(dir, ["--check-unsafe", "--interpret"]);
+  assert(both.code !== 0 && both.err.includes(usageOf("test")), shown(both));
+  removed(root);
+}, { timeout: 60_000 });
