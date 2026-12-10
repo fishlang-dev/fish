@@ -10,6 +10,7 @@ import { made } from "./match.fsh";
 import { idOf, type RecordOf, type Typing, TypeMap, TypeSet, type FixedType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, digest, type ClassType, type Numeric, type ObjectType, type UnionType, type Refinement, type Type, type TypeRecord, type LiteralType, literalText, integerInfo, isInteger } from "./typing.fsh";
 import { placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
+import type { Hir } from "./hir.fsh";
 import { boxes, needsDrop, PlaceFaults, Places } from "./places.fsh";
 import { type Value } from "./compilation.fsh";
 
@@ -173,9 +174,19 @@ export interface CodegenHost extends PrintHost {
   referent(t: Type): Type;
   // Whether a value of the type holds a Rust handle or an instance with a disposer, which only move.
   moveOnly(t: Type): boolean;
+  // The typed tree of the function being emitted, and what the check recorded on its nodes.
+  tree(): Ref<Hir>;
+  typeAt(e: Ref<Expr>): Type | undefined;
+  typeById(id: usize): Type | undefined;
+  typed(e: Ref<Expr>): boolean;
+  coercionAt(e: Ref<Expr>): Type | undefined;
+  coerced(e: Ref<Expr>): boolean;
   localAt(n: Ref<Expr | Stmt | Param | ObjectProp>): LocalId | undefined;
   callOf(e: Ref<Expr>): InstanceId | undefined;
+  callById(id: usize): InstanceId | undefined;
+  called(e: Ref<Expr>): boolean;
   setterOf(e: Ref<Expr>): InstanceId | undefined;
+  jumpAt(s: Ref<Stmt>): usize | undefined;
   // Sets the function being emitted aside and starts an empty one, which keeps no frame and
   // carries no debug marks.
   setAside(this: Mut<this>): Emission;

@@ -210,11 +210,6 @@ export const LIFTS: Lift[] = [
     ],
   },
   {
-    feature: "Async closures holding disposables and Rust values",
-    today: "make the value inside the closure, or pass it to an async function as a parameter",
-    keys: ["unsupported.asyncClosuresHoldingDisposable", "unsupported.asyncClosuresHoldingRustValue"],
-  },
-  {
     feature: "await and yield anywhere in an expression",
     today: "give the awaited or yielded value a name of its own first, as in 'const x = await f();', then use 'x'",
     keys: [

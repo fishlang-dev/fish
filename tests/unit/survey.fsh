@@ -1045,6 +1045,14 @@ test("event stream, IP address, JSON-RPC, OAuth, OpenID Connect and WebAuthn pac
   done(dir);
 });
 
+test("the MCP SDKs are replaced by std:mcp", () => {
+  const dir = project([["package.json", '{"dependencies":{"@modelcontextprotocol/sdk":"1","fastmcp":"3"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:mcp's McpServer, its tools' schemas written from their types false", "std:mcp's McpServer, its tools' schemas written from their types false"], "the equivalents");
+  done(dir);
+});
+
 test("node:readline waits on nothing, as readLine and std:stdin replace it", () => {
   const dir = project([["a.ts", 'import { createInterface } from "node:readline";\n']]);
   same(features(dir), "[[]]", "the features");

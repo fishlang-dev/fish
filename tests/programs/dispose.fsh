@@ -2681,8 +2681,64 @@ async function main() {
   const r = new Res("captured");
   const show = async () => { console.log(r.name); };
   await show();
+  console.log("after");
 }
-// error: error[E0801]: async closures holding a value with a '[Symbol.dispose]' method, as this one holds 'r', are not supported yet
+// expect: captured
+// expect: dispose captured
+// expect: after
+// case: dispose_in_an_async_closure_called_twice
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](): void { console.log(`dispose ${this.name}`); }
+}
+async function main() {
+  const r = new Res("captured");
+  const show = async () => { console.log(r.name); };
+  await show();
+  await show();
+}
+// error: 'show' was moved, so it can't be used here
+// case: dispose_in_an_async_closure_never_called
+// expect: before
+// expect: dispose kept
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](): void { console.log(`dispose ${this.name}`); }
+}
+async function main() {
+  const r = new Res("kept");
+  const show = async () => { console.log(r.name); };
+  console.log("before");
+}
+// case: dispose_in_an_async_closure_called_often
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](): void { console.log(`dispose ${this.name}`); }
+}
+async function twice(f: () => Promise<void>): Promise<void> {
+  await f();
+  await f();
+}
+async function main() {
+  const r = new Res("captured");
+  await twice(async () => { console.log(r.name); });
+}
+// error: 'twice' may call 'f' more than once, but this closure moves 'r' out, so it can run only once
+// case: dispose_in_an_async_nested_function
+class Res {
+  name: string;
+  constructor(name: string) { this.name = name; }
+  [Symbol.dispose](): void { console.log(`dispose ${this.name}`); }
+}
+async function main() {
+  const r = new Res("captured");
+  async function show(): Promise<void> { console.log(r.name); }
+  await show();
+}
+// error: error[E0202]: the async nested function 'show' holds 'r', which only moves
 // case: dispose_in_a_task_group_closure
 class Res {
   name: string;
@@ -2695,8 +2751,11 @@ async function main() {
   await taskGroup(async (group) => {
     group.spawn(use(r));
   });
+  console.log("after");
 }
-// error: error[E0801]: async closures holding a value with a '[Symbol.dispose]' method, as this one holds 'r', are not supported yet
+// expect: use captured
+// expect: dispose captured
+// expect: after
 // case: dispose_moved_into_a_task
 // expect: use spawned
 // expect: dispose spawned

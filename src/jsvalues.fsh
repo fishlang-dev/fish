@@ -62,7 +62,7 @@ export class JsValues<H extends CodegenHost> {
     const result = this.host.temp();
     const line = `call ptr @fsh_rt_js_call(ptr ${fn}, ptr null, i64 ${e.args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
     this.transfers().unwinding(line, result);
-    const gives = this.host.cur().types.get(e) ?? (this.host.inst(target).returns === "void" ? undefined : this.host.inst(target).returns);
+    const gives = this.host.typeAt(e) ?? (this.host.inst(target).returns === "void" ? undefined : this.host.inst(target).returns);
     if (gives === undefined) {
       this.host.emit(`call void @fsh_rt_js_release(ptr ${result})`);
       return undefined;
@@ -104,16 +104,16 @@ export class JsValues<H extends CodegenHost> {
   jsArgBox(this: Mut<this>, a: Ref<Expr>, optional: boolean): string {
     this.host.jsSite = { start: a.start, end: a.end };
     const empty: "undefined" | "null" = optional ? "undefined" : "null";
-    const to = this.host.cur().coercions.get(a);
+    const to = this.host.coercionAt(a);
     // A callback is handed over to JS, which keeps it, as the stored callable it meets, and a
     // future as the stored Promise, which a task awaits; one read from a place moves out of it.
-    const held = to ?? this.host.cur().types.get(a)!;
+    const held = to ?? this.host.typeAt(a)!;
     if (this.host.isCallback(held) || this.host.isPromised(held)) {
       const owned = this.transfers().owned(a);
       return this.toJs(owned, held, empty);
     }
     const v = this.jsOperand(a);
-    return this.toJs(v, this.host.cur().types.get(a)!, empty, to);
+    return this.toJs(v, this.host.typeAt(a)!, empty, to);
   }
 
   // `v.set(key, value)` or `v.setAt(i, value)` on a JsValue, which it only lends; the value's new
@@ -133,7 +133,7 @@ export class JsValues<H extends CodegenHost> {
   // `JsValue.from(value)`: the value's new JS value.
   jsFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
     const box = this.jsArgBox(e.args[0]!, false);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: box, type: this.host.tables.typing.blockType("JsValue") });
+    if (!this.host.typed(e)) this.host.pending.push({ v: box, type: this.host.tables.typing.blockType("JsValue") });
     return box;
   }
 
@@ -141,7 +141,7 @@ export class JsValues<H extends CodegenHost> {
   // for the statement is dropped once it ends.
   jsOperand(this: Mut<this>, a: Ref<Expr>): string {
     const v = this.host.known.get(a) ?? this.host.evaluate(a);
-    if (this.host.fresh(a) && !this.host.known.has(a)) this.host.pending.push({ v, type: this.host.cur().types.get(a)! });
+    if (this.host.fresh(a) && !this.host.known.has(a)) this.host.pending.push({ v, type: this.host.typeAt(a)! });
     return v;
   }
 
@@ -191,14 +191,14 @@ export class JsValues<H extends CodegenHost> {
     this.jsCallable(c, name, "a class", { start: e.start, end: e.end });
     let result: string | undefined = undefined;
     if (e.kind === "member") {
-      const get2 = this.host.cur().types.get(e)!;
+      const get2 = this.host.typeAt(e)!;
       this.host.jsDeclared = name.declared;
       result = this.jsGet(c, e.name, get2, `'${name.name}.${e.name}' is`, { start: e.start, end: e.end });
       this.host.jsDeclared = undefined;
     }
     else if (e.kind === "call" && e.callee.kind === "member") {
       const method = e.callee.name;
-      const get3 = this.host.cur().types.get(e);
+      const get3 = this.host.typeAt(e);
       result = this.jsMethod(c, method, e.args, get3, `'${name.name}.${method}' gave`, e);
     }
     this.host.emit(`call void @fsh_rt_js_release(ptr ${c})`);

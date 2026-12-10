@@ -128,7 +128,7 @@ export class Numbers<H extends CodegenHost> {
   // Whether an `as` picks members out of a union, checking its tag.
   narrowsUnion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean {
     if (this.widens(e) || this.host.tables.numericAs.has(e)) return false;
-    const from = this.host.cur().coercions.get(e.expr) ?? this.host.cur().types.get(e.expr)!;
+    const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
     return this.host.kindOf(from) === "union";
   }
 
@@ -140,7 +140,7 @@ export class Numbers<H extends CodegenHost> {
   // hold to the refinement.
   refinedAs(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>, refined: Type): string {
     const b = this.host.tables.typing.rec(refined as Exclude<Type, string> as BrandType);
-    const from = this.host.cur().coercions.get(e.expr) ?? this.host.cur().types.get(e.expr)!;
+    const from = this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!;
     let v: string;
     if (from === "bigint") {
       const big = this.host.value(e.expr, false);
@@ -185,7 +185,7 @@ export class Numbers<H extends CodegenHost> {
   // -0 from 0, as JavaScript does.
   mathCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
     const name = (e.callee as Extract<Expr, { kind: "member" }>).name;
-    const type = this.host.cur().types.get(e) as Numeric;
+    const type = this.host.typeAt(e) as Numeric;
     const t = this.host.llvm(type);
     if ((name === "min" || name === "max") && this.host.tables.spreadArgs.has(e.args[0]!)) return this.spreadMath(e, name, type);
     const args = e.args.map((a) => this.host.value(a, false));
@@ -346,7 +346,7 @@ export class Numbers<H extends CodegenHost> {
       }
       this.host.emit(`${result} = call ptr @fsh_rt_int_to_fixed(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${digits})`);
     }
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -382,7 +382,7 @@ export class Numbers<H extends CodegenHost> {
     }
     const result = this.host.temp();
     this.host.emit(`${result} = call ptr @fsh_rt_to_${precision ? "precision" : "exponential"}(double ${wide}, i64 ${digits})`);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -395,7 +395,7 @@ export class Numbers<H extends CodegenHost> {
     if (e.args.length === 0) {
       const v = this.host.written(x, type);
       const made = this.host.pending.at(-1)?.v === v ? this.host.pending.pop() : undefined;
-      if (made !== undefined && !this.host.cur().types.has(e)) this.host.pending.push(made);
+      if (made !== undefined && !this.host.typed(e)) this.host.pending.push(made);
       return v;
     }
     const radix = this.host.value(e.args[0]!, false);
@@ -421,7 +421,7 @@ export class Numbers<H extends CodegenHost> {
       }
       this.host.emit(`${result} = call ptr @fsh_rt_int_radix(i128 ${wide}, i32 ${signed ? 1 : 0}, i64 ${radix})`);
     }
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -509,7 +509,7 @@ export class Numbers<H extends CodegenHost> {
 
   // A SIMD constructor or method the checker recorded, by its operation.
   simdCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, op: string): string {
-    const type = this.host.cur().types.get(e)!;
+    const type = this.host.typeAt(e)!;
     if (op === "make" || op === "splat") {
       const s = this.simdShape(type);
       let lanes: string[] = [];
@@ -721,13 +721,13 @@ export class Numbers<H extends CodegenHost> {
     let chosen: Kept[] = [];
     let taken = new Set<i64>();
     for (const p of parts.shown.toSorted((a, b) => a.at - b.at)) {
-      const type = this.host.cur().types.getById(p.id);
+      const type = this.host.typeById(p.id);
       if (type === undefined || taken.has(p.at)) continue;
       const t = this.host.tables.typing.lower(type);
       const rec = this.host.recOf(t);
       const scalar = t === "boolean" || isNumeric(t) || rec?.kind === "literal";
       const whole = t === "string" || rec?.kind === "array" || rec?.kind === "object" || (rec?.kind === "class" && rec.rust === undefined);
-      if (!scalar && !(whole && p.place && !parts.dirty && this.host.cur().calls.getById(p.id) === undefined)) continue;
+      if (!scalar && !(whole && p.place && !parts.dirty && this.host.callById(p.id) === undefined)) continue;
       taken.add(p.at);
       const slot = this.host.alloca(this.host.llvm(type));
       const ran = this.host.alloca("i1");
@@ -808,7 +808,7 @@ export class Numbers<H extends CodegenHost> {
     this.host.emit(`${ok} = call i32 @fsh_rt_parse_${name === "Number" ? "number" : name === "parseInt" ? "int" : "float"}(${args})`);
     this.host.emit(`${read} = load ${this.host.llvm(number)}, ptr ${out}`);
     this.host.emit(`${found} = icmp ne i32 ${ok}, 0`);
-    const type = this.host.cur().types.get(e) ?? this.host.tables.typing.unionType([number, "null"]);
+    const type = this.host.typeAt(e) ?? this.host.tables.typing.unionType([number, "null"]);
     const result = this.host.temp();
     const line = `${result} = select i1 ${found}, ${this.host.llvm(type)} ${this.host.convert(read, number, type)}, ${this.host.llvm(type)} ${this.host.convert("zeroinitializer", "null", type)}`;
     this.host.emit(line);

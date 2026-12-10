@@ -2,10 +2,11 @@
 // `for (let i = 0; i < xs.length; i++) { ... xs[i] ... }` each `xs[i]` in the body reads below the
 // length the condition has just read.
 import type { LocalId } from "./arenas.fsh";
-import type { Expr, ObjectProp, Param, Stmt } from "./parser.fsh";
-import { forEachChild, type AnyNode, type NodeMap } from "./nodes.fsh";
+import type { Expr, Stmt } from "./parser.fsh";
+import { forEachChild, type AnyNode } from "./nodes.fsh";
+import type { Hir } from "./hir.fsh";
 
-type Locals = NodeMap<Expr | Stmt | Param | ObjectProp, LocalId>;
+type Locals = Hir;
 
 // A counting loop's variable `i`, the array `xs` its condition compares it with, and the integer
 // literal `i` starts at, if it starts at one.
@@ -14,7 +15,7 @@ export type Counting = { i: LocalId; xs: LocalId; name: string; from: bigint | u
 type Proof = { i: LocalId; xs: LocalId; ok: boolean; found: usize[] };
 
 function isLocal(e: Ref<Expr>, locals: Ref<Locals>, id: LocalId): boolean {
-  return e.kind === "ident" && locals.get(e) === id;
+  return e.kind === "ident" && locals.localOf(e.id) === id;
 }
 
 // The shape `for (let i = ...; i < xs.length; i++)` or `i += 1`, or undefined for any other loop.
@@ -22,12 +23,12 @@ export function counting(s: Ref<Stmt>, locals: Ref<Locals>): Counting | undefine
   if (s.kind !== "for" || s.init === undefined || s.test === undefined || s.update === undefined) return undefined;
   const init: Ref<Stmt> = s.init!;
   if (init.kind !== "let" || init.keyword !== "let" || init.declarations.length !== 1 || init.declarations[0]!.target.kind !== "ident") return undefined;
-  const i = locals.get(init);
+  const i = locals.localOf(init.id);
   const test: Ref<Expr> = s.test!;
   if (i === undefined || test.kind !== "binary" || test.op !== "<" || !isLocal(test.left, locals, i)) return undefined;
   const right: Ref<Expr> = test.right;
   if (right.kind !== "member" || right.name !== "length" || right.optional || right.object.kind !== "ident") return undefined;
-  const xs = locals.get(right.object);
+  const xs = locals.localOf(right.object.id);
   const update: Ref<Expr> = s.update!;
   const counts = (update.kind === "update" && update.op === "++" && isLocal(update.operand, locals, i))
     || (update.kind === "assign" && update.op === "+=" && isLocal(update.target, locals, i) && update.value.kind === "int" && update.value.value === 1n);

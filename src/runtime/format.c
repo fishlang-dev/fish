@@ -795,7 +795,9 @@ static void fsh_farg_number(fsh_sb *b, double x) {
 // A scalar as console.log prints it on its own.
 static void fsh_farg_plain(fsh_sb *b, fsh_farg *a) {
   char t[32];
-  fsh_str *text = a->text;
+  // Only these kinds carry text; a number's `text` is never written, and reading it would branch
+  // on uninitialized memory.
+  fsh_str *text = a->kind == FSH_FARG_STRING || a->kind == FSH_FARG_DIGITS || a->kind == FSH_FARG_BIGINT ? a->text : NULL;
   FSH_OPEN(text);
   switch (a->kind) {
     case FSH_FARG_STRING: fsh_sb_put(b, text->bytes, text->length); break;
