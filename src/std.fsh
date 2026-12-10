@@ -524,6 +524,10 @@ const TRANSFORM_NAMES = ["CompressionStream", "DecompressionStream", "TextEncode
 const TRANSFORMS = readText("src/std/transform-streams.fsh");
 // The zlib runtime's whole-buffer run, which fetch's decoding and the compression streams call.
 const ZLIB_RUN = readText("src/std/zlib-run.fsh");
+// permessage-deflate for a program that writes a WebSocket route, over the zlib runtime, and its
+// stubs for every other server, which agree to no compression and so link no zlib.
+const WS_DEFLATE = readText("src/std/ws-deflate.fsh");
+const WS_DEFLATE_NONE = readText("src/std/ws-deflate-none.fsh");
 
 // Html and what a JSX element is read as, for a program that writes one, names Html, or serves HTTP.
 const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr", "__htmlClass", "__htmlStyle"];
@@ -593,7 +597,7 @@ const PROXY_NONE = readText("src/std/proxy-none.fsh");
 // WeakMap and WeakSet over Rc keys, in a program that names one and doesn't declare it.
 const WEAK = readText("src/std/weak.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK + TRANSFORMS + ZLIB_RUN;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK + TRANSFORMS + ZLIB_RUN + WS_DEFLATE + WS_DEFLATE_NONE;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -608,7 +612,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK, TRANSFORMS, ZLIB_RUN]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK, TRANSFORMS, ZLIB_RUN, WS_DEFLATE, WS_DEFLATE_NONE]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -669,6 +673,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let weaks = sections.shift()!;
   let transforms = sections.shift()!;
   let zlibRun = sections.shift()!;
+  let wsDeflate = sections.shift()!;
+  let noWsDeflate = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -784,7 +790,10 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (secure) take(compilation, chosen, tls);
   if (streamed) take(compilation, chosen, streaming);
   if (transformed) take(compilation, chosen, transforms);
-  if (fetchUsed || transformed) take(compilation, chosen, zlibRun);
+  // A WebSocket route is added with a Router's ws or channel method.
+  const socketed = httpUsed && seen.sockets;
+  if (httpUsed) take(compilation, chosen, socketed ? wsDeflate : noWsDeflate);
+  if (fetchUsed || transformed || socketed) take(compilation, chosen, zlibRun);
   if (uses(compilation, seen, arenas, ["Arena"])) take(compilation, chosen, arenas);
   // A class deriving Binary names these in the members the derive writes.
   if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"])) take(compilation, chosen, binaries);
@@ -894,13 +903,14 @@ function renamed(statements: Mut<Stmt[]>, renaming: Ref<Renaming>): void {
 // identifiers and type references write, whether it calls a byte encoder or decoder ('x.toBase64',
 // 'x.toHex', 'u8.fromBase64' or 'u8.fromHex') or names a typed array, whether it writes timeZone as
 // a property, its top-level names, and the C functions it declares.
-type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; zoned: boolean; declared: Set<string>; foreign: Map<string, string> };
+type Seen = { names: Set<string>; encoder: boolean; pattern: boolean; typedArray: boolean; zoned: boolean; sockets: boolean; declared: Set<string>; foreign: Map<string, string> };
 
 function seenIn(written: Ref<Stmt[]>): Seen {
   let names = new Set<string>();
   let encoder = false;
   let pattern = false;
   let zoned = false;
+  let sockets = false;
   walk({ of: "stmts", node: written }, (n) => {
     const name = nameOf(n);
     if (name !== undefined) names.add(name);
@@ -908,6 +918,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
     if (n.of === "expr" && n.node.kind === "matches") pattern = true;
     if (n.of === "expr" && n.node.kind === "member") {
       const m = n.node;
+      if (m.name === "ws" || m.name === "channel") sockets = true;
       if (BYTE_METHODS.includes(m.name) || (BYTE_STATICS.includes(m.name) && m.object.kind === "ident" && (m.object.name === "u8" || m.object.name === "Uint8Array"))) encoder = true;
     }
   });
@@ -915,7 +926,7 @@ function seenIn(written: Ref<Stmt[]>): Seen {
   for (const t of TYPED_ARRAY_NAMES) if (names.has(t)) typedArray = true;
   let declared = new Set<string>();
   for (const s of written) for (const n of declaredNames(s)) declared.add(n);
-  return { names, encoder, pattern, typedArray, zoned, declared, foreign: foreignShapes(written) };
+  return { names, encoder, pattern, typedArray, zoned, sockets, declared, foreign: foreignShapes(written) };
 }
 
 // The property name a member access, an object literal's key or an object type's member writes.
