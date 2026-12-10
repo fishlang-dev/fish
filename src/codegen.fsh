@@ -1721,6 +1721,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A loop's condition and update run again after its body, which may leave first: each C
   // string they make gets its slot in the loop's scope up front, so every way out drops it.
   reserveC(this: Mut<this>, e: Ref<Expr>): void {
+    if (this.resuming !== undefined) return;
     walkWhile({ of: "expr", node: e }, (n) => {
       if (n.of !== "expr") return true;
       const call = n.node;
@@ -1739,12 +1740,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A C string's buffer, owned by the enclosing block as an array of bytes it frees at its end;
   // a scope a match or a pipe opens isn't a block. A loop's condition makes one each time round,
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
-  // holding one can't cross, as Rust's `CString` refuses it.
+  // holding one can't cross, as Rust's `CString` refuses it. In an async function or a generator
+  // the buffer is a temporary of its statement, settled before the statement pauses, so it never
+  // needs a place in the frame.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string {
     const [made, old, refused] = [this.temp(), this.temp(), this.temp()];
     this.transfers().unwinding(`call ptr @fsh_rt_str_cstring(ptr ${s})`, made);
     this.emit(`${refused} = icmp eq ptr ${made}, null`);
     this.lowering().panicIf(refused, "a string holding NUL can't cross to C, which would read only up to it", { start: at.start, end: at.end });
+    if (this.resuming !== undefined) {
+      const buffer = this.temp();
+      this.emit(`${buffer} = insertvalue ${ARRAY} zeroinitializer, ptr ${made}, 0`);
+      this.pending.push({ v: buffer, type: this.tables.typing.arrayType("u8") });
+      return made;
+    }
     let held = this.reserved.get(at);
     if ((held === undefined || held === "")) {
       held = this.alloca(ARRAY);

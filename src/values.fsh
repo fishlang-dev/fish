@@ -701,11 +701,11 @@ export class Expressions<C extends Context> implements Union<C> {
       return { type: YIELD_NOW, what: "'yieldNow'" };
     }
     // `cString(s)`: a pointer to a NUL-terminated copy of `s` for C, which the enclosing block
-    // owns and frees when it ends.
+    // owns and frees when it ends. In an async function or a generator the statement owns it
+    // instead, freeing it before the statement pauses, so only a C call may be given it there.
     if (callee.kind === "ident" && callee.name === "cString" && !this.ctx.byName().has("cString")) {
       if (e.args.length !== 1) throw catalogued("E1006", "expr.cStringArgs", [], e.start, e.end);
-      if (this.ctx.st.generator) throw unsupported("unsupported.cStringInsideGenerators", { start: callee.start, end: callee.end });
-      if (this.ctx.st.async) throw unsupported("unsupported.cStringInsideAsyncFunctions", { start: callee.start, end: callee.end });
+      if ((this.ctx.st.generator || this.ctx.st.async) && !this.ctx.st.cArgs.has(e)) throw catalogued("E1006", "expr.cStringPauses", [], e.start, e.end);
       const t = this.value(e.args[0]!);
       this.coerceAs(e.args[0]!, t, "string", "expr.cStringArg", []);
       return { type: this.ctx.tables().typing.pointerType("u8", false), what: "'cString'" };

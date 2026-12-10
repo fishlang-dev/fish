@@ -197,6 +197,8 @@ export class ContextState {
   matching: boolean[] = [];
   // Whether the body is a closure written inside `unsafe`.
   unsafe: boolean = false;
+  // The `cString(...)` calls written straight as a C function's arguments.
+  cArgs: NodeSet<Expr> = new NodeSet<Expr>();
 }
 
 export interface Context {
