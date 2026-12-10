@@ -30,7 +30,7 @@ import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
 import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
-import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
+import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, WASM_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
@@ -2675,6 +2675,38 @@ export const callsSqlite = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_sqlite_"
 // Whether the IR calls into the time zone half of the runtime, as Date's timeZone option does.
 export const callsZones = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_zone_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_zone_/.test(l));
 
+// Whether the IR calls into the WebAssembly half of the runtime, as std:wasm's plugins do.
+export const callsWasm = (ir: Ref<string[]>) => linesWith(ir, "fsh_rt_wasm_").some((l) => /^\s+(?:%\S+ = )?(?:call|invoke) [^"\n]*@"?fsh_rt_wasm_/.test(l));
+
+// The vendored WebAssembly runtime std:wasm runs plugins in: WAMR's classic interpreter with
+// instruction metering for fuel, software bounds checks so it installs no signal handlers, and no
+// WASI or AOT. Its sources are compiled into a program only when the program loads plugins.
+function wamrDir(): string {
+  return join(sourceRoot(), "vendor", "wamr", "core");
+}
+
+const WAMR_SOURCES = ["iwasm/common/wasm_runtime_common.c", "iwasm/common/wasm_native.c", "iwasm/common/wasm_exec_env.c", "iwasm/common/wasm_memory.c", "iwasm/common/wasm_loader_common.c", "iwasm/common/wasm_blocking_op.c", "iwasm/common/wasm_shared_memory.c", "iwasm/common/wasm_c_api.c", "iwasm/interpreter/wasm_loader.c", "iwasm/interpreter/wasm_runtime.c", "iwasm/interpreter/wasm_interp_classic.c", "shared/utils/bh_assert.c", "shared/utils/bh_bitmap.c", "shared/utils/bh_common.c", "shared/utils/bh_hashmap.c", "shared/utils/bh_leb128.c", "shared/utils/bh_list.c", "shared/utils/bh_log.c", "shared/utils/bh_queue.c", "shared/utils/bh_vector.c", "shared/utils/runtime_timer.c", "shared/mem-alloc/mem_alloc.c", "shared/mem-alloc/ems/ems_alloc.c", "shared/mem-alloc/ems/ems_gc.c", "shared/mem-alloc/ems/ems_hmu.c", "shared/mem-alloc/ems/ems_kfc.c", "shared/platform/common/posix/posix_clock.c", "shared/platform/common/posix/posix_malloc.c", "shared/platform/common/posix/posix_memmap.c", "shared/platform/common/posix/posix_thread.c", "shared/platform/common/posix/posix_time.c", "shared/platform/common/memory/mremap.c", "shared/platform/common/libc-util/libc_errno.c"];
+
+// std:wasm's glue and the runtime's sources as units for `target`, which must be macOS or Linux
+// on ARM64 or x86-64, the platforms the runtime is vendored for.
+/** @throws {IoError} */
+function wasmUnits(target: Ref<Target>, flags: Ref<string[]>): Unit[] {
+  const triple = target.triple !== "" ? target.triple : hostTriple() ?? "";
+  const cpu = triple.startsWith("aarch64") || triple.startsWith("arm64") ? "AARCH64" : triple.startsWith("x86_64") ? "X86_64" : "";
+  if (cpu === "" || isWasm(triple) || isWindows(triple) || isBareMetal(triple)) throw new IoError(`fishc build: std:wasm's plugin runtime isn't built for ${triple === "" ? "this machine" : triple}; build for macOS or Linux on ARM64 or x86-64`);
+  const platform = triple.includes("-apple-") ? "darwin" : "linux";
+  const core = wamrDir();
+  const defines = ["-DBH_MALLOC=wasm_runtime_malloc", "-DBH_FREE=wasm_runtime_free", `-DBH_PLATFORM_${platform.toUpperCase()}`, `-DBUILD_TARGET_${cpu}`, "-DWASM_ENABLE_INTERP=1", "-DWASM_ENABLE_FAST_INTERP=0", "-DWASM_ENABLE_AOT=0", "-DWASM_ENABLE_LIBC_BUILTIN=0", "-DWASM_ENABLE_LIBC_WASI=0", "-DWASM_ENABLE_INSTRUCTION_METERING=1", "-DWASM_ENABLE_BULK_MEMORY=1", "-DWASM_ENABLE_REF_TYPES=1", "-DWASM_DISABLE_HW_BOUND_CHECK=1", "-DWASM_DISABLE_STACK_HW_BOUND_CHECK=1", "-DWASM_DISABLE_WAKEUP_BLOCKING_OP=1"];
+  let includes: string[] = [];
+  for (const dir of ["", "iwasm/include", "iwasm/common", "iwasm/interpreter", "shared/utils", "shared/mem-alloc", `shared/platform/${platform}`, "shared/platform/include", "shared/platform/common/libc-util"]) includes.push(`-I${join(core, dir)}`);
+  const inputs = files(core);
+  let units: Unit[] = [{ name: "wasm", args: ["-x", "c", "-", ...flags, ...defines, ...includes, "-w"], stdin: WASM_NATIVE, inputs: inputs.clone() }];
+  for (const source of [...WAMR_SOURCES, `shared/platform/${platform}/platform_init.c`]) units.push({ name: `wamr-${basename(source, ".c")}`, args: ["-x", "c", join(core, source), ...flags, ...defines, ...includes, "-w"], inputs: inputs.clone() });
+  const invoke = join(core, "iwasm", "common", "arch", cpu === "AARCH64" ? "invokeNative_aarch64.s" : "invokeNative_em64.s");
+  units.push({ name: "wamr-invoke", args: ["-x", "assembler-with-cpp", invoke, ...flags, ...defines, "-w"], inputs });
+  return units;
+}
+
 // What links OpenSSL into a program calling the TLS runtime, when it was found, without which the
 // runtime's TLS calls say how to install it, zlib into one calling the zlib runtime, libbrotlienc
 // and libbrotlidec into one calling the brotli runtime, and the system's SQLite into one calling the SQLite runtime.
@@ -2730,10 +2762,11 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const sqlite: Unit[] = callsSqlite(ir) ? [{ name: "sqlite", args: ["-x", "c", "-", ...flags], stdin: SQLITE_NATIVE, inputs: [] }] : [];
   const unicode: Unit[] = callsUnicode(ir) ? [{ name: "unicode", args: ["-x", "c", "-", ...flags], stdin: UNICODE_NATIVE, inputs: [] }] : [];
   const zones: Unit[] = callsZones(ir) ? [{ name: "zones", args: ["-x", "c", "-", ...flags], stdin: ZONES_NATIVE, inputs: [] }] : [];
+  const wasm: Unit[] = callsWasm(ir) ? wasmUnits(target, flags) : [];
   const shim = cShimLines(ir);
   const identity: Unit[] = callsIdentity(ir) ? [{ name: "identity", args: ["-x", "c", "-", ...flags], stdin: identitySource(ir, target.package), inputs: [] }] : [];
   const c: Unit[] = shim.length > 0 ? [{ name: "cshim", args: ["-x", "c", "-", ...flags, "-w", "-fno-builtin"], stdin: ["#include <stddef.h>", "#include <stdint.h>", ...shim, ""].join("\n"), inputs: [] }] : [];
-  return [runtime, ...engine, ...zlib, ...brotli, ...image, ...sqlite, ...unicode, ...zones, ...c, ...identity];
+  return [runtime, ...engine, ...zlib, ...brotli, ...image, ...sqlite, ...unicode, ...zones, ...wasm, ...c, ...identity];
 }
 
 // Whether the program reads process.build, whose values a unit of their own gives at link time, so

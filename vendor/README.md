@@ -40,6 +40,22 @@ links the system's `-lz`.
 - Contents: `LICENSE`, `zlib.h`, `zconf.h`, `gzguts.h`, and the sources and headers of `adler32`,
   `crc32`, `deflate`, `inffast`, `inflate`, `inftrees`, `trees` and `zutil`, unmodified.
 
+## wamr
+
+WebAssembly Micro Runtime 2.4.6's classic interpreter, compiled into a program that loads
+std:wasm plugins, for macOS and Linux on ARM64 and x86-64.
+
+- Source: https://github.com/bytecodealliance/wasm-micro-runtime/tree/0fa421193212b3fb45c7f59ec53662cc2851fcc7 (tag WAMR-2.4.6)
+- Licence: Apache-2.0 WITH LLVM-exception (`wamr/LICENSE`)
+- Contents: `core/config.h`, `core/version.h`, and from `core/` the interpreter
+  (`iwasm/interpreter` minus the fast interpreter and the mini loader), `iwasm/common` minus
+  `wasm_application.c` and the GC directory, the AArch64 and x86-64 `invokeNative` stubs,
+  `iwasm/include`, `shared/utils` minus `uncommon`, `shared/mem-alloc`, the Darwin and Linux
+  platforms with the POSIX clock, malloc, memmap, thread and time files, `common/memory` and
+  `common/libc-util`, plus the two headers the common sources include unconditionally,
+  `iwasm/aot/aot_runtime.h` and `iwasm/compilation/aot.h`, at upstream paths, unmodified. The
+  build flags are in `wasmUnits` in `src/main.fsh`.
+
 ## Updating
 
 Fetch the same paths at a newer commit, re-apply the local change if upstream hasn't fixed
