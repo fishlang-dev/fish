@@ -105,6 +105,7 @@ export const UTILITIES = new Map<string, [usize, string, usize[], boolean]>([
   ["Lowercase", [1, 'Lowercase<"A">', [0], false]],
   ["Capitalize", [1, 'Capitalize<"a">', [0], false]],
   ["Uncapitalize", [1, 'Uncapitalize<"A">', [0], false]],
+  ["Equal", [2, "Equal<A, B>", [0, 1], true]],
 ]);
 
 type Spelled = { quasis: string[]; holes: Hole[] };
@@ -133,6 +134,12 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
   private concreteOf(this: Mut<this>, t: Type): Type | undefined {
     const r = this.recOf(t);
     return r !== undefined && r.kind === "param" ? r.concrete : undefined;
+  }
+
+  // t, or the type a type parameter given one stands for.
+  private settled(this: Mut<this>, t: Type): Type {
+    const concrete = this.concreteOf(t);
+    return concrete === undefined ? t : this.settled(concrete);
   }
 
   // The fields a type-level function reads: an object type's, or a class's public fields, which
@@ -316,6 +323,10 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       case "Parameters": return this.parametersType(first, at);
       case "ConstructorParameters": throw catalogued("E0114", "typefns.constructorParametersClass", [this.typing().show(first)], at.start, at.end);
       case "Awaited": return this.awaitedType(first);
+      case "Equal": {
+        const same = this.settled(first) === this.settled(args[1]!);
+        return this.typing().literalType(same);
+      }
       default: return this.intrinsic(name, first, at);
     }
   }
