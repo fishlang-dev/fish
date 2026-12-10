@@ -10,6 +10,7 @@ import type { RustDependency } from "./manifest.fsh";
 import type { RustCrate } from "./modules.fsh";
 import { crossed, dropSymbol, rustClassOf, rustInstanceSymbol, rustSymbol, trusted, type Crossing, type RustName } from "./rust.fsh";
 import { cacheDir } from "./target.fsh";
+import { typeParamsOf } from "./generics.fsh";
 
 // Rust functions reach Fish through a shim crate fishc generates: one `extern "C"` function per
 // Rust function the program declares, which catches a panic and hands its message back to the
@@ -34,7 +35,7 @@ export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim 
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
     if (b.rust === undefined) continue;
-    const symbol = rustInstanceSymbol(b.rust, (b.typeParams?.length ?? 0) > 0, i.symbol);
+    const symbol = rustInstanceSymbol(b.rust, i.symbol);
     if (!seen.has(symbol)) seen.set(symbol, id);
   }
   const called = [...seen.values()];
@@ -184,6 +185,7 @@ function rustType(c: Ref<Crossing>): string {
     case "option":
       return `Option<${rustType(c.of)}>`;
   }
+  return "";
 }
 
 // The C parameters of the shim a crossing value takes, as Rust declares them.
@@ -314,11 +316,10 @@ function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, Rus
   const rust: Ref<RustName | undefined> = b.rust;
   if (rust === undefined) throw new Error("internal error: a Rust shim for a function that isn't Rust");
   const { crate, path } = trusted(rust);
-  const typeParams = b.typeParams ?? [];
-  const symbol = rustInstanceSymbol(rust, typeParams.length > 0, i.symbol);
+  const symbol = rustInstanceSymbol(rust, i.symbol);
   // A generic one's type arguments, in the declaration's order, as the Rust types they are.
   let typeArgs: string[] = [];
-  for (const p of typeParams) {
+  for (const p of typeParamsOf(b)) {
     const c = crossed(tables.typing, i.bindings.get(p.name)!, true);
     for (const k of classesIn(c)) types.set(typePath(k), { ...k });
     typeArgs.push(rustType(c));

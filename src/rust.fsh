@@ -41,11 +41,12 @@ export function trusted(name: Ref<RustName>): RustName {
 // The shim symbol of one instance of a Rust function, named `instance`: a generic one's, named
 // `f#<digest>`, is its function's symbol with `_g` and the digest after it, which no plain
 // function's symbol can be, since each part of those is spelled after its length.
-export function rustInstanceSymbol(name: Ref<RustName>, generic: boolean, instance: string): string {
+export function rustInstanceSymbol(name: Ref<RustName>, instance: string): string {
   const own = trusted(name).symbol;
-  if (!generic) return own;
-  const suffix = instance.slice(instance.indexOf("#") + 1).replace(/\./g, "_");
-  assert(instance.includes("#") && /^[A-Za-z0-9_]+$/.test(suffix), `internal error: a generic Rust function's instance has no digest: ${instance}`);
+  const at = instance.indexOf("#");
+  if (at < 0) return own;
+  const suffix = instance.slice(at + 1).replace(/\./g, "_");
+  assert(/^[A-Za-z0-9_]+$/.test(suffix), `internal error: a generic Rust function's instance has no digest: ${instance}`);
   return `${own}_g${suffix}`;
 }
 

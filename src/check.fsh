@@ -3246,12 +3246,12 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (f.generator === true || f.async === true) throw catalogued("E1004", f.async === true ? "check.rustAsync" : "check.rustGenerator", [f.name], f.start, f.end);
     for (const p of f.params) if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("unsupported.restOptionalDefaultAndComptimeParameters", p);
     if (f.returnType === undefined && !constructor) throw catalogued("E1004", "check.rustReturnType", [f.name], f.start, f.end);
-    const typeParams = f.typeParams ?? [];
+    const typeParams = typeParamsOf(f);
     let scope = this.instancing().scopeOf(id);
     // A generic one gets a shim per set of type arguments it is called with, as only then is what
     // crosses known; its definition, never compiled, is typed only from its declaration.
     if (typeParams.length > 0 && !this.tables.arenas.instanceOf(id).concrete) {
-      const params = this.instancing().paramTypes(id, scope);
+      const params = this.instancing().paramTypes(id, scope.clone());
       const returns = constructor ? f.owner! : f.returnType !== undefined ? this.resolver().resolveIn(scope, f.returnType) : "void";
       let record = this.tables.arenas.instanceMut(id);
       record.signature = [...params];
@@ -3279,7 +3279,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
         record.throws = error;
       }
     }
-    const params = this.instancing().paramTypes(id, scope);
+    const params = this.instancing().paramTypes(id, scope.clone());
     for (let i: usize = 0; i < f.params.length; i++) this.crossesToRust(params[i]!, false, f.name, f.params[i]!);
     {
       let made = this.tables.arenas.instanceMut(id);
@@ -3300,7 +3300,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     for (const t of params) shown.push(this.tables.typing.show(t));
     const throws = this.tables.arenas.instanceOf(id).throws;
     const types = `(${shown.join(", ")}): ${this.tables.typing.show(gives)}${throws !== undefined ? ` throws ${this.tables.typing.show(throws)}` : ""}`;
-    const symbol = rustInstanceSymbol(f.rust!, typeParams.length > 0, this.tables.arenas.instanceOf(id).symbol);
+    const symbol = rustInstanceSymbol(f.rust!, this.tables.arenas.instanceOf(id).symbol);
     const other = this.rustTypes.get(symbol);
     if (other !== undefined && other !== types) throw catalogued("E1004", "check.rustDeclaredElsewhere", [f.rust!.crate, f.rust!.path, other], f.start, f.end);
     this.rustTypes.set(symbol, types);
