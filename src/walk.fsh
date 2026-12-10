@@ -7362,6 +7362,9 @@ function fieldsOfJsName(n: Ref<JsName>): QuoteField[] {
     }
     out.push({ name: "overloads", value: { kind: "list", items: items147 } });
   }
+  if (n.declared !== undefined) {
+    out.push({ name: "declared", value: { kind: "text", value: n.declared } });
+  }
   return out;
 }
 

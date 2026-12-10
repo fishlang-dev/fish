@@ -4859,7 +4859,7 @@ export function cloneInterface(n: Ref<Interface>): Interface {
 }
 
 export function cloneJsName(n: Ref<JsName>): JsName {
-  return { module: n.module, package: n.package, name: n.name, const: n.const, overloads: n.overloads !== undefined ? n.overloads!.map((x1) => cloneFunc(x1)) : undefined };
+  return { module: n.module, package: n.package, name: n.name, const: n.const, overloads: n.overloads !== undefined ? n.overloads!.map((x1) => cloneFunc(x1)) : undefined, declared: n.declared };
 }
 
 export function cloneFunc(n: Ref<Func>): Func {

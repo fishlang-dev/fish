@@ -332,7 +332,10 @@ export class Evaluation<H extends CodegenHost> {
         if (exported !== undefined) {
           const jsExport2 = this.jsValues().jsExport(exported, { start: e.start, end: e.end });
           const get8 = this.host.typeAt(e)!;
-          return this.host.fromJs(jsExport2, get8, `'${exported.name}' from '${exported.module}' is`, { start: e.start, end: e.end });
+          this.host.jsDeclared = exported.declared;
+          const read = this.host.fromJs(jsExport2, get8, `'${exported.name}' from '${exported.module}' is`, { start: e.start, end: e.end });
+          this.host.jsDeclared = undefined;
+          return read;
         }
         // `undefined` is the empty value, unless a variable takes the name.
         if (this.host.localAt(e) === undefined) return "zeroinitializer";
@@ -418,12 +421,16 @@ export class Evaluation<H extends CodegenHost> {
         const made = this.host.tables.jsNews.get(e);
         if (made !== undefined) {
           const c = this.jsValues().jsExport(made, { start: e.start, end: e.end });
+          this.jsValues().jsCallable(c, made, "a class", { start: e.start, end: e.end });
           const none: Expr[] = [];
           const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e)), this.host.temp()];
           const line6 = `call ptr @fsh_rt_js_new(ptr ${c}, i64 ${e.args !== undefined ? e.args.length : 0}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
           this.transfers().unwinding(line6, box);
           const get12 = this.host.typeAt(e)!;
-          return this.host.fromJs(box, get12, `'new ${made.name}' from '${made.module}' gave`, { start: e.start, end: e.end });
+          this.host.jsDeclared = made.declared;
+          const read = this.host.fromJs(box, get12, `'new ${made.name}' from '${made.module}' gave`, { start: e.start, end: e.end });
+          this.host.jsDeclared = undefined;
+          return read;
         }
         const get19 = this.host.typeAt(e);
         const newed = this.host.recOf(get19);
