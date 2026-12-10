@@ -112,6 +112,21 @@ test("a type error inside a test block is reported, though a build leaves the bl
   removed(dir);
 });
 
+test("a document's syntax errors are each reported, with what checking the rest of it finds", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'function a(): void {\n  let x = ;\n}\nfunction b(): i64 {\n  return "s";\n}\nfunction c(): void {\n  const y = 1 "a";\n}\n';
+  const path = file(dir, "editing.fsh", src);
+  let found: string[] = [];
+  try {
+    for (const d of diagnose(cachedSession(), path, src, new Map<string, string>(), undefined).diagnostics) found.push(`${d.range.start.line + 1}: ${d.message}`);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  found.sort();
+  same(found.join("\n"), "2: expected an expression, found ';'\n5: type '\"s\"' is not assignable to return type 'i64'\n8: expected ';', found a string literal", "the diagnostics");
+  removed(dir);
+});
+
 test("imported files are read through the reader given", () => {
   const dir = scratch("fishc-lsp-");
   file(dir, "lib.fsh", "export function two(): i64 { return 2; }\n");
