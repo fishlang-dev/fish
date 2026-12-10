@@ -36,7 +36,7 @@ export function comparison(original: Ref<Outcome>, port: Ref<Outcome>): Comparis
 }
 
 /** @throws {IoError} */
-function outcomeOf(command: string[], input: u8[]): Outcome {
+export function outcomeOf(command: string[], input: u8[]): Outcome {
   const run = Bun.spawnSync(command, { stdin: input });
   const decoder = new TextDecoder();
   const exit = run.signalCode !== null ? `signal ${run.signalCode!}` : `${run.exitCode ?? 1}`;

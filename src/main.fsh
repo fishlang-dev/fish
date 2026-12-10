@@ -79,6 +79,7 @@ import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
 import { clientOf, typesOf } from "./client.fsh";
 import { bindHeader, type Bound } from "./bindc.fsh";
 import { bindCrate } from "./bindrust.fsh";
+import { compareC, portCFile, portNotes } from "./portc.fsh";
 import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
@@ -3597,6 +3598,23 @@ function bindFile(header: string, out: string | undefined, flags: string[]): nev
   return process.exit(0);
 }
 
+// `fishc port --from-c`: the C file's port written to `out` or printed, the functions it leaves
+// out and its pointer suggestions on stderr, then with `compare` the C file's tests run against
+// both builds.
+function portFromC(file: string, out: string | undefined, compare: string | undefined, flags: string[]): never {
+  const cc = process.env.CC ?? "clang";
+  try {
+    const port = portCFile(file, cc, flags.clone());
+    if (out === undefined && compare === undefined) process.stdout.write(port.source);
+    else if (out !== undefined) writeFileSync(out!, port.source);
+    for (const line of portNotes(port)) console.error(line);
+    if (compare !== undefined) process.exit(compareC(file, compare!, port, cc, flags));
+  } catch (e) {
+    fail(`fishc port: ${e instanceof Error ? e.message : (e as { message: string }).message}`);
+  }
+  return process.exit(0);
+}
+
 // `fishc bind rust`: the bindings of a crate the package in the current directory, or one above
 // it, lists under [rust-dependencies], written to `out` or printed.
 function bindRust(crate: string, out: string | undefined): never {
@@ -4893,6 +4911,7 @@ async function main(): Promise<void> {
           "try": { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
+          "from-c": { type: "string" },
           tests: { type: "boolean" },
           "node-std": { type: "boolean" },
           deps: { type: "boolean" },
@@ -5330,6 +5349,10 @@ async function main(): Promise<void> {
       console.log(format === "json" ? indented(JSON.stringify(report)) : format === "md" ? formatReportMarkdown(report) : formatReport(report));
     }
     process.exit(0);
+  }
+  if (command === "port" && values["from-c"] !== undefined) {
+    if (flags.some((k) => k !== "from-c" && k !== "out" && k !== "compare" && k !== "panic")) fail(usageOf("port"));
+    portFromC(values["from-c"]!, values.out, values.compare, positionals.slice(1));
   }
   if (command === "port") {
     if (positionals.length !== 2 || (values.skeleton !== true && values.tests !== true) || flags.some((k) => k !== "skeleton" && k !== "tests" && k !== "out" && k !== "panic")) fail(usageOf("port"));
