@@ -158,7 +158,7 @@ function fixedCount(src: string): usize {
 }
 
 test("A1 makes a var const when nothing assigns it again, and let otherwise", () => {
-  list(found("var a = 1;\nvar b = 2;\nb = 3;\nvar c;\nfor (var i = 0; i < 3; i++) {}\n"), ["auto A1 var", "auto A1 var", "guided G7 b = 3", "auto A1 var", "auto A1 var"], "hits");
+  list(found("var a = 1;\nvar b = 2;\nb = 3;\nvar c;\nfor (var i = 0; i < 3; i++) {}\n"), ["auto A1 var", "auto A1 var", "auto A1 var", "auto A1 var"], "hits");
   same(fixed("var a = 1;\nvar b = 2;\nb = 3;\nvar c;\nfor (var i = 0; i < 3; i++) {}\nvar [d, e] = f;\n[d] = g;\n"), "const a = 1;\nlet b = 2;\nb = 3;\nlet c;\nfor (let i = 0; i < 3; i++) {}\nlet [d, e] = f;\n[d] = g;\n", "fixed");
   list(found("declare var g: number;\nlet h = 1;\nconst k = 2;\n"), [], "no var");
 });
@@ -459,9 +459,8 @@ test("G6 and R3 leave a dictionary: a name declared with an index signature, 'Re
   list(all.map((h) => `${h.rule} ${spanned(src, h)}`), ["G6 this.items[k]", "R3 delete c.x", "G6 c[k]", "G6 k in c"], "hits");
 });
 
-test("G7 reports top-level code with side effects, suggesting main() or a Lazy", () => {
-  list(guidedIn('"use strict";\nsetup();\nfunction main() {}\nmain();\nmain().catch(report);\n'), ["G7 setup()"], "hits");
-  same(messageOf("setup();\n", "G7"), "top-level code runs when the module loads, which Fish doesn't do; move it into 'main()', or into a 'Lazy<T>' for a value made once", "the message");
+test("top-level code is no guided hit, since it runs at start-up", () => {
+  list(guidedIn('"use strict";\nsetup();\nfunction main() {}\nmain();\n'), [], "hits");
 });
 
 test("G8 reports isNaN of a parse, direct or through a name, and leaves isNaN of a plain value", () => {

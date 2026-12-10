@@ -95,6 +95,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("compression", IN_STD("std:compress's compress"));
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
+  add(m, ["apicache", "@fastify/caching"], IN_STD("std:httpcache's cache"));
   add(m, ["@pollyjs/core", "nock-record"], IN_STD("std:cassette's cassette, fetch recorded once and replayed offline"));
   add(m, ["k6", "@types/k6", "autocannon", "artillery"], IN_STD("fishc load, running a k6-style scenario with std:load's check"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
@@ -147,6 +148,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["heap-js", "tinyqueue", "js-priority-queue", "fastpriorityqueue", "@datastructures-js/priority-queue"], IN_STD("std:collections's PriorityQueue"));
   add(m, ["sorted-btree", "bintrees", "functional-red-black-tree", "@js-sdsl/ordered-map", "@js-sdsl/ordered-set"], IN_STD("std:collections's SortedMap and SortedSet"));
   add(m, ["bitset", "fastbitset", "typedfastbitset", "bitset.js"], IN_STD("std:collections's BitSet"));
+  add(m, ["immutable", "mori", "hamt_plus", "@collectable/core"], IN_STD("std:collections's PersistentList and PersistentMap"));
   m.set("cookie-signature", IN_STD("std:auth's signToken and verifyToken, which also expire and carry a purpose"));
   add(m, ["otplib", "speakeasy", "otpauth", "node-2fa"], IN_STD("std:auth's totp, verifyTotp, totpSecret and totpUri"));
   add(m, ["hi-base32", "base32-encode", "base32-decode", "rfc4648", "base32.js"], IN_STD("std:encoding's toBase32 and fromBase32"));

@@ -113,3 +113,51 @@ test("a version with no release, or that isn't a version, is refused", () => {
   assert(none.code === 2 && none.err.includes("has no release yet"), none.err);
   removed(dir);
 });
+
+// `fishc <args>` run in a package under `dir` pinning `toolchain`, with releases and home there too.
+function pinnedRun(dir: string, toolchain: string, args: string[]): Run {
+  const pkg = join(dir, "pkg");
+  try {
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, "fish.toml"), `[package]\nname = "pinned"\nversion = "1.0.0"\ntoolchain = "${toolchain}"\n`);
+  } catch (e) {
+    assert(false, `can't write the package: ${e.message}`);
+  }
+  const env = [`FISHC_RELEASES=${join(dir, "releases")}`, `FISHC_HOME=${join(dir, "home")}`, `FISHC_BIN_DIR=${join(dir, "bin")}`];
+  const run = spawnSync("env", [...env, fishcPath(), ...args], { cwd: pkg });
+  const d = new TextDecoder();
+  return { code: run.status ?? -1, out: d.decode(run.stdout), err: d.decode(run.stderr) };
+}
+
+test("a package's toolchain pin runs that release in place of this fishc, fetched once", () => {
+  const dir = scratch("fish-toolchain-");
+  released(dir, "9.8.7", false);
+  const first = pinnedRun(dir, "9.8.7", ["--version"]);
+  assert(first.code === 0 && first.out === "fishc 9.8.7\n", first.out + first.err);
+  assert(first.err.includes("fish.toml pins fishc 9.8.7; downloading it"), first.err);
+  assert(existsSync(join(dir, "home", `fishc-9.8.7-${releaseTarget(process.arch, process.platform)!}`, "bin", "fishc")), "not unpacked");
+  assert(!existsSync(join(dir, "bin", "fishc")), "the global link was moved");
+  const again = pinnedRun(dir, "9.8.7", ["build"]);
+  assert(again.code === 0 && again.out === "fishc 9.8.7\n" && !again.err.includes("downloading"), again.out + again.err);
+  removed(dir);
+});
+
+test("a pin whose download fails its sha256 or has no release runs nothing", () => {
+  const dir = scratch("fish-toolchain-");
+  released(dir, "9.8.6", true);
+  const corrupt = pinnedRun(dir, "9.8.6", ["--version"]);
+  assert(corrupt.code === 2 && corrupt.err.includes("pins fishc 9.8.6") && corrupt.err.includes("has sha256"), corrupt.err);
+  const missing = pinnedRun(dir, "9.9.9", ["--version"]);
+  assert(missing.code === 2 && missing.err.includes("there is no v9.9.9 build"), missing.err);
+  removed(dir);
+});
+
+test("a malformed pin is refused where it is written, and upgrade ignores the pin", () => {
+  const dir = scratch("fish-toolchain-");
+  const bad = pinnedRun(dir, "latest", ["--version"]);
+  assert(bad.code === 1 && bad.err.includes("fish.toml:4:13") && bad.err.includes("'latest' isn't a fishc version"), bad.err);
+  released(dir, "9.8.7", false);
+  const up = pinnedRun(dir, "9.9.9", ["upgrade", "9.8.7"]);
+  assert(up.code === 0 && up.out.includes("installed"), up.out + up.err);
+  removed(dir);
+});

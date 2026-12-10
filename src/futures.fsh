@@ -6,6 +6,7 @@ import { made } from "./match.fsh";
 import { cEnumMembers, SLEEP, YIELD_NOW, type ArrayType, type FutureType, type HandleType, type GeneratorType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
 import { type CodegenHost, CLOSING, Resume, UNWINDS, cStructOf, crossed, crossing, enumValue, onPath, quoted, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
+import { START_UP } from "./startup.fsh";
 
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
 // step.
@@ -232,21 +233,22 @@ export class Futures<H extends CodegenHost> {
     const { from, to, wrapper, param, via } = raise;
     if (via === undefined) {
       const convert2 = this.host.convert(error, from, to);
-      this.route(convert2, to);
+      this.route(convert2, to, { start: at.start, end: at.end });
       return;
     }
     // Wrapped by the error class's static `from` first.
     const list = [`${this.host.llvm(param!)} ${this.host.convert(error, from, param!)}`];
     const wrapped = this.transfers().invoke(via, undefined, list)!;
     const convert3 = this.host.convert(wrapped, wrapper!, to);
-    this.route(convert3, to);
+    this.route(convert3, to, { start: at.start, end: at.end });
   }
 
   // Sends an error of type `to` to the innermost catch, through any `finally` in between, or
   // else leaves the function with it.
   // What the statement made so far, and what the scopes left own, are dropped on the way; in a
-  // match arm's block, so are the values pending in the expressions it leaves.
-  route(this: Mut<this>, error: string, to: Type): void {
+  // match arm's block, so are the values pending in the expressions it leaves. `site` is where it
+  // was raised, when that is known.
+  route(this: Mut<this>, error: string, to: Type, site: Span | undefined = undefined): void {
     // The innermost `finally`, when there is one; with none, `at` is never read.
     const at = this.host.finallies.length > 0 ? this.host.finallies.length - 1 : 0;
     const toRegion = this.host.finallies.length > 0 && this.host.handlers.length <= this.host.finallies[at]!.handlers;
@@ -268,6 +270,21 @@ export class Futures<H extends CodegenHost> {
     if (handler !== undefined) {
       this.host.emit(`store ${this.host.llvm(to)} ${error}, ptr ${handler.slot}`);
       this.host.emit(`br label %${handler.label}`);
+      return;
+    }
+    // Nothing calls the start-up code to take its error, so it panics.
+    const body = this.host.bodyAt(this.host.current);
+    const starting = body.name === START_UP && body.closure === undefined;
+    const place = site !== undefined ? site : { start: body.start, end: body.end };
+    if (starting) {
+      const prefix = this.host.text("uncaught error at start-up: ");
+      const shown = this.host.inspect(error, to);
+      const said = this.host.concat(prefix, shown);
+      const line = `call void @fsh_rt_panic_assert(ptr ${this.host.panicAt(place)}, ptr ${said})`;
+      this.transfers().unwinding(line);
+      this.host.emit("unreachable");
+      const after = this.host.label();
+      this.host.startBlock(after);
       return;
     }
     if (this.host.cur().future !== undefined) {

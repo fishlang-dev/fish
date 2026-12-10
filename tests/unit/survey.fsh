@@ -114,7 +114,7 @@ test("each rule counts what the sample shows", () => {
   list(nonzero(survey(sample())), sorted([
     "parse: 1", "R1: 1", "R2: 1", "R3: 1", "declarators: 1",
     "decorators: 1",
-    "G1: 3", "G6: 1", "G7: 1", "G8: 1", "G10: 1", "A1: 1", "A2: 1", "A3: 1", "A4: 1", "A8: 1", "A9: 1",
+    "G1: 3", "G6: 1", "G8: 1", "G10: 1", "A1: 1", "A2: 1", "A3: 1", "A4: 1", "A8: 1", "A9: 1",
   ]), "counts");
 });
 
@@ -199,7 +199,7 @@ test("forms that look alike are told apart", () => {
   countsAre("const g = function* () { yield 1; };\n", ["generatorExpressions: 1"]);
   countsAre("declare const DEV: boolean;\nlet a = 1;\nexport let b = 2;\nfor (const x of [1]) {}\n", ["A4: 2"]);
   countsAre("export function f(): i64 { return 1; }\nexport const x = 1;\nexport interface I {}\n", []);
-  countsAre('"use strict";\nsetup();\n', ["G7: 1"]);
+  countsAre('"use strict";\nsetup();\n', []);
   countsAre("for (const [k, v] of m) {}\nfor (const { x, y: z } of ps) {}\nfor (const [a = 1, [b], ...c] of q) {}\nfor await (const { d: { e } = f, ...g } of r) {}\n", []);
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
@@ -350,7 +350,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 63, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 64, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -422,7 +422,7 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
 });
 
 function big(): string {
-  return "const xs = new WeakMap();\n".repeat(10);
+  return 'declare module "m" {}\n'.repeat(10);
 }
 
 function steps(r: Ref<Ranking>): string[] {
@@ -434,7 +434,7 @@ test("the curve picks the feature freeing the most lines first, and frees a file
   const two = project([["d.ts", "function main(): void {}\n"]]);
   const r = ranked([one, two]);
   same(`${r.curve.start.files} ${r.curve.start.lines} ${r.curve.start.share}`, "1 1 7.1", "the start");
-  list(steps(r), ["WeakMap and WeakSet over Rc 1 10 78.5", "for...in 2 3 100"], "the steps");
+  list(steps(r), ["Namespaces 1 10 78.5", "for...in 2 3 100"], "the steps");
   const second: Ref<{ rules: string[]; files: usize; lines: usize }> = r.curve.steps[1]!;
   same(`${second.rules.join(",")} ${second.files} ${second.lines}`, "forIn 2 3", "the second step");
   same(r.repos.map((x) => `${x.files}`).join(", "), "3, 1", "the repos' files");
@@ -465,7 +465,7 @@ test("unread files are left out of the steps but not the shares, and the self cu
   const self = project([["s.ts", "for (k in o) {}\n"]]);
   const r = ranked([repo], self);
   same(`${r.repos[0]!.unread.files} ${r.repos[0]!.unread.lines}`, "2 3", "unread");
-  list(r.curve.steps.map((s) => `${s.feature} ${s.portable.share}`), ["WeakMap and WeakSet over Rc 76.9"], "the steps");
+  list(r.curve.steps.map((s) => `${s.feature} ${s.portable.share}`), ["Namespaces 76.9"], "the steps");
   list(r.curve.unread.map((u) => `${u.feature} ${u.files} ${u.lines}`), ["parser gaps 2 3"], "unread");
   assert(formatRanking(r).includes("also waiting, in files Fish couldn't read"), formatRanking(r));
   list(selfSteps(r), ["for...in 100"], "the self steps");
@@ -520,9 +520,9 @@ function planShown(s: Ref<Step>): string {
 }
 
 test("a plan names each feature's item and whether it is done", () => {
-  const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **WeakMap and WeakSet over Rc** - weak\n  - [x] 9b. **for...in** - keys\n"]]);
+  const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **Namespaces** - modules\n  - [x] 9b. **for...in** - keys\n"]]);
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["WeakMap and WeakSet over Rc: 7 false", "for...in: 9b true"]), "the plan items");
+  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["Namespaces: 7 false", "for...in: 9b true"]), "the plan items");
   assert(formatRanking(r, true).includes("(plan item 9b, done)"), formatRanking(r, true));
   done(dir);
   const crlf = project([["plan.md", "- [ ] 1. **`for...in`** - keys\r\n- [x]  2.  **Regex**\r\n- [ ] 3. **Regex**\r\n"]]);
@@ -574,7 +574,7 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
   const a = project([["a.ts", big()]]);
   const s = project([["s.ts", "const o = { ...p };\n"]]);
   const text = cli(["survey", "--rank", a, "--self", s]).out;
-  assert(text.includes("1. WeakMap and WeakSet over Rc"), text);
+  assert(text.includes("1. Namespaces"), text);
   assert(text.includes(`self-hosting (${s})`), text);
   const json = cli(["survey", "--rank", a, "--json"]).out;
   try {
@@ -611,7 +611,7 @@ test("a comparison lists the rules that moved, the furthest first, a new rule fr
     const then = readReport(JSON.stringify(survey(dir)));
     writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.table(f, 1) && console.table(g, 2) && console.table(h, 3);\ndelete o.k;\n");
     const c = compare(then, survey(dir));
-    list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "G7 0 1 1", "R3 0 1 1"], "the rules");
+    list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "R3 0 1 1"], "the rules");
     assert(c.then.counts.reject === 0, `then rejects ${c.then.counts.reject}`);
     assert(c.now.counts.reject === 1, `now rejects ${c.now.counts.reject}`);
     const text = formatComparison(c);
@@ -1252,7 +1252,7 @@ test("the app-directory packages port to std:cli's appDirs", () => {
 
 test("--files lists the files waiting on nothing first, then by fewest blockers", () => {
   const dir = project([
-    ["d.ts", 'import vm from "vm";\nexport function f(m: WeakMap<object, number>): void {}\n'],
+    ["d.ts", 'import vm from "vm";\ndeclare global {}\n'],
     ["c.ts", 'import vm from "vm";\n'],
     ["b.ts", "export function f(x: any): void {}\n"],
     ["a.ts", "var a = 1;\n"],
@@ -1267,7 +1267,7 @@ test("--files lists the files waiting on nothing first, then by fewest blockers"
     "",
     "waiting on Fish, fewest blockers first",
     "  c.ts  (1 line, 0 rewrites): node:vm (1)",
-    "  d.ts  (2 lines, 0 rewrites): WeakMap and WeakSet over Rc (1), node:vm (1)",
+    "  d.ts  (2 lines, 0 rewrites): Namespaces (1), node:vm (1)",
   ].join("\n"), "the text");
   same(cli(["survey", dir, "--files"]).out, `${text}\n`, "the command");
   const json = cli(["survey", dir, "--files", "--json"]);

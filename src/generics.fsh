@@ -10,6 +10,7 @@ import { checkVariance, paramName, type BoundResolver, placeholders, withDefault
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn, unboxedClosure } from "./typefns.fsh";
 import { stdModuleAt } from "./program.fsh";
+import { STD_BASE } from "./std.fsh";
 import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, isNumeric, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
 import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable, holdsNode } from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
@@ -60,6 +61,25 @@ function scopeCopy(f: Ref<Body>): Map<string, Type> {
 // A copy of a generic class's declaration.
 function named(t: Ref<ClassNode & { name: string }>): ClassNode & { name: string } {
   return { ...cloneClassNode(t), name: t.name };
+}
+
+// std's WeakMap and WeakSet, written over their key's Rc, `WeakMap<Rc<K>, V>`, and declared over
+// what that Rc holds, so their methods can downgrade a key.
+function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
+  return t.start >= STD_BASE && (t.name === "WeakMap" || t.name === "WeakSet");
+}
+
+// A weak collection's type arguments as written, its key's Rc taken off; a key that isn't an Rc
+// has no identity to hold it by.
+/** @throws {CompileError} */
+function rcKeyed(typing: Ref<Typing>, template: Ref<ClassNode & { name: string }>, args: Type[], at: Ref<Span>): Type[] {
+  if (!weakKeyed(template) || args.length === 0) return args;
+  let out = args;
+  const key = out[0]!;
+  const r = typeof key === "string" ? undefined : typing.rec(key);
+  if (r === undefined || r.kind !== "shared" || r.which !== "Rc") throw catalogued("E0107", "generics.weakKey", [template.name, typing.show(key)], at.start, at.end);
+  out[0] = r.of;
+  return out;
 }
 
 // A copy of `a` with `b`'s entries over it, either of which may be missing.
@@ -296,7 +316,14 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
   }
   // `Box<T>` against `Box<i64>` matches the type arguments.
   if (node.kind === "ref" && a?.kind === "class" && a.generic?.name === node.name) {
-    for (let i: usize = 0; i < node.args.length && i < a.generic!.args.length; i++) infer(tables, declared, node.args[i]!, a.generic!.args[i]!, names, bindings, at);
+    for (let i: usize = 0; i < node.args.length && i < a.generic!.args.length; i++) {
+      const n: Ref<TypeNode> = node.args[i]!;
+      const given = a.generic!.args[i]!;
+      // A weak collection holds the type its key's Rc holds.
+      const unkeyed = i === 0 && (node.name === "WeakMap" || node.name === "WeakSet") && n.kind === "ref" && n.name === "Rc" && n.args.length === 1 && tables.typing.kindOf(given) !== "shared";
+      if (unkeyed && n.kind === "ref") infer(tables, declared, n.args[0]!, given, names, bindings, at);
+      else infer(tables, declared, n, given, names, bindings, at);
+    }
     return;
   }
   // `Dyn<I>` against a Dyn matches the interface it holds.
@@ -1542,7 +1569,8 @@ export class GenericClasses<H extends GenericClassesHost> {
     if (c !== undefined) return c.type;
     const template = this.host.templates.get(name);
     if (template === undefined) return undefined;
-    const id = this.classInstance(named(template), args, at, derived);
+    const given = derived ? args : rcKeyed(this.host.tables.typing, template, args, at);
+    const id = this.classInstance(named(template), given, at, derived);
     return this.host.tables.arenas.classOf(id).type;
   }
 
@@ -1581,6 +1609,7 @@ export class GenericClasses<H extends GenericClassesHost> {
     for (let i: usize = 0; i < count; i++) scope.set(template.typeParams[i]!.name, args[i]!);
     let shown: string[] = [];
     for (const t of args) shown.push(this.host.tables.typing.show(t));
+    if (weakKeyed(template) && shown.length > 0) shown[0] = `Rc<${shown[0]!}>`;
     const id = declareClass(this.host.tables, template, `${template.name}<${shown.join(", ")}>`, scope);
     let byKey = this.host.genericClassesState.instancesOf.get(template.id)!;
     byKey.set(key, id);
@@ -1642,7 +1671,8 @@ export class GenericClasses<H extends GenericClassesHost> {
     if (typeArgs.length > 0) {
       let args: Type[] = [];
       for (const t of typeArgs) args.push(this.host.resolveType(cloneTypeNode(t)));
-      const made = this.classInstance(named(template), args, { start: at.start, end: at.end }, false);
+      const keyed = rcKeyed(this.host.tables.typing, template, args, { start: at.start, end: at.end });
+      const made = this.classInstance(named(template), keyed, { start: at.start, end: at.end }, false);
       return this.host.tables.arenas.classOf(made);
     }
     let bindings = this.inferred(named(template), argTypes, { start: at.start, end: at.end }, new NodeSet<ClassNode>());
