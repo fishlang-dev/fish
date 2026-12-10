@@ -442,7 +442,7 @@ async function main(): Promise<void> {
 // expect: 1,2,3,4,5 5
 // expect: 1,2,3,4,5
 // expect: 1,2,3,4,5
-// expect: 3 2
+// expect: 4 2
 // expect: a b c
 function main() {
   const xs: i64[][][] = [[[1, 2], [3]], [[4], [5]]];

@@ -12,7 +12,7 @@ import { sizeOf } from "./sizes.fsh";
 import { STD_BASE } from "./std.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
-import { readsFor, timingEnd, timingStart, type Categories, type Quote, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Pointer, type Value, type Step } from "./compilation.fsh";
+import { readsFor, timingEnd, timingStart, type Categories, type Quote, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Pointer, type PointerAt, type Value, type Step } from "./compilation.fsh";
 import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type PointerType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
@@ -906,7 +906,17 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
   private statements(this: Mut<this>, f: usize, list: Ref<Stmt[]>): void {
-    for (const s of list) this.statement(f, s);
+    // Each comptime call nests these frames, so the commonest statements run here, apart from
+    // `statement`'s large one, and the depth limit is reached before the thread's stack is.
+    for (const s of list) {
+      if (s.kind === "expr") {
+        this.step(s);
+        this.expr(f, s.expr);
+      } else if (s.kind === "return") {
+        this.step(s);
+        throw new Return(s.value !== undefined ? this.expr(f, s.value) : undefined);
+      } else this.statement(f, s);
+    }
   }
 
   /** @throws {CompileError | Jump | Return | Stop | Thrown} */
@@ -1073,7 +1083,8 @@ class Interpreter<H extends ComptimeHost> {
     // A place lent to a `Mut`: the place itself, which reads and writes go through.
     const [own, target] = [this.inst(f).types.get(e), this.inst(f).coercions.get(e) ?? this.inst(f).types.get(e)];
     if (mutable(this.host.tables.typing, target) && !mutable(this.host.tables.typing, own) && (e.kind === "ident" || e.kind === "member" || e.kind === "index" || e.kind === "this")) return this.place(f, e);
-    const v = this.raw(f, e);
+    // A call skips `raw`, whose frame is large, for the same reason as in `statements`.
+    const v = e.kind === "call" ? this.callExpr(f, e, this.inst(f).types.get(e) ?? "void") : this.raw(f, e);
     if (isShort(v) || (keep && isPlace(v))) return v;
     // A fixed array is copied where it is read, as it is at run time, so writing the copy leaves
     // the place it came from as it was. One only read from, by an index or its length, isn't.
@@ -2004,7 +2015,7 @@ class Interpreter<H extends ComptimeHost> {
     const [size, align] = this.pointee(type);
     const serial = this.frames[at.frame]!.serial;
     const last = at.path.length > 0 ? copyStep(at.path[at.path.length - 1]!) : undefined;
-    if (last === undefined || last.kind !== "element") return { kind: "pointer", to: at, inArray: false, index: 0n, length: 1n, serial, storage: 0, size, align };
+    if (last === undefined || last.kind !== "element") return { kind: "pointer", at: [{ to: at, inArray: false, index: 0n, length: 1n, serial, storage: 0, size, align }] };
     let steps: Step[] = [];
     for (let i: usize = 0; i + 1 < at.path.length; i++) steps.push(copyStep(at.path[i]!));
     const array: Place = at.of === "local" ? { kind: "place", of: "local", frame: at.frame, local: at.local, path: steps } : { kind: "place", of: "temp", frame: at.frame, index: at.index, path: steps };
@@ -2019,13 +2030,13 @@ class Interpreter<H extends ComptimeHost> {
       if (isItems(stamped)) stamped.storage = storage;
       this.write(array, stamped, true);
     }
-    return { kind: "pointer", to: array, inArray: true, index: last.index, length, serial, storage, size, align };
+    return { kind: "pointer", at: [{ to: array, inArray: true, index: last.index, length, serial, storage, size, align }] };
   }
 
   // `nullPtr<T>()`, and the address 0 cast to a pointer.
   private nullPointer(this: Mut<this>, type: Type): Pointer {
     const [size, align] = this.pointee(type);
-    return { kind: "pointer", to: undefined, inArray: false, index: 0n, length: 0n, serial: 0, storage: 0, size, align };
+    return { kind: "pointer", at: [{ to: undefined, inArray: false, index: 0n, length: 0n, serial: 0, storage: 0, size, align }] };
   }
 
   // The size and alignment of what a pointer type points at, at least 1 so addresses can count by it.
@@ -2044,7 +2055,8 @@ class Interpreter<H extends ComptimeHost> {
   // A raw pointer's method while checking unsafe code: `offset` checked to stay within its
   // allocation or one past its end, a read or write checked by `followed`.
   /** @throws {CompileError | Jump | Stop | Thrown} */
-  private pointerCall(this: Mut<this>, f: usize, name: string, p: Pointer, e: Ref<Extract<Expr, { kind: "call" }>>): Value {
+  private pointerCall(this: Mut<this>, f: usize, name: string, held: Pointer, e: Ref<Extract<Expr, { kind: "call" }>>): Value {
+    const p: Ref<PointerAt> = held.at[0]!;
     switch (name) {
       case "isNull":
         return p.to === undefined;
@@ -2053,17 +2065,17 @@ class Interpreter<H extends ComptimeHost> {
         if (p.to === undefined) return this.panic("undefined behavior: pointer arithmetic on a null pointer", e);
         const to = p.index + by;
         if (to < 0n || to > p.length) this.panic(`undefined behavior: out-of-bounds pointer arithmetic: offset ${by} from element ${p.index} of an allocation of ${p.length}`, e);
-        return movedTo(p, to);
+        return movedTo(held, to);
       }
       case "read":
       case "readVolatile": {
-        const at = this.followed(p, e);
+        const at = this.followed(held, e);
         return copyValue(this.readValue(at));
       }
       case "write":
       case "writeVolatile": {
         const v = this.expr(f, e.args[0]!);
-        const at = this.followed(p, e);
+        const at = this.followed(held, e);
         this.write(at, copyValue(v));
         return undefined;
       }
@@ -2074,7 +2086,8 @@ class Interpreter<H extends ComptimeHost> {
   // Where a read or write through `p` lands, once it is known to point somewhere: not null, into a
   // call that hasn't returned, into the array storage it was taken from, and inside the allocation.
   /** @throws {CompileError | Jump | Stop | Thrown} */
-  private followed(this: Mut<this>, p: Ref<Pointer>, e: Ref<Expr>): Place {
+  private followed(this: Mut<this>, pointer: Ref<Pointer>, e: Ref<Expr>): Place {
+    const p: Ref<PointerAt> = pointer.at[0]!;
     if (p.to === undefined) return this.panic("undefined behavior: null pointer dereference", e);
     const to = copyPlace(p.to);
     if (to.of === "accessor" || to.of === "char") return this.unsupported("comptime.unsupportedPointerTarget", e);
@@ -2095,9 +2108,10 @@ class Interpreter<H extends ComptimeHost> {
   private pointerCast(this: Mut<this>, v: Value, from: Type, type: Type, e: Ref<Expr>): Value {
     const toPointer = kindOf(this.host.tables.typing, type) === "pointer";
     if (isPointer(v) && !toPointer) {
-      if (v.to === undefined) return this.convert(0n, type, e);
+      const p: Ref<PointerAt> = v.at[0]!;
+      if (p.to === undefined) return this.convert(0n, type, e);
       this.exposed.push(movedTo(v, 0n));
-      return this.convert((BigInt(this.exposed.length) << 32n) + v.index * v.size, type, e);
+      return this.convert((BigInt(this.exposed.length) << 32n) + p.index * p.size, type, e);
     }
     if (isPointer(v)) {
       const same = this.pointeeType(from) === this.pointeeType(type);
@@ -2112,7 +2126,7 @@ class Interpreter<H extends ComptimeHost> {
     const [size, align] = this.pointee(type);
     const base = movedTo(this.exposed[toIndex(id - 1n)]!, 0n);
     if (bytes % align !== 0n) this.panic(`undefined behavior: misaligned pointer: byte ${bytes} of its allocation, for a value aligned to ${align} bytes`, e);
-    if (size !== base.size || bytes % size !== 0n) return this.refuse("comptime.refusedPointerCast", e, [this.host.tables.typing.show(type)]);
+    if (size !== base.at[0]!.size || bytes % size !== 0n) return this.refuse("comptime.refusedPointerCast", e, [this.host.tables.typing.show(type)]);
     return movedTo(base, bytes / size);
   }
 
@@ -2471,15 +2485,18 @@ function isPointer(v: Ref<Value>): v is Pointer {
 }
 
 // A copy of `p` at element `index` of the same allocation.
-function movedTo(p: Ref<Pointer>, index: bigint): Pointer {
+function movedTo(pointer: Ref<Pointer>, index: bigint): Pointer {
+  const p: Ref<PointerAt> = pointer.at[0]!;
   let to: Place | undefined = undefined;
   if (p.to !== undefined) to = copyPlace(p.to);
-  return { kind: "pointer", to, inArray: p.inArray, index, length: p.length, serial: p.serial, storage: p.storage, size: p.size, align: p.align };
+  return { kind: "pointer", at: [{ to, inArray: p.inArray, index, length: p.length, serial: p.serial, storage: p.storage, size: p.size, align: p.align }] };
 }
 
 // Whether two pointers hold the same address: both null, or the same element of the same place in
 // the same call.
-function samePointer(a: Ref<Pointer>, b: Ref<Pointer>): boolean {
+function samePointer(x: Ref<Pointer>, y: Ref<Pointer>): boolean {
+  const a: Ref<PointerAt> = x.at[0]!;
+  const b: Ref<PointerAt> = y.at[0]!;
   if (a.to === undefined || b.to === undefined) return a.to === undefined && b.to === undefined;
   return a.serial === b.serial && a.inArray === b.inArray && a.index === b.index && samePlace(a.to, b.to);
 }
@@ -2549,7 +2566,7 @@ function copyValue(v: Ref<Value>): Value {
     case "place":
       return copyPlace(v);
     case "pointer":
-      return movedTo(v, v.index);
+      return movedTo(v, v.at[0]!.index);
   }
   return null;
 }

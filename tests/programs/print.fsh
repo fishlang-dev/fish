@@ -54,7 +54,7 @@ function main() {
   };
   const later = async (): Promise<i64> => 3;
   console.log(double, inner, g, later);
-  const fs = [(): i64 => 1];
+  const fs: (() => i64)[] = [(): i64 => 1];
   console.log(fs, { add: (a: i64, b: i64): i64 => a + b, n: 1 });
   const c = new Counter();
   const get = c.get;

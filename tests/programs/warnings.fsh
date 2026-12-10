@@ -601,7 +601,7 @@ function main() {
 // expect: false
 // expect: false
 // expect: true true true true
-// expect: ^(b+)+$ ^a+$ 7 7
+// expect: ^(b+)+$ ^a+$ 8 7
 // warning: warn_regex_blowup.fsh:10:24: warning[W0017]: this regex nests a repeat inside a repeat
 // warning: warn_regex_blowup.fsh:18:16: warning[W0017]: this regex has quantifiers whose characters overlap
 // Fish runs its own regexes in linear time, so they don't warn; a pattern leaving its engine, as

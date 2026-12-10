@@ -1,5 +1,5 @@
 [package]
 name = "checksum"
 version = "0.1.0"
-capabilities = ["ffi"]
+capabilities = ["ffi", "unsafe"]
 links = ["z"]
