@@ -352,6 +352,43 @@ function named(rewrites: Mut<Rewrites>, t: Ref<Stmt>, prefix: string): void {
   if (first !== undefined && first.kind === "string") rewrites.replace(first, { id: first.id, kind: "string", value: `${shown}${first.value}`, start: first.start, end: first.end });
 }
 
+// A `// fish-expect-error <code>` comment: the code it names, where it is, and the line after it,
+// whose error it expects, as offsets into its file's text.
+export type ExpectedError = Span & { code: string; line: Span };
+
+const EXPECT_ERROR = /\/\/[ \t]*fish-expect-error\b([^\n]*)/g;
+
+// The `// fish-expect-error` comments of a file's text, in order. One on the last line expects
+// nothing, as no line follows it.
+export function expectedErrorsIn(text: string): ExpectedError[] {
+  let out: ExpectedError[] = [];
+  for (const m of text.matchAll(EXPECT_ERROR)) {
+    const at = m.index! as i64;
+    const lineEnd = text.indexOf("\n", at);
+    if (lineEnd < 0) continue;
+    const nextEnd = text.indexOf("\n", lineEnd + 1);
+    const end: usize = nextEnd < 0 ? text.length : (nextEnd as usize);
+    const words = m[1]!.split(/[\s,]+/).filter((n) => n !== "");
+    const code = words.length > 0 ? words[0]! : "";
+    out.push({ code, start: at as usize, end: (at as usize) + m[0]!.length, line: { start: (lineEnd as usize) + 1, end } });
+  }
+  return out;
+}
+
+// `text` with the line after each of `expected` but the one at `kept` written as spaces, so the
+// rest of the file builds without the errors they expect, its offsets unmoved.
+export function withoutExpected(text: string, expected: Ref<ExpectedError[]>, kept: usize | undefined = undefined): string {
+  let out = "";
+  let from: usize = 0;
+  for (let i: usize = 0; i < expected.length; i++) {
+    const line: Ref<Span> = expected[i]!.line;
+    if (i === kept || line.start < from) continue;
+    out += text.slice(from as i64, line.start as i64) + " ".repeat(line.end - line.start);
+    from = line.end;
+  }
+  return out + text.slice(from as i64);
+}
+
 // The names of the tests the file at `path` declares, from its parse alone, so a run can build only
 // the files it needs; undefined when it can't be read, doesn't parse or holds a malformed test,
 // which its build reports.

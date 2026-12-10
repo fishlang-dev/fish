@@ -57,7 +57,7 @@ import { tsOptions } from "./tsconfig.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
 import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
-import { dependencies, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, type Outcome, type RunOptions, type Test } from "./tests.fsh";
+import { dependencies, expectedErrorsIn, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, withoutExpected, type ExpectedError, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
 import { formatPort, skeleton } from "./port.fsh";
@@ -1245,7 +1245,11 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   const src = harnessImports(dir, [...files]);
   let { core, caches } = apart(session);
   let compilation = newCompilation(core);
-  let loaded = load(compilation, entry, src, read);
+  const texts = expectingTexts(files, read);
+  const given = read;
+  // The lines `// fish-expect-error` comments expect errors on are checked apart, by `expectedErrors`.
+  const reading = move (path: string): string | undefined => texts.get(realOr(path)) ?? (given === undefined ? undefined : given(path));
+  let loaded = load(compilation, entry, src, reading);
   let tests: Test[] = [];
   let program: Stmt[] = [];
   let functions: string[] = [];
@@ -1288,6 +1292,107 @@ export function buildTests(session: BuildSession, dir: string, files: Ref<string
   let known = new Map<string, string[]>();
   linked(building, nativesOf(made.ir, release, host, false), halves, out, release, [], shim, coverage ? withFlags(host, ["-fprofile-instr-generate"]) : host, false, debug, known);
   return { tests, ran };
+}
+
+// The text of each of `files` holding a `// fish-expect-error` comment, `read` giving it before the
+// disk does, with the lines the comments expect errors on written as spaces, by its real path.
+/** @throws {IoError} */
+function expectingTexts(files: Ref<string[]>, read: Ref<((path: string) => string | undefined) | undefined>): Map<string, string> {
+  let out = new Map<string, string>();
+  for (const f of files) {
+    const text = (read === undefined ? undefined : read(f)) ?? readFileSync(f, "utf8");
+    const expected = expectedErrorsIn(text);
+    if (expected.length > 0) out.set(realOr(f), withoutExpected(text, expected));
+  }
+  return out;
+}
+
+function realOr(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch (_e) {
+    return path;
+  }
+}
+
+// Checks each `// fish-expect-error <code>` comment of `files` by checking the tests' program with
+// only its line of those the comments expect errors on: it holds when the program's first error has
+// the code and is on that line. Prints each comment's verdict, unless `quiet`, and gives how many
+// were checked and how many failed.
+/** @throws {Error | IoError | JsonError} */
+function expectedErrors(fresh: () => BuildSession, dir: string, files: Ref<string[]>, quiet: boolean): { checked: usize; failed: usize } {
+  const texts = expectingTexts(files, undefined);
+  let checked: usize = 0;
+  let failed: usize = 0;
+  for (const f of files) {
+    const real = realOr(f);
+    if (!texts.has(real)) continue;
+    const text = readFileSync(f, "utf8");
+    const expected = expectedErrorsIn(text);
+    const shown = packageKey(dir, f);
+    for (let i: usize = 0; i < expected.length; i++) {
+      const e: Ref<ExpectedError> = expected[i]!;
+      checked++;
+      const wrong = expectationFailure(fresh.clone(), dir, files, texts, real, withoutExpected(text, expected, i), e);
+      if (wrong !== undefined) failed++;
+      if (quiet) continue;
+      const line = locate(text, e.line.start).line;
+      const verdict = wrong === undefined ? "ok" : "FAIL";
+      process.stdout.write(`${verdict} ${shown} > fish-expect-error ${e.code} (line ${line})\n${wrong === undefined ? "" : `${painted(wrong, shown, text)}\n`}`);
+    }
+  }
+  if (checked > 0 && !quiet) console.log(`${checked - failed} expected errors happened, ${failed} failed`);
+  return { checked, failed };
+}
+
+// Why the comment `e` of the file at `real`, given as `text`, fails, as an error at the comment, or
+// undefined when the tests' program, `texts` giving the other files, fails with its error first.
+/** @throws {Error | IoError | JsonError} */
+function expectationFailure(fresh: () => BuildSession, dir: string, files: Ref<string[]>, texts: Ref<Map<string, string>>, real: string, text: string, e: Ref<ExpectedError>): CompileError | undefined {
+  if (!/^E[0-9]{4}$/.test(e.code) || explain(e.code) === undefined) return catalogued("E1122", "tests.expectErrorCode", [e.code], e.start, e.end);
+  let given = texts.clone();
+  given.set(real, text);
+  const entry = join(dir, MANIFEST);
+  const src = harnessImports(dir, [...files]);
+  const got = testsError(fresh(), entry, src, files, given);
+  if (got === undefined) return catalogued("E1122", "tests.expectErrorGone", [e.code], e.start, e.end);
+  const many = got.errors.length > 0;
+  const count = many ? got.errors.length : 1;
+  let first = "";
+  for (let k: usize = 0; k < count; k++) {
+    const one: Ref<CompileError> = many ? got.errors[k]! : got;
+    const at = sourceOf(src, entry, one.start, got.sources);
+    if (one.code === e.code && sameFile(at.file, real) && at.offset >= e.line.start && at.offset <= e.line.end) return undefined;
+    if (first === "") {
+      const place = locate(at.src, at.offset);
+      first = `${packageKey(dir, at.file)}:${place.line}:${place.col}: ${one.message}`;
+    }
+  }
+  return catalogued("E1122", "tests.expectErrorOther", [e.code, got.code, first], e.start, e.end);
+}
+
+// The first error checking the tests' program gives, its harness `src` read as `entry` and `texts`
+// giving the files it holds by real path, or undefined when it checks. Nothing is emitted.
+/** @throws {Error | IoError | JsonError} */
+function testsError(session: BuildSession, entry: string, src: string, files: Ref<string[]>, texts: Map<string, string>): CompileError | undefined {
+  let compilation = newCompilation(apart(session).core);
+  let sources: Source[] = [];
+  try {
+    let loaded = load(compilation, entry, src, (path: string): string | undefined => texts.get(realOr(path)));
+    sources = [...loaded.sources];
+    let paths: string[] = [];
+    for (const f of files) paths.push(realpathSync(f));
+    const tests = liftTests(compilation, loaded.modules, paths, false);
+    hideMains(compilation, loaded.modules);
+    let main = harnessMain(compilation.ids, tests, loaded.modules);
+    while (main.length > 0) loaded.modules[0]!.statements.push(main.shift()!);
+    const program = expanded(compilation, loaded, false);
+    checkedProgram(compilation, program, false, loaded.sources);
+    return undefined;
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    return e.sources.length > 0 || sources.length === 0 ? e : sourced(e, undefined, sources);
+  }
 }
 
 // What an interpreted test's failure is rendered against: the harness's text and name, and the
@@ -1423,11 +1528,11 @@ function sameFile(path: string, real: string): boolean {
 // Runs the tests of the package at `dir` whose name holds `filter`, or every test of the file
 // `filter` names, each in a process of its own. Gives the exit code.
 /** @throws {Error | IoError | JsonError} */
-async function testPackage(session: BuildSession, dir: string, filter: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+async function testPackage(fresh: () => BuildSession, dir: string, filter: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
   const out = join(mkdtempSync(join(tmpdir(), "fishc-test-")), "tests");
   let code: i64 = 1;
   try {
-    code = await testsIn(session, dir, out, filter, release, options);
+    code = await testsIn(fresh, dir, out, filter, release, options);
   } catch (e) {
     rmSync(dirname(out), { recursive: true, force: true });
     throw e;
@@ -1487,7 +1592,7 @@ function parseSimSeed(text: string): u64 | undefined {
 
 // `testPackage`'s build and run, the build at `out`.
 /** @throws {Error | IoError | JsonError} */
-async function testsIn(session: BuildSession, dir: string, out: string, filter: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+async function testsIn(fresh: () => BuildSession, dir: string, out: string, filter: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
   let problems: string[] = [];
   const all = fishFiles(dir, problems);
   for (const message of problems) console.error(message.replace(/^fishc fmt/, "fishc test"));
@@ -1506,18 +1611,18 @@ async function testsIn(session: BuildSession, dir: string, out: string, filter: 
     for (const t of last) named.add(t.file);
     let files: string[] = [];
     for (const f of picked.files) if (named.has(packageKey(dir, f))) files.push(f);
-    if (files.length > 0) return await testFiles(session, dir, out, files, undefined, release, options);
+    if (files.length > 0) return await testFiles(fresh, dir, out, files, undefined, release, options);
     goneFrom(dir, last);
     return 0;
   }
-  if (options.shard === undefined) return await testFiles(session, dir, out, picked.files, picked.filter, release, options);
+  if (options.shard === undefined) return await testFiles(fresh, dir, out, picked.files, picked.filter, release, options);
   const shard = options.shard!.clone();
   const sliced = shardFiles(dir, picked.files, shard.index, shard.count);
   if (sliced.length === 0) {
     console.log(`shard ${shard.index}/${shard.count} has no test files`);
     return 0;
   }
-  return await testFiles(session, dir, out, sliced, picked.filter, release, options);
+  return await testFiles(fresh, dir, out, sliced, picked.filter, release, options);
 }
 
 // The slice `--shard` picks of `files`, leaving out first those that declare no test.
@@ -1535,15 +1640,24 @@ function shardFiles(dir: string, files: Ref<string[]>, index: usize, count: usiz
   return shardOf(kept, keys, index, count, readTimes(dir));
 }
 
-// Builds the tests of `files` at `out` and runs those whose name holds `wanted`, or all of them.
+// Checks the `// fish-expect-error` comments of `files`, unless a name picks the tests, then builds
+// the tests of `files` at `out` and runs those whose name holds `wanted`, or all of them.
 /** @throws {Error | IoError | JsonError} */
-async function testFiles(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+async function testFiles(fresh: () => BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>): Promise<i64> {
+  const expected = wanted === undefined ? expectedErrors(fresh.clone(), dir, files, options.quiet === true) : { checked: 0 as usize, failed: 0 as usize };
+  const code = await testsBuilt(fresh(), dir, out, files, wanted, release, options, expected.checked > 0);
+  return code === 0 && expected.failed > 0 ? 1 : code;
+}
+
+// `testFiles`' build and run; `expecting` says comments were checked, so no test is still something.
+/** @throws {Error | IoError | JsonError} */
+async function testsBuilt(session: BuildSession, dir: string, out: string, files: Ref<string[]>, wanted: string | undefined, release: boolean, options: Ref<RunOptions>, expecting: boolean): Promise<i64> {
   let running = new Set<i32>();
   try {
     const built = buildTests(session, dir, files, out, release, options.interpret, wanted, options.docs, options.coverage !== undefined);
     const tests = built.tests;
     if (tests.length === 0) {
-      console.log("no tests found");
+      if (!expecting) console.log("no tests found");
       return 0;
     }
     let chosen = wanted === undefined ? tests.clone() : tests.filter((t) => t.name.includes(wanted));
@@ -1706,7 +1820,7 @@ async function watchTests(fresh: () => BuildSession, dir: string, arg: string | 
   }
   let run = [...roots];
   while (received(s) === 0) {
-    if (run.length > 0) await testFiles(fresh(), dir, out, run, wanted, release, options);
+    if (run.length > 0) await testFiles(fresh.clone(), dir, out, run, wanted, release, options);
     if (arg === undefined) {
       let again: string[] = [];
       roots = fishFiles(dir, again);
@@ -5298,7 +5412,7 @@ async function main(): Promise<void> {
       const mutants = await mutatePackage(sessionFor, dirname(found!), file, values.release === true, options);
       process.exit(mutants);
     }
-    const code = await testPackage(sessionFor(), dirname(found!), file, values.release === true, options);
+    const code = await testPackage(sessionFor, dirname(found!), file, values.release === true, options);
     process.exit(code);
   }
   if (command === "fuzz") {

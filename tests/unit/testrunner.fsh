@@ -8,6 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "n
 import { dirname, join } from "node:path";
 import { usageOf } from "../../src/commands.fsh";
 import { parseShard, shardOf } from "../../src/testcache.fsh";
+import { expectedErrorsIn, withoutExpected } from "../../src/tests.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
 type Ran = { code: i64; out: string; err: string };
@@ -823,3 +824,45 @@ test("expect().toMatchSnapshot() writes a snapshot the first run, fails on a cha
   same(read(snap), stored("\nexports[`shows 1`] = `{ a: 2 }`;\n"), "the file after the drop");
   removed(root);
 }, { timeout: 90_000 });
+
+test("a fish-expect-error comment expects an error on the line after it, which a build writes as spaces", () => {
+  const text = "a\n// fish-expect-error E0101\nconst n: i64 = \"no\";\nb // fish-expect-error E0105, more\nc\n// fish-expect-error\n";
+  const found = expectedErrorsIn(text);
+  assert(found.length === 2, `${found.length} comments`);
+  same(found[0]!.code, "E0101", "the first code");
+  same(text.slice(found[0]!.line.start, found[0]!.line.end), 'const n: i64 = "no";', "the first line");
+  same(found[1]!.code, "E0105", "the second code");
+  same(text.slice(found[1]!.line.start, found[1]!.line.end), "c", "the second line");
+  const blank = withoutExpected(text, found);
+  same(blank, "a\n// fish-expect-error E0101\n" + " ".repeat(20) + "\nb // fish-expect-error E0105, more\n \n// fish-expect-error\n", "both lines blank");
+  same(withoutExpected(text, found, 0), text.replace("\nc\n", "\n \n"), "the first line kept");
+  assert(expectedErrorsIn("// fish-expect-error E0101").length === 0, "a comment with no line after it expects nothing");
+});
+
+test("fishc test checks each fish-expect-error comment and expectType apart from the tests", () => {
+  const root = scratch("fish-test-");
+  const source = `function main() {}
+type Point = { x: i64; y: i64 };
+test("types", () => {
+  expectType<Equal<Point, { y: i64; x: i64 }>>();
+  // fish-expect-error E0101
+  const n: i64 = "no";
+});
+// fish-expect-error E0101
+const fine: i64 = 1;
+// fish-expect-error E0105
+const wrong: i64 = "x";
+// fish-expect-error nothing
+const other: i64 = 2;
+`;
+  const got = fishcTest(pkg(root, "expecting", [["src/main.fsh", source]]), []);
+  assert(got.code === 1, shown(got));
+  assert(got.out.includes("ok src/main.fsh > fish-expect-error E0101 (line 6)\n"), shown(got));
+  assert(got.out.includes("FAIL src/main.fsh > fish-expect-error E0101 (line 9)\n") && got.out.includes("error[E1122]: the error E0101 this '// fish-expect-error' comment expects on the line after it doesn't happen"), shown(got));
+  assert(got.out.includes("FAIL src/main.fsh > fish-expect-error E0105 (line 11)\n") && got.out.includes("expects E0105, but the program's first error is E0101: src/main.fsh:11:"), shown(got));
+  assert(got.out.includes("FAIL src/main.fsh > fish-expect-error nothing (line 13)\n") && got.out.includes("not 'nothing'"), shown(got));
+  assert(got.out.includes("1 expected errors happened, 3 failed\n") && got.out.includes("ok src/main.fsh > types\n1 passed, 0 failed\n"), shown(got));
+  const held = fishcTest(pkg(root, "held", [["src/main.fsh", "function main() {}\nexport function check() {\n  // fish-expect-error E1121\n  expectType<Equal<i64, string>>();\n}\n"]]), []);
+  assert(held.code === 0 && held.out === "ok src/main.fsh > fish-expect-error E1121 (line 4)\n1 expected errors happened, 0 failed\n", shown(held));
+  removed(root);
+}, { timeout: 120_000 });
