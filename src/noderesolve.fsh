@@ -14,6 +14,9 @@ type Manifest = { name?: string; main?: string; type?: string; exports?: Target;
 // The conditions Node matches an `import` and a `require` under.
 const IMPORT = ["import", "node", "default"];
 const REQUIRE = ["require", "node", "default"];
+// The conditions a browser bundler matches them under, as esbuild's and Vite's do.
+const BROWSER_IMPORT = ["browser", "import", "default"];
+const BROWSER_REQUIRE = ["browser", "require", "default"];
 
 // Node's own modules, fixed so the answer doesn't depend on the runtime compiling or surveying.
 export const NODE_MODULES = new Set(["assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
@@ -97,11 +100,11 @@ export function builtinName(specifier: string): string | undefined {
 const isPath = (s: string): boolean => s === "." || s === ".." || s.startsWith("./") || s.startsWith("../") || s.startsWith("/");
 
 // Where `specifier`, imported by the file `from`, leads: `required` for a `require` call, whose
-// conditions differ from an `import`'s.
-export function resolveJs(from: string, specifier: string, required: boolean): Resolved {
+// conditions differ from an `import`'s, and `browser` for code bundled to run in a browser.
+export function resolveJs(from: string, specifier: string, required: boolean, browser = false): Resolved {
   const builtin = builtinName(specifier);
   if (builtin !== undefined) return { kind: "builtin", name: builtin };
-  const conditions = required ? REQUIRE : IMPORT;
+  const conditions = browser ? (required ? BROWSER_REQUIRE : BROWSER_IMPORT) : required ? REQUIRE : IMPORT;
   const dir = dirname(from);
   if (specifier.startsWith("#")) return privateImport(dir, specifier, conditions);
   if (isPath(specifier)) {
