@@ -450,14 +450,15 @@ function mentions(text: string, name: string): boolean {
 }
 
 // Past the line break after `end`, so a removed statement leaves no blank line.
-function lineEnd(src: string, end: usize): usize {
+export function lineEnd(src: string, end: usize): usize {
   return src.slice(end as i64, (end + 1) as i64) === "\n" ? end + 1 : end;
 }
 
-// `src` from `start` to `end` with `edits` made, which don't overlap.
-function applied(src: string, start: usize, end: usize, edits: Ref<Edit[]>): string {
+// `src` from `start` to `end` with `edits` made; one overlapping an earlier one is left out. An
+// insertion goes before a replacement starting where it does.
+export function applied(src: string, start: usize, end: usize, edits: Ref<Edit[]>): string {
   let sorted = edits.map((e) => ({ start: e.start, end: e.end, text: e.text }));
-  sorted.sort((x, y) => (x.start < y.start ? -1 : x.start > y.start ? 1 : 0));
+  sorted.sort((x, y) => (x.start < y.start ? -1 : x.start > y.start ? 1 : x.end < y.end ? -1 : x.end > y.end ? 1 : 0));
   let text = "";
   let at = start;
   for (const e of sorted) {
