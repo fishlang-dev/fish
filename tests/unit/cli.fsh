@@ -636,6 +636,23 @@ test("process.build gives the package's version, a hash of the code, and the tim
   removed(root);
 }, { timeout: 60_000 });
 
+test("a package's [profile.dev] and [profile.release] shape its builds, and flags override them", () => {
+  const root = scratch("fish-cli-");
+  const program = `function bump(x: i64): i64 {\n  return x + 1;\n}\nfunction main() {\n  console.log(bump(9223372036854775807));\n}\n`;
+  const p = dir(root, "profiles", [["fish.toml", `[package]\nname = "profiles"\nversion = "1.0.0"\n[profile.dev]\noverflow-checks = false\n[profile.release]\noverflow-checks = true\nopt = 1\n`], ["src/main.fsh", program]]);
+  ran(fishcIn(p, ["build"]), 0, "", "", "the dev build");
+  same(ranOut(join(p, "target", "debug", "profiles")), "-9223372036854775808\n", "a dev build whose profile wraps overflow");
+  ran(fishcIn(p, ["build", "--release"]), 0, "", "", "the release build");
+  const checked = spawnSync(join(p, "target", "release", "profiles"), []);
+  assert(checked.status === 101 && text(checked.stderr).includes("attempt to add with overflow"), `a release build whose profile checks overflow exited ${checked.status ?? -1}: ${text(checked.stderr)}`);
+  ran(fishcIn(p, ["build", "--overflow-checks"]), 0, "", "", "the dev build with --overflow-checks");
+  const flagged = spawnSync(join(p, "target", "debug", "profiles"), []);
+  assert(flagged.status === 101, `--overflow-checks didn't override the profile: exited ${flagged.status ?? -1}`);
+  const bad = dir(root, "bad", [["fish.toml", `[package]\nname = "bad"\nversion = "1.0.0"\n[profile.release]\npanic = "exit"\n`], ["src/main.fsh", program]]);
+  same(firstLine(fishcIn(bad, ["build", "--release"]).err), `fish.toml:5:9: error[E0905]: 'exit' isn't a panic strategy; 'panic' is "unwind" or "abort"`, "a bad profile");
+  removed(root);
+}, { timeout: 120_000 });
+
 test("--opt sets the optimization level a build compiles at, and takes only clang's levels", () => {
   const root = scratch("fish-cli-");
   const p = dir(root, "opt", [["main.fsh", `function sum(n: i64): i64 {\n  let s = 0;\n  for (let i = 0; i < n; i++) s += i * i;\n  return s;\n}\nfunction main() {\n  console.log(sum(1000));\n}\n`]]);

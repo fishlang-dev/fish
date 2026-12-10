@@ -22,7 +22,7 @@ import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } fr
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -790,7 +790,8 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   let given = core;
   given.build = buildFor(given.build, undefined, release);
   given.plain = true;
-  const checks = given.build?.overflowChecks === true;
+  // Whether arithmetic overflow panics: a profile or a flag can set it either way, else only a dev build checks.
+  const checks = given.build?.overflowChecks ?? !release;
   let prepared = queries.prepared(given, looked);
   // An unchanged program built the same way links from what its last build kept, unchecked.
   const key = prepared.key === "" ? "" : outputKey(prepared.key, `${target.triple}\0${target.compile.join(" ")}`, target.sanitize, release, panic, leaks, debug, profile === "heap" || profile === "trace" ? profile : profile ? "cpu" : "none", checks);
@@ -5327,7 +5328,14 @@ async function main(): Promise<void> {
   const depth = values["comptime-depth"];
   const comptimeSteps = steps === undefined ? undefined : (wholeNumber(steps) ?? fail(`fishc: --comptime-steps takes a whole number of steps above 0, not '${steps}'`)) as i64;
   const comptimeDepth = depth === undefined ? undefined : (wholeNumber(depth) ?? fail(`fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`)) as i64;
-  const overflowChecks = values["overflow-checks"] === true;
+  // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.
+  const command = positionals.length > 0 ? positionals[0] : undefined;
+  const named = positionals.length > 1 ? positionals[1] : undefined;
+  const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") && !named.endsWith(".ts") ? undefined : named;
+  const programArgs = positionals.slice(file === undefined ? 1 : 2);
+  // A build of the package around the working directory takes its [profile.dev] or [profile.release].
+  const profiled = (command === "build" || command === "check" || command === "run" || command === "watch" || command === "dev") && file === undefined && values.lib === undefined ? packageProfile(values.release === true) : undefined;
+  const overflowChecks = values["overflow-checks"] === true ? true : profiled?.overflowChecks;
   const sessionFor = (): BuildSession => {
     let made = sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
     made.locking.offline = offline;
@@ -5335,16 +5343,11 @@ async function main(): Promise<void> {
     made.comptimeDepth = comptimeDepth;
     // A check made under other limits may have ended otherwise, so none is read or kept.
     if (comptimeSteps !== undefined || comptimeDepth !== undefined) made.checkCache = false;
-    // Debug builds always check overflow; the flag keeps the checks in a release build.
-    if (overflowChecks) made.build = { triple: "", release: false, flags: flagsCopy(buildFlags), overflowChecks: true };
+    // Debug builds check overflow unless a profile says not to; the flag keeps the checks in a release build.
+    if (overflowChecks !== undefined) made.build = { triple: "", release: false, flags: flagsCopy(buildFlags), overflowChecks };
     return made;
   };
-  // `fishc run` and `fishc watch` take the program's arguments after the file, or all of them with no file.
-  const command = positionals.length > 0 ? positionals[0] : undefined;
   if (command === "daemon" && positionals.length === 1) await serveDaemon(daemonBuild);
-  const named = positionals.length > 1 ? positionals[1] : undefined;
-  const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") && !named.endsWith(".ts") ? undefined : named;
-  const programArgs = positionals.slice(file === undefined ? 1 : 2);
   if (values.eval !== undefined) {
     if (command !== "run") fail(`fishc: '-e' gives 'fishc run' a snippet to run; 'fishc ${command ?? ""}' takes no '-e'`);
     if (file !== undefined) fail(`fishc run -e: runs the snippet it is given, so it takes no file; drop '${file!}' or the '-e'`);
@@ -6154,16 +6157,18 @@ async function main(): Promise<void> {
     console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
     process.exit(0);
   }
-  const panicName = values.panic;
+  const panicName = Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")) || profiled?.panic === undefined ? values.panic : profiled?.panic === "abort" ? "abort" : "unwind";
   const panic: Panic = panicName === "abort" ? "abort" : "unwind";
   const libName = values.lib;
   const lib: Library | undefined = libName === undefined ? undefined : libName === "shared" ? "shared" : "static";
   const release = values.release === true;
   const size = values["release-size"] === true;
   const leaks = values.leaks === true;
-  const opt = values.opt;
-  if (opt !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--opt' sets a build's optimization level; build with 'fishc build --opt=<level>'`);
-  if (opt !== undefined && !["0", "1", "2", "3", "s", "z"].includes(opt!)) fail(`fishc build: '--opt' takes 0, 1, 2, 3, s or z, not '${opt!}'`);
+  if (values.opt !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--opt' sets a build's optimization level; build with 'fishc build --opt=<level>'`);
+  if (values.opt !== undefined && !["0", "1", "2", "3", "s", "z"].includes(values.opt!)) fail(`fishc build: '--opt' takes 0, 1, 2, 3, s or z, not '${values.opt!}'`);
+  const opt = values.opt ?? profiled?.opt;
+  // `-g`, or a profile's `debug = true`.
+  const debugInfo = values.debug === true || profiled?.debug === true;
   if (size && command !== "build") fail(`fishc ${command ?? ""}: '--release=size' tunes a build's binary for size; build with 'fishc build --release=size'`);
   if (values.profile === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--profile' and '--heap-profile' each instrument the program on their own; build with one of them`);
   if (values.leaks === true && values["heap-profile"] === true) fail(`fishc ${command ?? ""}: '--leaks' and '--heap-profile' each keep a header on every block; build with one of them`);
@@ -6220,7 +6225,7 @@ async function main(): Promise<void> {
     const written = values.out ?? `${out ?? stem(target!)}.${asm ? "s" : "o"}`;
     const fromEnv = process.env.FISH_SYSROOT ?? "";
     const sysroot = values.sysroot ?? (triple !== undefined && triple !== hostTriple() && fromEnv !== "" ? fromEnv : undefined);
-    process.exit(emitFile(sessionFor, target!, written, asm, release, values.debug === true, panic, triple, sysroot));
+    process.exit(emitFile(sessionFor, target!, written, asm, release, debugInfo, panic, triple, sysroot));
   }
   if (command === "build" && (values["emit-ast"] === true || values["emit-types"] === true)) {
     if (target === undefined || file === undefined || (values["emit-ast"] === true && values["emit-types"] === true) || !flags.every((k) => k === "emit-ast" || k === "emit-types" || k === "panic")) fail("fishc build: '--emit-ast' prints a file's parsed tree and '--emit-types' each of its expressions' types; give one of them and a file, with no other flags");
@@ -6243,9 +6248,9 @@ async function main(): Promise<void> {
   const fuzzFlag = values.runs !== undefined || values["max-time"] !== undefined || values.corpus !== undefined || values.artifacts !== undefined || values.replay !== undefined || values["no-asan"] === true || values.list === true || values.sim === true || values.seed !== undefined || values.seeds !== undefined;
   // A plain build or check goes to a running `fishc daemon`, which builds from what it kept.
   const plainFlags = ["out", "release", "panic", "link", "debug", "leaks", "locked"];
-  const delegable = (command === "build" || (command === "check" && values.out === undefined && !release)) && target !== undefined && (panicName === "unwind" || panicName === "abort") && flags.every((k) => plainFlags.includes(k)) && process.env.FISH_BACKEND === undefined;
+  const delegable = (command === "build" || (command === "check" && values.out === undefined && !release)) && target !== undefined && (panicName === "unwind" || panicName === "abort") && flags.every((k) => plainFlags.includes(k)) && opt === undefined && overflowChecks === undefined && process.env.FISH_BACKEND === undefined;
   if (delegable) {
-    const request: DaemonRequest = { fishc: compilerDigest(), cwd: process.cwd(), command: command!, file: target!, out: out ?? stem(target!), release, panic: panic, links: [...links], debug: values.debug === true, leaks, locked, colour: colourOn() };
+    const request: DaemonRequest = { fishc: compilerDigest(), cwd: process.cwd(), command: command!, file: target!, out: out ?? stem(target!), release, panic: panic, links: [...links], debug: debugInfo, leaks, locked, colour: colourOn() };
     const reply = await viaDaemon(request);
     if (reply !== undefined) {
       process.stderr.write(reply.stderr);
@@ -6276,7 +6281,7 @@ async function main(): Promise<void> {
     try {
       const start = performance.now();
       let looked: string[] = [];
-      const made = built(sessionFor(), target, binary, release, panic, [...links], linking({ ...hostTarget(), package: dirname(resolve(target)) }), leaks, values.debug === true, looked, profile);
+      const made = built(sessionFor(), target, binary, release, panic, [...links], linking({ ...hostTarget(), package: dirname(resolve(target)) }), leaks, debugInfo, looked, profile);
       reportTimings(made.session, [...FRONT_END, "codegen", "instrument", "split", ...NATIVE_STAGES], start);
       for (const w of made.warnings) console.error(painted(w, target, readFileSync(target, "utf8"), "warning"));
       code = ranProgram(binary, programArgs);
@@ -6299,7 +6304,7 @@ async function main(): Promise<void> {
     const binary = out ?? join(scratch!, stem(entry));
     // What each build takes, the callback's own, since it may run on another thread.
     const manifest = findManifest(dirname(resolve(entry)));
-    const rebuild: Rebuild = { entry: `${entry}`, binary: `${binary}`, links: [...links], release, panic, leaks, profile, debug: values.debug === true, locked, timed, verify: values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined, manifest, flags: flagsCopy(buildFlags) };
+    const rebuild: Rebuild = { entry: `${entry}`, binary: `${binary}`, links: [...links], release, panic, leaks, profile, debug: debugInfo, locked, timed, verify: values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined, manifest, flags: flagsCopy(buildFlags) };
     await watchProgram({
       entry,
       binary,
@@ -6346,15 +6351,15 @@ async function main(): Promise<void> {
   if (command === "build" && values.mobile !== undefined) {
     const platform = values.mobile!;
     if (file === undefined || (platform !== "ios" && platform !== "android" && platform !== "react-native") || values.addon === true || values.python === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0 || (values.sysroot !== undefined && platform !== "android")) fail(usageOf("build"));
-    process.exit(buildMobile(sessionFor, file!, platform, values.out, release, values.debug === true, values.sysroot));
+    process.exit(buildMobile(sessionFor, file!, platform, values.out, release, debugInfo, values.sysroot));
   }
   if (command === "build" && values.python === true) {
     if (file === undefined || values.addon === true || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
-    process.exit(buildPython(sessionFor(), file!, values.out, release, values.debug === true));
+    process.exit(buildPython(sessionFor(), file!, values.out, release, debugInfo));
   }
   if (command === "build" && values.addon === true) {
     if (file === undefined || lib !== undefined || llvm || values.static === true || values.target !== undefined || values.sanitize !== undefined || values["pgo-instrument"] === true || values.pgo !== undefined || cpu !== undefined || leaks || profile !== false || links.length > 0) fail(usageOf("build"));
-    process.exit(buildAddon(sessionFor(), file!, values.out, release, values.debug === true));
+    process.exit(buildAddon(sessionFor(), file!, values.out, release, debugInfo));
   }
   if (command !== "build" || target === undefined || values.fix === true || values.rank === true || values.files === true || values["fail-on-worse"] === true || values.self !== undefined || values.plan !== undefined || values.compare !== undefined || fuzzFlag || (panicName !== "unwind" && panicName !== "abort") || links.some((l) => l.trim() === "") || (libName !== undefined && libName !== "static" && libName !== "shared")) {
     if (command !== undefined && command!.endsWith(".fsh")) fail(`fishc: can't find '${command!}'`);
@@ -6415,7 +6420,7 @@ async function main(): Promise<void> {
   if (values.target === "wasm32-wasip2") {
     if (llvm || leaks || links.length > 0 || values.timings === true || values.sbom === true || asJson) fail("fishc build: a wasm32-wasip2 build is a component made from the file's exports, which '--emit-llvm', '--leaks', '--link', '--timings', '--sbom' and '--json' don't apply to yet; leave them out");
     const fromEnv = process.env.FISH_SYSROOT ?? "";
-    process.exit(buildComponent(sessionFor(), target!, out, release, values.debug === true, values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined)));
+    process.exit(buildComponent(sessionFor(), target!, out, release, debugInfo, values.sysroot ?? (fromEnv !== "" ? fromEnv : undefined)));
   }
   const bare = values.target !== undefined && isBareMetal(values.target);
   if (cpu !== undefined && (llvm || values.target === "js" || bare)) fail("fishc build: '--target-cpu' tunes the code clang writes for a CPU, so it doesn't go with '--emit-llvm', a js build or a microcontroller target, which names its own CPU");
@@ -6443,7 +6448,7 @@ async function main(): Promise<void> {
     if (llvm) {
       const start = performance.now();
       let looked: string[] = [];
-      const made = compiledIn(newCompilation(plain(sessionFor())), readFileSync(target!, "utf8"), target!, release, panicking, lib !== undefined, leaks, values.debug === true, looked, profile);
+      const made = compiledIn(newCompilation(plain(sessionFor())), readFileSync(target!, "utf8"), target!, release, panicking, lib !== undefined, leaks, debugInfo, looked, profile);
       reportTimings(made.checked.tables.session, [...FRONT_END, "codegen"], start);
       writePieces(made.ir);
     } else {
@@ -6459,7 +6464,7 @@ async function main(): Promise<void> {
       let platform = linking(instrumenting ? withFlags(placed, [...PGO_INSTRUMENT]) : profiles.length > 0 ? withFlags(placed, pgoUse(profiles)) : placed);
       platform.allocator = allocator;
       // A sanitizer's report names .fsh lines only when the program carries line tables.
-      const debug = values.debug === true || sanitized;
+      const debug = debugInfo || sanitized;
       const lambda = isLambda(platform.triple);
       const named = out ?? `${stem(target!)}${wasm ? (values.target === "browser" || values.target === "edge" ? ".js" : ".wasm") : isWindows(platform.triple) ? ".exe" : lambda ? ".zip" : ""}`;
       const page = values.target === "browser" || values.target === "edge" ? browserFiles(named) : undefined;
@@ -6507,6 +6512,19 @@ async function main(): Promise<void> {
     else if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
     else console.error((e as { message: string }).message);
     process.exit(1);
+  }
+}
+
+// The profile the package around the working directory sets for a release build or a dev one; none
+// when there is no package or its manifest doesn't read, which building it then reports.
+function packageProfile(release: boolean): BuildProfile | undefined {
+  const found = findManifest(process.cwd());
+  if (found === undefined) return undefined;
+  try {
+    const manifest = readManifest(readFileSync(found!, "utf8"), dirname(found!));
+    return release ? manifest.releaseProfile : manifest.devProfile;
+  } catch (_e) {
+    return undefined;
   }
 }
 
