@@ -1076,7 +1076,7 @@ export const ENGLISH: Record<string, string> = {
   "check.lazyType": "a lazy const's type is 'Lazy<T>', as in 'const config: Lazy<Config> = lazy(() => load())'",
   "check.letGenericFunction": "'{0}' needs its value where it is declared, since a generic function type describes the generic function it holds",
   "check.letInterface": "'{0}' needs its value where it is declared, since an interface describes a value of some concrete type",
-  "check.letNeedsType": "'{0}' needs a type to be declared without a value, like 'let {0}: string'; Fish doesn't work it out from later assignments",
+  "check.letNeverAssigned": "'{0}' is never assigned, so nothing gives it a type; declare it with one, like 'let {0}: string'",
   "check.letVoid": "'{0}' can't be of type 'void', which no value has",
   "check.libraryNoExports": "a library has nothing for C to call; mark functions with 'export'",
   "check.lifetimeNotFound": "cannot find lifetime '{0}'{1}",

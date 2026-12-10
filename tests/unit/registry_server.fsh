@@ -77,7 +77,7 @@ g() { git -c user.name=t -c user.email=t@t "$@"; }
 git init -q --bare remote.git
 remote="$PWD/remote.git"
 mkdir -p greet/src && cd greet && git init -q
-printf '[package]\nname = "greet"\nversion = "1.0.0"\n\n[registry]\nurl = "sparse+%s/index"\n' "$base" > fish.toml
+printf '[package]\nname = "greet"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n\n[registry]\nurl = "sparse+%s/index"\n' "$base" > fish.toml
 printf 'export function hi(): string {\n  return "hi";\n}\n' > src/lib.fsh
 bump() { sed "s/^version = .*/version = \"$1\"/" fish.toml > fish.new && mv fish.new fish.toml && g commit -qam "$1"; }
 g add -A && g commit -qm 1.0.0 && git remote add origin "$remote" && git push -q origin HEAD

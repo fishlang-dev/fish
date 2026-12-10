@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { explainRule, LINT_RULES } from "../../src/lintrules.fsh";
 import { message } from "../../src/messages.fsh";
-import { REJECTS } from "../../src/migrate.fsh";
 import { RULES } from "../../src/suppress.fsh";
 import { fishc, ran, read, same, text, type Ran } from "./support.fsh";
 

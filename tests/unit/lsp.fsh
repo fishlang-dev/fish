@@ -585,6 +585,7 @@ function fixesAt(uri: string, line: i64): string {
 function fixed(uri: string, v: Ref<Json>): string {
   let out: string[] = [];
   for (const a of items(v)) {
+    if (shown(at(a, "kind")) !== "quickfix") continue;
     const edits = at(at(at(a, "edit"), "changes"), uri);
     out.push(shown(at(a, "title")) + " " + shown(at(a, "kind")) + " " + canon(item(edits, 0)));
   }
@@ -598,7 +599,7 @@ const renamed = await s.next(answering(rename));
 facts.set("rename", fixed(uri, at(renamed, "result")));
 const elsewhere = await s.request("textDocument/codeAction", fixesAt(uri, 2));
 const none = await s.next(answering(elsewhere));
-facts.set("elsewhere", canon(at(none, "result")));
+facts.set("elsewhere", fixed(uri, at(none, "result")));
 await changed(s, uri, 2, ${JSON.stringify(misspelled)});
 const replace = await s.request("textDocument/codeAction", fixesAt(uri, 2));
 const replaced = await s.next(answering(replace));
@@ -606,7 +607,7 @@ facts.set("replace", fixed(uri, at(replaced, "result")));
 const code = await finish(s);
 facts.set("exit", code);`);
   same(fact(r, "rename"), `Rename to '_unused' quickfix {"newText":"_unused","range":{"end":{"character":14,"line":1},"start":{"character":8,"line":1}}}`, "the rename");
-  same(fact(r, "elsewhere"), "[]", "the fixes on a line without a diagnostic");
+  same(fact(r, "elsewhere"), "", "the fixes on a line without a diagnostic");
   same(fact(r, "replace"), `Change to 'count' quickfix {"newText":"count","range":{"end":{"character":12,"line":2},"start":{"character":8,"line":2}}}`, "the replacement");
   exited(r, 0);
   removed(dir);

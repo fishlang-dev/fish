@@ -1492,7 +1492,7 @@ test("fishc survey --rank --try ranks the refusals by the functions they free", 
 
 function ranked2(dirs: Ref<string[]>): Ranking {
   try {
-    return rank(dirs, undefined, undefined, true);
+    return rank(dirs, undefined, undefined, [], true);
   } catch (e) {
     assert(false, `rank throws ${e.message}`);
     return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };

@@ -5425,7 +5425,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   /** @throws {CompileError} */
   private typedLater(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>, name: string): undefined {
     const assigned = this.f().body.some((b) => someNode({ of: "stmt", node: b }, (n) => n.of === "expr" && n.node.kind === "assign" && n.node.op === "=" && n.node.target.kind === "ident" && n.node.target.name === name));
-    if (!assigned) throw new CompileError("E0406", `'${name}' is never assigned, so nothing gives it a type; declare it with one, like 'let ${name}: string'`, d.start, d.end);
+    if (!assigned) throw catalogued("E0406", "check.letNeverAssigned", [name], d.start, d.end);
     const demanded = this.cx.firstTypes.get(d.id);
     this.declare(name, demanded !== undefined ? demanded : "never", true, false, cloneStmt(s), undefined, undefined);
     const local = this.locals().get(s)!;
