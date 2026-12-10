@@ -275,8 +275,8 @@ test("fishc openapi prints a compile error as fishc check does, and its usage fo
   const checked = fishc(dir, ["check", "main.fsh"]);
   assert(bad.code === 1 && bad.out === "" && bad.err.includes("error[E0"), `a program that doesn't check:\ncode ${bad.code}\nstdout:\n${bad.out}\nstderr:\n${bad.err}`);
   same(bad.err, checked.err, "the error as fishc check prints it");
-  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n", "no file");
-  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n", "a flag it doesn't take");
+  ran(fishc(dir, ["openapi"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n", "no file");
+  ran(fishc(dir, ["openapi", "main.fsh", "--release"]), 2, "", "usage: fishc openapi <file.fsh> [--pretty] [--title <title>] [--version <version>] [--strict] [-o <out>] [--diff <baseline.json>]\n       fishc openapi import <api.yaml|api.json> [-o <out.fsh>]\n", "a flag it doesn't take");
   removed(dir);
 }, { timeout: 120_000 });
 

@@ -66,6 +66,8 @@ import { compare, formatComparison, formatComparisonMarkdown, formatProfile, for
 import { explain, explainAll } from "./codes.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { breakingChanges } from "./breaking.fsh";
+import { stubsSource } from "./apistubs.fsh";
+import { parseYaml } from "./yaml.fsh";
 import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { exploredAsm, exploredIr, explorePage, explorePagePath, exploreServer, type Explored } from "./explore.fsh";
@@ -3536,6 +3538,38 @@ function openapiFile(file: string, out: string | undefined, client = false, aske
   return process.exit(0);
 }
 
+// `fishc openapi import`: the server stubs of the OpenAPI document at `file`, YAML unless its name
+// ends in `.json`, printed or written to `out`.
+function openapiImport(file: string, out: string | undefined): never {
+  let raw = "";
+  try {
+    raw = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc openapi import: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let doc: Json = null;
+  try {
+    doc = /\.json$/i.test(file) ? JSON.parse(raw) : parseYaml(raw);
+  } catch (e) {
+    console.error(`fishc openapi import: '${file}' isn't ${/\.json$/i.test(file) ? "JSON" : "YAML"} Fish reads: ${e.message}`);
+    process.exit(1);
+  }
+  const made = stubsSource(doc, basename(file));
+  if ("problem" in made) {
+    console.error(`fishc openapi import: '${file}' ${made.problem}`);
+    return process.exit(1);
+  }
+  if (out === undefined) process.stdout.write(made.source);
+  else {
+    try {
+      writeFileSync(out!, made.source);
+    } catch (e) {
+      fail(`fishc openapi import: can't write '${out!}': ${(e as { message: string }).message}`);
+    }
+  }
+  return process.exit(0);
+}
+
 // `fishc load`: the scenario at `file` run by a driver built as a script, its summary printed.
 function loadFile(file: string): never {
   let src = "";
@@ -4986,6 +5020,10 @@ async function main(): Promise<void> {
   if (command === "doc") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("doc"));
     process.exit(docSite(file, values.out));
+  }
+  if (command === "openapi" && positionals.length > 1 && positionals[1] === "import") {
+    if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "out")) fail(usageOf("openapi"));
+    openapiImport(positionals[2]!, values.out);
   }
   if (command === "openapi") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "pretty" && k !== "title" && k !== "version" && k !== "strict" && k !== "diff")) fail(usageOf("openapi"));
