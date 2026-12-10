@@ -929,9 +929,15 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
     // Each element of the array at `from`, cloned onto the end of the result.
     if (method === "flat") {
-      const inner = this.host.tables.typing.rec(array).element as ArrayType;
-      const part = this.host.tables.typing.rec(array).element;
-      this.host.cloneAll(out, at, part, this.host.tables.typing.rec(inner).element);
+      // The checker replaced the depth with the number of levels it flattens.
+      let levels = 1n;
+      for (const a of e.args) if (a.kind === "int") levels = a.value;
+      let chain: Type[] = [this.host.tables.typing.rec(array).element];
+      for (let i = 0n; i < levels; i += 1n) {
+        const nested = this.host.tables.typing.lower(chain[chain.length - 1]!) as ArrayType;
+        chain.push(this.host.tables.typing.rec(nested).element);
+      }
+      this.host.cloneAll(out, at, chain[0]!, chain.slice(1));
     } else {
       // The arguments run first, as in JavaScript, before anything is cloned. Snapshot the
       // receiver and any earlier argument when a later argument may mutate them.
@@ -959,10 +965,10 @@ export class Arrays<H extends CodegenHost> {
         return snap;
       });
       const part3 = this.host.tables.typing.rec(array).element;
-      this.host.cloneAll(out, baseAt, part3, undefined);
+      this.host.cloneAll(out, baseAt, part3, []);
       for (const from of sources) {
         const part4 = this.host.tables.typing.rec(array).element;
-        this.host.cloneAll(out, from, part4, undefined);
+        this.host.cloneAll(out, from, part4, []);
       }
     }
     const v = this.host.temp();
@@ -1371,7 +1377,7 @@ export class Arrays<H extends CodegenHost> {
     this.host.emit(`store ${ARRAY} ${n}, ptr ${view}`);
     const out = this.host.alloca(ARRAY);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
-    this.host.cloneAll(out, view, this.host.tables.typing.rec(type).element, undefined);
+    this.host.cloneAll(out, view, this.host.tables.typing.rec(type).element, []);
     const result = this.host.temp();
     this.host.emit(`${result} = load ${ARRAY}, ptr ${out}`);
     if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: this.host.tables.typing.arrayType(this.host.tables.typing.rec(type).element) });

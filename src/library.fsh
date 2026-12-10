@@ -283,13 +283,6 @@ export class Library<C extends Context> {
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end);
     // Methods giving clones of the elements refuse elements that can't be cloned.
     if (["at", "find", "findLast", "filter", "slice", "concat", "fill", "entries", "values", "copyWithin", ...COPYING_METHODS].includes(callee.name) || ((callee.name === "reduce" || callee.name === "reduceRight") && e.args.length === 1)) this.receivers().clonable(this.typing().rec(array).element, callee, callee.name);
-    if (callee.name === "flat") {
-      const nested = this.ctx.tables().typing.lower(this.typing().rec(array).element);
-      if (isArray(this.typing(), nested)) {
-        const element = this.typing().rec(nested as ArrayType).element;
-        this.receivers().clonable(element, { start: callee.start, end: callee.end }, "flat");
-      }
-    }
     // `entries()`, `keys()` and `values()` call the prelude's generators, which borrow the array
     // while they live and give `[i, element]` pairs, indexes and elements, each element a clone.
     if (Object.keys(ITERATORS).includes(callee.name)) {

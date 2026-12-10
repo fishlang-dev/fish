@@ -437,8 +437,33 @@ async function main(): Promise<void> {
   if (o !== null) { const b = await o; console.log(b); }
 }
 // case: array_flat_depth
-// error: 'flat' flattens one level so far, so it takes no depth
-function main() { const xs: i64[][] = [[1]]; console.log(xs.flat(2).length); }
+// flat(depth) flattens as many levels as it names and the arrays hold, typed by that depth;
+// Infinity flattens them all, and 0 gives a clone.
+// expect: 1,2,3,4,5 5
+// expect: 1,2,3,4,5
+// expect: 1,2,3,4,5
+// expect: 3 2
+// expect: a b c
+function main() {
+  const xs: i64[][][] = [[[1, 2], [3]], [[4], [5]]];
+  const two: i64[] = xs.flat(2);
+  console.log(two.join(), two.length);
+  const all: i64[] = xs.flat(Infinity);
+  console.log(all.join());
+  const deep: i64[] = xs.flat(10);
+  console.log(deep.join());
+  const one: i64[][] = xs.flat(1);
+  const none: i64[][][] = xs.flat(0);
+  console.log(one.length, none.length);
+  const words: string[][][] = [[["a"]], [["b", "c"]]];
+  console.log(words.flat(Infinity).join(" "));
+}
+// case: array_flat_depth_variable
+// error: 'flat' takes one depth, written as a whole number or 'Infinity'
+function main() { const xs: i64[][] = [[1]]; const d = 2; console.log(xs.flat(d).length); }
+// case: array_flat_depth_mixed
+// error: 'flat' flattens an array of arrays, not
+function main() { const xs: (i64 | i64[])[][] = [[1, [2]]]; console.log(xs.flat(2).length); }
 // case: array_flatmap_panic
 // panic: attempt to divide by zero
 // A panicking flatMap callback drops what has been gathered.

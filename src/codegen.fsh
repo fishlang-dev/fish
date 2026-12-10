@@ -2748,7 +2748,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.arrays().fresh(eGiven);
   }
 
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void {
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type[]): void {
     this.stdCalls().cloneAll(out, from, element, inner);
   }
 

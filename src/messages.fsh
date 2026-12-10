@@ -360,7 +360,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.fixedSpreadLength": "a fixed array literal's length is known while compiling, so it spreads only a fixed array or a tuple of fixed length, not '{0}'",
   "expr.fixedSpreadVariable": "a fixed array or tuple spreads into a fixed array from a variable, since each element reads it again; name it first, as in 'const t = pair(); [...t]'",
   "expr.flatArrays": "'flat' flattens an array of arrays, not '{0}'",
-  "expr.flatDepth": "'flat' flattens one level so far, so it takes no depth",
+  "expr.flatDepth": "'flat' takes one depth, written as a whole number or 'Infinity', since the depth decides the result's type",
   "expr.flatMapCallback": "'flatMap''s callback gives a generator or an array for each value, whose values make up the result; this one gives '{0}'",
   "expr.forOfMutPlace": "'for...of mut' changes the array where it lives, so loop over a variable or a field; give the value a name first, as in 'let xs = ...;'",
   "expr.formatJson": "'%j' in a format isn't supported yet; pass 'JSON.stringify(x)' to '%s' instead",
