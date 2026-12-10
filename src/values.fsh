@@ -5,7 +5,7 @@ import { unsatisfied } from "./interfaces.fsh";
 import { catalogued, CompileError, withFixes } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
-import type { BinaryOp, Expr, ObjectProp, Span } from "./parser.fsh";
+import type { BinaryOp, Expr, ObjectProp, Span, TypeNode } from "./parser.fsh";
 import { bindings, made } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
 import { EMBEDDED, ITERATOR, type ParamType, SLEEP, YIELD_NOW, integerInfo, isFloat, isInteger, isNumeric, type DynType, type HandleType, type BlockType, type SharedType, type InteriorType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -809,6 +809,10 @@ export class Expressions<C extends Context> implements Union<C> {
       this.operations().joined(e.args[0]!, given, "'String'");
       return { type: "string", what: "'String'" };
     }
+    if (callee.kind === "ident" && callee.name === "expectType" && this.ctx.lookup("expectType", undefined) === undefined) {
+      const std = this.ctx.view().arenas.bodyOf(this.ctx.byName().get("expectType"));
+      if (std !== undefined && std.start >= STD_BASE) this.typeAsserted(e.typeArgs, e);
+    }
     let foundId: BodyId | undefined = lifted;
     if (foundId === undefined && callee.kind === "ident") {
       const named = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(callee.name));
@@ -823,6 +827,22 @@ export class Expressions<C extends Context> implements Union<C> {
       }
     }
     return this.calls().calleeFound(e, foundId);
+  }
+
+  // std's `expectType<T>()`: T must be the literal type `true`. Over `Equal<A, B>` the message names
+  // the two types that differ.
+  /** @throws {CompileError} */
+  typeAsserted(this: Mut<this>, args: Ref<TypeNode[]>, at: Ref<Span>): void {
+    if (args.length !== 1) throw catalogued("E0504", "expr.expectTypeArgs", [], at.start, at.end);
+    const node: Ref<TypeNode> = args[0]!;
+    const given = this.ctx.resolveType(node);
+    if (given === this.ctx.tables().typing.literalType(true)) return;
+    if (node.kind === "ref" && node.name === "Equal" && node.args.length === 2) {
+      const a = this.ctx.resolveType(node.args[0]!);
+      const b = this.ctx.resolveType(node.args[1]!);
+      throw catalogued("E1121", "expr.expectTypeUnequal", [this.typing().show(a), this.typing().show(b)], node.start, node.end);
+    }
+    throw catalogued("E1121", "expr.expectTypeNotTrue", [this.typing().show(given)], node.start, node.end);
   }
 
   /** @throws {CompileError} */

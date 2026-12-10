@@ -8,3 +8,6 @@ function skip(reason: string): never {
   // The C call never returns.
   while (true) {}
 }
+// Asserts while compiling that T is the literal type `true`, as `Equal<A, B>` gives when A and B are
+// the same type; the checker refuses any other. Running it does nothing.
+function expectType<T>(): void {}
