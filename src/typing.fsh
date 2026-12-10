@@ -433,6 +433,11 @@ export function range(t: Integer): [bigint, bigint] {
 // it, which flattening keeps from nesting.
 // `never` is the type of an expression that never finishes, like a throw expression; it fits
 // anywhere, and a union drops it.
+// One part a type turned on when it didn't fit another, as a catalog key and its arguments.
+export type FitReason = { key: string; args: string[] };
+// A `FitReason`, with the pair of types to look into next when the part is one that doesn't fit.
+type FitStep = { key: string; args: string[]; from?: Type; to?: Type };
+
 export type Type = Numeric | "boolean" | "void" | "null" | "never" | "string" | "bigint" | ObjectType | ClassType | InterfaceType | ParamType | LiteralType | PatternType | BrandType | UnionType | RefType | ClosureType | FunctionType | ArrayType | FixedType | MapType | VariantType | GeneratorType | PointerType | FutureType | HandleType | InteriorType | SharedType | BlockType | DynType | RegexType | RecursiveType | UnknownType;
 
 // What a type's record holds.
@@ -4007,6 +4012,122 @@ export class Typing {
       if (found === undefined) return this.isOption(f.type) || (f.optional !== undefined && this.isUnknown(f.type));
       return (found.access ?? "public") === "public" && this.fits(found.type, f.type);
     });
+  }
+
+  // Why `from` doesn't fit `to`: the parts `fits` turned on to say so, outermost first, each a
+  // catalog key and its arguments. Run only once `fits` has said no, so the success path pays
+  // nothing; `fits` reads only the types, so taking its branches again reaches the same part.
+  // Empty when no one part is to blame.
+  whyNot(this: Mut<this>, from: Type, to: Type): FitReason[] {
+    let steps: FitReason[] = [];
+    let a = from;
+    let b = to;
+    // Bounded, as a recursive type can lead back to a pair already walked.
+    while (steps.length < 8) {
+      const step = this.failedPart(a, b);
+      if (step === undefined) break;
+      steps.push({ key: step.key, args: step.args });
+      if (step.from === undefined || step.to === undefined) break;
+      a = step.from!;
+      b = step.to!;
+    }
+    return steps;
+  }
+
+  // The part of `from` that keeps it from fitting `to`, in the order `fits` checks its branches,
+  // with the pair to look into next when that part is itself a type that doesn't fit.
+  private failedPart(this: Mut<this>, from: Type, to: Type): FitStep | undefined {
+    if (this.fits(from, to)) return undefined;
+    const target = this.paramTarget(to);
+    const fk = this.kindOf(from);
+    const tk = this.kindOf(to);
+    if (this.kindOf(target) === "pattern") return fk === "union" ? this.failedMember(from, target) : undefined;
+    if (fk === "param" || tk === "ref" || tk === "pointer" || tk === "brand" || to === ANY_REGEX || this.isUnknown(target)) return undefined;
+    if (tk === "interface" && fk === "future") return undefined;
+    if (fk === "recursive" || tk === "recursive") return this.failedPart(this.unfold(from), this.unfold(to));
+    if (tk === "union") {
+      if (fk === "union") return this.failedMember(from, to);
+      // A value of one kind goes into the one member of that kind, if the union has just one.
+      const close: Type[] = fk === undefined || fk === "literal" ? [] : this.membersOf(to).filter((m) => this.kindOf(m) === fk);
+      if (close.length !== 1) return { key: "fit.unionNone", args: [this.show(to), this.show(from)] };
+      return { key: "fit.unionClosest", args: [this.show(to), this.show(from), this.show(close[0]!)], from, to: close[0]! };
+    }
+    if (fk === "union") return this.failedMember(from, to);
+    if (fk === "brand" || fk === "pattern" || fk === "literal") return undefined;
+    if (tk === "function") return this.failedCallable(from, to);
+    if (this.isTuple(from) && this.isTuple(to)) {
+      const a = this.rec(from as ObjectType);
+      const b = this.rec(to as ObjectType);
+      if (a.fields.length !== b.fields.length) return { key: "fit.tupleLength", args: [this.show(from), `${a.fields.length}`, this.show(to), `${b.fields.length}`] };
+      for (const f of b.fields) {
+        const given = this.field(from as ObjectType, f.name)!.type;
+        if (!this.fits(given, f.type)) return { key: "fit.element", args: [f.name, this.show(given), this.show(to), this.show(f.type)], from: given, to: f.type };
+      }
+      return undefined;
+    }
+    if (typeof from === "string") return undefined;
+    if (tk === "object" && fk !== "interface") {
+      const wanted = this.rec(to as ObjectType).fields;
+      for (const f of wanted) {
+        const found = this.field(from, f.name);
+        if (found === undefined) {
+          if (this.isOption(f.type) || (f.optional !== undefined && this.isUnknown(f.type))) continue;
+          return { key: "fit.fieldMissing", args: [this.show(from), f.name, this.show(to)] };
+        }
+        if ((found.access ?? "public") !== "public") return { key: "fit.fieldPrivate", args: [f.name, found.access!, this.show(to)] };
+        if (!this.fits(found.type, f.type)) return { key: "fit.field", args: [f.name, this.show(found.type), this.show(to), this.show(f.type)], from: found.type, to: f.type };
+      }
+      return undefined;
+    }
+    // Arrays, maps and a generic class's instances fit only one made of the same types.
+    const fr = this.rec(from);
+    const tr = this.recOf(to);
+    if (fr.kind === "array" && tr?.kind === "array" && this.lower(fr.element) !== this.lower(tr.element)) {
+      return { key: "fit.arrayElements", args: [this.show(fr.element), this.show(to), this.show(tr.element)], from: fr.element, to: tr.element };
+    }
+    if (fr.kind === "map" && tr?.kind === "map" && fr.set === tr.set) {
+      if (this.lower(fr.key) !== this.lower(tr.key)) return { key: "fit.mapKeys", args: [this.show(fr.key), this.show(to), this.show(tr.key)], from: fr.key, to: tr.key };
+      if (this.lower(fr.value) !== this.lower(tr.value)) return { key: "fit.mapValues", args: [this.show(fr.value), this.show(to), this.show(tr.value)], from: fr.value, to: tr.value };
+    }
+    if (fr.kind === "class" && tr?.kind === "class" && fr.generic !== undefined && tr.generic !== undefined && fr.generic.name === tr.generic.name && fr.generic.args.length === tr.generic.args.length) {
+      const ga = fr.generic.args;
+      const gb = tr.generic.args;
+      for (let i: usize = 0; i < ga.length; i++) {
+        if (this.lower(ga[i]!) !== this.lower(gb[i]!)) return { key: "fit.typeArgument", args: [`${i + 1}`, this.show(ga[i]!), this.show(to), this.show(gb[i]!)], from: ga[i]!, to: gb[i]! };
+      }
+    }
+    return undefined;
+  }
+
+  // The first member of the union `from` that doesn't fit `to`.
+  private failedMember(this: Mut<this>, from: Type, to: Type): FitStep | undefined {
+    const members = this.membersOf(from);
+    for (const m of members) if (!this.fits(m, to)) return { key: "fit.member", args: [this.show(m), this.show(to)], from: m, to };
+    return undefined;
+  }
+
+  // The parameter count, parameter, return or throws that keeps a callable from fitting the
+  // function type `to`, read as `fits` reads the callable's signature.
+  private failedCallable(this: Mut<this>, from: Type, to: Type): FitStep | undefined {
+    const tr = this.rec(to as FunctionType);
+    const fp = this.kindOf(from) === "param" ? this.rec(from as ParamType) : undefined;
+    const given = fp !== undefined && fp.bound !== undefined && this.kindOf(fp.bound) === "function" ? fp.concrete ?? fp.bound : from;
+    const g = this.recOf(given);
+    const fn = g?.kind === "dyn" ? this.callableOf.get(g.of) : undefined;
+    const sig = this.recOf(fn !== undefined ? fn : given);
+    if (sig === undefined || (sig.kind !== "closure" && sig.kind !== "function")) return undefined;
+    if (sig.params.length > tr.params.length) return { key: "fit.paramCount", args: [`${sig.params.length}`, this.show(to), `${tr.params.length}`] };
+    for (let i: usize = 0; i < sig.params.length; i++) {
+      const p = sig.params[i]!;
+      const q = tr.params[i]!;
+      if (!this.sameKept(p, q) && !this.sameCallable(p, q)) return { key: "fit.param", args: [`${i + 1}`, this.show(p), this.show(to), this.show(q)] };
+    }
+    if (tr.returns !== "void" && !this.fits(sig.returns, tr.returns)) return { key: "fit.returns", args: [this.show(sig.returns), this.show(to), this.show(tr.returns)], from: sig.returns, to: tr.returns };
+    const throws = sig.throws;
+    if (throws === undefined) return undefined;
+    if (tr.throws === undefined) return { key: "fit.throwsNothing", args: [this.show(throws!), this.show(to)] };
+    if (!this.fits(throws!, tr.throws!)) return { key: "fit.throws", args: [this.show(throws!), this.show(to), this.show(tr.throws!)], from: throws!, to: tr.throws! };
+    return undefined;
   }
 
   // A union's members, copied out of its record; none for any other type.
