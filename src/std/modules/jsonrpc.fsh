@@ -37,13 +37,14 @@ export class RpcServer {
   method<P, R>(this: Mut<this>, name: string, handler: (params: P) => Promise<R | RpcError>) {
     assert(!name.startsWith("rpc."), "JSON-RPC keeps method names starting 'rpc.' for itself");
     const run: __rpcRun = async (params: string): Promise<string | RpcError> => {
-      let given: P | null = null;
+      // Not `P | null`: a P that admits null, as Json does for absent params, would read as unset.
+      let given: P;
       try {
         given = JSON.parse<P>(params);
       } catch (e) {
         return new RpcError(-32602, "Invalid params", JSON.stringify(e.message));
       }
-      const result = await handler(given!);
+      const result = await handler(given);
       if (result instanceof RpcError) return result;
       return JSON.stringify(result);
     };

@@ -449,10 +449,11 @@ export function openapiOf(
 
 // A standalone JSON Schema 2020-12 document for `t`, titled `title`, as compact JSON: the types
 // `schemaOf` keeps by name go under `$defs`, in name order.
-export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title: string): string {
+export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title?: string): string {
   let components = new Map<string, string>();
   const root = inDefs(schemaOf(typing, t, components));
-  let top = [member("$schema", `"https://json-schema.org/draft/2020-12/schema"`), member("title", JSON.stringify(title))];
+  let top = [member("$schema", `"https://json-schema.org/draft/2020-12/schema"`)];
+  if (title !== undefined) top.push(member("title", JSON.stringify(title)));
   if (root !== "{}") top.push(root.slice(1, -1));
   if (components.size > 0) {
     let names = [...components.keys()];
@@ -462,6 +463,20 @@ export function jsonSchemaOf(typing: Ref<Typing>, t: Type, title: string): strin
     top.push(member("$defs", `{${defs.join(",")}}`));
   }
   return `{${top.join(",")}}`;
+}
+
+// A tool's schema as std:mcp lists it: `jsonSchemaOf` with no title, whose root says it describes
+// an object even when it only refers to an object under `$defs`, as a class's root and a recursive
+// type's do, since MCP's inputSchema and outputSchema roots must say so.
+export function toolSchemaOf(typing: Ref<Typing>, t: Type): string {
+  const doc = jsonSchemaOf(typing, t);
+  const schema = member("$schema", `"https://json-schema.org/draft/2020-12/schema"`);
+  const prefix = `{${schema},"$ref":"#/$defs/`;
+  if (!doc.startsWith(prefix)) return doc;
+  const name = doc.slice(prefix.length as i64, doc.indexOf(`"`, prefix.length as i64));
+  // ponytail: a property spelled as the definition's name could match first; parse the document if one does.
+  if (doc.indexOf(`${member(name, "")}{"type":"object"`, doc.indexOf(`"$defs":`)) < 0) return doc;
+  return `{${schema},"type":"object"${doc.slice((schema.length + 1) as i64)}`;
 }
 
 // `schema`'s references pointed at `$defs` rather than an OpenAPI document's components. An
