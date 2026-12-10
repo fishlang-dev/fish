@@ -108,7 +108,6 @@ test("Ref<A> | Ref<B>", () => {
 // Class forms that parse but have no meaning yet: the rejected part is the third column.
 const CLASSES: [string, string, string][] = [
   ["abstract class A { abstract n: i64 }", "abstract fields", "abstract n: i64"],
-  ["abstract class A<T> {}", "generic abstract classes", "abstract class A<T> {}"],
   ["class A extends f() {}", "base class expressions", "f()"],
   ["class A<T> { static readonly n = 1 }\nconst a = new A<i64>()", "static fields in generic classes", "static readonly n = 1"],
   ["class A { n!: i64 }", "definite assignment assertions", "n!: i64"],

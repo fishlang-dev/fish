@@ -696,7 +696,10 @@ export class Calls<C extends Context> {
     // An async function's call only makes its future; its error comes at the `await`.
     // The error a call raises is the implementation's own, since that is what it gives, or what
     // an abstract declaration says it may.
-    const declared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    // A generic declaration is the call's own target, whose instance has the call's type arguments.
+    const abstractDeclared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    const generic = abstractDeclared !== undefined && this.ctx.view().arenas.bodyOf(abstractDeclared).typeParams !== undefined && this.ctx.view().arenas.bodyOf(abstractDeclared).typeParams!.length > 0;
+    const declared = generic ? undefined : abstractDeclared;
     let error = this.ctx.errorOf(instance);
     if (error === undefined && declared !== undefined) {
       const declaredInstance = this.ctx.instanceOf(declared, undefined);
