@@ -54,6 +54,14 @@ export async function plusOne(p) { const v = await p; return v + 1; }
 export function ignore(p) { return "ignored"; }
 export function never() { return new Promise(() => {}); }
 export function withOpts(o) { return o.cb(1); }
+export function both(o) { return o.cbs.map((f) => f(2)).join(","); }
+export function maybeCb(f) { return f === undefined || f === null ? "none" : f("x"); }
+export function pick(h) { return typeof h === "string" ? h : h("v"); }
+export async function fromObj(o) { return (await o.p) + 1; }
+let held = null;
+export function hold(o) { held = o; }
+export function fireHeld(s) { return held === null ? "none" : held.on(s) + held.tag; }
+export function dropHeld() { held = null; }
 export function deep(o) { return o.inner.v; }
 export function listed(o) { return o.list.length; }
 export function optional() { try { return require("not-installed-anywhere").x; } catch { return "caught"; } }
@@ -123,6 +131,13 @@ export declare function plusOne(p: Promise<number>): Promise<number>;
 export declare function ignore(p: Promise<void>): string;
 export declare function never(): Promise<string>;
 export declare function withOpts(o: { cb: (x: number) => number }): number;
+export declare function both(o: { cbs: ((x: number) => number)[] }): string;
+export declare function maybeCb(f?: (s: string) => string): string;
+export declare function pick(h: string | ((s: string) => string)): string;
+export declare function fromObj(o: { p: Promise<number> }): Promise<number>;
+export declare function hold(o: { on: (s: string) => string; tag: string }): void;
+export declare function fireHeld(s: string): string;
+export declare function dropHeld(): void;
 export declare function deep(o: { inner: { v: number } }): number;
 export declare function listed(o: { list: string[] }): number;
 export declare function optional(): string;
@@ -714,10 +729,31 @@ function main() {
   removed(root);
 }, { timeout: 30_000 });
 
-test("a callback inside an object given to JS waits", () => {
+test("callbacks and Promises inside objects, arrays and unions go to JS, freed with the JS value holding them", () => {
   const root = scratch("fish-packages-");
-  const got = refusal(root, "p", `import { withOpts } from "esm";\nfunction main() {\n  console.log(withOpts({ cb: (x) => x + 1 }));\n}\n`);
-  assert(got.startsWith("node_modules/esm/index.d.ts:"), `the refusal: ${got}`);
+  const main = `import { withOpts, both, maybeCb, pick, fromObj, hold, fireHeld, dropHeld } from "esm";
+async function seven(): Promise<f64> {
+  await sleep(5);
+  return 7;
+}
+async function main(): Promise<void> throws JsError {
+  const tail = "!";
+  console.log(withOpts({ cb: (x) => x + 1 }));
+  console.log(both({ cbs: [(x) => x * 10, (x) => x + 1] }));
+  console.log(maybeCb((s) => s + tail), maybeCb());
+  console.log(pick("plain"), pick((s) => s + "?"));
+  const opts: { on: (s: string) => string; tag: string } = { on: (s) => s.toUpperCase() + tail, tag: "t" };
+  hold(opts);
+  console.log(fireHeld("a"));
+  dropHeld();
+  console.log(fireHeld("b"));
+  console.log(await fromObj({ p: seven() }));
+}
+`;
+  sameOut(sanitized(project(root, "p0", main), main), ok("2\n20,3\nx! none\nplain v?\nA!t\nnone\n8\n"), "the program");
+  const moved = refusal(root, "p1", `import { hold } from "esm";\nfunction main() {\n  const opts: { on: (s: string) => string; tag: string } = { on: (s) => s, tag: "t" };\n  hold(opts);\n  hold(opts);\n}\n`);
+  assert(moved.startsWith("main.fsh:5:8: error") && moved.includes("'opts' was moved"), `a value holding a callback given twice: ${moved}`);
+  same(refusal(root, "p2", `import { fromObj } from "esm";\nasync function seven(): Promise<f64> {\n  return 7;\n}\nfunction main() {\n  fromObj({ p: seven() });\n}\n`), "main.fsh:6:11: error[E1005]: a Promise given to JS starts running as a task when it is given, so it is given only inside an 'async' function", "a Promise inside an object outside async code");
   removed(root);
 }, { timeout: 30_000 });
 

@@ -1709,3 +1709,30 @@ async function main() {
   console.log(xs);
 }
 // error: 'Array.fromAsync' over Promises is awaited where it is called
+// case: array_as_string
+function show(xs: Ref<string[]>): string {
+  return `[${xs}]`;
+}
+
+function main() {
+  const xs = [1, 2, 3];
+  const empty: i64[] = [];
+  console.log(`${xs}`);
+  console.log(String(xs));
+  console.log(xs.toString());
+  console.log("xs: " + xs, xs + "!");
+  console.log(`<${empty}>`, String([true, false]), [1.5, 2].toString());
+  console.log(show(["a", "b"]));
+}
+// expect: 1,2,3
+// expect: 1,2,3
+// expect: 1,2,3
+// expect: xs: 1,2,3 1,2,3!
+// expect: <> true,false 1.5,2
+// expect: [a,b]
+// case: array_to_string_args
+function main() {
+  const xs = [1, 2];
+  console.log(xs.toString(10));
+}
+// error: 'toString' takes no arguments

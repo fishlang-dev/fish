@@ -16,7 +16,7 @@ import { holdsArgument, unionField } from "./unions.fsh";
 import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
-import { ARRAY_METHODS, type Context, MATH_CONSTANTS, NUMBER_CONSTANTS, NUMBER_PREDICATES, TYPED_MEMBERS, assignedWith, computesKeys, enumText, genericIn, integerNamed, isArray, isFixed, isObjectType, isRefType, isText, kindOf, literalKey, membersOf, numberConstant, placeName, propertyKey, recOf, stringLike, stringMethods, unnarrowed, writtenEmpty } from "./context.fsh";
+import { ARRAY_METHODS, type Context, MATH_CONSTANTS, NUMBER_CONSTANTS, NUMBER_PREDICATES, TYPED_MEMBERS, assignedWith, computesKeys, enumText, genericIn, integerNamed, isArray, isFixed, isObjectType, isRefType, isText, joinable, kindOf, literalKey, membersOf, numberConstant, placeName, propertyKey, recOf, stringLike, stringMethods, unnarrowed, writtenEmpty } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -621,7 +621,8 @@ export class Operations<C extends Context> {
     if (this.ctx.view().jsMembers.has(place)) {
       this.interop().givenToJs(e.value, assigned);
       // What JS is given is JS's to keep, so nothing is left to be the assignment's value.
-      if (this.typing().keptByJs(target) && this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E1005", "expr.jsCallbackStatement", [placeName(place)], e.start, e.end);
+      const kept = (t: Type) => this.typing().holdsPart(t, (u) => this.typing().keptByJs(u));
+      if ((kept(target) || kept(assigned)) && this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E1005", "expr.jsCallbackStatement", [placeName(place)], e.start, e.end);
     }
     const found = place.kind === "ident" ? this.ctx.view().arenas.localOf(this.ctx.held().locals.getById(place.id)) : undefined;
     const local: Local | undefined = found !== undefined ? { ...found } : undefined;
@@ -916,9 +917,16 @@ export class Operations<C extends Context> {
     return "string";
   }
 
-  // A class instance written into a string is what its `toString()` gives, as in JavaScript.
+  // A class instance written into a string is what its `toString()` gives, as in JavaScript, and
+  // so is an array of what `join` writes: its elements joined with commas. A Buffer writes its text.
   /** @throws {CompileError} */
   displays(this: Mut<this>, t: Type): boolean {
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    if (isArray(this.typing(), held)) {
+      if (this.ctx.tables().typing.typedName(held) === "Buffer") return false;
+      const element = this.ctx.tables().typing.lower(this.typing().rec(held).element);
+      return joinable(this.typing(), element);
+    }
     return kindOf(this.typing(), t) === "class" && this.ctx.declares(t as ClassType, "toString");
   }
 

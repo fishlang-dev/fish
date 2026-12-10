@@ -830,7 +830,7 @@ export class Coercion<C extends Context> {
         if (shape !== undefined) for (const f of shape.fields) if (field === undefined && f.name === named) field = { ...f };
         if (field !== undefined) {
           if (field.readonly === true) throw catalogued("E0208", "expr.readOnlyDeclaration", [field.name], target.start, target.end);
-          return this.interop().crossing(field.type, "expr.jsFieldIs", [field.name], { start: target.start, end: target.end });
+          return this.interop().crossing(field.type, "expr.jsFieldIs", [field.name], { start: target.start, end: target.end }, true);
         }
         const hr = recOf(this.typing(), holder);
         const through = hr?.kind === "dyn" || (hr?.kind === "ref" && kindOf(this.typing(), hr.to) === "dyn");
