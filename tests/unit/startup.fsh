@@ -1,6 +1,6 @@
 // The order files' start-up code runs in, and which top-level statements it holds.
 import { parse, type Stmt } from "../../src/parser.fsh";
-import { callsMain, evaluationOrder, runsAtStartUp } from "../../src/startup.fsh";
+import { callsMain, evaluationOrder, madeConst, makesAny, makings, runsAtStartUp } from "../../src/startup.fsh";
 import { same } from "./support.fsh";
 
 test("each file runs after the files it imports, in the order it imports them, a cycle cut where it closes", () => {
@@ -18,4 +18,21 @@ test("statements that run are told from declarations, and a call of main() is fo
   }
   same(program.map((s) => (runsAtStartUp(s) ? "runs" : "declares")).join(","), "runs,runs,declares,declares,runs,runs,runs", "kinds");
   same(program.map((s) => (callsMain(s) ? "main" : "-")).join(","), "-,-,-,-,main,main,-", "main calls");
+});
+
+test("a top-level const gets a making at start-up when comptime may refuse it, in its own place", () => {
+  let ids = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse("const a = 1 + 2;\nconst b = f();\nexport const c = await g();\nconst d = () => 1;\nconst e = lazy(() => 1);\nconst h = [a, 2];\n", ids);
+  } catch (e) {
+    assert(false, `doesn't parse: ${e.message}`);
+  }
+  let made: string[] = [];
+  for (const s of program) {
+    const m = makings(ids, s);
+    made.push(m.length === 0 ? "-" : madeConst(m[0]!) ?? "?");
+  }
+  same(made.join(","), "-,const b,const c,-,-,const h", "makings");
+  same(program.map((s) => (makesAny(s) ? "y" : "n")).join(","), "n,y,y,n,n,y", "makes any");
 });
