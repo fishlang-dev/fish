@@ -2656,7 +2656,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.callsGenericFunctionValueIsntName": "calls of a generic function value that isn't a name or a field are not supported yet",
   "unsupported.callsGenericFunctionValueReadThrough": "calls of a generic function value read through a getter are not supported yet",
   "unsupported.callsOnArraysOfMutableReferences": "calls to '{0}' on arrays of mutable references are not supported yet",
-  "unsupported.callsOnArraysOfReferences": "calls to '{0}' on arrays of references are not supported yet",
   "unsupported.callsOnTypeParameterValues": "'{0}' calls on values whose type is a type parameter are not supported yet",
   "unsupported.classExpressions": "class expressions are not supported yet",
   "unsupported.classesTakingFunctionsUsedValues": "classes with constructors taking functions used as values are not supported yet",

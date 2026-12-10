@@ -12,7 +12,7 @@ import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_
 import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
 import { simdTypeNamed } from "./typing.fsh";
-import { FIXED_METHODS, ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REF_ARRAY_REFUSED, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, writtenEmpty, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
+import { FIXED_METHODS, ARRAY_METHODS, BUFFER_METHODS, BUFFER_WIDTHS, BUFFER_WRITE_WIDTHS, BYTE_DECODERS, BYTE_METHODS, CALLBACK_METHODS, CHANGING_METHODS, COPYING_METHODS, type Call, type Context, type Elements, I64_MAX, ITERATORS, MATH_FLOAT, MUT_ARRAY_ALLOWED, NUMBER_PREDICATES, PREDICATES, READING_METHODS, REGEX_FLAGS, REGEX_METHODS, SEARCHES, SUBARRAY_WRITES, arity, brandBase, writtenEmpty, bufferArity, callNode, cloneTypeNodes, constAssertion, holeText, integerMethod, isArray, isFixed, isRefType, keyText, kindOf, placeRoot, rawStrings, rawTemplate, recOf, regexStringType, stringLike, stringMethods, tuplePartsNow, typedElement, untypedMatches } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -276,7 +276,6 @@ export class Library<C extends Context> {
       return this.receivers().callMade(made);
     }
     if (!ARRAY_METHODS.has(callee.name)) throw catalogued("E0502", "expr.arrayNoMethod", [callee.name, didYouMean(callee.name, [...ARRAY_METHODS])], callee.start, callee.end);
-    if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfReferences", callee, [callee.name]);
     // Any other method would hand out a second copy of a mutable reference the array keeps.
     if (!MUT_ARRAY_ALLOWED.has(callee.name) && this.typing().holdsMut(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfMutableReferences", callee, [callee.name]);
     // A method written as a call of the prelude's helpers takes the array as an argument, which
@@ -295,7 +294,8 @@ export class Library<C extends Context> {
       }
     }
     // `entries()`, `keys()` and `values()` call the prelude's generators, which borrow the array
-    // while they live and give `[i, element]` pairs, indexes and elements, each element a clone.
+    // while they live and give `[i, element]` pairs, indexes and elements, each element a clone:
+    // over an array of references, the reference itself, borrowing what the array does.
     if (Object.keys(ITERATORS).includes(callee.name)) {
       if (e.args.length > 0) throw catalogued("E0504", "expr.noArgs", [callee.name], e.start, e.end);
       const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: ITERATORS[callee.name]!, start: callee.start, end: callee.end };
