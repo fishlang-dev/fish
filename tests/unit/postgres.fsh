@@ -145,6 +145,23 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | P
 `;
 }
 
+// Listens on a channel until three notifications came, then notifies another.
+function listen(): string {
+  return `import { Pool, PostgresError } from "postgres";
+
+async function main(): Promise<void> throws IoError | AbortError | TypeError | PostgresError {
+  const pool = await Pool.connect(process.argv[2]);
+  let n: i64 = 0;
+  for await (const note of pool.listen("jobs \\"a\\"")) {
+    console.log(note.channel, note.payload, note.processId);
+    n++;
+    if (n === 3) break;
+  }
+  await pool.notify("done", "all three");
+}
+`;
+}
+
 // The build's stderr and exit code for `entry` in `dir`.
 function refusal(dir: string, entry: string): string {
   const run = fishc(dir, ["build", join(dir, entry), "-o", join(dir, "out")]);
@@ -487,5 +504,15 @@ test("COPY FROM STDIN is answered with CopyFail, and the connection goes on", ()
   same(ran(binary, [peer.url]), "PostgresError 57014 COPY from stdin failed\nafter 0\n", "the client's output");
   const state = stopped(peer);
   same(JSON.stringify(state.sqls), JSON.stringify(["copy", "CopyFail: COPY FROM STDIN isn't supported by Fish's postgres module", "after"]), "the statements the server saw");
+  removed(tmp);
+}, { timeout: 60_000 });
+
+test("listen yields notifications on a connection of its own, listening again after it breaks, and notify sends one", () => {
+  const tmp = scratch("fish-postgres-");
+  const binary = built(tmp, "listen", listen());
+  const peer = started(fakeServer(tmp), "trust", "listen", 0);
+  same(ran(binary, [peer.url]), "jobs one 4242\njobs two 4242\njobs three 4242\n", "the client's output");
+  const state = stopped(peer);
+  same(JSON.stringify(state.order), JSON.stringify(['2: LISTEN "jobs ""a"""', '3: LISTEN "jobs ""a"""', "1: select pg_notify($1, $2)"]), "the statements in order");
   removed(tmp);
 }, { timeout: 60_000 });

@@ -145,6 +145,8 @@ class Conn {
   idleSince: i64 = 0;
   // While it is being opened, the signal connect_timeout aborts, which its reads stop at.
   opening: AbortSignal[] = [];
+  // Whether next gives NotificationResponses, which a connection that hasn't run LISTEN passes over.
+  listening: boolean = false;
 
   constructor(stream: TcpStream) {
     this.stream = stream;
@@ -172,7 +174,7 @@ class Conn {
       const length = get32(this.buffer, at + 1);
       const kind = this.buffer[at as usize];
       this.start = at + 1 + length;
-      if (kind === 78 || kind === 83 || kind === 65) continue;
+      if (kind === 78 || kind === 83 || (kind === 65 && !this.listening)) continue;
       return { kind: kind, body: this.buffer.slice(at + 5, at + 1 + length) };
     }
   }
@@ -778,6 +780,39 @@ export class Pool {
     return result;
   }
 
+  // The notifications sent on channel, read on a connection of its own outside the pool's max,
+  // until the loop leaves. A connection that breaks is opened again and listens again, what was
+  // sent meanwhile being lost as it is for any Postgres listener; after a minute of failed
+  // attempts the last failure is thrown, and a pool closed meanwhile ends the loop instead.
+  async *listen(this: Ref<this>, channel: string): AsyncGenerator<Notification> throws PostgresError | IoError | AbortError {
+    if (this.state.closed.load()) throw new IoError(CLOSED);
+    let conn = await listening(this.config, channel);
+    while (true) {
+      let m: Message = { kind: 0, body: [] };
+      let broken = false;
+      try {
+        m = await conn.next();
+      } catch (e) {
+        if (!(e instanceof IoError)) throw e;
+        broken = true;
+      }
+      // With no statement running, an ErrorResponse is the server ending the connection, as a
+      // shutdown or pg_terminate_backend does.
+      if (broken || m.kind === 69) {
+        const again = await relistened(this.config, this.state, channel);
+        if (again === null) return;
+        conn = again;
+      } else if (m.kind === 65) yield notification(m.body);
+    }
+  }
+
+  // Sends payload to every connection listening on channel, once the statement's transaction
+  // commits, as pg_notify does.
+  async notify(this: Ref<this>, channel: string, payload: string = ""): Promise<void> throws PostgresError | IoError | AbortError {
+    const params: SqlValue[] = [channel, payload];
+    await this.run("select pg_notify($1, $2)", params);
+  }
+
   // A transaction on a connection of its own, begun now. It holds one of the pool's max
   // connections until it commits or rolls back.
   async begin(this: Ref<this>): Promise<Transaction> throws PostgresError | IoError | AbortError {
@@ -795,6 +830,43 @@ export class Pool {
 }
 
 const CLOSED = "the pool is closed; connect a new one with Pool.connect";
+
+// What Pool.listen yields: the channel, the payload sent with it, and the sending backend's process id.
+export type Notification = { channel: string; payload: string; processId: i64 };
+
+// A connection of its own, listening on channel.
+async function listening(config: Ref<Config>, channel: string): Promise<Conn> throws PostgresError | IoError | AbortError {
+  let conn = await Conn.open(config);
+  const answer = await conn.simple("LISTEN \"" + channel.replaceAll('"', '""') + "\"");
+  if (answer instanceof PostgresError) throw answer;
+  conn.listening = true;
+  return conn;
+}
+
+// A listening connection opened again after one broke, tried with a backoff from 100 ms to 5 s for
+// a minute, a server still starting up included; null once the pool is closed.
+async function relistened(config: Ref<Config>, state: Ref<shared<Shared>>, channel: string): Promise<Conn | null> throws PostgresError | IoError | AbortError {
+  const until = Date.now() + 60000;
+  let wait: i64 = 100;
+  while (true) {
+    if (state.closed.load()) return null;
+    await sleep(wait);
+    wait = wait * 2 > 5000 ? 5000 : wait * 2;
+    try {
+      return await listening(config, channel);
+    } catch (e) {
+      if (e instanceof AbortError || Date.now() >= until) throw e;
+    }
+  }
+}
+
+// A NotificationResponse's body as what it notifies.
+function notification(body: Ref<u8[]>): Notification throws IoError {
+  wellFormed(body.length >= 4);
+  const [channel, at] = getCString(body, 4);
+  const [payload, _] = getCString(body, at);
+  return { channel: channel, payload: payload, processId: get32(body, 0) };
+}
 
 // An idle connection of the pool's, or a new one; one idle longer than idle_timeout is ended
 // rather than used.

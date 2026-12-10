@@ -80,6 +80,14 @@ function errorResponse(code: string, text: string, detail: string): u8[] {
   return message("E", bytes("SERROR\0VERROR\0C" + code + "\0M" + text + "\0" + d + "\0"));
 }
 
+// A NotificationResponse from backend 4242.
+function notification(channel: string, payload: string): u8[] {
+  let body = be(4242, 4);
+  add(body, cstring(channel));
+  add(body, cstring(payload));
+  return message("A", body);
+}
+
 // A RowDescription of one text column, 'who'.
 function present(): u8[] {
   let body = be(1, 2);
@@ -482,6 +490,14 @@ class Session {
       this.seenSimple(sql);
       let out = message("C", cstring(sql));
       add(out, ready("I"));
+      // The listen scenario's first listening connection gets two notifications and is dropped;
+      // the one listening again after it gets a third.
+      if (this.server.scenario === "listen" && sql.startsWith("LISTEN ")) {
+        const first = this.id === 2;
+        for (const payload of first ? ["one", "two"] : ["three"]) add(out, notification("jobs", payload));
+        await this.conn.write(out);
+        return !first;
+      }
       await this.conn.write(out);
     } else if (kind === 88) return false;
     return true;
