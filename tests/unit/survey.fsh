@@ -1147,7 +1147,7 @@ test("child_process's sync calls are std's, and spawn still waits", () => {
     ["b.ts", 'import { spawn } from "child_process";\n'],
   ]);
   same(features(dir), '[[],["Node built-ins"]]', "the features");
-  list(builtinsOf(survey(dir)), ["child_process 1 std:child_process, for spawnSync, execFileSync and execSync false"], "the built-ins");
+  list(builtinsOf(survey(dir)), ["child_process 1 std:child_process, for spawn, spawnSync, execFileSync and execSync false"], "the built-ins");
   done(dir);
 });
 
