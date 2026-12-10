@@ -24,6 +24,7 @@ import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shift
 import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
+import { callsMain, runsAtStartUp, startUp } from "./startup.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
@@ -52,7 +53,8 @@ export type Package = { specifier: string; dir: string; at: Span };
 // `rust`: each Rust crate the program imports, with the directory of the Fish package listing it.
 // `links` is what linking made of each file, kept once the program is linked.
 // `fish` is the program's Fish packages, its own first, when it has a fish.toml.
-export type Loaded = { modules: Module[]; sources: Source[]; packages: Package[]; rust: RustCrate[]; links?: Linked[]; fish?: FishPackage[] };
+// `startUp` says some file has top-level code that runs before `main`.
+export type Loaded = { modules: Module[]; sources: Source[]; packages: Package[]; rust: RustCrate[]; links?: Linked[]; fish?: FishPackage[]; startUp?: true };
 export type RustCrate = { dependency: RustDependency; dir: string };
 
 // What reads a file the program imports before the disk does: an editor's unsaved text, or
@@ -1118,6 +1120,8 @@ export type Linked = {
   exports: Map<string, { local: string } | { from: usize; name: string }>;
   stars: usize[];
   used: Set<string>;
+  // The files it imports or re-exports from, in the order it names them.
+  deps: usize[];
 };
 
 // The program the checker reads: every file's declarations, each file seeing only its own names
@@ -1170,17 +1174,29 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
   }
   let foreign = new Map<string, { signature: string; file: string }>();
   let program: Stmt[] = [];
+  // A library has no start-up, so its top-level code stays where the checker refuses it; a macro
+  // round's copy of the program leaves it where it was.
+  let runs: Stmt[][] = [];
+  let imports: usize[][] = [];
   for (let li: usize = 0; li < all.length; li++) {
     const to = renamesIn(all, li, taken);
     let body = all[li]!.body.splice(0);
     renameIn(compilation.ids, body, (name) => to.get(name));
     const file = all[li]!.file;
+    let ran: Stmt[] = [];
     body.reverse();
     while (body.length > 0) {
       const s = body.pop()!;
+      if (!library && !lenient && runsAtStartUp(s)) {
+        if (!(li === 0 && callsMain(s))) ran.push(s);
+        continue;
+      }
       if (firstForeign(s, foreign, file !== "" ? file : "the entry file")) program.push(s);
     }
+    runs.push(ran);
+    imports.push([...all[li]!.deps]);
   }
+  if (startUp(compilation.ids, program, runs, imports)) loaded.startUp = true;
   if (!lenient) compilation.fileNames = names;
   if (!lenient) compilation.published = publishedNames(all, loaded.modules);
   // Kept for a file read again into the same program, as `fishc watch` does; their bodies are
@@ -1232,6 +1248,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
     at++;
   }
   if (at !== known.length) return { statements: [], fallback: "the file's imports changed" };
+  if (loaded.startUp === true || parsed.some((s) => runsAtStartUp(s))) return { statements: [], fallback: "the program has top-level code that runs at start-up" };
   const globals = globalsIn(parsed);
   if (globals.length !== m.globals.size || globals.some((g) => !m.globals.has(g))) return { statements: [], fallback: "the file reaches other std modules through their names" };
   return { statements: parsed, fallback: undefined };
@@ -1456,7 +1473,7 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
   const entry = index === 0;
   let statements = lent(modules[index]!);
   const module: Ref<Module> = modules[index]!;
-  let l: Linked = { path: module.path, file: module.file, base: module.base, pkg: module.pkg, index, body: [], own: new Map<string, Decl>(), imports: new Map<string, Import>(), exports: new Map<string, { local: string } | { from: usize; name: string }>(), stars: [], used: new Set<string>() };
+  let l: Linked = { path: module.path, file: module.file, base: module.base, pkg: module.pkg, index, body: [], own: new Map<string, Decl>(), imports: new Map<string, Import>(), exports: new Map<string, { local: string } | { from: usize; name: string }>(), stars: [], used: new Set<string>(), deps: [] };
   // A library gives C its entry file's exported functions, under their own names.
   let listed: Specifier[] = [];
   let spaces = new Map<string, { from: usize; explicit: boolean }>();
@@ -1466,6 +1483,7 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     const target = module.targets.get(s);
     const from = target !== undefined ? indexOf.get(target.path) : undefined;
     const to: usize = from !== undefined ? from : 0;
+    if (from !== undefined && !(s.kind === "import" && s.typeOnly) && !l.deps.includes(to)) l.deps.push(to);
     if (entry && library && (s.kind === "exportAll" || s.kind === "exportDefault" || (s.kind === "exportNamed" && from !== undefined))) throw cOnly({ start: s.start, end: s.end });
     if (s.kind === "import") {
       // A std module imported whole is reached through its name, as `os.hostname()`.
