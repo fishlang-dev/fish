@@ -1406,7 +1406,7 @@ export class Expecting<C extends Context> {
     if (e.kind !== "member" || e.optional) return undefined;
     const name = identName(e.object);
     if (name === undefined || (this.ctx.lookup(name, undefined) !== undefined)) return undefined;
-    const c = this.ctx.classes().get(name);
+    const c = this.ctx.classes().get(name) ?? this.ctx.definedClass(name);
     return c === undefined ? undefined : this.staticOf(c, e.name);
   }
 
@@ -1491,7 +1491,9 @@ export class Expecting<C extends Context> {
     const declaring = this.ctx.view().arenas.classOf(found.declaring).type;
     if (found.field !== undefined) {
       this.visible(found.field, declaring, e.name, { start: e.start, end: e.end });
-      return { id: nextId(this.ctx.tables().ids), kind: "ident", name: `${this.typing().rec(declaring).name}.${e.name}`, start: e.start, end: e.end };
+      // A generic class's instances share its one const, named by the class.
+      const r = this.typing().rec(declaring);
+      return { id: nextId(this.ctx.tables().ids), kind: "ident", name: `${r.generic?.name ?? r.name}.${e.name}`, start: e.start, end: e.end };
     }
     if (found.getter === undefined) {
       const baseId = this.ctx.view().arenas.classOf(found.declaring).base;
