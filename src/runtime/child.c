@@ -134,6 +134,42 @@ void fsh_rt_spawn_release(int64_t handle) {
   fsh_rt_free(child);
 }
 
+// The write end of a started child's stdin pipe, taken from its handle so fsh_rt_spawn_finish
+// neither writes to nor closes it: the caller writes while the child runs, and closes it. -1 when
+// stdin wasn't piped.
+int64_t fsh_rt_spawn_stdin(int64_t handle) {
+  fsh_child *child = (fsh_child *)(intptr_t)handle;
+  int fd = child->in;
+  child->in = -1;
+  return fd;
+}
+
+// Writes all of data to a child's stdin, giving 0 or the errno that stopped it: EPIPE once the
+// child has closed its end, which mustn't end this process with SIGPIPE, so the signal is held
+// back on this thread and a pending one taken. Blocks, so std runs it on the blocking pool.
+int64_t fsh_rt_spawn_write(int64_t fd, const uint8_t *data, int64_t length) {
+  sigset_t pipe_only, before, pending;
+  sigemptyset(&pipe_only);
+  sigaddset(&pipe_only, SIGPIPE);
+  pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
+  int64_t failure = 0, written = 0;
+  while (written < length) {
+    ssize_t n = write((int)fd, data + written, (size_t)(length - written));
+    if (n >= 0) written += n;
+    else if (errno != EINTR) {
+      failure = errno;
+      break;
+    }
+  }
+  sigpending(&pending);
+  if (sigismember(&pending, SIGPIPE)) {
+    int taken;
+    sigwait(&pipe_only, &taken);
+  }
+  pthread_sigmask(SIG_SETMASK, &before, NULL);
+  return failure;
+}
+
 // What a child started with bit 9 left: its stdout and stderr, read until they close, and how it
 // ended, as fsh_rt_spawn_sync gives them. Blocks, so std runs it on the blocking pool.
 int32_t fsh_rt_spawn_finish(int64_t handle, int64_t *numbers, fsh_array *out, fsh_array *err, fsh_str **error) {

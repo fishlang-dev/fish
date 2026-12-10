@@ -8,6 +8,10 @@ declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function usleep(microseconds: u32): i32;
 declare function kill(pid: i32, signal: i32): i32;
 declare function fsh_rt_spawn_release(handle: i64): void;
+declare function fsh_rt_spawn_stdin(handle: i64): i64;
+declare function fsh_rt_spawn_write(fd: i64, data: Ptr<u8>, length: i64): i64;
+declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
+declare function close(fd: i32): i32;
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 
 // A file read when asked, by its path, or standard input's when name is null. Its calls take it
@@ -131,7 +135,7 @@ function found(command: string, path: string): string | null {
 }
 
 export type SpawnStdio = "pipe" | "inherit" | "ignore";
-export type SpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio };
+export type SpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "pipe" | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio };
 
 export class SyncSubprocess {
   pid: i64;
@@ -166,18 +170,20 @@ function nulFree(s: string, what: string): void throws IoError {
 
 // What a spawn hands the runtime: the command's file, found on PATH unless it has a slash, its
 // stdin's bytes, the runtime's flags and the environment's "K=V" pairs. stdin is options.stdin's
-// unless given, and /dev/null when neither says.
-function spawnPlan(cmd: Ref<string[]>, options: Ref<SpawnOptions>, stdin: "inherit" | "ignore" | null, out: SpawnStdio, err: SpawnStdio): [string, u8[], i64, string[]] throws IoError {
+// unless given, and /dev/null when neither says; "pipe" pipes it with no bytes of its own.
+function spawnPlan(cmd: Ref<string[]>, options: Ref<SpawnOptions>, stdin: "pipe" | "inherit" | "ignore" | null, out: SpawnStdio, err: SpawnStdio): [string, u8[], i64, string[]] throws IoError {
   if (cmd.length === 0) throw new IoError("cmd must not be empty");
   for (let i: usize = 0; i < cmd.length; i++) nulFree(cmd[i], "argument 'args[" + i + "]'");
   const command = cmd[0];
   let input: u8[] = [];
   // argv[0] travels in the arguments, so the command can be its path while keeping its name.
   let flags: i64 = 2 + 4 * streamMode(out) + 16 * streamMode(err) + 128 + 256;
-  const given: Ref<u8[] | "inherit" | "ignore" | null> = options.stdin;
+  const given: Ref<u8[] | "pipe" | "inherit" | "ignore" | null> = options.stdin;
   if (stdin === "inherit") flags = flags - 1;
+  else if (stdin === "pipe") flags = flags - 2;
   else if (stdin === null) {
     if (given === "inherit") flags = flags - 1;
+    else if (given === "pipe") flags = flags - 2;
     else if (given !== null && given !== "ignore") {
       flags = flags - 2;
       input = given.clone();
@@ -233,11 +239,13 @@ export function spawnSync(cmd: string[], options: SpawnOptions = {}): SyncSubpro
 
 // Bun.spawn's options this subset takes: stdio gives all three streams at once, in place of stdin,
 // stdout and stderr, and detached starts the child in a process group of its own.
-export type BunSpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio; stdio?: ["inherit" | "ignore", SpawnStdio, SpawnStdio]; detached?: boolean };
+export type BunSpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "pipe" | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio; stdio?: [SpawnStdio, SpawnStdio, SpawnStdio]; detached?: boolean };
 
 // How a child is doing, and the channels its exit code and output come through. The first of
 // exited, stdout and stderr awaited claims the wait, which reads the child's output as it runs and
 // frees the runtime's handle on it; a handle no wait claimed is released when the state is dropped.
+// input is the write end of the child's stdin pipe, -1 when it has none or it was closed, and
+// pending what was written to it and not yet sent; writing keeps one send at a time.
 class ChildState {
   readonly handle: i64;
   readonly claimed: Atomic<boolean> = new Atomic(false);
@@ -248,12 +256,81 @@ class ChildState {
   readonly exit: Channel<i64> = new Channel<i64>(1);
   readonly out: Channel<string> = new Channel<string>(1);
   readonly err: Channel<string> = new Channel<string>(1);
-  constructor(handle: i64) {
+  readonly input: Atomic<i64>;
+  readonly pending: Lock<u8[]> = new Lock<u8[]>([]);
+  readonly writing: Semaphore = new Semaphore(1);
+  constructor(handle: i64, input: i64) {
     this.handle = handle;
+    this.input = new Atomic(input);
   }
   [Symbol.dispose](): void {
+    const fd = this.input.exchange(-1);
+    if (fd >= 0) unsafe { close(fd as i32) };
     if (!this.claimed.load()) unsafe { fsh_rt_spawn_release(this.handle) };
   }
+}
+
+// A child's stdin when Bun.spawn was given stdin: "pipe", as Bun's FileSink: write keeps what it is
+// given, flush sends what is kept, and end sends it and closes the pipe, so the child reads to its
+// end. Unlike Bun's, flush and end are awaited, since they send on the blocking pool; they start
+// reading the child's output first, so a child answering what it reads never waits on a full pipe.
+// A sink for a child whose stdin wasn't piped, or one already ended, fails to send with EPIPE.
+export class FileSink {
+  #state: shared<ChildState>;
+
+  constructor(state: shared<ChildState>) {
+    this.#state = state;
+  }
+
+  // Keeps the chunk, a string as UTF-8, to send, and gives its length in bytes.
+  write(chunk: string | u8[]): i64 {
+    const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
+    const n = bytes.length as i64;
+    this.#state.pending.update((p) => {
+      for (const b of bytes) p.push(b);
+    });
+    return n;
+  }
+
+  // Sends what write kept, giving how many bytes that was.
+  async flush(): Promise<i64> throws IoError {
+    return await sinkSend(this.#state.clone(), false);
+  }
+
+  // Sends what write kept and closes the child's stdin, giving how many bytes were sent.
+  async end(): Promise<i64> throws IoError {
+    return await sinkSend(this.#state.clone(), true);
+  }
+}
+
+async function sinkSend(state: shared<ChildState>, closing: boolean): Promise<i64> throws IoError {
+  if (!state.claimed.exchange(true)) spawn(childWaited(state.clone()));
+  const _turn = await state.writing.acquire();
+  const bytes = state.pending.update((p): u8[] => p.splice(0));
+  const fd = state.input.load();
+  const n = bytes.length as i64;
+  if (n > 0) {
+    if (fd < 0) throw sinkError(32);
+    const failed = await spawnBlocking(() => unsafe { fsh_rt_spawn_write(fd, ptrOf(bytes[0]), n) });
+    if (failed !== 0) throw sinkError(failed);
+  }
+  if (closing) {
+    const open = state.input.exchange(-1);
+    if (open >= 0) unsafe { close(open as i32) };
+  }
+  return n;
+}
+
+// The error a send to a child's stdin ended with, from its errno, as Node words a write's.
+function sinkError(errno: i64): IoError {
+  let code: u8[] = new Array(32).fill(0 as u8);
+  let text: u8[] = new Array(200).fill(0 as u8);
+  unsafe { fsh_rt_errno_words(errno, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  const name = unsafe { fromCString(ptrOf(code[0])) };
+  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", write");
+  e.code = name;
+  e.syscall = "write";
+  return e;
 }
 
 // A child Bun.spawn started, running beside the program. Unlike Bun's, its stdout and stderr are
@@ -261,10 +338,13 @@ class ChildState {
 // it until one of exited, stdout and stderr is awaited; exited can be awaited any number of times.
 export class Subprocess {
   readonly pid: i64;
+  // The child's stdin, to write to while it runs, when it was started with stdin: "pipe".
+  readonly stdin: FileSink;
   #state: shared<ChildState>;
 
   constructor(pid: i64, state: shared<ChildState>) {
     this.pid = pid;
+    this.stdin = new FileSink(state.clone());
     this.#state = state;
   }
 
@@ -295,6 +375,7 @@ export class Subprocess {
   get stderr(): Dyn<AsyncGenerator<string>> {
     return childText(this.#state.clone(), true);
   }
+
 
   // Sends the child a signal, SIGTERM unless named, unless it has already ended.
   kill(signal: string | i64 = "SIGTERM"): void {
@@ -349,13 +430,15 @@ async function childWaited(state: shared<ChildState>): Promise<void> {
 }
 
 // Starts a command and gives the running child at once. stdin is /dev/null, stdout piped and
-// stderr inherited unless asked otherwise, as Bun has them.
+// stderr inherited unless asked otherwise, as Bun has them; a piped stdin is the child's FileSink.
 function spawning(cmd: string[], options: BunSpawnOptions = {}): Subprocess throws IoError {
   const stdio = options.stdio;
   const [file, input, flags, pairs] = stdio === null ? spawnPlan(cmd, options, null, options.stdout ?? "pipe", options.stderr ?? "inherit") : spawnPlan(cmd, options, stdio[0], stdio[1], stdio[2]);
   const group: i64 = options.detached === true ? 1024 : 0;
   const [pid, handle, _signo, _out, _err] = processSpawn(file, cmd, options.cwd ?? "", input, flags + 512 + group, pairs);
-  const state = shared(new ChildState(handle));
+  const piped = stdio === null ? options.stdin === "pipe" : stdio[0] === "pipe";
+  const fd: i64 = piped ? unsafe { fsh_rt_spawn_stdin(handle) } : -1;
+  const state = shared(new ChildState(handle, fd));
   return new Subprocess(pid, state);
 }
 
