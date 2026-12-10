@@ -256,6 +256,8 @@ export class ResolverState {
   enumInstances = new Map<string, EnumInstance>();
   // Where a data-carrying enum instance holds itself, by enum and type arguments.
   enumBlocks = new Map<string, RecursiveType>();
+  // The node of the `extends` clause being resolved, which may name an abstract class.
+  base: usize | undefined = undefined;
 }
 
 // Resolves type annotations and aliases. A generic alias is checked with placeholders for its
@@ -1155,7 +1157,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     if (alias !== undefined) return this.aliasType(alias, args, t);
     const named = this.host.classNamed(t.name, copyTypes(args), spanOf(t));
-    if (named !== undefined && this.host.tables.typing.rec(named).abstract === true) throw catalogued("E0701", "resolve.abstractClassType", [t.name], t.start, t.end);
+    if (named !== undefined && this.host.tables.typing.rec(named).abstract === true && t.id !== this.host.resolverState.base) throw catalogued("E0701", "resolve.abstractClassType", [t.name], t.start, t.end);
     if (named !== undefined) return named;
     const parts = t.name.split(".");
     const owner = parts[0]!;

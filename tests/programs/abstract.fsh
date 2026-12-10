@@ -323,7 +323,7 @@ abstract class Repo<T> {
 
 class ListRepo<T> extends Repo<T> {
   constructor(public items: T[]) { super() }
-  find(id: i64): T { return this.items[id].clone() }
+  find(id: i64): T { return this.items[id as usize].clone() }
   count(): usize { return this.items.length }
 }
 
@@ -363,7 +363,7 @@ class Wrong<T> extends Repo<T> {
 }
 
 function main() {}
-// error: 7:3: error[E0701]: 'find' must return
+// error: 8:3: error[E0701]: 'find' must return
 // case: abstract_generic_method
 // expect: 2
 // expect: 4
