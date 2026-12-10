@@ -3,6 +3,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CODES, explain } from "../../src/codes.fsh";
+import { ENGLISH } from "../../src/messages.fsh";
 import { newSession } from "../../src/compilation.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { analyze } from "../../src/main.fsh";
@@ -10,7 +11,8 @@ import { walk } from "../../src/nodes.fsh";
 import { parse, type Expr, type Stmt } from "../../src/parser.fsh";
 import { read, root, same } from "./support.fsh";
 
-type Site = { site: string; codes: string[] | undefined };
+// A site's message is its text as written, for a `new CompileError` given one in place.
+type Site = { site: string; codes: string[] | undefined; message: string | undefined };
 
 // The codes an error's code argument gives as written: a code literal, a choice between code
 // literals, or another error's `.code` passed on, which gives none of its own.
@@ -23,6 +25,15 @@ function codesIn(e: Ref<Expr> | undefined): string[] | undefined {
   const other = codesIn(e.else);
   if (then === undefined || other === undefined) return undefined;
   return [...then, ...other];
+}
+
+// The text a message argument gives as written: a string, or a template with each `${...}` as
+// `{}`; undefined for a message made elsewhere.
+function textIn(e: Ref<Expr> | undefined): string | undefined {
+  if (e === undefined) return undefined;
+  if (e.kind === "string") return e.value;
+  if (e.kind === "template") return e.quasis.join("{}");
+  return undefined;
 }
 
 // The code each `new CompileError` and each `catalogued(...)` in the compiler's source gives.
@@ -50,7 +61,7 @@ function codesGiven(): Site[] {
       if (n.node.kind === "call") {
         const called: Ref<Expr> = n.node.callee;
         if (called.kind !== "ident" || called.name !== "catalogued") return;
-        found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(n.node.args[0]) });
+        found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(n.node.args[0]), message: undefined });
         return;
       }
       if (n.node.kind !== "new") return;
@@ -62,7 +73,8 @@ function codesGiven(): Site[] {
       if (first !== undefined && first.kind === "ident" && first.name === "NOTE") return;
       // A project's lint function names its warnings, so its code is the lint's name.
       if (f === "macros.fsh" && first !== undefined && first.kind === "ident" && first.name === "name") return;
-      found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(first) });
+      const second: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[1] : undefined;
+      found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(first), message: textIn(second) });
     });
   }
   return found;
@@ -92,6 +104,70 @@ test("every code in the table is given somewhere, and is numbered in its area", 
     if (title === "" || title.endsWith(".")) titled.push(c);
   }
   same(titled.join(", "), "", "codes with an empty title or one ending in a full stop");
+});
+
+// Words a message may start with though capitalized: names, and SQL's keywords.
+const CAPITALIZED = ["Buffer", "C", "Dyn", "Fish", "IS", "JOIN", "JS", "NULL", "Options", "Postgres", "Rust", "SIMD", "Symbol"];
+
+// The catalog's messages that refuse a form without saying why or what to write instead.
+const BARE_REFUSALS = new Set<string>([
+  // TypeScript's own wording, kept so a message reads as tsc's does.
+  "lexer.separatorHere", "parser.methodTarget", "expr.abstractInstance", "expr.accessorTypes", "expr.cannotFindName",
+  "expr.operatorOperand", "expr.powerOperands", "expr.unaryOperand", "check.labelNotFound", "check.redeclare",
+  "resolve.cannotFindType", "registry.cannotFindClass", "operators.operands", "classes.accessorConstructor",
+  "classes.methodConstructor", "classes.missingAbstract", "classes.staticAbstract", "classes.superFirst",
+  "control.constructorEarlyReturn", "generics.predicateType", "check.lifetimeNotFound",
+  // A rule whose only fix is not to write the form, which the message names.
+  "expr.asCantConvert", "expr.cantMatch", "expr.constant", "expr.typedArrayMemberSet", "resolve.fixedArrayNegative",
+  "resolve.unionVoid", "generics.conflictingArgument", "generics.setterInterface", "operators.unitBitwise",
+  "operators.vector", "unions.conditionalSides", "modules.rustExtends", "manifest.gitDash", "addon.generatorJs",
+  "addon.generatorPython",
+  // A file that can't be found or read, which the message names.
+  "expr.cssSheetUnread", "expr.sqlSchemaUnread", "comptime.unreadable", "i18n.unread", "modules.cantFind",
+  "dependencies.noDirectory", "tomlread.cantRead", "reads.cantRead",
+  // Parts of a larger message, and a 'must' that describes rather than refuses.
+  "sql.cantBeGiven", "sql.cantCompare", "matchers.takesCloseTo",
+]);
+
+function dashed(text: string): boolean {
+  return text.includes("\u2014") || text.includes("\u2013") || text.includes("\u2026");
+}
+
+// What is out of style in a message: a capital first letter, an em or en dash or an ellipsis
+// character, or a refusal saying neither why nor what to do, which `refusals` lets pass.
+function unstyled(text: string, refusals: boolean): string | undefined {
+  if (/^[A-Z]/.test(text) && !CAPITALIZED.some((w) => text === w || text.startsWith(`${w} `))) return "starts with a capital";
+  if (dashed(text)) return "has an em dash, en dash or ellipsis character";
+  if (refusals || !/\b(not allowed|isn't allowed|aren't allowed|can't|cannot|must)\b/.test(text)) return undefined;
+  if (/;|: |, so |, as in |instead| or |\buse\b|\badd\b|because|since|, which|, as |\bwhile\b|\buntil\b|\byet\b|, whose/.test(text)) return undefined;
+  return "refuses without saying why or what to do";
+}
+
+test("every message is lowercase, has no em dash or ellipsis, and says why or what to do where it refuses", () => {
+  let wrong: string[] = [];
+  for (const key of Object.keys(ENGLISH)) {
+    const fault = unstyled(ENGLISH[key]!, BARE_REFUSALS.has(key));
+    if (fault !== undefined) wrong.push(`${key}: ${fault}`);
+    else if (BARE_REFUSALS.has(key) && unstyled(ENGLISH[key]!, false) === undefined) wrong.push(`${key}: listed as a bare refusal, and isn't one`);
+  }
+  for (const key of BARE_REFUSALS) {
+    if (ENGLISH[key] === undefined) wrong.push(`${key}: listed as a bare refusal, and the catalog has no such message`);
+  }
+  let inline = 0;
+  for (const s of codesGiven()) {
+    if (s.message === undefined) continue;
+    inline++;
+    const fault = unstyled(s.message!, false);
+    if (fault !== undefined) wrong.push(`${s.site}: ${fault}`);
+  }
+  assert(inline > 20, `only ${inline} messages written in place`);
+  for (const code of Object.keys(CODES)) {
+    const found = CODES[code]!;
+    const fault = unstyled(found.title, true);
+    if (fault !== undefined) wrong.push(`${code}'s title: ${fault}`);
+    if (found.long !== undefined && (dashed(found.long.text) || dashed(found.long.example) || dashed(found.long.fixed))) wrong.push(`${code}'s explanation: has an em dash, en dash or ellipsis character`);
+  }
+  same(wrong.join("\n"), "", "messages out of style");
 });
 
 type Found = { error: string | undefined; warnings: string[] };
