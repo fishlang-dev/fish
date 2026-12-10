@@ -174,6 +174,78 @@ async function __routerClientSend(base: string, method: string, path: string, bo
   return res;
 }
 
+// Aborts a linked service call's request when its caller stops waiting before the answer came, as
+// serve aborts a request's signal when its client hangs up.
+class __RouterServiceGuard {
+  controller: AbortController;
+  answered: boolean = false;
+
+  constructor(controller: AbortController) {
+    this.controller = controller;
+  }
+
+  [Symbol.dispose](this: Mut<this>) {
+    if (!this.answered) this.controller.abort();
+  }
+}
+
+async function __routerServiceRun(handler: ServeHandler, req: Request): Promise<Response> {
+  const res = await handler(req);
+  return res;
+}
+
+// The service's router answering in process, on a task of its own as serve runs a handler: a
+// caller that stops waiting leaves it running with its request's signal aborted, and a panic in it
+// is the bare 500 serve answers with.
+async function __routerServiceLinked(handler: ServeHandler, req: Request, controller: AbortController): Promise<Response> {
+  let guard = new __RouterServiceGuard(controller);
+  const running = spawn(__routerServiceRun(handler, req));
+  let res: Response;
+  try {
+    res = await running.join();
+  } catch (_e) {
+    res = new Response("", { status: 500 });
+  }
+  guard.answered = true;
+  return res;
+}
+
+// A service client's request: to the router linked into this binary when there is one, else over
+// HTTP below `base`, answered ok or thrown as a ClientError the same way.
+async function __routerServiceCall(linked: Ref<ServeHandler | undefined>, base: string, method: string, path: string, body: string | null): Promise<Response> throws ClientError {
+  if (linked === undefined) {
+    const sent = await __routerClientSend(base, method, path, body);
+    return sent;
+  }
+  let headers = new Headers();
+  if (body !== null) headers.set("content-type", "application/json");
+  const controller = new AbortController();
+  const signal = controller.signal.clone();
+  const init: RequestInit = body === null ? { method, headers, signal } : { method, headers, body, signal };
+  const res = await __routerServiceLinked(linked.clone(), new Request("http://localhost" + path, init), controller);
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ClientError(res.status, text);
+  }
+  return res;
+}
+
+async function __routerServiceTimer(ms: i64): Promise<Response> throws ClientError {
+  await sleep(ms);
+  throw new ClientError(0, "no answer came within " + String(ms) + " ms");
+}
+
+// A service client's request given up after `timeout` milliseconds when that is above 0, the same
+// timer raced whichever way the service is reached.
+async function __routerServiceSend(linked: Ref<ServeHandler | undefined>, base: string, timeout: i64, method: string, path: string, body: string | null): Promise<Response> throws ClientError {
+  if (timeout <= 0) {
+    const res = await __routerServiceCall(linked, base, method, path, body);
+    return res;
+  }
+  const res = await Promise.race([__routerServiceCall(linked, base, method, path, body), __routerServiceTimer(timeout)]);
+  return res;
+}
+
 // A path parameter as one segment, as encodeURIComponent writes it.
 function __routerClientSegment(value: string): string {
   return __urlEncoded(value, "component");

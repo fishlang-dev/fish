@@ -687,7 +687,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // path rules.
   // The std:trace module's code names __traceOn, and what it wraps is sent through Http1.
   const devHostUsed = uses(compilation, seen, devHost, ["__devHost"]);
-  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logOn", "__errorsCapture", "router client send", "__fetchTapeStart"]);
+  const httpUsed = devHostUsed || uses(compilation, seen, http, [...HTTP_NAMES, "__traceOn", "__logOn", "__errorsCapture", "router client send", "router service send", "__fetchTapeStart"]);
   // std:metrics' module names __metricsRender, and its handler a Response.
   const metered = uses(compilation, seen, metering, ["__metricsRender"]);
   // std:sentry's module names __errorsCapture, whose reports go out through fetch.
@@ -698,8 +698,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
     load(compilation, forwarding);
     renamed(forwarding.statements, { kind: "json" });
   }
-  // A typed router client's methods call std's through its send helper.
-  const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch", "WebSocket", "EventSource", "router client send", "__fetchTapeStart"]));
+  // A typed router or service client's methods call std's through its send helpers.
+  const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch", "WebSocket", "EventSource", "router client send", "router service send", "__fetchTapeStart"]));
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
