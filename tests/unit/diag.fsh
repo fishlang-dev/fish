@@ -96,6 +96,22 @@ test("several errors render a blank line apart, then a line counting them, with 
   assert(errorsOf(new CompileError("E0201", "one", 0)).length === 1, "a single error is one");
 });
 
+test("errors in several files end with a count per file, of the errors shown", () => {
+  const other = "x\ny\n";
+  let caused = new CompileError("E0603", "third", 100, 101);
+  caused.causedBy = { message: "first", start: 4, end: 5 };
+  let group = compileErrors([new CompileError("E0201", "first", 4, 5), new CompileError("E0201", "again", 14, 15), new CompileError("E0301", "second", 102, 103), caused]);
+  group.sources = [{ base: 100, src: other, file: "g.fsh" }];
+  const last = (all: boolean) => {
+    const lines = formatError(group, "f.fsh", src(), "error", false, all).split("\n");
+    return lines[lines.length - 1]!;
+  };
+  same(last(false), "error: could not compile due to 3 previous errors: 2 in f.fsh, 1 in g.fsh", "a folded error isn't counted");
+  same(last(true), "error: could not compile due to 4 previous errors: 2 in f.fsh, 2 in g.fsh", "with --all-errors it is");
+  const single = formatError(compileErrors([new CompileError("E0201", "first", 4, 5), new CompileError("E0301", "second", 14, 15)]), "f.fsh", src()).split("\n");
+  same(single[single.length - 1]!, "error: could not compile due to 2 previous errors", "one file names none");
+});
+
 test("colour paints the location, the label, the message and the caret line, and nothing else", () => {
   const e = noted();
   same(
