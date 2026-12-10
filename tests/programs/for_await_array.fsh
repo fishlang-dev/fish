@@ -56,7 +56,7 @@ async function main() {
   console.log("done");
 }
 // case: for_await_array_moved
-// error: 'ps' was moved, so it can't be used here
+// error: can't be used here because 'ps' was moved
 async function id(n: i64): Promise<i64> {
   return n;
 }

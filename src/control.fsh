@@ -43,6 +43,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     this.host.separate(list);
     this.host.pausesApart(list);
     this.host.hoist(list);
+    // Recorded now as well as at the end: a statement that fails leaves the pauses already moved
+    // out of it read by name, so a second check must find the list that declares those names.
+    if (list.length !== given.length || list.some((x, i) => x.id !== given[i as usize]!.id)) this.host.cx.tables.rewrites.replaceList(bodyId, owner, field, list.slice());
     const before = this.host.state.facts.length;
     const writes = this.host.state.written.length;
     const open = this.host.state.awaited.length;
@@ -280,7 +283,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (s.expr.kind === "unary" && s.expr.op === "await") this.awaiting(s.expr);
         if (s.expr.kind === "match") this.host.st.pausable.addId(s.expr.id);
-        if (s.expr.kind === "assign" && s.expr.value.kind === "yield") {
+        if (s.expr.kind === "assign" && s.expr.value.kind === "yield" && this.host.cx.tables.rewrites.rewritten(s.expr.value) === undefined) {
           // The target is found after the generator resumes, so it must be one that can be.
           let root: Ref<Expr> = s.expr.target;
           while (root.kind === "member") root = objectOf(root);
@@ -928,9 +931,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return undefined;
   }
 
-  // Whether an array's element is a stored `Promise<T>`.
+  // Whether an array's element is a stored `Promise<T>`, or the future one async function gives,
+  // as an array literal of its calls holds.
   private promises(this: Mut<this>, element: Type): boolean {
     const r = recOf(this.host.cx.tables.typing, element);
+    if (r?.kind === "future" || r?.kind === "handle") return true;
     return r?.kind === "dyn" && this.host.cx.tables.typing.promiseElement(r.of) !== undefined;
   }
 

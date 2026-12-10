@@ -1438,7 +1438,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return `${family}+${(at.start as i64) - (this.bodyAt(this.current).start as i64)}`;
   }
 
+  // Without the suffix a top-level name takes to tell it apart from another file's, as messages show it.
   frameName(i: InstanceId): string {
+    return this.writtenFrameName(i).replace(/(?<=[\w$])-fsh\d+\b/g, "");
+  }
+
+  private writtenFrameName(i: InstanceId): string {
     const closure = this.bodyAt(i).closure;
     if (closure !== undefined) {
       if (closure.self !== undefined) return closure.self;

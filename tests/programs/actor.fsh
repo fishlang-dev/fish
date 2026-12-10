@@ -65,8 +65,8 @@ async function main() {
   const t = new Total();
   const ta = t.clone();
   const tb = t.clone();
-  const a = spawn((async () => await ta.add(1))());
-  const b = spawn((async () => await tb.add(2))());
+  const a = spawn((async () => { await ta.add(1); })());
+  const b = spawn((async () => { await tb.add(2); })());
   await a;
   await b;
   console.log(await t.get());

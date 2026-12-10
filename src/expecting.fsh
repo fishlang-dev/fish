@@ -1411,6 +1411,10 @@ export class Expecting<C extends Context> {
     if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw catalogued("E0305", "expr.awaitPromise", [this.typing().show(t)], e.operand.start, e.operand.end);
     const gives = r.gives;
     const throws = r.throws;
+    // A catch around it takes what the type says, whatever the closure behind it throws; the
+    // closure's own error is raised last, so it is the one converted where it is raised.
+    const promised = this.ctx.exprsState.promisedThrows.get(e.operand);
+    if (promised !== undefined && promised !== throws) this.ctx.raise(e, promised, "this Promise");
     if (throws !== undefined) this.ctx.raise(e, throws, "this Promise");
     return gives;
   }
