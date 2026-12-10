@@ -11,7 +11,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames } from "../../src/lsp.fsh";
+import { diagnose, docAt, frames } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -1164,6 +1164,39 @@ facts.set("exit", code);`);
   assert(e.includes("  union  an i32 tag at offset 0, then 1 i64 word at offset 8, for 2 members\n"), `the union's hover: ${e}`);
   const a = fact(r, "annotation");
   assert(a.startsWith("```fsh\ntype Pair\n```") && a.includes("  size   16 bytes, align 8\n"), `the type name's hover: ${a}`);
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 120_000 });
+
+test("a declaration's doc comment is found before the words leading to its name, and only there", () => {
+  const src = "/**\n * Adds one.\n * @param v the value\n */\nexport async function* inc(v: i64) {}\n/** A point. */ class P {\n  /** Its x. */\n  static readonly x: i64 = 1;\n}\n/* plain */ const a = 1;\n/** two */ const b = 1, c = 2;\n/**/ let d = 0;\n";
+  same(docAt(src, src.indexOf("inc") as usize) ?? "none", "Adds one.\n@param v the value", "a function's doc behind export async function*");
+  same(docAt(src, src.indexOf("P {") as usize) ?? "none", "A point.", "a class's doc on its line");
+  same(docAt(src, src.indexOf("x:") as usize) ?? "none", "Its x.", "a static field's doc");
+  same(docAt(src, src.indexOf("a =") as usize) ?? "none", "none", "a plain comment");
+  same(docAt(src, src.indexOf("b =") as usize) ?? "none", "two", "the first declarator's doc");
+  same(docAt(src, src.indexOf("c =") as usize) ?? "none", "none", "a later declarator, past a comma");
+  same(docAt(src, src.indexOf("d =") as usize) ?? "none", "none", "an empty comment");
+});
+
+test("hover shows the doc comment of the declaration named there beneath its type", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "/** How many to add. */\nconst STEP: i64 = 2;\n/**\n * Adds the step.\n */\nfunction bump(v: i64): i64 {\n  return v + STEP;\n}\nfunction main() {\n  print(bump(1));\n}\n";
+  file(dir, "doc.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "doc.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+const step = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, "STEP;", 1))});
+facts.set("step", shown(at(at(step, "contents"), "value")));
+const bump = await asked(s, "textDocument/hover", uri, ${JSON.stringify(spot(src, "bump(1)", 1))});
+facts.set("bump", shown(at(at(bump, "contents"), "value")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const st = fact(r, "step");
+  assert(st.includes("```\n\nHow many to add.\n\nDeclared in `doc.fsh:2`"), `the constant's hover: ${st}`);
+  const b = fact(r, "bump");
+  assert(b.includes("```\n\nAdds the step.\n\nDeclared in `doc.fsh:6`"), `the function's hover: ${b}`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 120_000 });
