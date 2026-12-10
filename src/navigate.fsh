@@ -1,6 +1,7 @@
-// What the language server reads from a check to answer hover, definition, references and the call
-// hierarchy: each expression's type, the declaration each name use, call, member read and import
-// names, and the calls between the program's functions.
+// What the language server reads from a check to answer hover, definition, references, the call
+// hierarchy and implementations: each expression's type, the declaration each name use, call, member
+// read and import names, the calls between the program's functions, and the classes satisfying each
+// interface.
 // Offsets are the program's as its text reads now: a kept check's spans are mapped through its
 // sources' moves, so an edited body's spilled spans land where the body is written now.
 import type { Arenas, BodyId, ClassId, InstanceId, ClassInfo } from "./arenas.fsh";
@@ -9,9 +10,10 @@ import { movedOffset, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import { walk, type Callee, type Site } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
-import type { Expr, Stmt } from "./parser.fsh";
+import type { Expr, Interface, Param, Stmt } from "./parser.fsh";
 import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { builtinMembers } from "./context.fsh";
+import { inheritedId } from "./classes.fsh";
 import { STD_BASE } from "./std.fsh";
 
 // A declaration, by where its name is written.
@@ -25,6 +27,12 @@ export type Typed = { start: usize; end: usize; type: Type; name?: string };
 export type Fn = { name: string; kind: usize; decl: Declared; span: Declared };
 // A call from one function to another, each by where its name starts, and where the callee is named.
 export type Call = { caller: usize; callee: usize; at: Declared };
+// An interface, or one of its members, and a class, or that class's member, satisfying it; `used`
+// when the program passes the class somewhere as that interface.
+export type Link = { from: Declared; to: Declared; used: boolean };
+// An interface's member as a class must have it: a field or getter, or a method taking `params`.
+type Wanted = { name: string; method: boolean; params: usize; optional: boolean; decl: Declared };
+type Shape = { name: string; decl: Declared; members: Wanted[]; bases: string[] };
 
 export class Index {
   typed: Typed[];
@@ -36,6 +44,7 @@ export class Index {
   // The program's own functions by where their names start, and the calls between them.
   fns: Map<usize, Fn>;
   calls: Call[];
+  links: Link[];
 
   constructor(checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>) {
     this.typed = [];
@@ -44,6 +53,7 @@ export class Index {
     this.files = [];
     this.fns = new Map<usize, Fn>();
     this.calls = [];
+    this.links = [];
     for (const f of sources) this.files.push({ base: f.base, src: f.src, file: f.file });
     this.read(checked, modules, sources);
   }
@@ -114,6 +124,54 @@ export class Index {
     for (const m of modules) {
       this.imports(seen, modules, sources, m);
       this.types(seen, modules, sources, m);
+    }
+    this.implementations(checked, modules, sources, classes);
+  }
+
+  // Each interface the program declares, linked to every registry class satisfying it by shape, and
+  // each of its members to the class's member, through the classes it extends. A class written
+  // `implements I` was checked against it; any other is matched by its public members' names and
+  // its methods' parameter counts.
+  // ponytail: names and counts only, not member types; comparing types needs the checker's
+  // `unsatisfied`, which can instantiate bodies, so it can't run on a finished check.
+  implementations(this: Mut<this>, checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>, classes: Ref<TypeMap<ClassType, ClassId>>) {
+    let shapes: Shape[] = [];
+    for (const m of modules) {
+      if (m.path.startsWith("std:")) continue;
+      for (const s of m.statements) {
+        const i = interfaceIn(s);
+        if (i !== undefined) shapes.push(shapeOf(modules, sources, i!));
+      }
+    }
+    if (shapes.length === 0) return;
+    const used = usedAs(checked, classes);
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    let done = new Set<usize>();
+    for (let c: usize = 1; c <= arenas.classCount(); c++) {
+      const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
+      if (info.node.name === undefined) continue;
+      const decl = named(modules, sources, info.node.start, info.node.end, info.node.name!);
+      if (decl.start >= STD_BASE || done.has(decl.start)) continue;
+      done.add(decl.start);
+      let claimed = new Set<string>();
+      for (const t of info.node.implements) if (t.kind === "ref") claimed.add(t.name);
+      for (const shape of shapes) {
+        const members = membersWanted(shapes, shape.name, 0);
+        const explicit = claimed.has(shape.name);
+        if (!explicit && members.length === 0) continue;
+        let found: [Declared, Declared][] = [];
+        let fits = true;
+        for (const w of members) {
+          const at = memberOf(arenas, modules, sources, info, w);
+          if (at === undefined) {
+            if (!w.optional) fits = false;
+          } else found.push([w.decl.clone(), at!]);
+        }
+        if (!fits && !explicit) continue;
+        const isUsed = used.has(`${shape.name} ${info.node.id}`);
+        this.links.push({ from: shape.decl.clone(), to: decl.clone(), used: isUsed });
+        for (const [from, to] of found) this.links.push({ from: from.clone(), to: to.clone(), used: isUsed });
+      }
     }
   }
 
@@ -281,12 +339,153 @@ export class Index {
     return out;
   }
 
+  // From an interface or one of its members at `offset`, or a name using one, what satisfies it, the
+  // classes the program passes as that interface first; from a class or its member, what it satisfies.
+  implementationsAt(offset: usize): Declared[] {
+    let at: usize | undefined = undefined;
+    for (const l of this.links) {
+      if (l.from.start <= offset && offset <= l.from.end) at = l.from.start;
+      else if (l.to.start <= offset && offset <= l.to.end) at = l.to.start;
+      if (at !== undefined) break;
+    }
+    if (at === undefined) at = this.declAt(offset)?.start;
+    if (at === undefined) return [];
+    let first: Declared[] = [];
+    let rest: Declared[] = [];
+    let seen = new Set<usize>();
+    for (const l of this.links) {
+      if (l.from.start !== at || seen.has(l.to.start)) continue;
+      seen.add(l.to.start);
+      if (l.used) first.push({ start: l.to.start, end: l.to.end });
+      else rest.push({ start: l.to.start, end: l.to.end });
+    }
+    if (first.length + rest.length > 0) return [...first, ...rest];
+    for (const l of this.links) {
+      if (l.to.start !== at || seen.has(l.from.start)) continue;
+      seen.add(l.from.start);
+      rest.push({ start: l.from.start, end: l.from.end });
+    }
+    return rest;
+  }
+
   // Every place naming `decl`.
   usesOf(decl: Ref<Declared>): Declared[] {
     let out: Declared[] = [];
     for (const u of this.uses) if (u.decl.start === decl.start) out.push({ start: u.start, end: u.end });
     return out;
   }
+}
+
+// The interface a top-level statement declares, exported or not.
+function interfaceIn(s: Ref<Stmt>): Interface | undefined {
+  if (s.kind === "export") return interfaceIn(s.body);
+  return s.kind === "interface" ? s.clone() : undefined;
+}
+
+// What a class needs to satisfy interface `i`, each member by where its name is written; a static,
+// call, index or setter member is left out.
+function shapeOf(modules: Ref<Module[]>, sources: Ref<Source[]>, i: Ref<Interface>): Shape {
+  let members: Wanted[] = [];
+  for (const m of i.members) {
+    if (m.kind === "property" || m.kind === "get" || m.kind === "method") {
+      if (typeof m.name !== "string" || (m.kind === "method" && m.static === true)) continue;
+      const name = (m.name as string).clone();
+      const method = m.kind === "method";
+      const params = m.kind === "method" ? arity(m.params) : 0;
+      const optional = m.kind === "property" || m.kind === "method" ? m.optional : false;
+      members.push({ name, method, params, optional, decl: named(modules, sources, m.start, m.end, name) });
+    }
+  }
+  let bases: string[] = [];
+  for (const b of i.extends) if (b.kind === "ref") bases.push(b.name);
+  return { name: i.name, decl: named(modules, sources, i.start, i.end, i.name), members, bases };
+}
+
+// A function's parameters, `this` left out.
+function arity(params: Ref<Param[]>): usize {
+  let n: usize = 0;
+  for (const p of params) if (p.pattern.kind !== "ident" || p.pattern.name !== "this") n++;
+  return n;
+}
+
+// The members of the interface named `name` with those of the interfaces it extends.
+function membersWanted(shapes: Ref<Shape[]>, name: string, depth: usize): Wanted[] {
+  let out: Wanted[] = [];
+  const shape = shapes.find((s) => s.name === name);
+  if (shape === undefined || depth > 16) return out;
+  for (const w of shape!.members) out.push(w.clone());
+  for (const b of shape!.bases) for (const w of membersWanted(shapes, b, depth + 1)) out.push(w.clone());
+  return out;
+}
+
+// Where class `info` or a class it extends declares a public member standing for `w`.
+function memberOf(arenas: Ref<Arenas>, modules: Ref<Module[]>, sources: Ref<Source[]>, info: Ref<ClassInfo>, w: Ref<Wanted>): Declared | undefined {
+  if (w.method) {
+    const id = inheritedId(arenas, info, "methods", w.name);
+    if (id === undefined) return undefined;
+    const body = arenas.bodyOf(id!);
+    if ((body.access ?? "public") !== "public" || arity(body.params) !== w.params) return undefined;
+    return fnOf(arenas, id!, modules, sources)?.decl;
+  }
+  const getter = inheritedId(arenas, info, "getters", w.name);
+  if (getter !== undefined && (arenas.bodyOf(getter!).access ?? "public") === "public") return fnOf(arenas, getter!, modules, sources)?.decl;
+  let at: ClassId | undefined = info.classId;
+  while (at !== undefined) {
+    const c: Ref<ClassInfo> = arenas.classOf(at!);
+    for (const f of c.fields) {
+      if (f.name !== w.name) continue;
+      if (f.access !== "public") return undefined;
+      const start = here(sources, f.start);
+      return { start, end: start + f.name.length };
+    }
+    at = c.base;
+  }
+  return undefined;
+}
+
+// Each interface's name and the node of a class's declaration, as `I 12`, that the program passes as it:
+// a generic function's type argument for a parameter bounded by the interface, implicit ones
+// included, and a value made a `Dyn` of it.
+function usedAs(checked: Ref<Checked>, classes: Ref<TypeMap<ClassType, ClassId>>): Set<string> {
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  const typing: Ref<Typing> = checked.tables.typing;
+  let out = new Set<string>();
+  let definitions = new Map<BodyId, InstanceId>();
+  for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+    const instance = arenas.instanceOf(i as InstanceId);
+    if (!instance.concrete && instance.bindings.size > 0) definitions.set(instance.body, i as InstanceId);
+  }
+  for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+    const instance = arenas.instanceOf(i as InstanceId);
+    if (!instance.concrete) continue;
+    const definition = definitions.get(instance.body);
+    if (definition !== undefined) {
+      for (const [name, placeholder] of arenas.instanceOf(definition!).bindings) {
+        const p = typing.recOf(placeholder);
+        if (p?.kind !== "param" || p.bound === undefined) continue;
+        const given = instance.bindings.get(name);
+        if (given !== undefined) mark(typing, arenas, classes, out, p.bound!, given!);
+      }
+    }
+    for (const [e, to] of instance.coercions.entries()) {
+      const d = typing.recOf(to);
+      const given = instance.types.getById(e.id);
+      if (d?.kind === "dyn" && given !== undefined) mark(typing, arenas, classes, out, d.of, given!);
+    }
+  }
+  return out;
+}
+
+// Records class `given`, through a reference, as passed for `trait` when `trait` is an interface.
+function mark(typing: Ref<Typing>, arenas: Ref<Arenas>, classes: Ref<TypeMap<ClassType, ClassId>>, out: Mut<Set<string>>, trait: Type, given: Type) {
+  const i = typing.recOf(trait);
+  if (i?.kind !== "interface") return;
+  let at = given;
+  const r = typing.recOf(at);
+  if (r?.kind === "ref") at = r.to;
+  const id = typing.kindOf(at) === "class" ? classes.get(at as ClassType) : undefined;
+  if (id === undefined) return;
+  out.add(`${i.generic?.name ?? i.name} ${arenas.classOf(id!).node.id}`);
 }
 
 // A method's, accessor's or static's own name, from the name its body is registered under.
