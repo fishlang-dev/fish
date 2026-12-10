@@ -909,7 +909,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ["c.ts", 'import vm from "vm";\nimport d = require("tty");\n'],
     ["plan.md", "- [ ] 1. **Terminal detection and styled text**\n- [ ] 2. **EventTarget and EventEmitter**\n"],
   ]);
-  // `timers/promises` is std's sleep, so b.ts waits on nothing.
+  // `timers/promises` is std's own, so b.ts waits on nothing.
   same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), '[["EventTarget and EventEmitter","Terminal detection and styled text"],[],["Node built-ins","Terminal detection and styled text"]]', "the features");
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   list(r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`), [
