@@ -277,7 +277,11 @@ export class Expecting<C extends Context> {
         for (const p of e.props) {
           if (p.kind !== "property") continue;
           const declared = this.typing().rec(shapes[0]!).fields.find((f) => f.name === keyText(p.key));
-          if (declared !== undefined) this.ctx.expect(p.value, declared.type);
+          if (declared === undefined) continue;
+          this.ctx.expect(p.value, declared.type);
+          // A future given for a Promise JS takes is boxed into the stored Promise there.
+          const stored = recOf(this.typing(), declared.type);
+          if (p.value.kind !== "arrow" && stored?.kind === "dyn" && this.typing().promiseElement(stored.of) !== undefined) this.ctx.exprsState.wanted.setId(p.value.id, declared.type);
         }
       }
     }
