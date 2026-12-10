@@ -9,8 +9,8 @@
 // `panic:`, `fails:`, `stderr:`, `stdin:`, `link:` or `mode: parse`, and it is a file or a case of
 // one, not a directory. It is written out as a `.ts` file whose `console.log` prints as Node's
 // does, which is what fishc follows, with a call of its `main`, and run where the golden runner
-// runs it. A program Bun refuses, or that ends in an error or runs past its limit there, is not
-// TypeScript as far as this goes, and is only counted.
+// runs it, with the environment it gives. A program Bun refuses, or that ends in an error or runs
+// past its limit there, is not TypeScript as far as this goes, and is only counted.
 //
 // `tests/differential.txt` lists the programs known to print something else, each under a
 // `## <why>` line. A program that differs and isn't listed fails the run, and so does one listed
@@ -34,8 +34,9 @@ function compared(src: string): boolean {
   return !UNCOMPARED.some((key) => directive(src, key).length > 0);
 }
 
+// A main declared after other statements on its line counts, as a one-line case writes it.
 function declaresMain(src: string): boolean {
-  return src.split("\n").some((line) => /^(export )?(async )?function main\(/.test(line));
+  return src.split("\n").some((line) => /(^|[;}]\s*)(export )?(async )?function main\(/.test(line));
 }
 
 // The programs the list names, each with the reason it is under.
@@ -99,7 +100,8 @@ async function main(): Promise<void> throws IoError {
   }
   const root = join(import.meta.dir, "..");
   const dir = join(root, "tests", "programs");
-  const env = environment("NO_COLOR");
+  // The golden runner's environment, which a program may read.
+  const env = environment("FISH_LEAKS");
   let version = "";
   try {
     const asked = await ran(["bun", "--version"], root, env.clone(), null, LIMIT);
