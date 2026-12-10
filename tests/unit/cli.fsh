@@ -562,7 +562,7 @@ test("fishc help lists the commands, and help, --help and -h show one's usage", 
   ran(fishcIn(root, ["nope"]), 2, "", "fishc: 'nope' isn't a command; run 'fishc help' for the list\n", "no such command");
   ran(fishcIn(root, ["check", "--release", "x.fsh"]), 2, "", `${usageOf("check")}\n`, "check with a flag it doesn't take");
   ran(fishcIn(root, ["buidl", "x.fsh"]), 2, "", "fishc: 'buidl' isn't a command; did you mean 'build'?\n", "a misspelled command");
-  ran(fishcIn(root, ["help", "tset"]), 2, "", "fishc help: 'tset' isn't a command; did you mean 'test'?\n", "help for a misspelled command");
+  ran(fishcIn(root, ["help", "tesst"]), 2, "", "fishc help: 'tesst' isn't a command; did you mean 'test'?\n", "help for a misspelled command");
   ran(fishcIn(root, ["build", "--relase", "x.fsh"]), 2, "", "fishc: unknown option '--relase'; did you mean '--release'?\n", "a misspelled flag");
   removed(root);
 }, { timeout: 120_000 });
@@ -578,7 +578,7 @@ test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check --diff --exclude", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip -u --update --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --coverage --coverage-reporter -g -o", "test");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip -u --update --no-doc --seed --sim --seeds --show-output --reporter --comptime-steps --comptime-depth --target --sysroot --watch --interpret --coverage --coverage-reporter -g -o --list", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });

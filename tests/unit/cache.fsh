@@ -478,6 +478,8 @@ function sampled(folder: string): Program[] {
       if (/\/\/ (error|mode|link):|serve\(|listen\(|std:log/.test(src)) continue;
       // Tasks racing to a panic report it in whichever order they reach it, so stderr can't match.
       if (src.includes("// panic:") && src.includes("spawn(")) continue;
+      // A task dump shows each task's age, which differs from run to run.
+      if (src.includes("SIGQUIT")) continue;
       cases.push({ file: `${f.slice(0, -4)}-${i - 1}`, src });
     }
   }

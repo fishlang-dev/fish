@@ -472,7 +472,7 @@ test("fishc search finds packages by name and description, exact names first, pa
   const all = fishc(root, url, cache, ["search", "JSON"]);
   assert(all.code === 0 && all.err === "", `fishc search: ${all.code} ${all.err}`);
   same(all.out, `json = "1.0.0"     # Parse and print JSON\njsonl = "2.0.0"    # JSON lines, one value per line\nyaml = "1.0.0"     # YAML, a superset of JSON\n`, "every match");
-  same(fishc(root, url, cache, ["search", "json", "--limit", "1"]).out, `json = "1.0.0"\n... and 2 more; show them with --limit 3\n`, "a limit");
+  same(fishc(root, url, cache, ["search", "json", "--limit", "1"]).out, `json = "1.0.0"    # Parse and print JSON\n... and 2 more; show them with --limit 3\n`, "a limit");
   same(fishc(root, url, cache, ["search", "json", "lines"]).out, `jsonl = "2.0.0"    # JSON lines, one value per line\n`, "every word");
   same(fishc(root, url, cache, ["search", "bare"]).out, `bare = "1.0.0"\n`, "no description");
   same(fishc(root, url, cache, ["search", "zzz"]).out, "no package in the registry matches 'zzz'\n", "no match");
