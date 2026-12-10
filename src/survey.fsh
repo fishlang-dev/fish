@@ -29,8 +29,9 @@ export type RuleCount = { id: string; action: Action; title: string; feature?: s
 export type RoleCount = { files: usize; lines: usize };
 // Files a port doesn't target, by the role and the rule that placed them there.
 export type Apart = { role: Role; rule: string; files: string[]; lines: usize };
-// `version` is raised whenever the JSON report's shape changes; 2 added `roles` and `apart`.
-export const REPORT_VERSION: usize = 2;
+// `version` is raised whenever the JSON report's shape changes; 2 added `roles` and `apart`, 3
+// `ported`.
+export const REPORT_VERSION: usize = 3;
 export type Report = {
   version: usize;
   files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64;
@@ -43,6 +44,8 @@ export type Report = {
   builtins?: Builtin[];
   // Every file by role, and the files the grade leaves out because a port doesn't target them.
   roles: Record<Role, RoleCount>; apart: Apart[];
+  // The `.fsh` files already beside the TypeScript, when a port has begun.
+  ported?: RoleCount;
 };
 // `files` counts the files where the module still waits, `used` every file using it: by import,
 // `require`, or the `Buffer` and `process` globals; `functions` what those files use of it, the
@@ -296,10 +299,10 @@ const BUILTINS = new Map<string, Equivalent>([
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
   ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
-  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, writeFileAtomic, readdir with withFileTypes and recursive, mkdir, rm, rename, copyFile, cp, open, mkdtemp, mkdtempDisposable, access, utimes, lutimes, chmod, symlink, link, readlink, realpath, watch and glob with cwd and exclude patterns")], ["fs", STD("std:fs, for readFileSync, writeFileSync, writeFileAtomicSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes and recursive, realpathSync, mkdtempSync, mkdtempDisposableSync, tempFile, rmSync, mkdirSync, renameSync, copyFileSync, cpSync with recursive, force, errorOnExist and preserveTimestamps, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync, fdatasyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual, parseArgs, stripVTControlCharacters and styleText")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse, format and matchesGlob")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync")],
+  ["fs/promises", STD("std:fs/promises, for readFile, writeFile, writeFileAtomic, readdir with withFileTypes and recursive, mkdir, rm, rename, copyFile, cp, open, mkdtemp, mkdtempDisposable, access, utimes, lutimes, chmod, symlink, link, readlink, realpath, watch and glob with cwd and exclude patterns")], ["fs", STD("std:fs, for readFileSync, writeFileSync, writeFileAtomicSync, existsSync, statSync and lstatSync with throwIfNoEntry, readdirSync with withFileTypes and recursive, realpathSync, mkdtempSync, mkdtempDisposableSync, tempFile, rmSync, mkdirSync, renameSync, copyFileSync, cpSync with recursive, force, errorOnExist and preserveTimestamps, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync, fdatasyncSync and constants with the open flags")], ["util", STD("util, for format, inspect, isDeepStrictEqual, parseArgs, stripVTControlCharacters and styleText")], ["path", STD("path, for join, dirname, basename, extname, resolve, relative, normalize, isAbsolute, parse, format and matchesGlob, and path.win32 for Windows paths")], ["crypto", STD("crypto, for createHash, createHmac, randomBytes, randomUUID, randomUUIDv7, getRandomValues, hash, timingSafeEqual, encrypt, decrypt, generateKeyPairSync, createPrivateKey, createPublicKey, sign, verify, pbkdf2, pbkdf2Sync, hkdf and hkdfSync")],
   // fetch and serve speak HTTPS and HTTP/2, but importing `https` or `http2` needs the same shim
   // as `http`, and `tls` Node's own connect and its sockets with events.
-  ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
+  ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawn, spawnSync, execFileSync and execSync")],
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode")], ["punycode", STD("std:text's domainToASCII and domainToUnicode")], ["querystring", PLANNED("node:querystring")],
   ["os", STD("std:os, for hostname, tmpdir, homedir, platform, arch, type, release, availableParallelism, cpus, totalmem, freemem, uptime, userInfo, constants, devNull, EOL, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, and CompressionStream, DecompressionStream, TextEncoderStream and TextDecoderStream through pipeThrough, as globals")],
   ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
@@ -379,9 +382,31 @@ export function survey(dir: string): Report {
   if (deps !== undefined) result.dependencies = deps;
   if (builtins.length > 0) result.builtins = builtins;
   result.roles = counted;
+  const ported = portedOf(dir);
+  if (ported.files > 0) result.ported = ported;
   for (const a of apart.values()) result.apart.push(a.clone());
   result.apart.sort((a, b) => (a.lines !== b.lines ? (b.lines as i64) - (a.lines as i64) : a.rule < b.rule ? -1 : 1));
   return result;
+}
+
+// The Fish files under `dir` and their non-blank lines, found as the TypeScript files are.
+function portedOf(dir: string): RoleCount {
+  let n: RoleCount = { files: 0, lines: 0 };
+  for (const path of sources(dir, true)) {
+    if (!path.endsWith(".fsh")) continue;
+    n.files++;
+    try {
+      for (const l of readFileSync(path, "utf8").split("\n")) if (l.trim() !== "") n.lines++;
+    } catch (_e) {}
+  }
+  return n;
+}
+
+// Ported files and lines, and the share of the project's lines they make, Fish and TypeScript.
+function portedText(r: Ref<Report>, p: Ref<RoleCount>): string {
+  const all = p.lines + r.lines + r.unread.lines;
+  const share = all === 0 ? 0 : Math.round(((p.lines * 100) as f64) / (all as f64));
+  return `${plural(p.files, "file")} (${plural(p.lines, "line")}) in Fish, ${share}% of the lines`;
 }
 
 function tallyRole(counted: Mut<Record<Role, RoleCount>>, role: Role, lines: usize) {
@@ -1370,6 +1395,8 @@ export function formatReport(r: Ref<Report>): string {
     `  auto-fix: ${r.counts.auto}`,
   ];
   if (r.unread.files > 0) lines.push(`  unread:   ${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")}), not in the score`);
+  const ported: Ref<RoleCount | undefined> = r.ported;
+  if (ported !== undefined) lines.push(`  ported:   ${portedText(r, ported)}`);
   const byRole = rolesText(r);
   if (byRole !== "") lines.push(`  roles:    ${byRole}`);
   if (r.apart.length > 0) {
@@ -1459,6 +1486,8 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     : `**No grade**: only ${share}% of the lines could be read`;
   let counts = [["rejected", `${r.counts.reject}`], ["guided", `${r.counts.guided}`], ["auto-fix", `${r.counts.auto}`]];
   if (r.unread.files > 0) counts.push(["unread, not in the score", `${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")})`]);
+  const ported: Ref<RoleCount | undefined> = r.ported;
+  if (ported !== undefined) counts.push(["ported", portedText(r, ported)]);
   const byRole = rolesText(r);
   if (byRole !== "") counts.push(["files by role", byRole]);
   let lines = [`### fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`, "", verdict, ""];
@@ -1500,14 +1529,14 @@ export function formatReportMarkdown(r: Ref<Report>): string {
 }
 
 // A summary of one survey, as a comparison shows it then and now.
-type Summary = { files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64; grade: string | null; counts: Record<Action, usize> };
+type Summary = { files: usize; lines: usize; unread: { files: usize; lines: usize }; ported: RoleCount; score: f64; grade: string | null; counts: Record<Action, usize> };
 type Moved = { id: string; action: Action; title: string; then: usize; now: usize; change: i64 };
 export type Comparison = { then: Summary; now: Summary; rules: Moved[] };
 
 // A saved report's fields as read back. Fish checks their types as it parses; TypeScript doesn't,
 // so each is still checked where it is read.
 type SavedRule = { id?: string; action?: string; title?: string; count?: usize };
-type SavedReport = { files?: usize; lines?: usize; unread?: { files?: usize; lines?: usize }; rules?: SavedRule[]; waiting?: SavedRule[] };
+type SavedReport = { files?: usize; lines?: usize; unread?: { files?: usize; lines?: usize }; ported?: { files?: usize; lines?: usize }; rules?: SavedRule[]; waiting?: SavedRule[] };
 
 const isObject = (v: Ref<unknown>): boolean => typeof v === "object" && v !== null && !Array.isArray(v);
 const isNull = (v: Ref<unknown>): boolean => v === null;
@@ -1524,7 +1553,8 @@ function actionOf(a: string): Action | undefined {
 // A saved `fishc survey --json` report, checked enough to compare with, and scored again by
 // today's rules, so a change in how scores are made isn't mistaken for a change in the project.
 // A report saved before `waiting` or `unread` existed lists every rule in `rules`, and had none
-// unread. Its rules keep only what a comparison reads.
+// unread; one saved before `ported` had no Fish files counted. Its rules keep only what a
+// comparison reads.
 /** @throws {Error} */
 export function readReport(text: string): Report {
   try {
@@ -1553,10 +1583,14 @@ export function readReport(text: string): Report {
     if (!isObject(u) || !isCount(u.files) || !isCount(u.lines)) throw new Error(bad);
     unread = { files: u.files!, lines: u.lines! };
   }
+  const p: Ref<{ files?: usize; lines?: usize } | undefined> = o.ported;
+  if (p !== undefined && !isNull(p) && (!isObject(p) || !isCount(p.files) || !isCount(p.lines))) throw new Error(bad);
   const files = o.files;
   const lines = o.lines;
   if (files === undefined || lines === undefined || !isCount(files) || !isCount(lines)) throw new Error(bad);
-  return report(files, lines, unread, all);
+  let r = report(files, lines, unread, all);
+  if (p !== undefined && !isNull(p) && p.files! > 0) r.ported = { files: p.files!, lines: p.lines! };
+  return r;
 }
 
 /** @throws {Error} */
@@ -1574,7 +1608,9 @@ function savedRule(x: Ref<SavedRule>, ids: Mut<Set<string>>, bad: string): RuleC
 }
 
 function summaryOf(r: Ref<Report>): Summary {
-  return { files: r.files, lines: r.lines, unread: { files: r.unread.files, lines: r.unread.lines }, score: r.score, grade: r.grade, counts: { reject: r.counts.reject, unsupported: r.counts.unsupported, guided: r.counts.guided, auto: r.counts.auto } };
+  const p: Ref<RoleCount | undefined> = r.ported;
+  const ported: RoleCount = p !== undefined ? { files: p.files, lines: p.lines } : { files: 0, lines: 0 };
+  return { files: r.files, lines: r.lines, unread: { files: r.unread.files, lines: r.unread.lines }, ported, score: r.score, grade: r.grade, counts: { reject: r.counts.reject, unsupported: r.counts.unsupported, guided: r.counts.guided, auto: r.counts.auto } };
 }
 
 // Counts each of a report's rules into `moved`, then or now. The current report's action and
@@ -1658,6 +1694,10 @@ export function formatComparison(c: Ref<Comparison>): string {
     pair("auto-fix", then.counts.auto, now.counts.auto),
     pair("waiting", then.counts.unsupported, now.counts.unsupported),
   ];
+  if (then.ported.files > 0 || now.ported.files > 0) {
+    lines.push(pair("fsh files", then.ported.files, now.ported.files));
+    lines.push(pair("fsh lines", then.ported.lines, now.ported.lines));
+  }
   if (c.rules.length === 0) {
     lines.push("");
     lines.push("no rule's count changed");
@@ -1689,7 +1729,7 @@ export function formatComparisonMarkdown(c: Ref<Comparison>): string {
   const now: Ref<Summary> = c.now;
   const row = (label: string, a: f64, b: f64): string[] => [label, `${a}`, `${b}`, delta(a, b).replace(/^ \((.*)\)$/, "$1")];
   let lines = [`### fishc survey: grade ${grades(then.grade, now.grade)}`, ""];
-  for (const l of table("| then| now| change", [
+  let rows = [
     row("score per 1000 lines", then.score, now.score),
     row("files", then.files as f64, now.files as f64),
     row("lines", then.lines as f64, now.lines as f64),
@@ -1698,7 +1738,12 @@ export function formatComparisonMarkdown(c: Ref<Comparison>): string {
     row("guided", then.counts.guided as f64, now.counts.guided as f64),
     row("auto-fix", then.counts.auto as f64, now.counts.auto as f64),
     row("waiting", then.counts.unsupported as f64, now.counts.unsupported as f64),
-  ])) lines.push(l);
+  ];
+  if (then.ported.files > 0 || now.ported.files > 0) {
+    rows.push(row("Fish files", then.ported.files as f64, now.ported.files as f64));
+    rows.push(row("Fish lines", then.ported.lines as f64, now.ported.lines as f64));
+  }
+  for (const l of table("| then| now| change", rows)) lines.push(l);
   const porter = c.rules.filter((m) => m.action !== "unsupported");
   const waiting = c.rules.filter((m) => m.action === "unsupported");
   if (c.rules.length === 0) {

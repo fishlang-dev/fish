@@ -976,3 +976,38 @@ async function main(): Promise<void> {
   await flushTraces();
   console.log("nothing to send");
 }
+// case: trace_memory_testclient
+// expect: 200 0
+// expect: GET
+// expect:   lookup
+// expect:     CREATE
+// expect:     SELECT
+// expect: ["create table t (n integer)","select n from t where n = ?"]
+// expect: kind 2, url.path /item/1, status 200
+// expect: 0 left
+// The memory exporter keeps a test client's spans for takeSpans: the request's server span, the
+// handler's own spans and its queries under them.
+import { span, configureTracing, takeSpans, spanTree, dbQueries } from "std:trace";
+import { testClient } from "std:testclient";
+import { Database, SqliteError, RowError } from "std:sqlite";
+
+async function main(): Promise<void> throws SqliteError | RowError {
+  configureTracing({ exporter: "memory" });
+  let app = new Router();
+  app.get("/item/:id", async (req) => {
+    using s = span("lookup");
+    const db = await Database.open(":memory:");
+    await db.run("create table t (n integer)");
+    const rows = await db.query<{ n: i64 }>("select n from t where n = ?", [Number(req.params.id)]);
+    return new Response(String(rows.length));
+  });
+  const client = testClient(app);
+  const res = await client.get("/item/1");
+  console.log(res.status, await res.text());
+  const spans = takeSpans();
+  console.log(spanTree(spans).trimEnd());
+  console.log(JSON.stringify(dbQueries(spans)));
+  const root = spans[0];
+  console.log("kind " + String(root.kind) + ", url.path " + (root.attributes.get("url.path") ?? "") + ", status " + (root.attributes.get("http.response.status_code") ?? ""));
+  console.log(String(takeSpans().length) + " left");
+}
