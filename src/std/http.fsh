@@ -935,6 +935,8 @@ class Request {
   // instance makes it before its type parameter is bound. Once the request is cloned, the copy
   // that reads the stream to its end keeps the bytes in read for the others.
   #bytes: shared<{ s: Lock<Dyn<AsyncGenerator<u8[]>>[]>; read: Lock<u8[][]>; cloned: Atomic<i64> }>;
+  // 1 once the body is read; shared with the stream body hands out, which sets it on its first pull.
+  #used: shared<__bodyUse> = shared<__bodyUse>({ n: new Atomic(0) });
   signal: AbortSignal;
   // The :params a Router's route took from the path, as name then value.
   params: string[] = [];
@@ -1011,6 +1013,7 @@ class Request {
   }
 
   __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams) {
+    this.#used = shared<__bodyUse>({ n: new Atomic(0) });
     if (body instanceof ReadableStream) {
       this.#body = [];
       const chunks = body.__values();
@@ -1046,9 +1049,15 @@ class Request {
   // The body as a stream of bytes, or null when there is none.
   get body(): ReadableStream<u8[]> | null {
     const given = this.#bytes.s.update((s) => s.pop());
-    if (given !== null) return ReadableStream.from(__streamDyn(given));
+    if (given !== null) return ReadableStream.from(__streamUsed(given, this.#used.clone()));
     if (this.#body.length === 0) return null;
-    return ReadableStream.from(__streamOnce(this.#body.clone()));
+    return ReadableStream.from(__streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()));
+  }
+
+  // Whether the body has been read, through text(), bytes(), json() and the like, or a chunk of
+  // body; false when there is none.
+  get bodyUsed(): boolean {
+    return this.#used.n.load() === 1;
   }
 
   // The body as UTF-8 text, each malformed sequence as U+FFFD.
@@ -1061,11 +1070,13 @@ class Request {
   async bytes(): Promise<u8[]> {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
+      this.#used.n.store(1);
       const bytes = await __streamBytes(ReadableStream.from(__streamDyn(given)));
       this.keep(bytes);
       return bytes;
     }
     const kept = this.kept();
+    if (kept !== null || this.#body.length > 0) this.#used.n.store(1);
     if (kept !== null) return kept;
     return this.#body.clone();
   }
@@ -1231,6 +1242,9 @@ function __negotiateLanguage(range: string, tag: string): i64 {
 type ResponseInit = { status?: i64; statusText?: string; headers?: Headers };
 // A response's trailers, at most one set, filled by whatever makes its body.
 type __trailerBox = { fields: Lock<Headers[]> };
+
+// Whether a Request's or Response's body was read, shared with the stream its body hands out.
+type __bodyUse = { n: Atomic<i64> };
 // One server-sent event: its data, and the event type, ID and reconnection delay it may name.
 type ServerSentEvent = { data: string; event?: string; id?: string; retry?: i64 };
 
@@ -1257,6 +1271,11 @@ class Response {
   url: string = "";
   // Whether fetch followed a redirect to get it.
   redirected: boolean = false;
+  // The Fetch standard's type: "basic" from fetch, "error" from Response.error(), and "default" for
+  // one the program built.
+  type: "basic" | "cors" | "default" | "error" | "opaque" | "opaqueredirect" = "default";
+  // 1 once the body is read; shared with the stream body hands out, which sets it on its first pull.
+  #used: shared<__bodyUse> = shared<__bodyUse>({ n: new Atomic(0) });
   // The cookies it sets and deletes, each sent as a Set-Cookie header of its own.
   cookies: CookieMap = new CookieMap();
   // Trailers sent after the body over HTTP/2, which a streamed body may fill as it ends, as gRPC's
@@ -1349,13 +1368,16 @@ class Response {
 
   // A network error, as Fetch's: status 0 and no body. serve answers it with a 500.
   static error(): Response {
-    return new Response(null, { status: 0 });
+    let res = new Response(null, { status: 0 });
+    res.type = "error";
+    return res;
   }
 
   // A network error serve answers by dropping the connection, as std:faults injects; a host that
   // can't drop one answers it with a 500, as Response.error().
   static __drop(): Response {
     let res = new Response(null, { status: 0 });
+    res.type = "error";
     res.#dropped = true;
     return res;
   }
@@ -1377,6 +1399,7 @@ class Response {
     copy.#body = this.#body.clone();
     copy.url = this.url;
     copy.redirected = this.redirected;
+    copy.type = this.type;
     copy.cookies = this.cookies.clone();
     return copy;
   }
@@ -1417,6 +1440,7 @@ class Response {
 
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
+    this.#used = shared<__bodyUse>({ n: new Atomic(0) });
     this.#stream.update((s) => { while (s.length > 0) s.pop(); });
     this.#bytes.update((s) => { while (s.length > 0) s.pop(); });
     if (body instanceof ReadableStream) {
@@ -1429,15 +1453,21 @@ class Response {
   // The body as a stream of bytes, or null when there is none. A streamed body is handed over
   // once, as reading it consumes it; its bytes are read from the stream, not kept.
   get body(): ReadableStream<u8[]> | null {
-    const given = this.__byteStream();
-    if (given !== null) return given;
+    const chunks = this.#bytes.update((s) => s.pop());
+    if (chunks !== null) return ReadableStream.from(__streamUsed(chunks, this.#used.clone()));
     const pieces = this.__stream();
     if (pieces !== null) {
       this.#read.store(1);
-      return ReadableStream.from(__streamEncoded(pieces));
+      return ReadableStream.from(__streamUsed(__streamEncoded(pieces), this.#used.clone()));
     }
     if (this.#body.length === 0) return null;
-    return ReadableStream.from(__streamOnce(this.#body.clone()));
+    return ReadableStream.from(__streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()));
+  }
+
+  // Whether the body has been read, through text(), bytes(), json() and the like, or a chunk of
+  // body; false when there is none.
+  get bodyUsed(): boolean {
+    return this.#used.n.load() === 1;
   }
 
   // The session a WebSocket route's 101 hands the connection to, taken out, or null.
@@ -1456,12 +1486,17 @@ class Response {
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
+      this.#used.n.store(1);
       const bytes = await __streamBytes(given);
       return new TextDecoder().decode(bytes);
     }
     const stream = this.__stream();
-    if (stream === null) return new TextDecoder().decode(this.#body);
+    if (stream === null) {
+      if (this.#body.length > 0) this.#used.n.store(1);
+      return new TextDecoder().decode(this.#body);
+    }
     this.#read.store(1);
+    this.#used.n.store(1);
     let pieces = stream;
     let parts: string[] = [];
     for await (const piece of pieces) parts.push(piece);
@@ -1473,9 +1508,13 @@ class Response {
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
+      this.#used.n.store(1);
       return await __streamBytes(given);
     }
-    if (!this.#stream.update((s) => s.length > 0)) return this.#body.clone();
+    if (!this.#stream.update((s) => s.length > 0)) {
+      if (this.#body.length > 0) this.#used.n.store(1);
+      return this.#body.clone();
+    }
     const text = await this.text();
     return new TextEncoder().encode(text);
   }
@@ -1511,6 +1550,13 @@ async function __streamBytes(stream: ReadableStream<u8[]>): Promise<u8[]> {
 async function* __streamEncoded(pieces: Dyn<AsyncGenerator<string>>): AsyncGenerator<u8[]> {
   let source = pieces;
   for await (const piece of source) yield new TextEncoder().encode(piece);
+}
+
+// A body's chunks, marking it used as the first is asked for.
+async function* __streamUsed(chunks: Dyn<AsyncGenerator<u8[]>>, used: shared<__bodyUse>): AsyncGenerator<u8[]> {
+  used.n.store(1);
+  let source = chunks;
+  for await (const chunk of source) yield chunk;
 }
 
 async function* __streamOnce(bytes: u8[]): AsyncGenerator<u8[]> {
