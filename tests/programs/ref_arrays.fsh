@@ -179,13 +179,71 @@ function main() {
   for (const m of ms) m.s = "z" + 9;
 }
 // case: ref_arrays_method
+// 'values()' and 'entries()' give the references themselves, borrowing what the array does.
 class B { s: string; constructor(s: string) { this.s = s; } }
+type N = { of: "b"; node: Ref<B> } | { of: "n" };
+function main() {
+  let b1 = new B("a");
+  let b2 = new B("b");
+  let rs: Ref<B>[] = [b1, b2];
+  for (const r of rs.values()) console.log(r.s);
+  for (const [i, r] of rs.entries()) console.log(i, r.s);
+  let out: Ref<B>[] = [];
+  for (const r of rs.values()) out.push(r);
+  console.log(out.length, out[1].s);
+  let g = rs.values();
+  const first = g.next();
+  const second = g.next();
+  if (first.done === false && second.done === false) console.log(first.value.s, second.value.s);
+  let ns: N[] = [{ of: "b", node: b2 }, { of: "n" }];
+  for (const n of ns.values()) console.log(n.of === "b" ? n.node.s : n.of);
+  let os: (Ref<B> | null)[] = [b1, null];
+  for (const [i, o] of os.entries()) console.log(i, o === null ? "none" : o.s);
+}
+// expect: a
+// expect: b
+// expect: 0 a
+// expect: 1 b
+// expect: 2 b
+// expect: a b
+// expect: b
+// expect: n
+// expect: 0 a
+// expect: 1 none
+// case: ref_arrays_values_keep_referent
+// What 'values()' gave still borrows what the array's references point at.
+class B { s: string; constructor(s: string) { this.s = s; } }
+export function eat(_b: B) {}
 function main() {
   let b1 = new B("a");
   let rs: Ref<B>[] = [b1];
-  for (const r of rs.values()) console.log(r.s);
+  let out: Ref<B>[] = [];
+  for (const r of rs.values()) out.push(r);
+  eat(b1);
+  console.log(out.length);
 }
-// error: calls to 'values' on arrays of references are not supported yet
+// error: cannot move 'b1' while 'out' borrows 'b1' and is used later
+// case: ref_arrays_entries_keep_array
+// A reference 'entries()' gave keeps the array borrowed while it is used.
+class B { s: string; constructor(s: string) { this.s = s; } }
+function main() {
+  let b1 = new B("a");
+  let b2 = new B("b");
+  let rs: Ref<B>[] = [b1];
+  let g = rs.entries();
+  const e = g.next();
+  rs.push(b2);
+  if (e.done === false) console.log(e.value[1].s);
+}
+// error: cannot change 'rs' while 'e' borrows 'rs' and is used later
+// case: ref_arrays_mut_values_refused
+class B { s: string; constructor(s: string) { this.s = s; } }
+function main() {
+  let b1 = new B("a");
+  let ms: Mut<B>[] = [b1];
+  for (const m of ms.values()) console.log(m.s);
+}
+// error: calls to 'values' on arrays of mutable references are not supported yet
 // case: ref_arrays_compare
 class B { s: string; constructor(s: string) { this.s = s; } }
 function main() {

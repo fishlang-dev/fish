@@ -623,7 +623,7 @@ type Reply = { result: string } | { code: i64; message: string };
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
-  callHierarchyProvider: true, implementationProvider: true,
+  callHierarchyProvider: true, implementationProvider: true, typeDefinitionProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, documentRangeFormattingProvider: true,
   codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["quickfix", "refactor.extract"], resolveProvider: true },
@@ -837,7 +837,7 @@ class Server {
     return at;
   }
 
-  // Hover, definition, references and implementations, at the request's position in the held check's document.
+  // Hover, definition, type definition, references and implementations, at the request's position in the held check's document.
   navigate(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const at: Ref<Position | undefined> = params.position;
@@ -852,8 +852,8 @@ class Server {
       return "null";
     }
     const offset = offsetOf(held.text, at!);
-    if (method === "textDocument/definition") {
-      const decl = index.declAt(offset);
+    if (method === "textDocument/definition" || method === "textDocument/typeDefinition") {
+      const decl = method === "textDocument/definition" ? index.declAt(offset) : index.typeDeclAt(held.kept.checked, held.kept.loaded.modules, held.kept.loaded.sources, offset);
       let lines = new Lines();
       const there = decl === undefined ? undefined : located(lines, path, held.text, index.files, decl!.start, decl!.end);
       return there === undefined ? "null" : JSON.stringify(there!);
@@ -1026,7 +1026,7 @@ class Server {
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
-    if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references" || method === "textDocument/implementation") return { result: this.navigate(method, params) };
+    if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/typeDefinition" || method === "textDocument/references" || method === "textDocument/implementation") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/rangeFormatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "textDocument/prepareCallHierarchy" || method === "callHierarchy/incomingCalls" || method === "callHierarchy/outgoingCalls") return { result: this.hierarchy(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
