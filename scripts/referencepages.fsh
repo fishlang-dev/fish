@@ -115,7 +115,7 @@ export const PAGES: Page[] = [
   },
 ];
 
-const DIRECTIVES = ["expect", "error", "errors", "warning", "note", "panic", "fails", "stderr", "mode", "link", "flag", "stdin", "args", "env", "exit", "ir", "ir-not", "timeout", "os"];
+const DIRECTIVES = ["expect", "error", "errors", "warning", "note", "panic", "fails", "stderr", "mode", "link", "flag", "stdin", "args", "env", "exit", "ir", "ir-not", "timeout", "os", "spec"];
 
 function isDirective(line: string): boolean {
   return DIRECTIVES.some((key) => line.startsWith(`// ${key}: `));
