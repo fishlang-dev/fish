@@ -16,7 +16,7 @@ import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { capabilityReport, formatReport as formatCapabilities, readReport as readCapabilities, reportDiff as capabilitiesDiff } from "./capabilities.fsh";
-import { advisoryWarnings, auditLock, auditReport as auditAdvisories, lockDirFor } from "./advisories.fsh";
+import { advisoryWarnings, auditLock, auditNpm, auditReport as auditAdvisories, lockDirFor, npmAdvisoryWarnings } from "./advisories.fsh";
 import { tsImportsOf, workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
@@ -30,7 +30,7 @@ import { pythonOf } from "./python.fsh";
 import { componentOf } from "./component.fsh";
 import { mobileOf, typeName, type Mobile } from "./mobile.fsh";
 import { bareMetalRefusal, boardSource, linkerScript } from "./mcu.fsh";
-import { bundle } from "./bundle.fsh";
+import { bundleKept, NPM_MARK, npmPartsIn, type NpmPart } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, WASM_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
@@ -177,6 +177,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     const manifest = findManifest(dirname(resolve(r.file)));
     const panic: Panic = r.panic === "abort" ? "abort" : "unwind";
     let warnings: CompileError[] = [];
+    let npmWarnings: string[] = [];
     let next: Kept;
     if (r.command === "check") {
       let made = compiledKept(sessionWith(r.locked, false), r.file, false, panic, false, false, looked, kept, manifest);
@@ -185,9 +186,11 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     } else {
       let made = builtKept(sessionWith(r.locked, false), r.file, r.out, r.release, panic, [...r.links], hostTarget(), r.leaks, r.debug, looked, kept, manifest);
       warnings = made.warnings;
+      npmWarnings = npmAdvisoryWarnings(npmPartsIn(linesWith(made.ir, NPM_MARK)));
       next = made.kept;
     }
     for (const w of warnings) shown += formatError(w, r.file, textOf(r.file), "warning", r.colour) + "\n";
+    for (const w of npmWarnings) shown += `${w}\n`;
     return { reply: { code: 0, stderr: shown, stale: false }, kept: next };
   } catch (e) {
     if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + liftHints(e) + explainHint(e) + "\n";
@@ -420,7 +423,8 @@ function bundled(ir: string[], loaded: Ref<Loaded>): string[] {
   let used = [...seen];
   used.sort((a, b) => (a as i64) - (b as i64));
   if (used.length === 0) return ir;
-  const bytes = new TextEncoder().encode(bundle(loaded.packages, used));
+  const made = bundleKept(loaded.packages, used);
+  const bytes = new TextEncoder().encode(made.json);
   // Escaped into bytes and decoded once: a string grown a character at a time is copied each time.
   let escaped: u8[] = [];
   const hex = "0123456789ABCDEF";
@@ -435,6 +439,7 @@ function bundled(ir: string[], loaded: Ref<Loaded>): string[] {
   const text = new TextDecoder().decode(escaped);
   let out = ir;
   out.push(`@fsh.js.bundle = private unnamed_addr constant [${bytes.length + 1} x i8] c"${text}\\00"`);
+  for (const p of made.npm) out.push(`${NPM_MARK}${JSON.stringify(p)}`);
   out.push("");
   return out;
 }
@@ -766,21 +771,21 @@ export function build(session: BuildSession, file: string, out: string, release 
 // `build`, giving the session back, with its caches and the build's timings. `looked` is given the
 // files the program was read from, or looked for, even when it doesn't build.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function built(session: BuildSession, file: string, out: string, release: boolean, panic: Panic, links: string[], target: Target, leaks: boolean, debug: boolean, looked: Mut<string[]>, profile: Profiling = false): { warnings: CompileError[]; session: BuildSession; tls: boolean } {
+function built(session: BuildSession, file: string, out: string, release: boolean, panic: Panic, links: string[], target: Target, leaks: boolean, debug: boolean, looked: Mut<string[]>, profile: Profiling = false): { warnings: CompileError[]; session: BuildSession; tls: boolean; npm: NpmPart[] } {
   let { core, caches } = apart(session);
   core.build = buildFor(core.build, target.triple, release);
   let ready = readied(core, caches, file, release, panic, leaks, debug, looked, target, profile);
   let known = new Map<string, string[]>();
   linked(ready.building, ready.natives, ready.split, out, release, links, ready.shim, target, leaks, debug, known);
   writeFileSync(`${out}.fshnames`, ready.names);
-  return { warnings: ready.warnings, session: ready.building, tls: ready.natives.tls };
+  return { warnings: ready.warnings, session: ready.building, tls: ready.natives.tls, npm: ready.npm };
 }
 
 // A build up to its IR and how clang takes it, which is all linking reads. A function of its own
 // so the checked program, the loaded files and the IR, which only `fishc watch` keeps for its next
 // build, are dropped as it returns: clang then compiles with nothing of them held beside it.
 /** @throws {CompileError | Error | IoError | JsonError} */
-function readied(core: Session, caches: Caches, file: string, release: boolean, panic: Panic, leaks: boolean, debug: boolean, looked: Mut<string[]>, target: Ref<Target>, profile: Profiling = false): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string } {
+function readied(core: Session, caches: Caches, file: string, release: boolean, panic: Panic, leaks: boolean, debug: boolean, looked: Mut<string[]>, target: Ref<Target>, profile: Profiling = false): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string; npm: NpmPart[] } {
   let queries = new Queries(file, undefined, new Map<string, string>());
   let given = core;
   given.build = buildFor(given.build, undefined, release);
@@ -809,14 +814,14 @@ function readied(core: Session, caches: Caches, file: string, release: boolean, 
   // A build calling Rust keeps nothing: its shim's library lives outside this cache.
   if (key !== "" && shim === undefined) writeOutput(key, split.cached, split.program, runtimeMarks(ir), names, made.warnings);
   const building = together(session, caches);
-  return { natives: nativesOf(ir, release, target, leaks, profile), split, shim, warnings: made.warnings, building, names };
+  return { natives: nativesOf(ir, release, target, leaks, profile), split, shim, warnings: made.warnings, building, names, npm: npmPartsIn(linesWith(ir, NPM_MARK)) };
 }
 
 // What `readied` gives, from a build's kept output: the runtime's units are chosen again from the
 // IR lines that choose them, so a library installed or removed since is found as a fresh build
 // would find it.
 /** @throws {IoError} */
-function linkedFrom(found: Output, prepared: Prepared, caches: Caches, release: boolean, target: Ref<Target>, leaks: boolean, profile: Profiling): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string } {
+function linkedFrom(found: Output, prepared: Prepared, caches: Caches, release: boolean, target: Ref<Target>, leaks: boolean, profile: Profiling): { natives: Natives; split: { cached: Unit[]; program: string; times: [string, f64][] }; shim: Shim | undefined; warnings: CompileError[]; building: BuildSession; names: string; npm: NpmPart[] } {
   let { compilation } = prepared;
   let session = compilation.session;
   if (session.timings !== undefined) session.timings!.notes.set("check", "output cache hit");
@@ -824,14 +829,15 @@ function linkedFrom(found: Output, prepared: Prepared, caches: Caches, release: 
   const times: [string, f64][] = [];
   let warnings = found.warnings;
   for (let i: usize = 0; i < warnings.length; i++) warnings[i]!.sources = [...prepared.loaded.sources];
-  return { natives: nativesOf(marks, release, target, leaks, profile), split: { cached: found.units, program: found.program, times }, shim: undefined, warnings, building: together(session, caches), names: found.names };
+  return { natives: nativesOf(marks, release, target, leaks, profile), split: { cached: found.units, program: found.program, times }, shim: undefined, warnings, building: together(session, caches), names: found.names, npm: npmPartsIn(linesWith(marks, NPM_MARK)) };
 }
 
 // The IR's lines `nativesOf` chooses the runtime's units and libraries from, each once.
 function runtimeMarks(ir: Ref<string[]>): string {
   const shim = linesWith(ir, "; fsh.c ").filter((l) => l.startsWith("; fsh.c "));
   const rest = [...linesWith(ir, "fsh_uni_"), ...linesWith(ir, "fsh_build_")].filter((l) => !l.startsWith("; fsh.c "));
-  return [...linesWith(ir, "fsh_rt_").filter((l) => !l.startsWith("; fsh.c ")), ...rest, ...shim].join("\n");
+  const npm = linesWith(ir, NPM_MARK).filter((l) => l.startsWith(NPM_MARK));
+  return [...linesWith(ir, "fsh_rt_").filter((l) => !l.startsWith("; fsh.c ") && !l.startsWith(NPM_MARK)), ...rest.filter((l) => !l.startsWith(NPM_MARK)), ...shim, ...npm].join("\n");
 }
 
 // The session a check's tables hold, the rest of what was kept dropped as this returns.
@@ -5952,6 +5958,12 @@ async function main(): Promise<void> {
       const audit = auditLock(lockDir, values.offline === true);
       for (const line of auditAdvisories(audit, fromHere(lockFile))) console.log(line);
       affected = audit.affected.length > 0;
+      const modules = join(dirname(found!), "node_modules");
+      if (existsSync(modules)) {
+        const npm = auditNpm(dirname(found!), values.offline === true);
+        for (const line of auditAdvisories(npm, fromHere(modules), "npm")) console.log(line);
+        if (npm.affected.length > 0) affected = true;
+      }
     } catch (e) {
       if (e instanceof CompileError) {
         console.error(painted(e, fromHere(lockFile), existsSync(lockFile) ? readFileSync(lockFile, "utf8") : ""));
@@ -6430,6 +6442,7 @@ async function main(): Promise<void> {
       const image = values.dockerfile === true ? dockerfilePath(binary, container) : undefined;
       try {
         let warnings: CompileError[] = [];
+        let npm: NpmPart[] = [];
         if (lib !== undefined) warnings = buildLibrary(sessionFor(), target!, binary, lib, release, panic, [...links], copyTarget(platform), debug);
         else if (bare) warnings = buildBareMetal(sessionFor(), target!, binary, release, copyTarget(platform), arenaBytes, debug);
         else {
@@ -6440,6 +6453,7 @@ async function main(): Promise<void> {
           const made = built(session, target!, binary, release || instrumenting, panicking, [...links], copyTarget(platform), leaks, debug, looked, profile);
           reportTimings(made.session, [...FRONT_END, "codegen", "instrument", "split", ...NATIVE_STAGES], start);
           warnings = made.warnings;
+          npm = made.npm;
           if (made.tls) container.certs = true;
         }
         if (page !== undefined) writeFileSync(page.loader, loader(basename(page.module), values.target === "edge"));
@@ -6448,10 +6462,11 @@ async function main(): Promise<void> {
           rmSync(scratch, { recursive: true, force: true });
         }
         if (image !== undefined) writeFileSync(image, dockerfile(binary, container));
-        if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
+        if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH, npm))}\n`);
         if (asJson) console.log(diagnosticsJson(warnings, "warning", target!, readFileSync(target!, "utf8")));
         else for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
         for (const w of advisoryWarnings(target!)) console.error(w);
+        for (const w of npmAdvisoryWarnings(npm)) console.error(w);
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (e instanceof Error && platform.compile.includes("-target") && e.message.startsWith("clang failed")) throw new Error(`${e.message}\nfishc build: building for ${platform.triple} needs its headers and libraries; check that --sysroot or FISH_SYSROOT names a complete sysroot for it`);

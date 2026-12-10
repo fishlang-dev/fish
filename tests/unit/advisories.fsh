@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { auditReport, type Audit } from "../../src/advisories.fsh";
+import { auditReport, fromNpm, npmInstalled, type Audit } from "../../src/advisories.fsh";
 import { advisoriesIn, affecting } from "../../src/registry_index.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
@@ -155,3 +155,35 @@ test("fishc audit checks fish.lock against the index's advisories, and fishc bui
   same(fishc(dir, url, join(root, "cold"), ["audit", "--offline"]).err, `fishc audit: the registry '${url}' isn't in the cache, and --offline keeps fishc from reading it; audit once without --offline\n`, "an offline audit with nothing cached");
   removed(root);
 }, { timeout: 60_000 });
+
+test("npm's advisories read as the registry's, the GHSA id from the link and info graded low", () => {
+  const got = fromNpm([
+    { id: 1106913, url: "https://github.com/advisories/GHSA-35jh-r3h4-6jhm", title: "Command Injection in lodash", severity: "high", vulnerable_versions: "<4.17.21" },
+    { id: 7, title: "a note", severity: "info", vulnerable_versions: ">=1.0.0" },
+  ]);
+  same(got.map((a) => `${a.id} ${a.severity} ${a.affected} ${a.title}`).join("\n"), "GHSA-35jh-r3h4-6jhm high <4.17.21 Command Injection in lodash\nnpm-7 low >=1.0.0 a note", "the advisories");
+});
+
+test("the packages node_modules holds are read nested, scoped and from pnpm's store, each once", () => {
+  const root = scratch("fish-npm-installed-");
+  put(join(root, "node_modules", "a", "package.json"), `{"name":"a","version":"1.0.0"}`);
+  put(join(root, "node_modules", "a", "node_modules", "b", "package.json"), `{"name":"b","version":"2.0.0"}`);
+  put(join(root, "node_modules", "@s", "c", "package.json"), `{"name":"@s/c","version":"3.0.0"}`);
+  put(join(root, "node_modules", ".pnpm", "d@4.0.0", "node_modules", "d", "package.json"), `{"name":"d","version":"4.0.0"}`);
+  put(join(root, "node_modules", ".bin", "tool"), "");
+  put(join(root, "node_modules", "copy", "node_modules", "b", "package.json"), `{"name":"b","version":"2.0.0"}`);
+  put(join(root, "node_modules", "copy", "package.json"), `{"name":"copy","version":"0.1.0"}`);
+  let got = "";
+  try {
+    got = npmInstalled(root).map((p) => `${p.name}@${p.version}`).join(",");
+  } catch (e) {
+    got = `refused: ${e.message}`;
+  }
+  same(got, "@s/c@3.0.0,a@1.0.0,b@2.0.0,copy@0.1.0,d@4.0.0", "the installed packages");
+  removed(root);
+});
+
+test("npm's audit report says npm where the registry's says the registry", () => {
+  const audit: Audit = { packages: 0, affected: [] };
+  same(auditReport(audit, "node_modules", "npm").join("\n"), "node_modules holds no packages from npm", "nothing installed");
+});

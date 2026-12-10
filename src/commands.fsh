@@ -27,7 +27,7 @@ export const COMMANDS: Command[] = [
   { name: "init", summary: "make a package in this directory", usage: ["fishc init [<name>] [--template api]"] },
   { name: "add", summary: "add a dependency from the registry, a path or git", usage: ["fishc add <name>[@<range>] [-p <member>]", "fishc add [<name>] --path <dir> [-p <member>]", "fishc add [<name>] --git <url> [--rev <commit>] [-p <member>]"] },
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
-  { name: "audit", summary: "list the security advisories the registry has on the packages fish.lock holds", usage: ["fishc audit [--offline]"] },
+  { name: "audit", summary: "list the security advisories the registry has on the packages fish.lock holds, and npm's on the packages node_modules holds", usage: ["fishc audit [--offline]"] },
   { name: "audit-unsafe", summary: "list the unsafe code, C calls and capabilities in a program and its dependencies, and what changed since the last fish.lock", usage: ["fishc audit-unsafe [<file.fsh>] [--since <fish.lock>] [--offline] [--locked]"] },
   { name: "capabilities", summary: "list the network, file, FFI, unsafe and process capabilities a program and each dependency reach, or what changed since a saved report", usage: ["fishc capabilities [<file.fsh>] [--json] [--since <report.json>]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },

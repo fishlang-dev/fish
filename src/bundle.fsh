@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { catalogued, CompileError, locate } from "./diag.fsh";
@@ -24,9 +25,36 @@ type Unit = { id: string; file: string; source: string; kind: "esm" | "cjs" | "j
 // refusals at `at`.
 type Bundler = { base: string; units: Unit[]; queue: usize[]; shims: string[]; browser: boolean; at: Span };
 
+// An npm package the bundle kept: its name and version from its package.json, a SHA-256 over the
+// files of it the bundle kept, whether the program imports it itself, and the kept packages it
+// imports, each as `name@version`.
+export type NpmPart = { name: string; version: string; sha256: string; direct: boolean; dependsOn: string[] };
+
+// The IR comment line a kept package is carried through a build as, and kept in its output cache.
+export const NPM_MARK = "; fsh.npm ";
+
+// The kept packages the IR's marks name, each once.
+export function npmPartsIn(lines: Ref<string[]>): NpmPart[] {
+  let parts: NpmPart[] = [];
+  for (const line of lines) {
+    if (!line.startsWith(NPM_MARK)) continue;
+    try {
+      const part = JSON.parse<NpmPart>(line.slice(NPM_MARK.length as i64));
+      if (!parts.some((p) => p.name === part.name && p.version === part.version)) parts.push(part);
+    } catch (_e) {}
+  }
+  return parts;
+}
+
 // Bundles the packages at `used`, the indexes of those the program's code reaches.
 /** @throws {CompileError} */
 export function bundle(packages: Ref<Package[]>, used: Ref<usize[]>): string {
+  return bundleKept(packages, used).json;
+}
+
+// `bundle`, with the npm packages it kept.
+/** @throws {CompileError} */
+export function bundleKept(packages: Ref<Package[]>, used: Ref<usize[]>): { json: string; npm: NpmPart[] } {
   let b: Bundler = { base: realDir(packages[used[0]!]!.dir), units: [], queue: [], shims: [], browser: false, at: { start: 0, end: 0 } };
   let entries: [usize, usize][] = [];
   for (const index of used) {
@@ -41,7 +69,86 @@ export function bundle(packages: Ref<Package[]>, used: Ref<usize[]>): string {
     read(b, u, packages);
     link(b, u, packages);
   }
-  return written(b, entries);
+  let direct: usize[] = [];
+  for (const [_index, u] of entries) direct.push(u);
+  return { json: written(b, entries), npm: keptPackages(b, direct) };
+}
+
+// The directory of the npm package below node_modules a file belongs to.
+function npmRoot(file: string): string | undefined {
+  const m = /^(.*\/node_modules\/(?:@[^/]+\/)?[^/]+)\//.exec(file);
+  return m === null ? undefined : m[1]!;
+}
+
+type Kept = { key: string; part: NpmPart; files: string[] };
+
+// The `name@version` of the package at `root`, read once.
+function keyAt(keys: Mut<Map<string, { name: string; version: string }>>, root: string): { name: string; version: string } {
+  const known = keys.get(root);
+  if (known !== undefined) return known!.clone();
+  const meta = metaOf(root);
+  keys.set(root, meta.clone());
+  return meta;
+}
+
+// The npm packages the bundle's units belong to, by name and version, sorted by name. Two copies of
+// one version, installed at two places, are one part whose hash covers both.
+function keptPackages(b: Ref<Bundler>, direct: Ref<usize[]>): NpmPart[] {
+  let kept: Kept[] = [];
+  let keys = new Map<string, { name: string; version: string }>();
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const root = npmRoot(b.units[u]!.file);
+    if (root === undefined) continue;
+    const meta = keyAt(keys, root!);
+    const key = `${meta.name}@${meta.version}`;
+    let at = kept.findIndex((k) => k.key === key);
+    if (at < 0) {
+      kept.push({ key, part: { name: meta.name, version: meta.version, sha256: "", direct: false, dependsOn: [] }, files: [] });
+      at = (kept.length - 1) as i64;
+    }
+    let k: Mut<Kept> = kept[at as usize]!;
+    k.files.push(b.units[u]!.file);
+    if (direct.includes(u)) k.part.direct = true;
+    for (const [_from, to] of b.units[u]!.links) {
+      for (const t of b.units) {
+        if (t.id !== to) continue;
+        const other = npmRoot(t.file);
+        if (other === undefined || other === root) continue;
+        const dep = keyAt(keys, other!);
+        const named = `${dep.name}@${dep.version}`;
+        if (named !== key && !k.part.dependsOn.includes(named)) k.part.dependsOn.push(named);
+      }
+    }
+  }
+  let parts: NpmPart[] = [];
+  for (const k of kept) {
+    let files: [string, string][] = [];
+    for (const f of k.files) files.push([relative(npmRoot(f)!, f), f]);
+    files.sort((a, c) => (a[0] < c[0] ? -1 : a[0] > c[0] ? 1 : 0));
+    let hash = createHash("sha256");
+    for (const [rel, f] of files) {
+      let text = "";
+      try {
+        text = readFileSync(f, "utf8");
+      } catch (_e) {}
+      hash.update(`${rel}\0${text}\0`);
+    }
+    let part = k.part.clone();
+    part.sha256 = hash.digest("hex");
+    part.dependsOn.sort();
+    parts.push(part);
+  }
+  parts.sort((a, c) => (a.name < c.name ? -1 : a.name > c.name ? 1 : a.version < c.version ? -1 : 1));
+  return parts;
+}
+
+// The name and version of the package at `root`, from its package.json, else its directory's name.
+function metaOf(root: string): { name: string; version: string } {
+  let meta: { name?: string; version?: string } = {};
+  try {
+    meta = JSON.parse<{ name?: string; version?: string }>(readFileSync(join(root, "package.json"), "utf8"));
+  } catch (_e) {}
+  return { name: meta.name ?? packageOf(`${root}/`) ?? basename(root), version: meta.version ?? "0.0.0" };
 }
 
 // A directory by its real path, as the files resolved in it are given.
