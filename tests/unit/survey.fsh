@@ -687,6 +687,33 @@ test("a comparison lists the rules that moved, the furthest first, a new rule fr
   done(dir);
 });
 
+test("a project partway through a port reports its Fish files, and a comparison shows them grow", () => {
+  const dir = project([["a.ts", "var a = 1;\n"], ["b.fsh", "const b = 1;\n\nconsole.log(b);\n"]]);
+  try {
+    const r = survey(dir);
+    same(`${r.version} ${r.files} ${r.lines}`, "3 1 1", "the TypeScript read");
+    same(JSON.stringify(r.ported), '{"files":1,"lines":2}', "ported");
+    const text = formatReport(r);
+    assert(text.includes("  ported:   1 file (2 lines) in Fish, 67% of the lines"), text);
+    assert(formatReportMarkdown(r).includes("| ported | 1 file (2 lines) in Fish, 67% of the lines |"), formatReportMarkdown(r));
+    const then = readReport(JSON.stringify(r));
+    same(JSON.stringify(then.ported), '{"files":1,"lines":2}', "ported read back");
+    writeFileSync(join(dir, "c.fsh"), "let c = 2;\n");
+    const c = compare(then, survey(dir));
+    const shown = formatComparison(c);
+    assert(shown.includes("  fsh files 1 -> 2 (+1)") && shown.includes("  fsh lines 2 -> 3 (+1)"), shown);
+    assert(formatComparisonMarkdown(c).includes("| Fish lines | 2 | 3 | +1 |"), formatComparisonMarkdown(c));
+    // A report saved before Fish files were counted had none.
+    const old = readReport('{"files":1,"lines":1,"rules":[]}');
+    assert(old.ported === undefined, "an old report has nothing ported");
+    assert(formatComparison(compare(old, survey(dir))).includes("  fsh files 0 -> 2 (+2)"), formatComparison(compare(old, survey(dir))));
+    assert(!formatComparison(compare(old, old)).includes("fsh files"), formatComparison(compare(old, old)));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  done(dir);
+});
+
 // What readReport throws for `text`, or "" when it reads it.
 function refusal(text: string): string {
   try {
@@ -714,6 +741,7 @@ test("a baseline must be a saved survey report, and is scored again by today's r
     '{"files":1,"lines":3,"rules":[{"id":"A1","action":"auto","title":"var","count":1},{"id":"A1","action":"auto","title":"var","count":2}]}',
     '{"files":"1","lines":3,"rules":[]}',
     '{"files":1,"lines":3,"unread":1,"rules":[]}',
+    '{"files":1,"lines":3,"ported":{"files":1},"rules":[]}',
   ];
   for (const text of bad) assert(refusal(text).includes("isn't a 'fishc survey --json' report"), `${text}: ${refusal(text) === "" ? "read" : refusal(text)}`);
   // A report saved before `waiting` and `unread` existed, with a score made by older rules.
@@ -1119,7 +1147,7 @@ test("child_process's sync calls are std's, and spawn still waits", () => {
     ["b.ts", 'import { spawn } from "child_process";\n'],
   ]);
   same(features(dir), '[[],["Node built-ins"]]', "the features");
-  list(builtinsOf(survey(dir)), ["child_process 1 std:child_process, for spawnSync, execFileSync and execSync false"], "the built-ins");
+  list(builtinsOf(survey(dir)), ["child_process 1 std:child_process, for spawn, spawnSync, execFileSync and execSync false"], "the built-ins");
   done(dir);
 });
 
@@ -1548,7 +1576,7 @@ test("each file is sorted by role, and the grade and the ranking leave out what 
     "web/src/page.ts frontend: web/package.json depends on 'vue'",
   ], "the roles");
   const r = survey(dir);
-  same(`${r.version} ${r.files}`, "2 4", "the version and the files graded");
+  same(`${r.version} ${r.files}`, "3 4", "the version and the files graded");
   same(`${r.roles.backend.files} ${r.roles.frontend.files} ${r.roles.tests.files} ${r.roles.scripts.files}`, "1 3 1 2", "the files by role");
   list(r.apart.map((a) => `${a.role} ${a.files.join(",")} ${a.lines}: ${a.rule}`), [
     "frontend client/main.ts 2: the folder 'client/'",
