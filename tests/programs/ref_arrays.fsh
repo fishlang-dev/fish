@@ -396,6 +396,72 @@ function main() {
   console.log(out.length);
 }
 // error: cannot move 'b1' while 'out' borrows 'b1' and is used later
+// case: ref_arrays_loop_through_held_reference
+// A loop over an array reached through a reference a variable holds borrows what the reference
+// points at, not the variable, so what it collects outlives the variable.
+class B { s: string; constructor(s: string) { this.s = s; } }
+type H = { items: Ref<B[]> };
+type E = { kind: "num"; v: i64 } | { kind: "add"; args: E[] } | { kind: "neg"; arg: E };
+type Node = { of: "expr"; node: Ref<E> } | { of: "exprs"; node: Ref<E[]> };
+function walk(root: Node, each: (n: Ref<E>) => boolean): void {
+  let stack: Node[] = [root];
+  let kids: Node[] = [];
+  while (stack.length > 0) {
+    const n = stack.pop()!;
+    if (n.of === "exprs") {
+      for (const x of n.node) kids.push({ of: "expr", node: x });
+    } else {
+      if (!each(n.node)) continue;
+      if (n.node.kind === "add") {
+        for (const x of n.node.args) kids.push({ of: "expr", node: x });
+      } else if (n.node.kind === "neg") {
+        kids.push({ of: "expr", node: n.node.arg });
+      }
+    }
+    while (kids.length > 0) stack.push(kids.pop()!);
+  }
+}
+function main() {
+  let bs = [new B("a"), new B("b")];
+  let out: Ref<B>[] = [];
+  {
+    const h: H = { items: bs };
+    for (const x of h.items) out.push(x);
+  }
+  console.log(out.length, out[1].s);
+  const e: E = { kind: "add", args: [{ kind: "num", v: 1 }, { kind: "neg", arg: { kind: "num", v: 2 } }, { kind: "num", v: 3 }] };
+  walk({ of: "expr", node: e }, (x) => {
+    console.log(x.kind === "num" ? `num ${x.v}` : x.kind);
+    return x.kind !== "neg";
+  });
+  const es: E[] = [{ kind: "num", v: 4 }];
+  walk({ of: "exprs", node: es }, (x) => {
+    console.log(x.kind);
+    return true;
+  });
+}
+// expect: 2 b
+// expect: add
+// expect: num 1
+// expect: neg
+// expect: num 3
+// expect: num
+// case: ref_arrays_loop_through_held_reference_move
+// What the loop collected still borrows what the reference pointed at.
+class B { s: string; constructor(s: string) { this.s = s; } }
+type H = { items: Ref<B[]> };
+export function eat(_b: B[]) {}
+function main() {
+  let bs = [new B("a")];
+  let out: Ref<B>[] = [];
+  {
+    const h: H = { items: bs };
+    for (const x of h.items) out.push(x);
+  }
+  eat(bs);
+  console.log(out.length);
+}
+// error: cannot move 'bs' while 'out' borrows 'bs' and is used later
 // case: ref_arrays_loop_push
 class B { s: string; constructor(s: string) { this.s = s; } }
 function main() {
