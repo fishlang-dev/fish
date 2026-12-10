@@ -6,6 +6,7 @@ import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
+import { stdModuleAt } from "./program.fsh";
 import { comptimeBlock, comptimeBody, comptimeParameter, type ComptimeHost } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
@@ -45,6 +46,10 @@ const RUN_TIME = new Set(["comptime.randomMath", "comptime.randomCrypto", "compt
 
 // The expressions a const's initializer may hold and still only compute, as `pureInitializer` reads them.
 const PURE_KINDS = new Set(["int", "float", "string", "bigint", "bool", "null", "regex", "ident", "member", "index", "unary", "binary", "conditional", "as", "nonNull", "array", "object", "spread", "template"]);
+
+// The functions of std's `process` and `Bun` a const may call and still only read: the arguments,
+// the environment and what the process is, as `process.argv` and `process.env.HOME` call them.
+const PURE_READS = new Set(["argv", "env", "platform", "arch", "execPath", "pid", "ppid", "version"]);
 
 // The function the C entry point calls to run the consts that start with the program.
 const EAGER = '@"fsh.constants.eager"';
@@ -1501,9 +1506,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return [...this.runtimeConsts].filter((c) => this.bodyAt(c).comptime === "const" && !this.pureInitializer(c)).toSorted((a, b) => (this.bodyAt(a).start as i64) - (this.bodyAt(b).start as i64));
   }
 
-  // Whether a const's initializer only reads and computes: literals, names, fields and elements
-  // read through no getter, operators, and arrays, objects and templates of those. Anything else,
-  // a call included, may have an effect, so it is not.
+  // Whether a const's initializer only reads and computes: literals, names and other consts,
+  // fields and elements read through no getter, operators, std's reads of the process, and arrays,
+  // objects and templates of those. Anything else, another call included, may have an effect.
   private pureInitializer(c: InstanceId): boolean {
     const body = this.bodyAt(c).body;
     const given = body.at(0);
@@ -1512,10 +1517,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     let pure = true;
     walkWhile({ of: "expr", node: given.value }, (n) => {
       if (!pure || n.of === "typeNode") return false;
-      if (n.of !== "expr" || calls.has(n.node) || !PURE_KINDS.has(n.node.kind) || (n.node.kind === "unary" && (n.node.op === "await" || n.node.op === "delete"))) pure = false;
+      if (n.of !== "expr") pure = false;
+      else if (n.node.kind === "call") pure = this.readsProcess(calls.get(n.node));
+      else if (calls.has(n.node)) pure = n.node.kind === "ident" && (this.bodyAt(calls.get(n.node)!).comptime === "const" || this.readsProcess(calls.get(n.node)));
+      else if (!PURE_KINDS.has(n.node.kind) || (n.node.kind === "unary" && (n.node.op === "await" || n.node.op === "delete"))) pure = false;
       return pure;
     });
     return pure;
+  }
+
+  private readsProcess(callee: InstanceId | undefined): boolean {
+    if (callee === undefined) return false;
+    const body = this.bodyAt(callee);
+    const module = stdModuleAt(this.tables.files, body.start);
+    return (module === "std:process" || module === "std:Bun") && PURE_READS.has(body.name.replace(/-fsh\d+$/, ""));
   }
 
   // Runs the consts that start with the program, each as its first read would.

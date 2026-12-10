@@ -5,7 +5,7 @@
 // req.query<T>() reads each field from the parameter of its name: numbers and booleans parsed,
 // repeated keys as arrays, a left-out optional field null.
 type Search = { page: i64; limit?: u8; q: string; exact: boolean; ratio: number; tags: string[]; ids: i64[]; sort: string | null };
-function main() {
+function main() throws TypeError {
   const req = new Request("http://h/search?page=007&limit=20&q=hi%20there&exact=true&ratio=0.5&tags=a&tags=b&ids=2&ids=-3#top");
   const s = req.query<Search>();
   console.log(s.page, s.limit, s.q, s.exact, s.ratio);
@@ -65,6 +65,6 @@ async function main(): Promise<void> {
 // case: request_query_not_object
 // error: 'query<T>()' reads the query string into an object or class type's fields, and 'i64' has none
 // The type read has to have fields to read the parameters into.
-function main() {
+function main() throws TypeError {
   console.log(new Request("http://h/?a=1").query<i64>());
 }

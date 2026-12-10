@@ -298,9 +298,9 @@ export class Evaluation<H extends CodegenHost> {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
         // a pointer to its global.
         const read = this.host.callOf(e);
-        // A const comptime couldn't compute is read as a lazy one: its string copied, as the
-        // read gives it owned. Whether a const is made then or while building may change from
-        // one build to the next, so a function reading one is never taken from the last build.
+        // A const comptime couldn't compute is read as a lazy one, its value lent as any name's is.
+        // Whether a const is made then or while building may change from one build to the next,
+        // so a function reading one is never taken from the last build.
         const constant = read !== undefined && this.host.bodyAt(read).comptime === "const";
         if (constant) this.host.ranComptime.add(this.host.current);
         if (read !== undefined && ((this.host.bodyAt(read).name.startsWith("lazy ") && this.host.bodyAt(read).comptime === undefined) || this.host.runtimeConsts.has(read))) {
@@ -309,7 +309,7 @@ export class Evaluation<H extends CodegenHost> {
           if (this.host.isRef(get18)) return at;
           const v = this.host.temp();
           this.host.emit(`${v} = load ${this.host.llvm(get18)}, ptr ${at}`);
-          return constant ? this.host.copied(v, get18) : v;
+          return v;
         }
         if (read !== undefined && constant) {
           const get17 = this.host.cur().types.get(e)!;

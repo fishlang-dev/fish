@@ -543,7 +543,7 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "array" || r.kind === "fixed") {
-      const part2 = this.writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as ArrayType).element) ?? r.element;
+      const part2 = this.writtenPart(written, t, (cg, x) => { const held = cg.tables.typing.rec(x); return held.kind === "array" || held.kind === "fixed" ? held.element : undefined; }) ?? r.element;
       this.jsonElements(w, v, t as ArrayType | FixedType, part2);
       return;
     }

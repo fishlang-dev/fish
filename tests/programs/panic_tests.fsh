@@ -21,7 +21,7 @@ export function app(): Router {
   });
   return r;
 }
-async function main(): Promise<void> {
+async function main(): Promise<void> throws AbortError | IoError {
   const dir = import.meta.dir + "/tests/panics";
   await rm(dir, { recursive: true, force: true });
   const found = shared({ port: new Atomic(0) });
@@ -56,7 +56,7 @@ export function app(): Router {
   });
   return r;
 }
-async function main(): Promise<void> {
+async function main(): Promise<void> throws AbortError | IoError {
   const found = shared({ port: new Atomic(0) });
   const seen = found.clone();
   spawn(serve({ port: 0, hostname: "127.0.0.1", onListen: (info: ServeInfo) => { seen.port.store(info.port); } }, app().handler()));
@@ -76,7 +76,7 @@ async function main(): Promise<void> {
 // An entry that exports no app() has nothing a test could replay the request through, so none is
 // written.
 import { readdir } from "node:fs/promises";
-async function main(): Promise<void> {
+async function main(): Promise<void> throws AbortError | IoError {
   let r = new Router();
   r.get("/boom", async (_req) => {
     assert(false, "boom");
