@@ -68,7 +68,7 @@ Working today:
 - npm packages, Rust crates and `.d.ts` declarations
 - `fishc test` with in-file `test()` blocks, `fishc fmt`, the package manager, the migration
   lint and `fishc survey`
-- `fishc lsp` and a VS Code extension, with hover, go to definition, references, call hierarchy, completion and
+- `fishc lsp` and a VS Code extension, with hover, go to definition, references, call hierarchy, go to implementation, completion and
   formatting
 
 Designed but not built yet: the `@route` registry, lazy iterators over arrays (`arr.iter()`), and
