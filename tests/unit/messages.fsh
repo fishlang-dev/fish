@@ -326,7 +326,6 @@ test("each form not supported yet is a whole message of its own", () => {
   same(message("unsupported.optionalChainsCallingNamedMethods", ["Map"]), "optional chains calling 'Map' methods are not supported yet", "a form naming a type");
   same(message("unsupported.intersectionsWithInteriors", []), "intersections with atomics, locks and cells are not supported yet", "an intersection's side");
   same(message("unsupported.tupleTypesHoldingInfer", []), "tuple types holding 'infer' are not supported yet", "a type form holding 'infer'");
-  same(message("unsupported.asyncClosuresHoldingRustValue", ["v"]), "async closures holding a Rust value, as this one holds 'v', are not supported yet", "a capture an async closure can't copy");
   same(message("comptime.unsupportedOperatorOn", ["**", "i8"]), "'**' on 'i8' isn't supported in comptime code yet", "an operator comptime can't run");
   same(message("comptime.unsupportedSetMethod", ["union"]), "calling 'union' on a Set isn't supported in comptime code yet", "a Set method comptime can't run");
 });

@@ -928,7 +928,10 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(line28);
         const part7 = this.host.inst(target).closure!;
         const part10 = this.host.inst(target).closure!;
-        const line23 = `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${this.host.llvm(part10)} ${this.host.copied(env, part7)}, 1`;
+        // One that runs once moves what it holds into its frame, leaving the closure empty.
+        const moves = this.host.tables.typing.rec(part7).once !== undefined && (this.host.fresh(e.callee) || this.host.cur().consumes.has(e.callee.id));
+        if (moves) this.host.emit(`store ${this.host.llvm(part7)} zeroinitializer, ptr ${pointer!}`);
+        const line23 = `${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${this.host.llvm(part10)} ${moves ? env : this.host.copied(env, part7)}, 1`;
         this.host.emit(line23);
         frame = next;
       }

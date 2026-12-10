@@ -5481,12 +5481,13 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const held = this.cx.tables.typing.show(kept[0].type);
       throw catalogued("E0215", nested !== undefined ? "check.usingCapturedNested" : "check.usingCapturedClosure", [kept[0].name, held, nested ?? ""], at.start, at.end);
     }
-    // An async closure's future starts with its own copy of what the closure holds, and a value
-    // that only moves has no copy to give it.
-    const copiedIn = e.async ? captured.find(([alias, from]) => from !== "this" && this.cx.tables.typing.holdsMoveOnly(alias.type)) : undefined;
-    if (copiedIn !== undefined) {
-      const key = this.cx.tables.typing.holdsPart(copiedIn[0].type, (u) => this.cx.tables.typing.disposable(u)) ? "unsupported.asyncClosuresHoldingDisposable" : "unsupported.asyncClosuresHoldingRustValue";
-      throw unsupported(key, this.captureSpan(innerId, copiedIn[0].localId, e), [copiedIn[0].name]);
+    // An async closure's future starts with its own copy of what the closure holds. A value that
+    // only moves has no copy to give it, so the one call such a closure has moves its captures
+    // into its future; a nested function, which runs whenever it is called, can't do that.
+    const movesIn = e.async ? captured.find(([alias, from]) => from !== "this" && this.cx.tables.typing.holdsMoveOnly(alias.type)) : undefined;
+    if (movesIn !== undefined && nested !== undefined) {
+      const at = this.captureSpan(innerId, movesIn[0].localId, e);
+      throw catalogued("E0202", "check.asyncNestedMovesIn", [nested, movesIn[0].name], at.start, at.end);
     }
     if (nested !== undefined) {
       const self = captured.find(([, from]) => from === "this");
@@ -5539,7 +5540,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       paramTypes.push(branded !== undefined ? branded : this.cx.localOf(id).type);
     }
     const returns: Type = futureOf !== undefined ? futureOf : brandedReturns !== undefined ? brandedReturns : this.cx.tables.arenas.instanceOf(innerId).returns;
-    const movedName = moved.length > 0 ? moved[0]!.name : undefined;
+    const movedName = moved.length > 0 ? moved[0]!.name : movesIn !== undefined ? movesIn[0].name : undefined;
     const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
     const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws, rest, this.cx.tables.constructArrows.has(e));
     const type = madeBy(this.cx.tables.typing, closureType, this.cx.tables.arenas.instanceOf(innerId).symbol);
