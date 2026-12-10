@@ -360,3 +360,146 @@ function main() {
   const [s, ns] = process.hrtime();
   console.log(BigInt(s) * 1000000000n + BigInt(ns) >= before);
 }
+// case: process_exit_code_set
+// Setting the code doesn't end the program; a normal end of main exits with it.
+// expect: unset
+// expect: 3
+// expect: after
+// exit: 3
+function main() {
+  console.log(process.exitCode === undefined ? "unset" : "set");
+  process.exitCode = 3;
+  console.log(process.exitCode ?? -1);
+  console.log("after");
+}
+// case: process_exit_code_async
+// expect: done
+// exit: 4
+async function main(): Promise<void> {
+  await Promise.resolve(0);
+  process.exitCode = 4;
+  console.log("done");
+}
+// case: process_exit_code_cleared
+// Setting undefined clears it, so the program exits with 0.
+// expect: -1
+// exit: 0
+function main() {
+  process.exitCode = 9;
+  process.exitCode = undefined;
+  console.log(process.exitCode ?? -1);
+}
+// case: process_exit_code_exit
+// process.exit() with no code exits with the code set.
+// expect: before
+// exit: 5
+function stop() { process.exit(); }
+function main() {
+  process.exitCode = 5;
+  console.log("before");
+  stop();
+  console.log("never");
+}
+// case: process_exit_code_main_returns
+// A main returning a code gives its own.
+// exit: 2
+function main(): i32 {
+  process.exitCode = 7;
+  return 2;
+}
+// case: process_exit_code_named
+// expect: 6
+// exit: 6
+import process, { exitCode } from "node:process";
+function main() {
+  process.exitCode = 6;
+  console.log(exitCode ?? -1);
+}
+// case: process_exit_code_compound
+// error: '+=' on 'process.exitCode' isn't supported yet; set it with '='
+function main() {
+  process.exitCode += 1;
+}
+// case: process_exit_hooks
+// beforeExit's listeners run first, then exit's, in the order added, each once and given the code;
+// each owns what it captured.
+// expect: end of main
+// expect: before 0 kept
+// expect: exit 0 kept
+// expect: exit again 0
+// expect: once 0
+function main() {
+  const name = "kept";
+  process.on("exit", (code) => console.log("exit", code, name));
+  process.on("beforeExit", (code) => console.log("before", code, name));
+  process.on("exit", (code) => console.log("exit again", code));
+  process.once("exit", (code) => console.log("once", code));
+  console.log("end of main");
+}
+// case: process_exit_hooks_code
+// A listener sees process.exitCode and may change the code the process exits with.
+// expect: exit 3 3
+// exit: 4
+function main() {
+  process.on("exit", (code) => {
+    console.log("exit", code, process.exitCode ?? -1);
+    process.exitCode = 4;
+  });
+  process.exitCode = 3;
+}
+// case: process_exit_hooks_exit
+// process.exit() runs exit's listeners with its code, not beforeExit's.
+// expect: before exit
+// expect: exit 2
+// exit: 2
+function stop() { process.exit(2); }
+function main() {
+  process.on("beforeExit", () => console.log("never"));
+  process.on("exit", (code) => console.log("exit", code));
+  console.log("before exit");
+  stop();
+}
+// case: process_exit_hooks_exit_inside
+// process.exit() inside a listener ends the process at once.
+// expect: first
+// exit: 7
+function main() {
+  process.on("exit", () => {
+    console.log("first");
+    process.exit(7);
+  });
+  process.on("exit", () => console.log("never"));
+}
+// case: process_exit_hooks_added
+// A listener added by a listener runs in its turn.
+// expect: before
+// expect: added
+function main() {
+  process.on("beforeExit", () => {
+    console.log("before");
+    process.on("exit", () => console.log("added"));
+  });
+}
+// case: process_exit_hooks_main_returns
+// A main returning a code gives it to the listeners.
+// expect: exit 5
+// exit: 5
+function main(): i32 {
+  process.on("exit", (code) => console.log("exit", code));
+  return 5;
+}
+// case: process_exit_hooks_async
+// expect: done
+// expect: exit 0
+async function main(): Promise<void> {
+  process.on("exit", (code) => console.log("exit", code));
+  await Promise.resolve(0);
+  console.log("done");
+}
+// case: process_exit_hooks_panic
+// A panic is no normal exit, so no listener runs.
+// panic: stop
+function main() {
+  process.on("exit", () => console.log("never"));
+  panic("stop");
+}

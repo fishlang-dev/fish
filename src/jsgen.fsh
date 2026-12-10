@@ -608,7 +608,7 @@ class JsEmitter {
   /** @throws {CompileError} */
   args(this: Mut<this>, list: Ref<Expr[]>): string {
     let out: string[] = [];
-    for (const a of list) out.push(a.kind === "spread" ? `...${this.expr(a.value)}` : this.value(a));
+    for (const a of list) out.push(a.kind === "spread" ? `...${this.expr(a.value)}` : this.checked.tables.spreadArgs.has(a) ? `...${this.expr(a)}` : this.value(a));
     return out.join(", ");
   }
 
@@ -838,6 +838,10 @@ class JsEmitter {
       let parts: string[] = [];
       for (const a of e.args) {
         const text = this.value(a);
+        if (this.checked.tables.spreadArgs.has(a)) {
+          parts.push(`...${text}`);
+          continue;
+        }
         const t = this.integer(this.typeOf(a));
         parts.push(t !== undefined && t !== "bigint" && heldAs(t!) === "big" ? `$fsh.text(${text})` : text);
       }

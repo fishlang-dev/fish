@@ -84,6 +84,7 @@ const SOURCES: string[] = [
   "src/bodies.fsh",
   "src/bounds.fsh",
   "src/breaking.fsh",
+  "src/buildscript.fsh",
   "src/builtins.fsh",
   "src/bundle.fsh",
   "src/callbacks.fsh",
@@ -103,6 +104,7 @@ const SOURCES: string[] = [
   "src/coercion.fsh",
   "src/commands.fsh",
   "src/comments.fsh",
+  "src/compare.fsh",
   "src/compat.fsh",
   "src/compilation.fsh",
   "src/component.fsh",
@@ -124,6 +126,7 @@ const SOURCES: string[] = [
   "src/declarations.fsh",
   "src/defaults.fsh",
   "src/demangle.fsh",
+  "src/depapi.fsh",
   "src/dependencies.fsh",
   "src/deps.fsh",
   "src/destructuring.fsh",
@@ -133,6 +136,7 @@ const SOURCES: string[] = [
   "src/doc.fsh",
   "src/docs.fsh",
   "src/doctor.fsh",
+  "src/dts.fsh",
   "src/dumps.fsh",
   "src/durable.fsh",
   "src/dynamic.fsh",
@@ -180,6 +184,7 @@ const SOURCES: string[] = [
   "src/libfiles.fsh",
   "src/library.fsh",
   "src/lineedit.fsh",
+  "src/lintrules.fsh",
   "src/load.fsh",
   "src/loadenv.fsh",
   "src/locals.fsh",
@@ -206,8 +211,10 @@ const SOURCES: string[] = [
   "src/navigate.fsh",
   "src/needless.fsh",
   "src/nodes.fsh",
+  "src/nodestd.fsh",
   "src/nopanic.fsh",
   "src/numbers.fsh",
+  "src/objectcache.fsh",
   "src/openapi.fsh",
   "src/operations.fsh",
   "src/operators.fsh",
@@ -220,6 +227,7 @@ const SOURCES: string[] = [
   "src/perfect.fsh",
   "src/places.fsh",
   "src/playground.fsh",
+  "src/port.fsh",
   "src/printer.fsh",
   "src/probes.fsh",
   "src/program.fsh",
@@ -242,6 +250,7 @@ const SOURCES: string[] = [
   "src/repl.fsh",
   "src/resolve.fsh",
   "src/routeclient.fsh",
+  "src/routes.fsh",
   "src/runtime.fsh",
   "src/rust.fsh",
   "src/rustshim.fsh",
@@ -253,6 +262,7 @@ const SOURCES: string[] = [
   "src/serverless.fsh",
   "src/site.fsh",
   "src/sizes.fsh",
+  "src/sketch.fsh",
   "src/snapshots.fsh",
   "src/split.fsh",
   "src/sql.fsh",
@@ -268,10 +278,13 @@ const SOURCES: string[] = [
   "src/target.fsh",
   "src/templates.fsh",
   "src/testcache.fsh",
+  "src/testreport.fsh",
   "src/tests.fsh",
   "src/toml.fsh",
   "src/tomlread.fsh",
   "src/transfers.fsh",
+  "src/trial.fsh",
+  "src/tsconfig.fsh",
   "src/typefns.fsh",
   "src/typelayout.fsh",
   "src/types.fsh",
@@ -293,6 +306,7 @@ const SOURCES: string[] = [
   "src/workers.fsh",
   "src/workspace.fsh",
   "src/yaml.fsh",
+  "src/zod.fsh",
 ];
 
 // Each `.fsh` file under `dir`, relative to the repository's root as `rel`.
@@ -499,6 +513,7 @@ test("src/bloat.fsh formats keeping its comments, parses back to the same tree a
 test("src/bodies.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bodies.fsh"));
 test("src/bounds.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bounds.fsh"));
 test("src/breaking.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/breaking.fsh"));
+test("src/buildscript.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/buildscript.fsh"));
 test("src/builtins.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/builtins.fsh"));
 test("src/bundle.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/bundle.fsh"));
 test("src/callbacks.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/callbacks.fsh"));
@@ -518,6 +533,7 @@ test("src/codes.fsh formats keeping its comments, parses back to the same tree a
 test("src/coercion.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/coercion.fsh"));
 test("src/commands.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/commands.fsh"));
 test("src/comments.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/comments.fsh"));
+test("src/compare.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/compare.fsh"));
 test("src/compat.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/compat.fsh"));
 test("src/compilation.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/compilation.fsh"));
 test("src/component.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/component.fsh"));
@@ -539,6 +555,7 @@ test("src/debuginfo.fsh formats keeping its comments, parses back to the same tr
 test("src/declarations.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/declarations.fsh"));
 test("src/defaults.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/defaults.fsh"));
 test("src/demangle.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/demangle.fsh"));
+test("src/depapi.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/depapi.fsh"));
 test("src/dependencies.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/dependencies.fsh"));
 test("src/deps.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/deps.fsh"));
 test("src/destructuring.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/destructuring.fsh"));
@@ -548,6 +565,7 @@ test("src/dist.fsh formats keeping its comments, parses back to the same tree an
 test("src/doc.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/doc.fsh"));
 test("src/docs.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/docs.fsh"));
 test("src/doctor.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/doctor.fsh"));
+test("src/dts.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/dts.fsh"));
 test("src/dumps.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/dumps.fsh"));
 test("src/durable.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/durable.fsh"));
 test("src/dynamic.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/dynamic.fsh"));
@@ -595,6 +613,7 @@ test("src/lexer.fsh formats keeping its comments, parses back to the same tree a
 test("src/libfiles.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/libfiles.fsh"));
 test("src/library.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/library.fsh"));
 test("src/lineedit.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/lineedit.fsh"));
+test("src/lintrules.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/lintrules.fsh"));
 test("src/load.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/load.fsh"));
 test("src/loadenv.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/loadenv.fsh"));
 test("src/locals.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/locals.fsh"));
@@ -621,8 +640,10 @@ test("src/native.fsh formats keeping its comments, parses back to the same tree 
 test("src/navigate.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/navigate.fsh"));
 test("src/needless.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/needless.fsh"));
 test("src/nodes.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/nodes.fsh"));
+test("src/nodestd.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/nodestd.fsh"));
 test("src/nopanic.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/nopanic.fsh"));
 test("src/numbers.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/numbers.fsh"));
+test("src/objectcache.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/objectcache.fsh"));
 test("src/openapi.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/openapi.fsh"));
 test("src/operations.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/operations.fsh"));
 test("src/operators.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/operators.fsh"));
@@ -635,6 +656,7 @@ test("src/patterns.fsh formats keeping its comments, parses back to the same tre
 test("src/perfect.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/perfect.fsh"));
 test("src/places.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/places.fsh"));
 test("src/playground.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/playground.fsh"));
+test("src/port.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/port.fsh"));
 test("src/printer.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/printer.fsh"));
 test("src/probes.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/probes.fsh"));
 test("src/program.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/program.fsh"));
@@ -657,6 +679,7 @@ test("src/rendering.fsh formats keeping its comments, parses back to the same tr
 test("src/repl.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/repl.fsh"));
 test("src/resolve.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/resolve.fsh"));
 test("src/routeclient.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/routeclient.fsh"));
+test("src/routes.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/routes.fsh"));
 test("src/runtime.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/runtime.fsh"));
 test("src/rust.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/rust.fsh"));
 test("src/rustshim.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/rustshim.fsh"));
@@ -668,6 +691,7 @@ test("src/semver.fsh formats keeping its comments, parses back to the same tree 
 test("src/serverless.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/serverless.fsh"));
 test("src/site.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/site.fsh"));
 test("src/sizes.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/sizes.fsh"));
+test("src/sketch.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/sketch.fsh"));
 test("src/snapshots.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/snapshots.fsh"));
 test("src/split.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/split.fsh"));
 test("src/sql.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/sql.fsh"));
@@ -683,10 +707,13 @@ test("src/tar.fsh formats keeping its comments, parses back to the same tree and
 test("src/target.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/target.fsh"));
 test("src/templates.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/templates.fsh"));
 test("src/testcache.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/testcache.fsh"));
+test("src/testreport.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/testreport.fsh"));
 test("src/tests.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/tests.fsh"));
 test("src/toml.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/toml.fsh"));
 test("src/tomlread.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/tomlread.fsh"));
 test("src/transfers.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/transfers.fsh"));
+test("src/trial.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/trial.fsh"));
+test("src/tsconfig.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/tsconfig.fsh"));
 test("src/typefns.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/typefns.fsh"));
 test("src/typelayout.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/typelayout.fsh"));
 test("src/types.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/types.fsh"));
@@ -708,6 +735,7 @@ test("src/watch.fsh formats keeping its comments, parses back to the same tree a
 test("src/workers.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/workers.fsh"));
 test("src/workspace.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/workspace.fsh"));
 test("src/yaml.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/yaml.fsh"));
+test("src/zod.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/zod.fsh"));
 
 test("the corpus is counted", () => {
   const all = units();

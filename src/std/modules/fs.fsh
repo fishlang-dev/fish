@@ -33,6 +33,19 @@ export function writeFileSync(path: string, data: string | u8[]): void throws Io
   fileWriteSync(path, bytes);
 }
 
+// Written at the file's end, the file made when it is missing.
+@blocking
+export function appendFileSync(path: string, data: string | u8[]): void throws IoError {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const fd = openSync(path, "a");
+  try {
+    let done: i64 = 0;
+    while (done < (bytes.length as i64)) done += writeSync(fd, bytes, done);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 @blocking
 export function existsSync(path: string): boolean {
   return pathExists(path);

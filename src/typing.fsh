@@ -18,8 +18,9 @@ export type TypePred = (t: ClassType | VariantType) => boolean;
 // `optional` marks a field written `name?: T`, whose type holds `null` for the value left out:
 // "added" when `?` added it, "held" when T already held it, so `Required` removes only the first.
 // "undefined" marks a field spelled `T | undefined`, which may be left out like an optional one,
-// and which printing and JSON leave out while it is empty.
-export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined" };
+// and which printing and JSON leave out while it is empty. `definite` marks a class field written
+// `name!: T`, held as `T | null` and read as `T`, panicking while it is still `null`.
+export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined"; definite?: true };
 
 // How a brand is made: loose, from an idiom's field, a unit with its powers, or a refinement.
 export type BrandHow = { loose?: true; field?: string; unit?: Record<string, i64>; refine?: Refinement };
@@ -108,6 +109,13 @@ export function copyField(f: Ref<Field>): Field {
 export type ObjectRecord = { kind: "object"; fields: Field[]; tuple?: true; match?: true; required?: usize; rest?: Type; shape?: ObjectType };
 export type ObjectType = Brand<usize, "object">;
 
+// What a class's `@json` attributes say of its own field `name`, if anything.
+export function jsonAttributes(r: Ref<ClassRecord>, name: string): JsonAttributes | undefined {
+  if (r.json === undefined) return undefined;
+  for (const a of r.json) if (a.field === name) return { ...a };
+  return undefined;
+}
+
 // A class is nominal: one per declaration, so `===` is identity. Its own fields are in
 // declaration order, filled in once resolved, and follow the base it embeds in memory.
 // An instance of a generic class also records the class it came from and its type arguments.
@@ -115,7 +123,10 @@ export type ObjectType = Brand<usize, "object">;
 // as a C struct, its fields in declaration order with C's alignment, and lets it cross to C by value.
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
-export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true; hash?: true; raw?: true };
+// `json`: what `@json.rename`, `@json.skip` and `@json.default` say of its own fields.
+export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true; hash?: true; raw?: true; json?: JsonAttributes[] };
+// A field's JSON key when renamed, whether JSON leaves it out, and the JSON text a missing one reads as.
+export type JsonAttributes = { field: string; key?: string; skip?: true; fallback?: string };
 export type ClassType = Brand<usize, "class">;
 
 // An interface is a trait: fields and method signatures that any value with those members
@@ -128,7 +139,7 @@ export type ClassType = Brand<usize, "class">;
 // `optional`: which parameters are written with `?`, kept for JS, which tells left out from null.
 // `throws`: what a stored callable's call may throw.
 // `omittable`: declared `m?()`, so a type satisfying the interface may leave it out.
-export type Method = { name: string; params: Type[]; returns: Type; throws?: Type; mutable?: boolean; owned?: boolean; generic?: Family; optional?: boolean[]; omittable?: true };
+export type Method = { name: string; params: Type[]; returns: Type; throws?: Type; mutable?: boolean; owned?: boolean; generic?: Family; optional?: boolean[]; omittable?: true; rest?: boolean };
 // A generic interface's instance knows the interface and the type arguments it was made from.
 // `statics`: the static methods a declared interface writes, which a class satisfies with its own
 // statics and a type parameter bounded by it calls as `T.parse(s)`; `this` in their signatures is
@@ -211,7 +222,8 @@ export type MapType = Brand<usize, "map">;
 // A generic function used as a value, `generic` naming it, is a closure capturing nothing whose
 // calls each instantiate that function, as calls of it by name do.
 // `throws` is what a call of it may throw; an async arrow's error is its future's instead.
-export type ClosureRecord = { kind: "closure"; name: string; params: Type[]; returns: Type; throws?: Type; fields: Field[]; once?: string; concrete: boolean; generic?: string };
+// `construct` marks a class named as a value, the closure constructing it, which `new` calls.
+export type ClosureRecord = { kind: "closure"; name: string; params: Type[]; returns: Type; throws?: Type; fields: Field[]; once?: string; concrete: boolean; generic?: string; rest?: boolean; construct?: true };
 export type ClosureType = Brand<usize, "closure">;
 
 // A function type: the signature a closure must have to be passed where it is declared. Like an
@@ -222,7 +234,10 @@ export type ClosureType = Brand<usize, "closure">;
 // parameters' placeholders, in order, for comparing it with another.
 export type FamilyNode = { typeParams: TypeParam[]; params: Param[]; returns: TypeNode; throws?: TypeNode };
 export type Family = { names: string[]; node: FamilyNode; scope: Map<string, Type>; own: Type[] };
-export type FunctionRecord = { kind: "function"; name: string; names: string[]; params: Type[]; returns: Type; throws?: Type; fields: Field[]; generic?: Family };
+// `rest` marks a last parameter a call fills with the arguments after the others, as one array.
+// `construct` marks a constructor type, `new (x: A) => T` or `typeof C`, which only a class
+// named as a value fits, called with `new`.
+export type FunctionRecord = { kind: "function"; name: string; names: string[]; params: Type[]; returns: Type; throws?: Type; fields: Field[]; generic?: Family; rest?: boolean; construct?: true };
 export type FunctionType = Brand<usize, "function">;
 
 // What a type parameter may be bounded by.
@@ -374,6 +389,14 @@ export function simdName(element: Type, size: usize): string {
 export const isFloat = (t: Type): t is "f32" | "f64" => t === "f32" || t === "f64";
 export const isNumeric = (t: Type): t is Numeric => isInteger(t) || isFloat(t);
 
+// A literal's own type, as an integer, float or boolean literal is a value of: `0` an i64.
+export function literalBase(typing: Ref<Typing>, t: Type): Type {
+  if (typeof t === "string") return t;
+  const r = typing.recOf(t);
+  if (r?.kind !== "literal" || r.owner !== undefined) return t;
+  return typeof r.value === "bigint" ? "i64" : typeof r.value === "boolean" ? "boolean" : t;
+}
+
 // A `!` on a value that can't be empty is that value itself in every stage. The checker marks
 // it where it first types the `!`, which for a generic body is its definition, so every
 // instance agrees: as in TypeScript, `x!` on a `T` never unwraps, whatever `T` stands for.
@@ -480,7 +503,7 @@ export const LIVE = "#not disposed";
 export const EMBEDDED = "#embedded base";
 
 // A Map's and a Set's methods.
-export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "keys", "values", "entries", "forEach"]);
+export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "getOrInsert", "getOrInsertComputed", "keys", "values", "entries", "forEach"]);
 // ES2025's methods combining two Sets, and the prelude helper the checker calls for each.
 export const SET_OPERATIONS: Record<string, string> = { union: "collection union", intersection: "collection intersection", difference: "collection difference", symmetricDifference: "collection symmetric difference", isSubsetOf: "collection is subset of", isSupersetOf: "collection is superset of", isDisjointFrom: "collection is disjoint from" };
 export const SET_METHODS = new Set(["add", "has", "delete", "clear", "keys", "values", "entries", "forEach", ...Object.keys(SET_OPERATIONS)]);
@@ -662,8 +685,9 @@ export type HandleType = Brand<usize, "handle">;
 // An async function's future, a `Promise<T>`: what it gives once awaited, what it may throw,
 // its parameters, which say what it borrows, and the frame its state lives in, as a
 // generator's. Polled where it lives and never moved after its first poll. One per async
-// instance, so `===` is nominal identity; it has no properties.
-export type FutureRecord = { kind: "future"; name: string; gives: Type; throws?: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean };
+// instance, so `===` is nominal identity; it has no properties. `finalizes` marks one that can
+// stop inside a `try` with a `finally`, which a cancel there runs.
+export type FutureRecord = { kind: "future"; name: string; gives: Type; throws?: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; finalizes?: true };
 export type FutureType = Brand<usize, "future">;
 
 // `sleep(ms)`'s future: its state, then the delay, then the deadline the runtime sets.
@@ -676,7 +700,9 @@ export const SLEEP = 21 as FutureType;
 // Over an array of `Promise<T>` values, `array` is its type, and the frame holds the array, the
 // values and a flag per future instead. `aggregate` is the AggregateError an `any` throws when
 // every future fails.
-export type Combined = { kind: "all" | "race" | "allSettled" | "any"; futures: (FutureType | HandleType | DynType)[]; array?: ArrayType; aggregate?: ClassType; at: { start: usize; end: usize } };
+// `select` is a race whose value says which future won; `signals` marks the AbortSignals in its
+// list, each waited on as a sleep that never ends unless the signal aborts.
+export type Combined = { kind: "all" | "race" | "allSettled" | "any" | "select"; futures: (FutureType | HandleType | DynType)[]; array?: ArrayType; aggregate?: ClassType; signals?: boolean[]; at: { start: usize; end: usize } };
 
 // `yieldNow()`'s future, which is pending once, then done.
 export const YIELD_NOW = 22 as FutureType;
@@ -709,8 +735,9 @@ export type RecursiveType = Brand<usize, "recursive">;
 // state lives in, filled once the body is checked. It has no properties, so `fields` stays
 // empty. One per generator instance, so `===` is nominal identity. An async one's `next()` gives
 // a future, and its body may await between yields. `throws` is what advancing it may throw, and
-// `sends` what `next(x)` gives the `yield` it resumes at.
-export type GeneratorRecord = { kind: "generator"; name: string; yields: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; async?: boolean; throws?: Type; sends?: Type; returns?: Type };
+// `sends` what `next(x)` gives the `yield` it resumes at. `finalizes` marks one that can stop
+// inside a `try` with a `finally`, which a drop there, or a cancel at an `await`, runs.
+export type GeneratorRecord = { kind: "generator"; name: string; yields: Type; fields: Field[]; params: Field[]; frame: Field[]; concrete: boolean; async?: boolean; throws?: Type; sends?: Type; returns?: Type; finalizes?: true };
 export type GeneratorType = Brand<usize, "generator">;
 
 export const INTERIORS = new Set(["Atomic", "Lock", "RwLock", "Cell"]);
@@ -1713,7 +1740,7 @@ export class Typing {
     const throws = f.throws !== undefined ? this.lower(f.throws) : undefined;
     // Keyed by types alone, as parameter names don't make another function type, so
     // `Box<(n: i64) => i64>` and `Box<(m: i64) => i64>` are one class; the first spelling met is shown.
-    const key = `${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
+    const key = `${f.rest === true ? "..." : ""}${params.map((t) => this.part(t)).join(", ")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
     let i = this.callables.get(key);
     if (i === undefined) {
       i = this.interfaceType(f.name);
@@ -1740,6 +1767,22 @@ export class Typing {
     return this.sameLowered(a, b) && this.sameLowered(b, a);
   }
 
+  // Whether a value of t is a class named as a value, or of a constructor type, which `new` calls.
+  constructs(t: Type): boolean {
+    const r = this.recOf(t);
+    if (r === undefined) return false;
+    if (r.kind === "ref") return this.constructs(r.to);
+    if (r.kind === "param") {
+      const stands = r.concrete ?? r.bound;
+      return stands !== undefined && this.constructs(stands);
+    }
+    if (r.kind === "dyn") {
+      const fn = this.callableOf.get(r.of);
+      return fn !== undefined && this.constructs(fn);
+    }
+    return (r.kind === "function" || r.kind === "closure") && r.construct === true;
+  }
+
   // Whether two stored callables take and give the same types, so either holds the other's value.
   sameCallable(this: Mut<this>, a: Type, b: Type): boolean {
     const fnOf = (t: Type): FunctionRecord | undefined => {
@@ -1749,7 +1792,7 @@ export class Typing {
     };
     const f = fnOf(a);
     const g = fnOf(b);
-    return f !== undefined && g !== undefined && f.params.length === g.params.length && f.params.every((p, i) => this.sameKept(p, g.params[i as usize]!)) && this.sameKept(f.returns, g.returns)
+    return f !== undefined && g !== undefined && f.params.length === g.params.length && (f.rest === true) === (g.rest === true) && (f.construct === true) === (g.construct === true) && f.params.every((p, i) => this.sameKept(p, g.params[i as usize]!)) && this.sameKept(f.returns, g.returns)
       && (f.throws !== undefined ? this.lower(f.throws) : undefined) === (g.throws !== undefined ? this.lower(g.throws) : undefined);
   }
 
@@ -1790,7 +1833,7 @@ export class Typing {
     const future = gives?.kind === "future" ? gives : undefined;
     // What it gives widens as a `let` would, so `() => "a"` and `() => "b"` meet as `() => string`.
     const returns = future !== undefined ? this.promiseInterface(future.gives, future.throws) : this.widenLet(r.returns);
-    const fn = this.functionType(r.params.map((_, i) => `p${i}`), r.params, returns, r.throws);
+    const fn = this.functionType(r.params.map((_, i) => `p${i}`), r.params, returns, r.throws, r.rest === true, r.construct === true);
     // Shown as the closure was written, with its own parameter names, when that is still its type.
     return returns === r.returns ? this.callableFrom({ ...this.rec(fn), name: r.name }) : this.callableType(fn);
   }
@@ -2000,10 +2043,23 @@ export class Typing {
       const r = this.rec(f);
       if (r.kind === "future") for (const p of r.params) params.push({ ...p });
     }
-    const key = this.declaredKey("future", `Promise.${c.kind} ${c.futures.map((f) => this.part(f)).join(",")}`, "", true);
+    const signals = c.signals !== undefined ? ` ${c.signals.map((x) => (x ? "s" : "f")).join("")}` : "";
+    const key = this.declaredKey("future", `Promise.${c.kind} ${c.futures.map((f) => this.part(f)).join(",")}${signals}`, "", true);
     const t = this.made<FutureType>({ kind: "future", name: `Promise.${c.kind}`, gives, throws, fields: [], params, frame, concrete: true }, key);
     this.combinedOf.set(t, c);
     return t;
+  }
+
+  // What `select` gives: `{ index, value }` for each future in its list by its position there,
+  // the AbortSignals' positions left out.
+  selectedType(this: Mut<this>, combined: Ref<Combined>): Type {
+    let members: Type[] = [];
+    for (let i: usize = 0; i < combined.futures.length; i++) {
+      if (combined.signals !== undefined && combined.signals[i] === true) continue;
+      const [index, value] = [this.literalType(BigInt(i)), this.givenBy(combined.futures[i]!)];
+      members.push(this.objectType([{ name: "index", type: index }, { name: "value", type: value }]));
+    }
+    return this.unionType(members);
   }
 
   combinedFuture(this: Mut<this>, combined: Combined): FutureType {
@@ -2036,6 +2092,10 @@ export class Typing {
     if (kind === "allSettled") {
       const tuple = this.tupleType(kept);
       return this.makeCombinedFuture(combined, tuple, undefined, frame);
+    }
+    if (kind === "select") {
+      const selected = this.selectedType(combined);
+      return this.makeCombinedFuture(combined, selected, allThrown, frame);
     }
     const gives = this.unionType(combined.futures.map((t) => this.givenBy(t)));
     if (kind === "race") return this.makeCombinedFuture(combined, gives, allThrown, frame);
@@ -2266,7 +2326,7 @@ export class Typing {
           // std's RawJSON is written as its text, so it is Json without deriving it.
           if (r.raw !== true && !json(t as ClassType)) return t;
           const base: Type[] = r.base !== undefined ? [r.base] : [];
-          parts = [...base, ...r.fields.filter((f) => !f.name.startsWith("#")).map((f) => f.type)];
+          parts = [...base, ...r.fields.filter((f) => !f.name.startsWith("#") && jsonAttributes(r, f.name)?.skip !== true).map((f) => f.type)];
           break;
         }
         case "variant": {
@@ -2658,11 +2718,13 @@ export class Typing {
     return this.kindOf(t) === "interface" ? (async ? this.asyncElements : this.elements).get(t as InterfaceType) : undefined;
   }
 
-  functionType(this: Mut<this>, names: string[], params: Type[], returns: Type, throws?: Type): FunctionType {
-    const name = this.signatureName(names, params, returns, throws);
+  functionType(this: Mut<this>, names: string[], params: Type[], returns: Type, throws?: Type, rest = false, construct = false): FunctionType {
+    const name = `${construct ? "new " : ""}${this.signatureName(names, params, returns, throws, rest)}`;
     const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)}`;
     const key = this.declaredKey("function", from, "", true);
-    const rec: FunctionRecord = throws !== undefined ? { kind: "function", name, names, params, returns, throws, fields: [] } : { kind: "function", name, names, params, returns, fields: [] };
+    let rec: FunctionRecord = throws !== undefined ? { kind: "function", name, names, params, returns, throws, fields: [] } : { kind: "function", name, names, params, returns, fields: [] };
+    if (rest) rec.rest = true;
+    if (construct) rec.construct = true;
     const t = this.made<FunctionType>(rec, key);
     return t;
   }
@@ -2672,17 +2734,19 @@ export class Typing {
     return `${params.map((p) => this.part(p)).join(",")} => ${this.part(returns)}${throws !== undefined ? ` throws ${this.part(throws)}` : ""}`;
   }
 
-  private signatureName(this: Mut<this>, names: Ref<string[]>, params: Ref<Type[]>, returns: Type, throws: Type | undefined) {
-    return `(${params.map((p, i) => `${names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
+  private signatureName(this: Mut<this>, names: Ref<string[]>, params: Ref<Type[]>, returns: Type, throws: Type | undefined, rest: boolean) {
+    return `(${params.map((p, i) => `${rest && (i as usize) + 1 === params.length ? "..." : ""}${names[i as usize]}: ${this.show(p)}`).join(", ")}) => ${this.show(returns)}${throws !== undefined ? ` throws ${this.show(throws)}` : ""}`;
   }
 
-  closureType(this: Mut<this>, names: string[], params: Type[], returns: Type, fields: Field[], once: string | undefined, concrete: boolean, throws?: Type): ClosureType {
-    const name = this.signatureName(names, params, returns, throws);
+  closureType(this: Mut<this>, names: string[], params: Type[], returns: Type, fields: Field[], once: string | undefined, concrete: boolean, throws?: Type, rest = false, construct = false): ClosureType {
+    const name = `${construct ? "new " : ""}${this.signatureName(names, params, returns, throws, rest)}`;
     let captured: string[] = [];
     for (const f of fields) captured.push(`${this.written(f.name)}:${this.part(f.type)}`);
     const from = `${this.written(name)} ${this.signatureKey(params, returns, throws)} {${captured.join(",")}} ${this.written(once ?? "")} ${concrete}`;
     const key = this.declaredKey("closure", from, "", true);
-    const rec: ClosureRecord = throws !== undefined ? { kind: "closure", name, params, returns, throws, fields, once, concrete } : { kind: "closure", name, params, returns, fields, once, concrete };
+    let rec: ClosureRecord = throws !== undefined ? { kind: "closure", name, params, returns, throws, fields, once, concrete } : { kind: "closure", name, params, returns, fields, once, concrete };
+    if (rest) rec.rest = true;
+    if (construct) rec.construct = true;
     const t = this.made<ClosureType>(rec, key);
     return t;
   }
@@ -3314,54 +3378,55 @@ export class Typing {
   }
 
   // A type lowered as `lower` does, except that its brands stay, through the forms that hold a
-  // value directly: what a function type checks its arguments and result against.
-  lowerKeepingBrands(this: Mut<this>, t: Type): Type {
-    if (!this.holdsBrand(t)) return this.lower(t);
+  // value directly: what a function type checks its arguments and result against. With
+  // `patterns`, its pattern types stay too, for a place that checks what goes in against them.
+  lowerKeepingBrands(this: Mut<this>, t: Type, patterns: boolean = false): Type {
+    if (!this.holdsBrand(t) && !(patterns && this.holdsPattern(t))) return this.lower(t);
     const nonPrim = t as Exclude<Type, string>;
     const r = this.rec(nonPrim);
     const tied = this.ties.get(nonPrim);
     if (tied !== undefined) {
       const { args } = this.rec(tied);
       if (this.heldBlocks.get(nonPrim) !== tied) {
-        if (!args.some((a) => this.lowerKeepingBrands(a) !== a)) return t;
-        const keptArgs = args.map((a) => this.lowerKeepingBrands(a));
+        if (!args.some((a) => this.lowerKeepingBrands(a, patterns) !== a)) return t;
+        const keptArgs = args.map((a) => this.lowerKeepingBrands(a, patterns));
         const inst = this.instanceRecursive(tied, keptArgs);
         return this.rec(inst).of;
       }
     }
     const loop = this.members.get(nonPrim);
-    if (loop !== undefined && !this.rec(loop).args.some((a) => this.lowerKeepingBrands(a) !== a)) return t;
-    if (r.kind === "brand") return t;
-    if (r.kind === "param" && r.concrete !== undefined && r.within !== true) return this.lowerKeepingBrands(r.concrete);
+    if (loop !== undefined && !this.rec(loop).args.some((a) => this.lowerKeepingBrands(a, patterns) !== a)) return t;
+    if (r.kind === "brand" || (patterns && r.kind === "pattern")) return t;
+    if (r.kind === "param" && r.concrete !== undefined && r.within !== true) return this.lowerKeepingBrands(r.concrete, patterns);
     if (r.kind === "union") {
-      const members = r.members.map((m) => this.lowerKeepingBrands(m));
+      const members = r.members.map((m) => this.lowerKeepingBrands(m, patterns));
       return this.unionType(members, r.name);
     }
     if (r.kind === "array") {
-      const element = this.lowerKeepingBrands(r.element);
+      const element = this.lowerKeepingBrands(r.element, patterns);
       return this.arrayType(element);
     }
     if (r.kind === "fixed") {
-      const element = this.lowerKeepingBrands(r.element);
+      const element = this.lowerKeepingBrands(r.element, patterns);
       return this.fixedType(element, r.size, r.simd === true);
     }
     if (r.kind === "ref") {
-      const to = this.lowerKeepingBrands(r.to);
+      const to = this.lowerKeepingBrands(r.to, patterns);
       return this.refType(to, r.mutable, r.life);
     }
     if (r.kind === "map") {
-      const key = this.lowerKeepingBrands(r.key);
-      const value = this.lowerKeepingBrands(r.value);
+      const key = this.lowerKeepingBrands(r.key, patterns);
+      const value = this.lowerKeepingBrands(r.value, patterns);
       return this.mapType(key, value, r.set, r.dict);
     }
     if (r.kind === "object" && r.tuple === true && r.match !== true) {
-      const elements = this.elementsOf(t as ObjectType).map((e) => this.lowerKeepingBrands(e));
-      const rest = r.rest === undefined ? undefined : this.lowerKeepingBrands(r.rest);
-      const tail = this.tailOf(t as ObjectType).map((u) => this.lowerKeepingBrands(u));
+      const elements = this.elementsOf(t as ObjectType).map((e) => this.lowerKeepingBrands(e, patterns));
+      const rest = r.rest === undefined ? undefined : this.lowerKeepingBrands(r.rest, patterns);
+      const tail = this.tailOf(t as ObjectType).map((u) => this.lowerKeepingBrands(u, patterns));
       return this.retuple(t as ObjectType, elements, rest, tail);
     }
     if (r.kind === "object" && r.match !== true) {
-      const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lowerKeepingBrands(f.type) }));
+      const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lowerKeepingBrands(f.type, patterns) }));
       return this.objectType(fields);
     }
     if (r.kind === "class" && r.generic !== undefined) {
@@ -3370,15 +3435,15 @@ export class Typing {
       return this.instanceClass(t as ClassType, keptArgs);
     }
     if (r.kind === "block") {
-      const of = this.lowerKeepingBrands(r.of);
+      const of = this.lowerKeepingBrands(r.of, patterns);
       return this.blockType(r.which, of);
     }
     if (r.kind === "interior") {
-      const of = this.lowerKeepingBrands(r.of);
+      const of = this.lowerKeepingBrands(r.of, patterns);
       return this.interiorType(r.which, of);
     }
     if (r.kind === "shared") {
-      const of = this.lowerKeepingBrands(r.of);
+      const of = this.lowerKeepingBrands(r.of, patterns);
       return this.sharedType(of, r.which);
     }
     return this.lower(t);
@@ -3478,7 +3543,7 @@ export class Typing {
       const returns = this.replaced(r.returns, swap);
       const throws = r.throws !== undefined ? this.replaced(r.throws, swap) : undefined;
       if (!params.some((p, i) => p !== r.params[i as usize]) && returns === r.returns && throws === r.throws) return t;
-      const made = this.functionType(r.names, params, returns, throws);
+      const made = this.functionType(r.names, params, returns, throws, r.rest === true, r.construct === true);
       // A generic one stays generic, the types around it it was written among replaced too.
       if (r.generic !== undefined) {
         const scope = new Map<string, Type>([...r.generic.scope].map(([n, x]): [string, Type] => [n, this.replaced(x, swap)]));
@@ -3964,6 +4029,11 @@ export class Typing {
       // What it throws fits what the type throws, and one throwing nothing fits any.
       const throws = sig?.kind === "closure" || sig?.kind === "function" ? sig.throws : undefined;
       const caught = throws === undefined || (tr.throws !== undefined && this.fits(throws, tr.throws));
+      // A rest parameter is filled by the call, so one fits only another where both take every parameter.
+      const gathers = (sig?.kind === "closure" || sig?.kind === "function") && sig.rest === true;
+      if (sig !== undefined && (sig.kind === "closure" || sig.kind === "function") && (gathers || (sig.params.length === tr.params.length && tr.params.length > 0)) && gathers !== (tr.rest === true)) return false;
+      // Only a class named as a value fits a constructor type, and it fits nothing else.
+      if ((sig?.kind === "closure" || sig?.kind === "function") && (sig.construct === true) !== (tr.construct === true)) return false;
       return (sig?.kind === "closure" || sig?.kind === "function") && sig.params.length <= tr.params.length
         && sig.params.every((p, i) => this.sameKept(p, tr.params[i as usize]!) || this.sameCallable(p, tr.params[i as usize]!)) && (tr.returns === "void" || this.fits(sig.returns, tr.returns)) && caught;
     }
@@ -4166,8 +4236,9 @@ function copyRecord(r: Ref<TypeRecord>): TypeRecord {
 }
 
 // A Rust type a class names: its crate and its path from the crate's root. Fish moves its values
-// between threads, so it must be Send, which the shim asserts.
-export type RustClass = { crate: string; path: string; name: string };
+// between threads, so it must be Send, which the shim asserts, unless it is `local`: declared
+// `@rust.local`, it stays in the task that made it, which the runtime keeps on one thread.
+export type RustClass = { crate: string; path: string; name: string; local: boolean };
 
 // The members of a C-like enum whose values all fit C's `int`, as its union holds them, so a
 // member's index there is its tag; undefined for any other type. A library's exports take and give

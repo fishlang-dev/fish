@@ -10,6 +10,7 @@ import { type ObjectType, type ClassType, type Type, type Typing } from "./typin
 import { unsupported } from "./unsupported.fsh";
 import { Expressions } from "./values.fsh";
 import { type LocalId } from "./arenas.fsh";
+import { inheritedId } from "./classes.fsh";
 import { kindOf, recOf, isRefType } from "./context.fsh";
 import { type BodyHost, type CheckerHost, Destructured, arrayExprOf, arrayPatternOf, borrowed, defaultTarget, factIn, keyId, keyText, letOf, loopLet, lowered, namesOnly, objectPattern, pathRoot, patternText, readsPlace, severalInit, standIn, unlabeled, unwrapped, withoutInit } from "./bodies.fsh";
 
@@ -340,6 +341,17 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     return demanded !== undefined ? demanded : this.partType(s);
   }
 
+  // The result of the getter a class or a base it embeds gives as `key`, if any.
+  /** @throws {CompileError} */
+  private getterResult(this: Mut<this>, t: Type, key: string, at: Ref<Span>): Type | undefined {
+    if (kindOf(this.host.cx.tables.typing, t) !== "class") return undefined;
+    const classId = this.host.classOf(t as ClassType);
+    const getter = inheritedId(this.host.cx.tables.arenas, this.host.cx.tables.arenas.classOf(classId), "getters", key);
+    if (getter === undefined) return undefined;
+    const instance = this.host.instanceOf(getter, undefined);
+    return this.host.returnOf(instance, at);
+  }
+
   // Whether a path reads a getter on the way, which runs each time the path is read.
   private computedRead(this: Mut<this>, e: Ref<Expr>): boolean {
     if (e.kind === "member" && this.host.calls().has(e)) return true;
@@ -388,6 +400,8 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const whole = bound !== undefined && ["object", "interface"].includes(this.host.cx.tables.typing.kindOf(bound)) ? bound : lowered;
     const w = recOf(this.host.cx.tables.typing, whole);
     let parts: [Pattern, Expr, Type][] = [];
+    // Parts a getter makes, which are values of their own rather than parts of the whole.
+    let computed = new Set<usize>();
     const source: Ref<Expr> | undefined = inPlace ? init : undefined;
     if (pattern.kind === "object") {
       // A union of objects, as `as const` rows give, is read field by field, each field the union
@@ -402,11 +416,13 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const found = members.map((m) => this.host.cx.tables.typing.field(m as ClassType | ObjectType, key));
         const method = w?.kind === "interface" && w.methods.some((m) => m.name === key);
         if (method) throw catalogued("E0003", "destructuring.objectPatternMethod", [key, this.host.cx.tables.typing.show(whole)], p.start, p.end);
-        if (found.some((f) => f === undefined)) throw catalogued("E0502", "expr.noProperty", [key, this.host.cx.tables.typing.show(whole), didYouMean(key, sharedFields(this.host.cx.tables.typing, members))], p.start, p.end);
+        const gets = members.length === 1 && found[0] === undefined ? this.getterResult(whole, key, p) : undefined;
+        if (gets === undefined && found.some((f) => f === undefined)) throw catalogued("E0502", "expr.noProperty", [key, this.host.cx.tables.typing.show(whole), didYouMean(key, sharedFields(this.host.cx.tables.typing, members))], p.start, p.end);
         taken.add(key);
         const object = this.partFrom(source, indexes, held, { start: p.start, end: p.end });
-        const fieldType = this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
+        const fieldType = gets ?? this.host.cx.tables.typing.unionType(found.map((f) => f!.type));
         const partId = nextId(this.host.cx.tables.ids);
+        if (gets !== undefined) computed.add(partId);
         this.addPart(parts, p.value, { id: partId, kind: "member", object, name: key, optional: false, start: p.start, end: p.end }, fieldType);
       }
       if (pattern.rest !== undefined && w?.kind === "union") throw unsupported("unsupported.restPatternsOverUnionObjects", pattern.rest!);
@@ -474,10 +490,15 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const restType = this.host.cx.tables.typing.arrayType(many!);
         this.addPart(parts, rest, taken, restType);
       }
+    } else if (w?.kind === "array" && !inPlace && !borrowed && !this.host.cx.tables.typing.isCopy(w.element)) {
+      let taken = this.takenParts(s.keyword, pattern, held);
+      while (taken.length > 0) hoisted.push(taken.shift()!);
     } else if (w?.kind === "array") {
       const element = w.element;
-      // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in.
-      if (!this.host.cx.tables.typing.isCopy(element)) throw catalogued("E0202", "destructuring.arrayPatternMove", [this.host.cx.tables.typing.show(element)], pattern.start, pattern.end);
+      const copies = this.host.cx.tables.typing.isCopy(element);
+      // An array's elements are read as `xs[i]`, which a value that moves would leave a hole in;
+      // a borrowed array lends them instead.
+      if (!copies && !borrowed) throw catalogued("E0202", "destructuring.arrayPatternMove", [this.host.cx.tables.typing.show(element)], pattern.start, pattern.end);
       for (let i: usize = 0; i < pattern.elements.length; i++) {
         if (pattern.elements[i] === undefined) continue;
         const p: Ref<Pattern> = pattern.elements[i]!;
@@ -485,6 +506,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const index: Expr = { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i), ...at };
         const object = this.partFrom(source, indexes, held, at);
         // With a default, a missing element is the default rather than a panic.
+        if (p.kind === "default" && !copies) throw new CompileError("E0801", "defaults in array patterns over borrowed elements that don't copy are not supported yet", p.start, p.end);
         if (p.kind === "default") {
           const read: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: "at", optional: false, ...at }, args: [index], typeArgs: [], optional: false, ...at }, right: cloneExpr(p.value), ...at };
           parts.push([clonePattern(p.target), read, element]);
@@ -503,7 +525,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
       const at = { start: target.start, end: target.end };
       // A part of a borrowed value is borrowed too, as a loop's pattern's parts are; an array's
       // parts copy.
-      const lent = borrowed && target.kind === "ident" && (partInit.kind === "member" || (partInit.kind === "index" && this.host.cx.tables.typing.isTuple(whole)));
+      const lent = borrowed && target.kind === "ident" && ((partInit.kind === "member" && !computed.has(partInit.id)) || (partInit.kind === "index" && (this.host.cx.tables.typing.isTuple(whole) || (w?.kind === "array" && !this.host.cx.tables.typing.isCopy(w.element)))));
       // Only a tuple's rest is made as an array literal, which its type keeps a tuple.
       const annotated = partInit.kind === "array" ? this.tuplePreset(partType, at) : undefined;
       const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target, type: annotated, init: partInit, ...at };
@@ -518,6 +540,40 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     this.host.cx.tables.insertedAfter.set({ ...s }, made.map((x) => cloneStmt(x)));
     while (made.length > 0) this.host.state.after.push(made.shift()!);
     return undefined;
+  }
+
+  // `const [a, , b = d, ...r] = [xs, ys]`: a temporary array whose elements don't copy has them
+  // taken out in turn, as `.shift()`, so each name owns its element and none is left behind in
+  // the array to drop twice. The rest is what is left.
+  private takenParts(this: Mut<this>, keyword: "let" | "const" | "var" | "using" | "await using", pattern: Ref<Extract<Pattern, { kind: "array" }>>, held: string): Stmt[] {
+    let out: Stmt[] = [];
+    const taken = `${held} taken`;
+    const whole = { start: pattern.start, end: pattern.end };
+    out.push(letOf(nextId(this.host.cx.tables.ids), "let", { id: nextId(this.host.cx.tables.ids), target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: taken, ...whole }, type: undefined, init: this.host.partIdent(held, whole), ...whole }, whole));
+    for (let i: usize = 0; i < pattern.elements.length; i++) {
+      if (pattern.elements[i] === undefined) {
+        out.push({ id: nextId(this.host.cx.tables.ids), kind: "expr", expr: this.shiftOf(taken, whole), ...whole });
+        continue;
+      }
+      const p: Ref<Pattern> = pattern.elements[i]!;
+      const at = { start: p.start, end: p.end };
+      const shift = this.shiftOf(taken, at);
+      const read: Expr = p.kind === "default"
+        ? { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: shift, right: cloneExpr(p.value), ...at }
+        : { id: nextId(this.host.cx.tables.ids), kind: "nonNull", expr: shift, reason: `index out of bounds: the array has no element at index ${i}`, ...at };
+      const target = p.kind === "default" ? clonePattern(p.target) : clonePattern(p);
+      out.push(letOf(nextId(this.host.cx.tables.ids), keyword, { id: nextId(this.host.cx.tables.ids), target, type: undefined, init: read, ...at }, at));
+    }
+    if (pattern.rest !== undefined) {
+      const rest: Ref<Pattern> = pattern.rest!;
+      const at = { start: rest.start, end: rest.end };
+      out.push(letOf(nextId(this.host.cx.tables.ids), keyword, { id: nextId(this.host.cx.tables.ids), target: clonePattern(rest), type: undefined, init: this.host.partIdent(taken, at), ...at }, at));
+    }
+    return out;
+  }
+
+  private shiftOf(this: Mut<this>, taken: string, at: Ref<Span>): Expr {
+    return { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object: this.host.partIdent(taken, at), name: "shift", optional: false, start: at.start, end: at.end }, args: [], typeArgs: [], optional: false, start: at.start, end: at.end };
   }
 
   // The indexes along a path that aren't numbers written in place, each run once into a variable
@@ -712,7 +768,11 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
     const object: Ref<Expr> = init.kind === "index" || init.kind === "member" ? init.object : init;
     const whole = this.exprs().value(object);
     const element = isRefType(this.host.cx.tables.typing, whole) ? this.host.cx.tables.typing.rec(whole).to : whole;
-    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element)) throw catalogued("E0801", "destructuring.onlyTuples", [this.host.cx.tables.typing.show(element)], d.start, d.end);
+    // An array's elements copy out of it, or are lent when it is borrowed; one it owns would be
+    // left with a hole.
+    const array = recOf(this.host.cx.tables.typing, element);
+    if (init.kind === "index" && array?.kind === "array" && !isRefType(this.host.cx.tables.typing, whole) && !this.host.cx.tables.typing.isCopy(array.element)) throw new CompileError("E0202", `a loop's array pattern reads each element as 'row[i]', and a '${this.host.cx.tables.typing.show(array.element)}' would be moved out of an array the loop owns, leaving a hole; loop over a variable holding the arrays, which lends each one`, d.start, d.end);
+    if (init.kind === "index" && !this.host.cx.tables.typing.isTuple(element) && array?.kind !== "array") throw catalogued("E0801", "destructuring.onlyTuples", [this.host.cx.tables.typing.show(element)], d.start, d.end);
     const type = this.exprs().value(init);
     const name = (d.target as Extract<Pattern, { kind: "ident" }>).name;
     // A `let` part may change, or be pointed elsewhere when it is borrowed, as a `let` loop

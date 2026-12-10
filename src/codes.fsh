@@ -464,7 +464,7 @@ async function main() {
   E0303: {
     title: "a value that can't cross to another thread",
     long: {
-      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock.
+      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock, and a '@rust.local' Rust value stays on the thread that made it.
 
 TypeScript runs on one thread, so it has no such rule; Fish's runtime runs tasks on every core.
 
@@ -896,11 +896,12 @@ In TypeScript, the form is valid.
 
 To fix it, rewrite it with what the message suggests. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
       example: `function main() {
-  debugger;
-  console.log(1);
+  const last = (1, 2);
+  console.log(last);
 }`,
       fixed: `function main() {
-  console.log(1);
+  const last = 2;
+  console.log(last);
 }`,
     },
   },
@@ -937,6 +938,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
   E0911: { title: "an import of data Fish can't embed: JSON that isn't valid, text that isn't UTF-8, a name from an embedded file, an OpenAPI document it can't read, or another type" },
   E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
+  E0913: { title: "an import of 'build:' with no build script, or a build script that failed" },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },
@@ -956,6 +958,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1108: { title: "invalid @durable function" },
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
+  E1111: { title: "a zod schema with no Fish type" },
   E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
 
   W0001: {
@@ -977,6 +980,29 @@ To fix it, remove it, or name it with a leading '_' when it is unused on purpose
     },
   },
   W0002: { title: "unreachable code" },
+  W0013: {
+    title: "unused import",
+    long: {
+      text: `A file imports a name that nothing in it uses: no expression, type or decorator names it, and
+the file doesn't export it again. A type-only import, 'import type' or 'import { type T }', and an
+import for its side effects alone, 'import "./setup"', are never warned about. It is a warning, so
+the program still builds.
+
+TypeScript reports the same thing with 'noUnusedLocals'.
+
+To fix it, remove the name from the import, or the whole import when it names nothing else.`,
+      example: `import { basename, dirname } from "node:path";
+
+function main() {
+  console.log(basename("/tmp/a.txt"));
+}`,
+      fixed: `import { basename } from "node:path";
+
+function main() {
+  console.log(basename("/tmp/a.txt"));
+}`,
+    },
+  },
   W0014: {
     title: "a 'let' that could be a 'const'",
     long: {
@@ -1188,7 +1214,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use', 'prefer-const', 'dead-code', 'dead-store' or 'regex-blowup', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store' or 'regex-blowup', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

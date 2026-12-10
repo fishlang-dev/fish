@@ -34,18 +34,21 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `looked`: every source file loading read or looked for, as an absolute path, missing ones included.
 // `published`: the program-wide names of the functions a Fish package's lib exports to other
 // packages, whose signatures stay as written.
-// `editionWarnings`: what loading warned about: lowering files in the reference-counted edition,
-// and the locale files std:i18n is made from.
+// `editionWarnings`: what was found before checking, to report with the check's warnings: what
+// lowering files in the reference-counted edition warned about, the locale files std:i18n is made
+// from, and what the project's lints found.
+// `importWarnings`: the imports linking found unused.
 // `reads`: the files the entry's package lets comptime read.
 // `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
 // order, which comptime reads by.
 // `sql`: the schema file the entry's package names under `[sql] schema`, as written and where it
 // is, with its text when it could be read. `css`: the stylesheet it names under `[jsx] stylesheet`,
 // the same way.
+// `tests`: the program is compiled with its tests, so its test files may import dev-dependencies.
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; importWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; tests?: boolean;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
@@ -90,7 +93,23 @@ export type Session = {
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
+  // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
+  // loading can't import that, since running a script loads and checks a program of its own.
+  buildScripts?: BuildScripts;
 };
+
+// What running a build script gave: the source it returned, or the error saying why it gave none,
+// with every file loading it read or looked for either way, which a rebuild depends on.
+export type BuildScriptRun = { text?: string; error?: CompileError; looked: string[] };
+// What a build script's own session takes from the build importing `build:`.
+export type ScriptSettings = { locked: boolean; offline?: boolean; build?: BuildInfo; comptimeSteps?: i64; comptimeDepth?: i64 };
+export type BuildScripts = (from: ScriptSettings, script: string, at: Span) => BuildScriptRun;
+
+// The settings a build script run for `session` takes.
+export function scriptSettings(session: Ref<Session>): ScriptSettings {
+  const build = session.build === undefined ? undefined : buildFor(session.build, undefined, session.build!.release);
+  return { locked: session.locking.locked, offline: session.locking.offline, build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth };
+}
 
 // Where ownership may cost without buying anything, by where each site starts: `clones`, a
 // `.clone()` of a whole variable whose copy is moved or lent shared, and `loops`, one a `for...of`
@@ -164,6 +183,7 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
     readsAt: c.readsAt === undefined ? undefined : c.readsAt!.map((r): { base: usize; reads?: Reads } => (r.reads === undefined ? { base: r.base } : { base: r.base, reads: { dir: r.reads!.dir, globs: [...r.reads!.globs] } })),
     sql: c.sql === undefined ? undefined : { written: c.sql!.written, path: c.sql!.path, text: c.sql!.text },
     css: c.css === undefined ? undefined : { written: c.css!.written, path: c.css!.path, text: c.css!.text },
+    tests: c.tests,
   };
 }
 
@@ -206,6 +226,7 @@ export type Tables = {
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
+  importWarnings?: Compilation["importWarnings"];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   looked: string[];
@@ -213,6 +234,7 @@ export type Tables = {
   readsAt?: ReadsAt;
   sql?: SqlSchemaFile;
   css?: SqlSchemaFile;
+  tests?: boolean;
   // The classes the program's JSX writes as literals, checked against `css`, which
   // `Html.stylesheet()` keeps the rules of.
   cssUsed: Set<string>;
@@ -295,6 +317,13 @@ export type Tables = {
   // The Map method calls a dictionary's reads, writes, deletes and key tests became, the only
   // method calls a dictionary takes. A generic body's next instance meets them already made.
   dictCalls: NodeSet<Expr>;
+  // By pattern id, the member each typed arm of the match a method call on a union of classes became tests for.
+  unionArms: Map<usize, Type>;
+  // By match id, the T a method call on a union of classes proves, its members' `this is T`.
+  thisPredicates: Map<usize, Type>;
+  // The `update` calls a statement changing `m.get(k)!` in place became; a missing key panics, as
+  // the `!` would.
+  entryUpdates: NodeSet<Expr>;
   // `new Array(n).fill(x)` calls, rewritten into calls of the prelude's `array filled`.
   fills: NodeSet<Expr>;
   filling: NodeSet<Expr>;
@@ -314,6 +343,10 @@ export type Tables = {
   // `String.fromCharCode(...)` and `String.fromCodePoint(...)`, by their call, their arguments
   // gathered into one array.
   stringBuilds: NodeMap<Expr, "units" | "points">;
+  // The array literals a spread into a built-in became: `push`'s, `unshift`'s, `Math.max`'s and
+  // `Math.min`'s arguments gathered into one, and each spread a print is given. Their elements
+  // are passed one by one.
+  spreadArgs: NodeSet<Expr>;
   // The parameters of the closures declared functions named as values became: the function as
   // written, its parameters' names, and which of them take values a caller would have to clone.
   namedParams: NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>;
@@ -328,6 +361,10 @@ export type Tables = {
   // The arguments given for a package's callback parameters, which may throw: JS gets the error
   // as an exception, and the call throws a JsError.
   jsThrowing: NodeSet<Expr>;
+  // The arrows standing for a class named as a value, each constructing it, and the calls `new`
+  // makes of such a value, the only calls it takes.
+  constructArrows: NodeSet<Expr>;
+  constructCalls: NodeSet<Expr>;
   // The arrows written as the callback of an array's `map` or `reduce`, which may give references.
   elementArrows: NodeSet<Expr>;
   // The `fill length` checks that panic on a negative length.
@@ -347,6 +384,8 @@ export type Tables = {
   // `handle.abort()` calls and `handle.isFinished` reads.
   abortCalls: NodeSet<Expr>;
   finishedReads: NodeSet<Expr>;
+  // Reads of a `!` field's own slot, `T | null`, under the `!` every other read of it became.
+  definiteSlots: NodeSet<Expr>;
   // std:util's `format` calls.
   formatCalls: NodeSet<Expr>;
   // The timer calls written in a program, rewritten into the std's own, and the async arrows
@@ -387,6 +426,8 @@ export type Tables = {
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
+  // The arguments after a format read at run time that JSON can write, whose JSON `%j` may ask for.
+  jsonArgs: NodeSet<Expr>;
   // The `Date.now()`, `performance.now()` and `Math.random()` calls, by which each is: each reads
   // the world outside the program, so none has a value while compiling.
   clocks: NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">;
@@ -462,6 +503,8 @@ export type Tables = {
   timerCalls: NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">;
   // The test hook's `jsEvaluate(source)` calls, each running a JS module.
   jsEvaluations: NodeSet<Expr>;
+  // std's `exitHookSet` calls, which hand a listener to the runtime.
+  exitHooks: NodeSet<Expr>;
   // The `v === null` and `v === undefined` tests of a JsValue: what is tested, and for which.
   jsEmptyTests: NodeMap<Expr, [Expr, "null" | "undefined"]>;
   // The reads of a package's consts, by the export each reads.
@@ -561,7 +604,7 @@ export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
   while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
 }
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, readsAt, sql, css, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, importWarnings, looked, reads, readsAt, sql, css, tests, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
     names,
@@ -569,11 +612,13 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fileNames,
     published,
     editionWarnings,
+    importWarnings,
     looked,
     reads,
     readsAt,
     sql,
     css,
+    tests,
     cssUsed: new Set<string>(),
     comptimeNotes: [],
     typing,
@@ -611,6 +656,9 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     ofElements: new NodeMap<Expr, TypeNode>(),
     objectReads: new NodeMap<Expr, { name: "keys" | "values" | "entries"; object: Expr }>(),
     dictCalls: new NodeSet<Expr>(),
+    unionArms: new Map<usize, Type>(),
+    thisPredicates: new Map<usize, Type>(),
+    entryUpdates: new NodeSet<Expr>(),
     fills: new NodeSet<Expr>(),
     filling: new NodeSet<Expr>(),
     packed: new NodeSet<Expr>(),
@@ -620,11 +668,14 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fixedFroms: new NodeSet<Expr>(),
     simdCalls: new NodeMap<Expr, string>(),
     stringBuilds: new NodeMap<Expr, "units" | "points">(),
+    spreadArgs: new NodeSet<Expr>(),
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
     arrowNames: new NodeMap<Expr, string>(),
     jsThrowing: new NodeSet<Expr>(),
+    constructArrows: new NodeSet<Expr>(),
+    constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),
     fileCalls: new NodeSet<Expr>(),
@@ -635,6 +686,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     joinCalls: new NodeSet<Expr>(),
     abortCalls: new NodeSet<Expr>(),
     finishedReads: new NodeSet<Expr>(),
+    definiteSlots: new NodeSet<Expr>(),
     formatCalls: new NodeSet<Expr>(),
     timerSets: new NodeSet<Expr>(),
     timerWrappers: new NodeSet<Expr>(),
@@ -652,6 +704,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     routes: new NodeMap<Expr, Route>(),
     routeTable: [],
     printed: new NodeSet<Expr>(),
+    jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
@@ -686,6 +739,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     jsCalledAt: new Map<BodyId, Expr>(),
     timerCalls: new NodeMap<Expr, "timerSet" | "timerNext" | "timerClear">(),
     jsEvaluations: new NodeSet<Expr>(),
+    exitHooks: new NodeSet<Expr>(),
     jsEmptyTests: new NodeMap<Expr, [Expr, "null" | "undefined"]>(),
     jsExports: new NodeMap<Expr, JsName>(),
     jsCalls: new NodeMap<Expr, JsName>(),

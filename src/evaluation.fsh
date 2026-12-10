@@ -2,11 +2,11 @@ import assert from "node:assert";
 import { type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError } from "./diag.fsh";
-import { comptimeBody, comptimeValue, toFloat } from "./comptime.fsh";
+import { comptimeBody, comptimeFold, comptimeValue, toFloat } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, isNumeric, type Type } from "./typing.fsh";
+import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type RefType, type UnionType, isNumeric, type Type } from "./typing.fsh";
 import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
 import { isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
 import { COMPARISON, type CodegenHost, Hooks, PAIR, consumeChild, declared, exprKey, floatConstant } from "./emit.fsh";
@@ -180,21 +180,8 @@ export class Evaluation<H extends CodegenHost> {
         this.host.startBlock(label2);
         return "undef";
       case "index": {
-        const object = this.host.valueType(e.object);
-        if (this.host.indexes(object)) {
-          const held = this.host.referent(object) as ArrayType | FixedType;
-          const v = this.host.temp();
-          const line3 = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
-          this.host.emit(line3);
-          const get5 = this.host.cur().types.get(e)!;
-          return this.host.convert(v, this.host.tables.typing.rec(held).element, get5);
-        }
-        const s = this.transfers().operandBefore(e.object, e.index);
-        const index = this.host.value(e.index, false);
-        this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
-        const result = this.host.temp();
-        this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
-        return result;
+        if (this.host.unwraps(e.object)) return this.transfers().link(e, e.object, (cg) => new Evaluation(cg).indexed(e))!;
+        return this.indexed(e);
       }
       // The elements run first, then fill a buffer just long enough.
       case "array": {
@@ -430,7 +417,7 @@ export class Evaluation<H extends CodegenHost> {
         if (made !== undefined) {
           const c = this.jsValues().jsExport(made, { start: e.start, end: e.end });
           const none: Expr[] = [];
-          const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e)), this.host.temp()];
+          const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e), 0), this.host.temp()];
           const line6 = `call ptr @fsh_rt_js_new(ptr ${c}, i64 ${e.args !== undefined ? e.args.length : 0}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
           this.transfers().unwinding(line6, box);
           const get12 = this.host.cur().types.get(e)!;
@@ -486,6 +473,8 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "call": {
+        const folded = this.folded(e);
+        if (folded !== undefined) return folded;
         const result = this.transfers().call(e);
         if ((result === undefined || result === "")) {
           assert(false, "internal error: void call used as a value");
@@ -531,24 +520,36 @@ export class Evaluation<H extends CodegenHost> {
         return this.host.value(e.expr, true);
       case "pipe":
         return this.statements().lowerPipe(e, true)!;
-      case "update":
+      case "update": {
+        const operand = bare(e.operand);
+        // A handle's property is read from JS and the new value written back.
+        if (operand.kind === "member" && this.host.tables.jsMembers.has(operand)) {
+          const [handle, old] = this.invocation().jsRead(operand);
+          const type = this.host.cur().types.get(e)!;
+          const one = type === "bigint" ? new Constants(this.host).bigConstant(1n) : isFloat(type) ? floatConstant(1, type) : "1";
+          const result = this.numbers().numeric(e.op === "++" ? "+" : "-", old, one, { start: e.start, end: e.end }, type);
+          if (this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+          this.invocation().jsWrite(handle, operand, result, type, { start: e.start, end: e.end });
+          return e.prefix ? result : old;
+        }
         return this.invocation().fixing(e.operand, (cg) => {
           const old = cg.value(e.operand, false);
           const type = cg.cur().types.get(e)!;
           if (type === "bigint") {
             const bigConstant2 = new Constants(cg).bigConstant(1n);
             const result = new Numbers(cg).bigOperate(e.op === "++" ? "+" : "-", old, bigConstant2, { start: e.start, end: e.end });
-            if (e.prefix) return cg.store(e.operand, result);
+            if (e.prefix) return cg.store(e.operand, result, exprKey(e));
             // The old value outlives the store that releases the place's hold on it.
             const kept = cg.copied(old, type);
             cg.pending.push({ v: kept, type });
-            cg.store(e.operand, result);
+            cg.store(e.operand, result, exprKey(e));
             return kept;
           }
           const result = new Numbers(cg).numeric(e.op === "++" ? "+" : "-", old, isFloat(type) ? floatConstant(1, type) : "1", { start: e.start, end: e.end }, type);
-          cg.store(e.operand, result);
+          cg.store(e.operand, result, exprKey(e));
           return e.prefix ? result : old;
         });
+      }
       case "conditional": {
         const cond = this.host.value(e.cond, false);
         const get20 = this.host.cur().types.get(e)!;
@@ -787,8 +788,9 @@ export class Evaluation<H extends CodegenHost> {
   }
 
   // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
-  // which keeps what it is given, a copy of its own released when the statement ends.
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
+  // which keeps what it is given, a copy of its own released when the statement ends. `at` is the
+  // assignment or update, where a setter that throws raises its error.
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string {
     const target = bare(targetGiven);
     if (target.kind === "member" && isDyn(this.host.tables.typing, this.host.referent(this.host.valueType(target.object)))) {
       this.dynamic().dynSet(target, result);
@@ -809,7 +811,7 @@ export class Evaluation<H extends CodegenHost> {
         const held = this.holding(result, type);
         const thisPointer2 = this.invocation().thisPointer(setter, target.object);
         this.letGo(result, held);
-        this.transfers().invoke(setter, thisPointer2, [`${this.host.llvm(type)} ${result}`]);
+        this.transfers().invoke(setter, thisPointer2, [`${this.host.llvm(type)} ${result}`], at);
         return result;
       }
       const held2 = this.holding(result, type);
@@ -817,7 +819,7 @@ export class Evaluation<H extends CodegenHost> {
       if (this.host.needsDrop(type)) this.host.pending.push({ v: kept, type });
       const thisPointer3 = this.invocation().thisPointer(setter, target.object);
       this.letGo(result, held2);
-      this.transfers().invoke(setter, thisPointer3, [`${this.host.llvm(type)} ${result}`]);
+      this.transfers().invoke(setter, thisPointer3, [`${this.host.llvm(type)} ${result}`], at);
       return kept;
     }
     // A whole value written through a mutable reference goes where it points.
@@ -960,6 +962,43 @@ export class Evaluation<H extends CodegenHost> {
       result = chosen;
     }
     return result;
+  }
+
+  // An array's element or a string's one-unit string, as the index expression's type, which in
+  // an optional chain is its Option.
+  // In a release build, a plain function's call with only literal arguments, run by the comptime
+  // interpreter and baked when it gives a number, boolean or string within FOLD_STEPS.
+  folded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+    if (!this.host.release || e.callee.kind !== "ident" || e.args.length === 0 || !e.args.every(literal)) return undefined;
+    const target = this.host.cur().calls.get(e);
+    if (target === undefined) return undefined;
+    const b = this.host.bodyAt(target);
+    if (b.foreign === true || b.comptime !== undefined || b.async === true || b.generator === true) return undefined;
+    const type = this.host.cur().types.get(e);
+    if (type === undefined || !(isNumeric(type) || type === "boolean" || type === "string")) return undefined;
+    // What the call gives now depends on the callee's body, as a comptime expression's does.
+    const here = this.host.current;
+    this.host.ranComptime.add(here);
+    const v = comptimeFold(this.host, here, e, FOLD_STEPS);
+    return v === undefined ? undefined : this.constants().bake(v, type);
+  }
+
+  indexed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+    const object = this.host.valueType(e.object);
+    const type = this.host.cur().types.get(e);
+    if (this.host.indexes(object)) {
+      const held = this.host.referent(object) as ArrayType | FixedType;
+      const v = this.host.temp();
+      const line = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
+      this.host.emit(line);
+      return this.host.convert(v, this.host.tables.typing.rec(held).element, type!);
+    }
+    const s = this.transfers().operandBefore(e.object, e.index);
+    const index = this.host.value(e.index, false);
+    this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
+    return type === undefined ? result : this.host.convert(result, "string", type);
   }
 
   // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,
@@ -1108,7 +1147,10 @@ export class Evaluation<H extends CodegenHost> {
       kept = this.host.convert(v, option, type);
     } else {
       const inner = this.host.convert(v, option, nonNullType);
-      kept = this.transfers().copyInto(inner, nonNullType, type);
+      // A reference beside a fallback of another type gives the value it points to.
+      const pointee = !lent && this.host.kindOf(nonNullType) === "ref" ? this.host.tables.typing.rec(nonNullType as RefType).to : undefined;
+      const read = pointee !== undefined ? this.host.convert(inner, nonNullType, pointee) : inner;
+      kept = this.transfers().copyInto(read, pointee ?? nonNullType, type);
     }
     const someEnd = this.host.block;
     this.host.emit(`br label %${end}`);
@@ -1169,4 +1211,13 @@ export class Evaluation<H extends CodegenHost> {
     this.host.pending.push({ v: result, type: "string" });
     return result;
   }
+}
+
+// The most steps a release build's interpreter spends folding one call.
+const FOLD_STEPS: i64 = 100_000;
+
+// A number, string or boolean written as itself, or a negated number.
+function literal(a: Ref<Expr>): boolean {
+  if (a.kind === "unary") return a.op === "-" && (a.operand.kind === "int" || a.operand.kind === "float");
+  return a.kind === "int" || a.kind === "float" || a.kind === "string" || a.kind === "bool";
 }

@@ -63,9 +63,9 @@ async function main(): Promise<void> throws IoError {
   console.log(existsSync("/tmp/fish-sync-in-async.txt"), readFileSync("/tmp/fish-sync-in-async.txt", "utf8"));
 }
 // case: fs_sync_unknown_member
-// error: 'std:fs' has no export named 'appendFileSync'
+// error: 'std:fs' has no export named 'watchFile'
 import * as fs from "node:fs";
-function main(): void { fs.appendFileSync("x"); }
+function main(): void { fs.watchFile("x"); }
 // case: fs_read_sync_offset_without_length
 // error: no overload of 'readSync' takes (i64, Uint8Array, i64)
 import { readSync } from "node:fs";
@@ -198,6 +198,49 @@ async function main(): Promise<void> throws IoError {
   await cp(dir + "/a.txt", dir + "/b.txt");
   console.log(readFileSync(dir + "/b.txt", "utf8"));
   rmSync(dir, { recursive: true });
+}
+// case: fs_append_sync
+// expect: false
+// expect: one,two,three,four,five
+// appendFileSync makes a missing file, then adds to its end; an encoding of "utf8" is dropped.
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-append-");
+  const p = dir + "/log.txt";
+  console.log(existsSync(p));
+  appendFileSync(p, "one,");
+  appendFileSync(p, "two,", "utf8");
+  appendFileSync(p, "three,", { encoding: "utf8" });
+  appendFileSync(p, new TextEncoder().encode("four,"));
+  appendFileSync(p, "");
+  appendFileSync(p, "five");
+  console.log(readFileSync(p, "utf8"));
+  rmSync(dir, { recursive: true });
+}
+// case: fs_append_async
+// expect: start,one,two
+// expect: ENOENT
+// appendFile is appendFileSync on the blocking pool.
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFile } from "node:fs/promises";
+async function main(): Promise<void> throws IoError {
+  const dir = mkdtempSync("/tmp/fish-append-");
+  writeFileSync(dir + "/a.txt", "start,");
+  await appendFile(dir + "/a.txt", "one,");
+  await appendFile(dir + "/a.txt", "two", "utf8");
+  console.log(readFileSync(dir + "/a.txt", "utf8"));
+  try {
+    await appendFile(dir + "/missing/a.txt", "x");
+  } catch (e) {
+    console.log(e.code);
+  }
+  rmSync(dir, { recursive: true });
+}
+// case: fs_append_encoding_unknown
+// error: 'appendFileSync' knows the "utf8" encoding so far, not "latin1"
+import { appendFileSync } from "node:fs";
+function main(): void throws IoError {
+  appendFileSync("x", "y", "latin1");
 }
 // case: fs_directory_operations
 // expect: <dir>/a true

@@ -1,10 +1,13 @@
 // Runs `fishc lint` as the native fishc. Each test makes its own
 // directory and removes it at its end.
+import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { explainRule, LINT_RULES } from "../../src/lintrules.fsh";
 import { message } from "../../src/messages.fsh";
-import { fishc, ran, read, same, type Ran } from "./support.fsh";
+import { RULES } from "../../src/suppress.fsh";
+import { fishc, ran, read, same, text, type Ran } from "./support.fsh";
 
 // A fresh directory for one test, by its real path.
 function fresh(): string {
@@ -47,6 +50,10 @@ function reject(rule: string): string {
 
 function guidedG7(): string {
   return "top-level code runs when the module loads, which Fish doesn't do; move it into 'main()', or into a 'Lazy<T>' for a value made once";
+}
+
+function usage(): string {
+  return "usage: fishc lint [<path>...] [--fix [--diff]] [--rule <id>]... [--json]\n       fishc lint --list\n       fishc lint --explain <rule>\n";
 }
 
 function compat(): string {
@@ -147,7 +154,7 @@ test("unknown flags, a missing path and no package are refused", () => {
     const run = lint(pkg, [flag]);
     assert(run.code === 2, `${flag}: exit code ${run.code}`);
   }
-  ran(lint(pkg, ["--panic=abort"]), 2, "", "usage: fishc lint [<path>...] [--fix] [--rule <id>]... [--json]\n", "--panic=abort");
+  ran(lint(pkg, ["--panic=abort"]), 2, "", usage(), "--panic=abort");
   const missing = lint(pkg, ["nope.fsh"]);
   assert(missing.code === 1, `nope.fsh: exit code ${missing.code}`);
   same(missing.err, "fishc lint: can't find 'nope.fsh'\n", "nope.fsh's stderr");
@@ -424,6 +431,44 @@ test("--json prints the hits as one JSON object, and every other line on stderr"
   done(top);
 });
 
+test("--fix --diff writes nothing, prints the fixes as a unified diff git applies, and every other line on stderr", () => {
+  const top = fresh();
+  const pkg = dir(top, "diff", [["fish.toml", compat()], ["src/main.fsh", ported()]]);
+  const patch = '--- a/src/main.fsh\n+++ b/src/main.fsh\n@@ -1,4 +1,4 @@\n-var total = 0;\n+const total = 0;\n const name = "a";\n const same = name == "b";\n const loose = a == b;\n';
+  ran(lint(pkg, ["--fix", "--diff", "--rule", "A1"]), 1, patch, "0 to change in 0 files\n", "lint --fix --diff");
+  same(read(join(pkg, "src/main.fsh")), ported(), "the file");
+  dir(top, "diff", [["p.diff", patch]]);
+  const applied = spawnSync("git", ["apply", "p.diff"], { cwd: pkg });
+  assert(applied.status === 0, `git apply: ${text(applied.stderr)}`);
+  same(read(join(pkg, "src/main.fsh")).split("\n")[0]!, "const total = 0;", "the first line once the diff is applied");
+  ran(lint(pkg, ["--fix", "--diff", "--rule", "A1"]), 0, "", "0 to change in 0 files\n", "lint --fix --diff with nothing to fix");
+  done(top);
+});
+
+test("--fix --diff shows a .ts file's move to its .fsh name as a rename git applies", () => {
+  const top = fresh();
+  const at = dir(top, "diff-rename", [["util.ts", "var n = 1;\n"]]);
+  const patch = "diff --git a/util.ts b/util.fsh\nrename from util.ts\nrename to util.fsh\n--- a/util.ts\n+++ b/util.fsh\n@@ -1 +1 @@\n-var n = 1;\n+const n = 1;\n";
+  ran(lint(at, ["util.ts", "--fix", "--diff"]), 1, patch, "0 to change in 0 files\n", "lint util.ts --fix --diff");
+  assert(existsSync(join(at, "util.ts")) && !existsSync(join(at, "util.fsh")), "the file moved");
+  dir(top, "diff-rename", [["p.diff", patch]]);
+  const applied = spawnSync("git", ["apply", "p.diff"], { cwd: at });
+  assert(applied.status === 0, `git apply: ${text(applied.stderr)}`);
+  assert(!existsSync(join(at, "util.ts")), "util.ts is still there once the diff is applied");
+  same(read(join(at, "util.fsh")), "const n = 1;\n", "util.fsh once the diff is applied");
+  done(top);
+});
+
+test("--diff is refused without --fix, beside --json, or given a value", () => {
+  const top = fresh();
+  const pkg = dir(top, "diff-flags", [["fish.toml", compat()], ["src/a.fsh", "var n = 1;\n"]]);
+  ran(lint(pkg, ["--diff"]), 2, "", usage(), "--diff");
+  ran(lint(pkg, ["--fix", "--diff", "--json"]), 2, "", usage(), "--fix --diff --json");
+  ran(lint(pkg, ["--fix", "--diff=x"]), 2, "", usage(), "--diff=x");
+  same(read(join(pkg, "src/a.fsh")), "var n = 1;\n", "the file");
+  done(top);
+});
+
 // A native program with one clone moved where its original isn't used again, one moved where it
 // is, one only read, a 'Mut' parameter nothing changes through beside one something does, and a
 // loop over a clone of an array it only reads.
@@ -519,5 +564,56 @@ test("a native file that doesn't check is reported as a build reports it, and no
   assert(run.code === 1, `exit code ${run.code}`);
   assert(run.err.includes("main.fsh:4:15: error[E0201]"), `stderr: ${run.err}`);
   same(read(join(at, "main.fsh")), text, "main.fsh");
+  done(top);
+});
+
+test("--list names every rule with its kind and title, and --explain gives one rule's explanation", () => {
+  const top = fresh();
+  const list = lint(top, ["--list"]);
+  assert(list.code === 0, `--list: exit code ${list.code}`);
+  const lines = list.out.trimEnd().split("\n");
+  same(`${lines.length}`, `${RULES.length}`, "one line per rule");
+  same(lines[0]!, "A1   auto   var becomes const or let", "the first line");
+  assert(lines.some((l) => l.startsWith("R1   reject eval and new Function")), `--list: ${list.out}`);
+  assert(lines.some((l) => l.startsWith("O3   auto   ")), `--list: ${list.out}`);
+  const a3 = lint(top, ["--explain", "a3"]);
+  assert(a3.code === 0, `--explain a3: exit code ${a3.code}`);
+  assert(a3.out.startsWith("A3 (auto): == and != become === and !==\n\n"), `--explain a3: ${a3.out}`);
+  assert(a3.out.includes("For example, the lint finds this:\n\n    if (a == b) {}\n\nand 'fishc lint --fix' makes it:\n\n    if (a === b) {}\n"), `--explain a3: ${a3.out}`);
+  const g1 = lint(top, ["--explain=G1"]);
+  assert(g1.out.includes("and Fish takes, for one:\n"), `--explain G1: ${g1.out}`);
+  const unknown = lint(top, ["--explain", "R9"]);
+  assert(unknown.code === 2, `--explain R9: exit code ${unknown.code}`);
+  assert(unknown.err.startsWith("fishc lint: 'R9' isn't a rule; the rules are A1, A2,"), `--explain R9: stderr ${unknown.err}`);
+  for (const args of [["--list", "src"], ["--list", "--json"], ["--list", "--explain", "A1"], ["--explain", "A1", "--fix"]]) {
+    ran(lint(top, args.clone()), 2, "", usage(), args.join(" "));
+  }
+  done(top);
+});
+
+test("every rule has an explanation with an example", () => {
+  for (const r of LINT_RULES) {
+    assert(r.title !== "" && r.text !== "" && r.example !== "" && r.fixed !== "", `${r.id} is missing a part`);
+    assert(explainRule(r.id) !== undefined, `${r.id} has no explanation`);
+  }
+  same(LINT_RULES.map((r) => r.id).join(" "), RULES.join(" "), "the suppressible rule ids are the catalog's");
+});
+
+test("a TS-compat file reads the tsconfig.json over it: aliases, expected '!' and untyped parameters", () => {
+  const top = fresh();
+  const main = 'import { db } from "@/db";\ntype Scores = { [name: string]: number };\nexport function score(k: string, scale): number {\n  let s: Scores = {};\n  return s[k];\n}\n';
+  const at = dir(top, "configured", [["tsconfig.json", '{\n  // not strict\n  "compilerOptions": { "paths": { "@/*": ["./src/*"] }, },\n}\n'], ["src/db.ts", "export const db = 1;\n"], ["src/main.ts", main]]);
+  const run = lint(at, ["src/main.ts"]);
+  assert(run.code === 1, `exit code ${run.code}`);
+  assert(run.out.includes("src/main.ts:1:20: auto A12: '@/db' becomes './db', the path it names through 'tsconfig.json', which Fish doesn't read"), `stdout: ${run.out}`);
+  assert(run.out.includes("src/main.ts:3:34: guided G13: this parameter has no type, and with 'noImplicitAny' off in 'tsconfig.json' TypeScript gives it 'any'"), `stdout: ${run.out}`);
+  assert(run.out.includes("src/main.ts:5:10: auto A11: 's[k]' becomes 's[k]!'"), `stdout: ${run.out}`);
+  const fixing = lint(at, ["src/main.ts", "--fix", "--rule", "A11", "--rule", "A12"]);
+  assert(fixing.out.startsWith("fixed 2 in src/main.ts\n"), `stdout: ${fixing.out}`);
+  same(read(join(at, "src/main.ts")), main.replace('"@/db"', '"./db"').replace("s[k];", "s[k]!;"), "the fixed file");
+  // Without a tsconfig.json, none of them is reported.
+  const bare = dir(top, "bare", [["src/main.ts", main]]);
+  const plain = lint(bare, ["src/main.ts"]);
+  assert(!plain.out.includes("A11") && !plain.out.includes("A12") && !plain.out.includes("G13"), `stdout: ${plain.out}`);
   done(top);
 });

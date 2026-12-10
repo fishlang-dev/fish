@@ -380,8 +380,47 @@ async function main() {
   console.log(lost);
 }
 // case: map_unknown_method
-// error: 'Map' has no method 'getOrInsert' yet
-function main() { let m = new Map<string, i64>(); m.getOrInsert("a", 1); }
+// error: 'Map' has no method 'emplace' yet
+function main() { let m = new Map<string, i64>(); m.emplace("a", 1); }
+// case: map_get_or_insert
+// expect: 2 1
+// expect: 1,2
+// expect: made y
+// expect: y! 2
+// Upsert's getOrInsert and getOrInsertComputed give the entry's value to change in place, the
+// computed one calling its callback only for a missing key.
+function main() {
+  let counts = new Map<string, i64>();
+  for (const w of ["a", "b", "a"]) {
+    let c = counts.getOrInsert(w, 0);
+    c += 1;
+  }
+  console.log(counts.get("a"), counts.get("b"));
+  let groups = new Map<string, string[]>();
+  groups.getOrInsert("x", []).push("1");
+  groups.getOrInsert("x", ["unused"]).push("2");
+  console.log(groups.get("x")!.join());
+  groups.getOrInsertComputed("y", (k) => { console.log("made", k); return [k + "!"]; });
+  groups.getOrInsertComputed("y", (k): string[] => { console.log("made again", k); return []; });
+  console.log(groups.get("y")!.join(), groups.size);
+}
+// case: map_get_or_insert_computed_throws
+// expect: caught no
+// expect: false 0
+// A throw from the callback leaves the Map as it was.
+class No extends Error {}
+function make(k: string): i64 throws No { if (k === "b") throw new No("no"); return 1; }
+function main() {
+  let m = new Map<string, i64>();
+  try { m.getOrInsertComputed("b", (k) => make(k)); } catch (e) { console.log("caught", e.message); }
+  console.log(m.has("b"), m.size);
+}
+// case: map_get_or_insert_held
+// error: cannot use 'm' while 'r' borrows 'm' mutably and is used later
+function main() { let m = new Map<string, i64>(); let r = m.getOrInsert("a", 1); m.clear(); r += 1; }
+// case: map_get_or_insert_on_set
+// error: 'Set' has no method 'getOrInsert' yet
+function main() { let s = new Set<string>(); s.getOrInsert("a", 1); }
 // case: map_generic_key_instance_boolean
 // error: a 'Set' holds strings or numbers, or unions of their literals, not 'boolean'
 function makeSet<K>(): Set<K> { return new Set(); }
@@ -402,3 +441,52 @@ function main() { let m = makeMap<string | i64>(); m.set("a", 1); console.log(m.
 // error: a 'Set' holds strings or numbers, or unions of their literals, not 'boolean'
 function makeSet<K>(): Set<K> { return new Set(); }
 function main() { let s: Set<boolean> = makeSet(); s.add(true); console.log(s.size); }
+// case: map_value_changed_in_place
+// expect: 3 2
+// expect: 7 a,b
+// expect: 4
+type Tally = { count: i64; tags: string[] };
+function main() {
+  let groups = new Map<string, i64[]>();
+  groups.set("a", [1]);
+  groups.get("a")!.push(2);
+  groups.get("a")!.push(3);
+  groups.get("a")![0] = 5;
+  let tallies = new Map<string, Tally>();
+  tallies.set("x", { count: 0, tags: [] });
+  tallies.get("x")!.count++;
+  tallies.get("x")!.count += 6;
+  const tag = "b";
+  tallies.get("x")!.tags.push("a");
+  tallies.get("x")!.tags.push(tag);
+  console.log(groups.get("a")!.length, tallies.get("x")!.tags.length);
+  console.log(tallies.get("x")!.count, tallies.get("x")!.tags.join(","));
+  console.log(groups.get("a")![0]! - 1);
+}
+// case: map_value_changed_in_place_through_a_field
+// expect: 2
+class Index {
+  byWord = new Map<string, i64[]>();
+  add(this: Mut<this>, word: string, at: i64): void {
+    if (!this.byWord.has(word)) this.byWord.set(word, []);
+    this.byWord.get(word)!.push(at);
+  }
+}
+function main() {
+  let index = new Index();
+  index.add("fish", 1);
+  index.add("fish", 4);
+  console.log(index.byWord.get("fish")!.length);
+}
+// case: map_value_changed_in_place_missing
+// panic: called `Option::unwrap()` on a `None` value
+function main() {
+  let groups = new Map<string, i64[]>();
+  groups.get("a")!.push(1);
+}
+// case: map_value_changed_in_place_constant
+// error: cannot update 'groups' because it is a constant
+function main() {
+  const groups = new Map<string, i64[]>();
+  groups.get("a")!.push(1);
+}

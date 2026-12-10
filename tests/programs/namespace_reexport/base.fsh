@@ -1,0 +1,3 @@
+export function double(n: i64): i64 {
+  return n * 2;
+}

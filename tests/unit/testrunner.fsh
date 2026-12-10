@@ -150,6 +150,25 @@ test("a file runs only its own tests, a filter builds only the files it can matc
   removed(root);
 }, { timeout: 60_000 });
 
+test("--list names the tests a run would pick, in run order, without building them", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "listing", [
+    ["src/main.fsh", passing()],
+    ["src/other.fsh", '/**\n * ```fsh\n * assert(1 === 1);\n * ```\n */\nexport const n: i64 = 1;\ntest.each([[1], [2]])("other %i", (k: i64) => {});\ntest.todo("other later");\n'],
+    ["src/broken.fsh", 'test("never built", () => {\n  const n: i64 = "two";\n});\n'],
+  ]);
+  equal(fishcTest(dir, ["--list"]), { code: 0, out: "src/broken.fsh > never built\nsrc/main.fsh > adds\nsrc/main.fsh > adds again\nsrc/main.fsh > subtracts\nsrc/other.fsh > other 1\nsrc/other.fsh > other 2\nsrc/other.fsh > other later\nsrc/other.fsh > doc example at src/other.fsh:2\n", err: "" }, "fishc test --list");
+  equal(fishcTest(dir, ["adds", "--list"]), { code: 0, out: "src/main.fsh > adds\nsrc/main.fsh > adds again\n", err: "" }, "fishc test adds --list");
+  equal(fishcTest(dir, ["src/other.fsh", "--list", "--no-doc"]), { code: 0, out: "src/other.fsh > other 1\nsrc/other.fsh > other 2\nsrc/other.fsh > other later\n", err: "" }, "fishc test src/other.fsh --list --no-doc");
+  equal(fishcTest(dir, ["divides", "--list"]), { code: 1, out: "", err: "fishc test: no test's name contains 'divides'\n" }, "fishc test divides --list");
+  const refused = fishcTest(dir, ["--list", "--release"]);
+  assert(refused.code === 2 && refused.err.includes("--list names the tests"), `--list with --release is refused: ${shown(refused)}`);
+  write(join(dir, "src/bad.fsh"), 'test(name, () => {});\n');
+  const bad = fishcTest(dir, ["--list"]);
+  assert(bad.code === 1 && bad.err.includes("src/bad.fsh:1:1"), `a malformed test is reported where it is: ${shown(bad)}`);
+  removed(root);
+}, { timeout: 30_000 });
+
 // A directory holding a clang that runs the real one, then does `then` with the path it linked,
 // `$out`, when that is a test program.
 function clangShim(root: string, then: string): string {
@@ -320,6 +339,22 @@ test("a test calling skip is reported as skipped with its reason, counted apart,
   const only = pkg(root, "skipsonly", [["src/main.fsh", 'function main() {}\ntest("needs a tool", () => {\n  skip("no tool on PATH");\n});\ntest("runs", () => {});\n']]);
   equal(fishcTest(only, []), { code: 0, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\n1 passed, 0 failed, 1 skipped\n", err: "" }, "a skip alone");
   equal(fishcTest(only, ["--fail-on-skip"]), { code: 1, out: "skip src/main.fsh > needs a tool: no tool on PATH\nok src/main.fsh > runs\n1 passed, 0 failed, 1 skipped\n", err: "" }, "--fail-on-skip");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("test.skip and test.todo are reported and never run, and a test.only leaves its file's other tests skipped", () => {
+  const root = scratch("fish-test-");
+  const marked = pkg(root, "marked", [["src/main.fsh", 'function main() {}\ntest("runs", () => {});\ntest.skip("skipped", () => {\n  assert(false);\n});\ntest.todo("to write");\ntest("fails", () => {\n  assert(false);\n});\n']]);
+  const got = fishcTest(marked, ["--fail-on-skip"]);
+  assert(got.code === 1, `only the failing test fails the run, a written skip not counting for --fail-on-skip: ${shown(got)}`);
+  assert(got.out.startsWith("ok src/main.fsh > runs\nskip src/main.fsh > skipped\ntodo src/main.fsh > to write\nFAIL src/main.fsh > fails\n"), `each test's line, in order:\n${shown(got)}`);
+  assert(got.out.endsWith("1 passed, 1 failed, 1 skipped, 1 todo\n"), `the counts:\n${shown(got)}`);
+  const repeated = fishcTest(marked, ["--repeat", "2"]);
+  assert(repeated.out.includes("skip src/main.fsh > skipped\ntodo src/main.fsh > to write\n"), `a marked test is one line under --repeat:\n${shown(repeated)}`);
+  const focused = pkg(root, "focused", [["src/a.fsh", 'test("a runs", () => {});\ntest.only("a focused", () => {});\ntest.skip("a skipped", () => {});\n'], ["src/b.fsh", 'test("b runs", () => {});\n']]);
+  const ran = fishcTest(focused, []);
+  assert(ran.code === 0, `the focused run passes: ${shown(ran)}`);
+  for (const line of ["skip src/a.fsh > a runs\n", "ok src/a.fsh > a focused\n", "skip src/a.fsh > a skipped\n", "ok src/b.fsh > b runs\n", "2 passed, 0 failed, 2 skipped\n"]) assert(ran.out.includes(line), `'${line.trimEnd()}':\n${shown(ran)}`);
   removed(root);
 }, { timeout: 60_000 });
 
@@ -930,5 +965,81 @@ test("--check-unsafe runs unsafe code in the interpreter, failing a test at its 
   assert(got.err.includes("not checked: calls C runs natively, as the C function 'abs' can't run while compiling"), shown(got));
   const both = fishcTest(dir, ["--check-unsafe", "--interpret"]);
   assert(both.code !== 0 && both.err.includes(usageOf("test")), shown(both));
+  removed(root);
+}, { timeout: 60_000 });
+
+// A package whose test prints the machine it ran on and passes, and one that fails.
+function anywhere(root: string): string {
+  return pkg(root, "anywhere", [["src/main.fsh", 'function main() {}\ntest("runs there", () => {\n  console.log(process.platform, process.arch);\n});\ntest("fails there", () => {\n  assert(1 > 2, "one isn\'t more than two");\n});\n']]);
+}
+
+test("--target is refused where its tests can't run, and --sysroot without it", () => {
+  const root = scratch("fish-test-");
+  const dir = anywhere(root);
+  for (const t of ["wasm32-wasip1", "x86_64-w64-windows-gnu", "lambda"]) {
+    const r = fishcTest(dir, ["--target", t]);
+    assert(r.code !== 0 && r.err.includes("fishc test: --target runs tests built for macOS or Linux"), `${t}: ${shown(r)}`);
+  }
+  const both = fishcTest(dir, ["--target", "x86_64-unknown-linux-gnu", "--interpret"]);
+  assert(both.code !== 0 && both.err.includes("can't be given with -g, --watch, --interpret or --coverage"), shown(both));
+  const alone = fishcTest(dir, ["--sysroot", "/s"]);
+  assert(alone.code !== 0 && alone.err.includes("--sysroot names the libraries a --target build links against"), shown(alone));
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--target x86_64-apple-darwin runs the tests under Rosetta on Apple silicon", () => {
+  if (process.platform !== "darwin" || process.arch !== "arm64" || spawnSync("arch", ["-x86_64", "/usr/bin/true"]).status !== 0) {
+    skip("needs a Mac on Apple silicon with Rosetta");
+    return;
+  }
+  const root = scratch("fish-test-");
+  const dir = anywhere(root);
+  const r = fishcTest(dir, ["--target", "x86_64-apple-darwin", "--show-output", "runs there"]);
+  assert(r.code === 0 && r.out.includes("\ndarwin x64\n") && r.out.includes("1 passed, 0 failed"), shown(r));
+  removed(root);
+}, { timeout: 120_000 });
+
+// With a Linux sysroot named in FISH_TEST_SYSROOT_ARM64 or FISH_TEST_SYSROOT_AMD64, the tests are
+// built for that Linux target and run in Docker; without one, or without Docker, the case skips.
+function linuxTests(arch: string, cpu: string): void {
+  const sysroot = arch === "arm64" ? process.env.FISH_TEST_SYSROOT_ARM64 : process.env.FISH_TEST_SYSROOT_AMD64;
+  const triple = `${cpu}-unknown-linux-gnu`;
+  if (sysroot === undefined || sysroot === "" || spawnSync("docker", ["info"]).status !== 0) {
+    skip(`testing for ${triple} needs FISH_TEST_SYSROOT_${arch.toUpperCase()} and Docker`);
+    return;
+  }
+  const root = scratch("fish-test-");
+  const dir = anywhere(root);
+  const r = fishcTest(dir, ["--target", triple, "--sysroot", sysroot!, "--show-output"]);
+  assert(r.code === 1 && r.out.includes("ok src/main.fsh > runs there") && r.out.includes(`\nlinux ${arch === "amd64" ? "x64" : "arm64"}\n`) && r.out.includes("FAIL src/main.fsh > fails there") && r.out.includes("one isn't more than two") && r.out.includes("1 passed, 1 failed"), shown(r));
+  removed(root);
+}
+
+test("--target runs aarch64 Linux tests in Docker", () => {
+  linuxTests("arm64", "aarch64");
+}, { timeout: 300_000 });
+
+test("--target runs x86_64 Linux tests in Docker", () => {
+  linuxTests("amd64", "x86_64");
+}, { timeout: 300_000 });
+
+test("--reporter junit and json write one report on stdout in place of the lines and counts", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "reports", [["src/main.fsh", 'function main() {}\ntest("passes", () => {});\ntest("fails", () => {\n  console.log("oops & <more>");\n  process.exit(2);\n});\ntest("needs a tool", () => {\n  skip("no tool");\n});\ntest.todo("to write");\n']]);
+  const junit = fishcTest(dir, ["--reporter", "junit"]);
+  assert(junit.code === 1, `the failing test fails the run: ${shown(junit)}`);
+  assert(junit.out.startsWith('<?xml version="1.0" encoding="UTF-8"?>\n<testsuites name="fishc test" tests="4" failures="1" errors="0" skipped="2" '), `the totals:\n${shown(junit)}`);
+  for (const part of ['<testsuite name="src/main.fsh" tests="4" failures="1" errors="0" skipped="2" ', '<testcase name="passes" classname="src/main.fsh" ', '<failure message="failed">oops &amp; &lt;more&gt;\n', '<skipped message="no tool"/>', '<skipped message="todo"/>']) assert(junit.out.includes(part), `'${part}':\n${shown(junit)}`);
+  assert(junit.out.endsWith("</testsuites>\n") && !junit.out.includes("0 passed"), `only the report:\n${shown(junit)}`);
+  const json = fishcTest(dir, ["--reporter", "json"]);
+  assert(json.code === 1, `the failing test fails the run: ${shown(json)}`);
+  assert(json.out.startsWith('{"version":1,"passed":1,"failed":1,"flaky":0,"skipped":1,"todo":1,"durationMs":'), `the counts:\n${shown(json)}`);
+  assert(json.out.includes('"name":"needs a tool","status":"skipped",') && json.out.includes('"reason":"no tool"') && json.out.includes('"output":"oops & <more>\\n"'), `each test:\n${shown(json)}`);
+  const empty = pkg(root, "empty", [["src/main.fsh", "function main() {}\n"]]);
+  equal(fishcTest(empty, ["--reporter", "json"]), { code: 0, out: '{"version":1,"passed":0,"failed":0,"flaky":0,"skipped":0,"todo":0,"durationMs":0,"tests":[]}\n', err: "no tests found\n" }, "a run with no tests");
+  const wrong = fishcTest(dir, ["--reporter", "tap"]);
+  assert(wrong.code !== 0 && wrong.err.includes("--reporter is 'junit' or 'json', not 'tap'"), `an unknown reporter:\n${shown(wrong)}`);
+  const covered = fishcTest(dir, ["--reporter", "json", "--coverage"]);
+  assert(covered.code !== 0 && covered.err.includes("can't be given with --watch or --coverage"), `--coverage with a reporter:\n${shown(covered)}`);
   removed(root);
 }, { timeout: 60_000 });

@@ -7,11 +7,12 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, foldingRanges, frames, migrationDiagnostics, selectionRanges } from "../../src/lsp.fsh";
+import { diagnose, foldingRanges, frames, migrationDiagnostics, outline, packageDiagnostics, selectionRanges, workspaceSymbols } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -83,6 +84,35 @@ test("a document checked again from the last check checks nothing again, and aft
   let third = diagnosed(path, src, edited, second.kept);
   assert(third.checks > second.checks, "the check after an unsaved edit checked nothing again");
   assert(third.checks < second.checks * 2, `the check after an edit checked ${third.checks - second.checks} instances, which is not only what changed`);
+  removed(dir);
+}, { timeout: 120_000 });
+
+// The diagnostics a check of the program at `entry` gives the file at `path`, as codes, or why there
+// are none.
+function codesIn(entry: string, open: Map<string, string>, path: string): string {
+  try {
+    const found = packageDiagnostics(cachedSession(), entry, open, undefined);
+    const ds = found.files.get(pathToFileURL(path).href);
+    if (ds === undefined) return "(not read)";
+    return ds.map((d) => `${d.code}@${d.range.start.line}`).join(" ");
+  } catch (e) {
+    return `(failed: ${(e as { message: string }).message})`;
+  }
+}
+
+test("a package's check gives each file it read the problems found in it, unsaved text included", () => {
+  const dir = scratch("fishc-lsp-package-");
+  const lib = "export function twice(n: i64): i64 {\n  const spare = n;\n  return n * 2;\n}\n";
+  const src = 'import { twice } from "./lib.fsh";\n\nfunction main() {\n  console.log(twice(21));\n}\n';
+  const libPath = file(dir, "lib.fsh", lib);
+  const path = file(dir, "main.fsh", src);
+  same(codesIn(path, new Map<string, string>(), libPath), "W0001@1", "the imported file's warning");
+  same(codesIn(path, new Map<string, string>(), path), "", "the entry's diagnostics");
+  // An unsaved edit making the imported file fail: its error is in it, and the entry is clean.
+  let open = new Map<string, string>();
+  open.set(libPath, "export function twice(n: i64): i64 {\n  return true;\n}\n");
+  same(codesIn(path, open.clone(), path), "", "the entry's diagnostics after the edit");
+  assert(codesIn(path, open, libPath).endsWith("@1"), "the imported file's error is not on its line");
   removed(dir);
 }, { timeout: 120_000 });
 
@@ -467,7 +497,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1,"workspaceSymbolProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -627,6 +657,47 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("quick fixes rename an unused variable to start with '_' and replace a misspelled name", () => {
+  const dir = scratch("fishc-lsp-");
+  const unused = "function main() {\n  const unused = 1;\n  print(2);\n}\n";
+  const misspelled = "function main() {\n  const count = 1;\n  print(cont);\n}\n";
+  file(dir, "fixes.fsh", unused);
+  const r = run(dir, `const uri = uriOf(join(dir, "fixes.fsh"));
+function fixesAt(uri: string, line: i64): string {
+  return "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":" + String(line) + ",\\"character\\":0},\\"end\\":{\\"line\\":" + String(line) + ",\\"character\\":999}},\\"context\\":{\\"diagnostics\\":[]}}";
+}
+// A fix's title and its one edit.
+function fixed(uri: string, v: Ref<Json>): string {
+  let out: string[] = [];
+  for (const a of items(v)) {
+    if (shown(at(a, "kind")) !== "quickfix") continue;
+    const edits = at(at(at(a, "edit"), "changes"), uri);
+    out.push(shown(at(a, "title")) + " " + shown(at(a, "kind")) + " " + canon(item(edits, 0)));
+  }
+  return out.join(" | ");
+}
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(unused)});
+await s.next(published(uri));
+const rename = await s.request("textDocument/codeAction", fixesAt(uri, 1));
+const renamed = await s.next(answering(rename));
+facts.set("rename", fixed(uri, at(renamed, "result")));
+const elsewhere = await s.request("textDocument/codeAction", fixesAt(uri, 2));
+const none = await s.next(answering(elsewhere));
+facts.set("elsewhere", fixed(uri, at(none, "result")));
+await changed(s, uri, 2, ${JSON.stringify(misspelled)});
+const replace = await s.request("textDocument/codeAction", fixesAt(uri, 2));
+const replaced = await s.next(answering(replace));
+facts.set("replace", fixed(uri, at(replaced, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "rename"), `Rename to '_unused' quickfix {"newText":"_unused","range":{"end":{"character":14,"line":1},"start":{"character":8,"line":1}}}`, "the rename");
+  same(fact(r, "elsewhere"), "", "the fixes on a line without a diagnostic");
+  same(fact(r, "replace"), `Change to 'count' quickfix {"newText":"count","range":{"end":{"character":12,"line":2},"start":{"character":8,"line":2}}}`, "the replacement");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
 test("a document that can't be checked is logged, and the server keeps serving", () => {
   const dir = scratch("fishc-lsp-");
   const r = run(dir, String.raw`const uri = uriOf(join(dir, "never-saved.fsh"));
@@ -706,6 +777,45 @@ facts.set("exit", code);`;
   same(fact(r, "imported"), into("Shape"), "the import through the re-export");
   assert(!fact(r, "param").includes("a.fsh"), `a type parameter goes nowhere else: ${fact(r, "param")}`);
   same(fact(r, "aliased"), `[${spot(src, "Alias =")},${spot(src, "Alias = new")}]`, "the alias's references");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("rename edits a name's declaration and every use across files, keeps a shorthand's key, and refuses a keyword", () => {
+  const dir = scratch("fishc-lsp-");
+  made(join(dir, "renamed"));
+  const lib = "export function twice(n: i64): i64 {\n  return n * 2;\n}\n";
+  file(dir, "renamed/lib.fsh", lib);
+  const src = 'import { twice } from "./lib.fsh";\nfunction main() {\n  const x = twice(2);\n  const p = { x };\n  console.log(twice(x), p.x);\n}\n';
+  file(dir, "renamed/main.fsh", src);
+  let driver = `const uri = uriOf(join(dir, "renamed/main.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+`;
+  const asks: [string, string, string][] = [["twice", "twice(x)", "double"], ["x", "x = twice", "y"]];
+  for (const [name, text, to] of asks) {
+    driver += `const ${name}Renamed = await asked(s, "textDocument/rename", uri, ${JSON.stringify(spot(src, text, 1))}, ${JSON.stringify(`,"newName":"${to}"`)});
+let ${name}Edits: string[] = [];
+const ${name}Changes = at(${name}Renamed, "changes");
+if (${name}Changes instanceof Map) for (const k of ${name}Changes.keys()) for (const e of items(at(at(${name}Renamed, "changes"), k))) ${name}Edits.push((k === uri ? "main " : "lib ") + canon(at(at(e, "range"), "start")) + " " + shown(at(e, "newText")));
+${name}Edits.sort();
+facts.set("${name}", ${name}Edits.join("|"));
+`;
+  }
+  driver += `const refusing = await s.request("textDocument/rename", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"position\\":" + ${JSON.stringify(spot(src, "x = twice", 1))} + ",\\"newName\\":\\"class\\"}");
+const refused = await s.next(answering(refusing));
+facts.set("refused", shown(at(at(refused, "error"), "message")));
+const code = await finish(s);
+facts.set("exit", code);`;
+  const r = run(dir, driver);
+  let twice = [`lib ${spot(lib, "twice")} double`, `main ${spot(src, "twice }")} double`, `main ${spot(src, "twice(2")} double`, `main ${spot(src, "twice(x")} double`];
+  twice.sort();
+  same(fact(r, "twice"), twice.join("|"), "the function's rename, in both files");
+  let x = [`main ${spot(src, "x = twice")} y`, `main ${spot(src, "x };")} x: y`, `main ${spot(src, "x), p")} y`];
+  x.sort();
+  same(fact(r, "x"), x.join("|"), "the local's rename, its shorthand keeping the key and the field read left alone");
+  same(fact(r, "refused"), "'class' isn't a name 'x' can be renamed to", "a keyword refused");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
@@ -809,7 +919,8 @@ const none = await s.next(answering(broken));
 facts.set("broken", canon(at(none, "result")));
 const code = await finish(s);
 facts.set("exit", code);`);
-  const want = [hint(src, "  return risky(n)", ""), hint(src, "  return risky(1)", "becomes 'ApiError' through 'From'"), hint(src, "print(risky(2)", ""), hint(src, "await later(3)", "")];
+  const three = spot(src, "three", 5);
+  const want = [hint(src, "  return risky(n)", ""), hint(src, "  return risky(1)", "becomes 'ApiError' through 'From'"), hint(src, "print(risky(2)", ""), `{"label":": i64","paddingLeft":false,"position":${three}}`, hint(src, "await later(3)", "")];
   same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   same(fact(r, "some"), "[17]", "the lines hinted in the first lines");
   same(fact(r, "broken"), "[]", "the hints once broken");
@@ -838,6 +949,64 @@ facts.set("exit", code);`);
   const want = `[{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}]`;
   same(fact(r, "clean"), want, "the move hints");
   same(fact(r, "broken"), want, "the move hint once a later use fails");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
+function typedHints(): string {
+  return `const LIMIT = 10;
+const doubled = LIMIT * 2;
+class Point {
+  x: i64 = 0;
+}
+function pick<T>(items: T[]): T {
+  const first = items[0]!.clone();
+  return first;
+}
+function main() {
+  let count = 1;
+  const name = "fish";
+  const point = new Point();
+  const pair: [i64, string] = [1, "a"];
+  let a = 1, b = "two";
+  const longer = { alpha: 1, beta: "b", gamma: true, delta: 2 };
+  const copy = longer;
+  for (const n of [1, 2]) print(n);
+  print(pick([count]), name, point.x, pair[0], a, b, copy.beta, doubled);
+}
+`;
+}
+
+// A type hint, as JSON with its keys sorted, where `text`, ending in the name, is first written.
+function typeHint(src: string, text: string, label: string, tooltip: string = ""): string {
+  const tip = tooltip === "" ? "" : `,"tooltip":${JSON.stringify(tooltip)}`;
+  return `{"label":${JSON.stringify(label)},"paddingLeft":false,"position":${spot(src, text, text.length)}${tip}}`;
+}
+
+test("an unannotated let or const is hinted with its type, as TypeScript hints it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = typedHints();
+  file(dir, "typed.fsh", src);
+  const r = run(dir, `const src = ${JSON.stringify(src)};
+const uri = uriOf(join(dir, "typed.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, src);
+const all = "{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":99,\\"character\\":0}}";
+const id = await s.request("textDocument/inlayHint", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":" + all + "}");
+const hinted = await s.next(answering(id));
+facts.set("all", canon(at(hinted, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const object = "{ alpha: i64; beta: string; delta: i64; gamma: boolean }";
+  const want = [
+    typeHint(src, "const doubled", ": i64"),
+    typeHint(src, "const first", ": T"),
+    typeHint(src, "let count", ": i64"),
+    typeHint(src, "let a", ": i64"),
+    typeHint(src, "1, b", ": string"),
+    typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
+  ];
+  same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   exited(r, 0);
   removed(dir);
 }, { timeout: 20_000 });
@@ -949,13 +1118,13 @@ facts.set("exit", code);`);
   same(fact(r, "definition"), spot(src, "risky(n"), "risky's definition");
   same(fact(r, "definition uri"), fact(r, "uri"), "the definition's document");
   same(fact(r, "references"), `[${spot(src, "twice(n")},${spot(src, "twice(risky")}]`, "twice's references");
-  same(fact(r, "hints"), `[${spot(src, "risky(4)", 8)}]`, "the hints");
+  same(fact(r, "hints"), `[${spot(src, "const total", 11)},${spot(src, "risky(4)", 8)}]`, "the hints");
   same(fact(r, "edited hover"), "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```", "the hover in the edited body");
   same(fact(r, "edited local"), spot(edited, "doubled ="), "the edited body's local's definition");
   same(fact(r, "edited below"), spot(edited, "total);"), "the hovered range below the edit");
   same(fact(r, "edited definition"), spot(edited, "risky(n"), "risky's definition after the edit");
   same(fact(r, "edited references"), `[${spot(edited, "twice(n")},${spot(edited, "twice(risky")}]`, "twice's references after the edit");
-  same(fact(r, "edited hints"), `[${spot(edited, "risky(4)", 8)}]`, "the hints after the edit");
+  same(fact(r, "edited hints"), `[${spot(edited, "const doubled", 13)},${spot(edited, "const total", 11)},${spot(edited, "risky(4)", 8)}]`, "the hints after the edit");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
@@ -1029,14 +1198,148 @@ test("completion after a string's, an array's, a Map's or a Set's '.' offers wha
   driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
   const r = run(dir, driver);
   const methods = (names: string) => names.split(" ").map((n) => `${n}:2`).join(" ");
-  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`, "a string's members");
+  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`, "a string's members");
   const array = fact(r, "b1");
   assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
-  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
+  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get getOrInsert getOrInsertComputed has keys set update values")}`, "a Map's members");
   same(fact(r, "b3"), `size:10 ${methods("add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys symmetricDifference union values")}`, "a Set's members");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
+
+test("signature help shows every overload's signature, a method's by its receiver and a class's constructor", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "class Point {\n  x: i64;\n  constructor(x: i64) {\n    this.x = x;\n  }\n  scaled(this: Ref<this>, by: i64, plus: i64): i64 {\n    return this.x * by + plus;\n  }\n}\nfunction pad(s: string): string;\nfunction pad(s: string, width: i64): string;\nfunction pad(s: string, width?: i64): string {\n  return width === undefined ? s : \" \" + s;\n}\nfunction main() {\n  const p = new Point(3);\n  console.log(p.scaled(2, 1), pad(\"ab\", 6));\n}\n";
+  const line = "console.log(p.scaled(2, 1), pad(\"ab\", 6));";
+  const padding = src.replace(line, "const _a = pad(\"ab\", );");
+  const scaling = src.replace(line, "const _b = p.scaled(2, );");
+  const making = src.replace(line, "const _c = new Point();");
+  file(dir, "signatures.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "signatures.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+await changed(s, uri, 2, ${JSON.stringify(padding)});
+const overloads = await asked(s, "textDocument/signatureHelp", uri, ${JSON.stringify(spot(padding, "\"ab\", )", 6))});
+facts.set("overloads", canon(overloads));
+await changed(s, uri, 3, ${JSON.stringify(scaling)});
+const method = await asked(s, "textDocument/signatureHelp", uri, ${JSON.stringify(spot(scaling, "(2, )", 4))});
+facts.set("method", canon(method));
+await changed(s, uri, 4, ${JSON.stringify(making)});
+const made = await asked(s, "textDocument/signatureHelp", uri, ${JSON.stringify(spot(making, "Point()", 6))});
+facts.set("new", canon(made));
+const outside = await asked(s, "textDocument/signatureHelp", uri, ${JSON.stringify(spot(making, "main()", 5))});
+facts.set("outside", canon(outside));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "overloads"), `{"activeParameter":1,"activeSignature":1,"signatures":[{"label":"pad(s: string): string","parameters":[{"label":[4,13]}]},{"label":"pad(s: string, width: i64): string","parameters":[{"label":[4,13]},{"label":[15,25]}]}]}`, "both overloads, the second active");
+  same(fact(r, "method"), `{"activeParameter":1,"activeSignature":0,"signatures":[{"label":"scaled(by: i64, plus: i64): i64","parameters":[{"label":[7,14]},{"label":[16,25]}]}]}`, "the method's signature, without 'this'");
+  same(fact(r, "new"), `{"activeParameter":0,"activeSignature":0,"signatures":[{"label":"new Point(x: i64)","parameters":[{"label":[10,16]}]}]}`, "the constructor's signature");
+  same(fact(r, "outside"), "null", "no help in a declaration's parameters");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+type At = { line: i64; character: i64 };
+type Outlined = { name: string; detail: string; kind: i64; range: { start: At; end: At }; selectionRange: { start: At; end: At }; children?: Outlined[] };
+
+// Each entry as `name kind [detail] firstLine-lastLine nameLine:nameColumn`, its children indented under it.
+function outlined(entries: Ref<Outlined[]>, indent: string, out: Mut<string[]>): void {
+  for (const e of entries) {
+    out.push(`${indent}${e.name} ${e.kind} [${e.detail}] ${e.range.start.line}-${e.range.end.line} ${e.selectionRange.start.line}:${e.selectionRange.start.character}`);
+    if (e.children !== undefined) outlined(e.children!, indent + "  ", out);
+  }
+}
+
+test("the outline lists functions, classes with their members and statics, and enums, with overloads folded", () => {
+  const src = [
+    "export function add(a: i64, b: i64): i64 {",
+    "  return a + b;",
+    "}",
+    "function pick(n: i64): i64;",
+    "function pick(s: string): i64;",
+    "function pick(x: i64 | string): i64 {",
+    "  return 0;",
+    "}",
+    "class Point {",
+    "  x: i64;",
+    "  static origin: i64 = 0;",
+    "  constructor(x: i64) {",
+    "    this.x = x;",
+    "  }",
+    "  get size(): i64 {",
+    "    return this.x;",
+    "  }",
+    "  static make(): Point {",
+    "    return new Point(0);",
+    "  }",
+    "}",
+    "enum Color {",
+    "  Red,",
+    "  Green,",
+    "}",
+    "",
+  ].join("\n");
+  let lines: string[] = [];
+  try {
+    outlined(JSON.parse<Outlined[]>(outline(src)), "", lines);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(lines.join("\n"), [
+    "add 12 [(a: i64, b: i64): i64] 0-2 0:16",
+    "pick 12 [(n: i64): i64 (+1 overload)] 3-7 3:9",
+    "Point 5 [] 8-20 8:6",
+    "  x 8 [i64] 9-9 9:2",
+    "  origin 8 [static i64] 10-10 10:9",
+    "  constructor 9 [(x: i64)] 11-13 11:2",
+    "  size 7 [get] 14-16 14:6",
+    "  make 6 [static (): Point] 17-19 17:9",
+    "Color 10 [] 21-24 21:5",
+    "  Red 22 [] 22-22 22:2",
+    "  Green 22 [] 23-23 23:2",
+  ].join("\n"), "the outline");
+  same(outline("function ("), "[]", "the outline of text that doesn't parse");
+});
+
+test("the outline lists interfaces and type aliases", () => {
+  let lines: string[] = [];
+  try {
+    outlined(JSON.parse<Outlined[]>(outline("interface Shape {\n  area(): i64;\n}\ntype Id = i64;\n")), "", lines);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(lines.join("\n"), ["Shape 11 [] 0-2 0:10", "Id 5 [] 3-3 3:5"].join("\n"), "the outline");
+});
+
+type Found = { name: string; kind: i64; location: { uri: string; range: { start: At; end: At } }; containerName?: string };
+
+// Each symbol as `name kind file:line container`.
+function found(json: string): string {
+  let out: string[] = [];
+  try {
+    for (const f of JSON.parse<Found[]>(json)) out.push(`${f.name} ${f.kind} ${f.location.uri.slice(f.location.uri.lastIndexOf("/") + 1)}:${f.location.range.start.line} ${f.containerName ?? "-"}`);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  return out.join("\n");
+}
+
+test("workspace symbols are every file's declarations whose names hold the query's letters in order, in path order", () => {
+  let files = new Map<string, string>();
+  files.set("/p/b.fsh", "export class UserStore {\n  findUser(): i64 {\n    return 0;\n  }\n}\nenum Role {\n  Admin,\n}\n");
+  files.set("/p/a.fsh", "function parseUser(): i64 {\n  return 0;\n}\ninterface User {\n  name(): string;\n}\ntype UserId = i64;\nfunction other(): void {}\n");
+  files.set("/p/broken.fsh", "function (");
+  same(found(workspaceSymbols(files, "user")), [
+    "parseUser 12 a.fsh:0 -",
+    "User 11 a.fsh:3 -",
+    "UserId 5 a.fsh:6 -",
+    "UserStore 5 b.fsh:0 -",
+    "findUser 6 b.fsh:1 UserStore",
+  ].join("\n"), "symbols matching 'user'");
+  same(found(workspaceSymbols(files, "pu")), "parseUser 12 a.fsh:0 -", "letters in order, not together");
+  same(found(workspaceSymbols(files, "ADM")), "Admin 22 b.fsh:6 Role", "case is ignored");
+  same(String(found(workspaceSymbols(files, "")).split("\n").length), "8", "an empty query finds everything");
+});
 
 test("formatting replaces the whole document with its formatted text, and gives no edit once formatted", () => {
   const dir = scratch("fishc-lsp-");

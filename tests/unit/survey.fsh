@@ -6,8 +6,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, s
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
-import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
+import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatProfile, formatReadiness, formatReport, formatReportMarkdown, grade, profileRanking, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { formatSketch, sketch, type Sketch } from "../../src/sketch.fsh";
+import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, fishcPath, read, root, same, text, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -91,9 +93,9 @@ function rule(r: Ref<Report>, id: string, waiting: boolean): usize {
   return 0;
 }
 
-function ranked(dirs: Ref<string[]>, self?: string, plan?: Plan): Ranking {
+function ranked(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: string[] = []): Ranking {
   try {
-    return rank(dirs, self, plan);
+    return rank(dirs, self, plan, exclude);
   } catch (e) {
     assert(false, `rank throws ${e.message}`);
     return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };
@@ -105,13 +107,13 @@ function planOf(path: string): Plan {
     return readPlan(path);
   } catch (e) {
     assert(false, `readPlan throws ${e.message}`);
-    return new Map<string, { item: string; done: boolean }>();
+    return new Map<string, PlanItem>();
   }
 }
 
 test("each rule counts what the sample shows", () => {
   list(nonzero(survey(sample())), sorted([
-    "parse: 1", "R1: 1", "R2: 1", "R3: 1", "declarators: 1",
+    "parse: 1", "R1: 1", "R2: 1", "R3: 1",
     "decorators: 1",
     "G1: 3", "G6: 1", "G7: 1", "G8: 1", "G10: 1", "A1: 1", "A2: 1", "A3: 1", "A4: 1", "A8: 1", "A9: 1",
   ]), "counts");
@@ -162,8 +164,14 @@ test("import.meta is counted unless it reads a member Fish fixes while compiling
 
 test("the timer forms Fish doesn't take are counted, and the timers it does aren't", () => {
   countsAre("function main() {\n  setTimeout(f, 1);\n  const t = setInterval(f, 2, a, b);\n  clearTimeout(t);\n}\n", []);
-  countsAre("function main() {\n  setImmediate(f);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 2"]);
+  countsAre("function main() {\n  setImmediate(f);\n  setImmediate(f, a, b, c);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 2"]);
   countsAre("function main() {\n  auth.refresh();\n  page.hasRef();\n}\n", []);
+});
+
+test("a const changed later and a callback taking the array are counted", () => {
+  countsAre("function f() {\n  const xs = [1];\n  xs.push(2);\n  const m = new Map<string, i64>();\n  m.set(\"a\", 1);\n  const o = { n: 1 };\n  o.n++;\n  const p: { k: i64[] } = g();\n  p.k[0] = 1;\n  const d = { a: 1 };\n  delete d.a;\n}\n", ["R3: 1", "constMutation: 5"]);
+  countsAre("function f() {\n  const xs = [1];\n  const n = xs.length;\n  const ys = xs.map((x) => x);\n  let zs = [1];\n  zs.push(2);\n  const t = g();\n  t.push(1);\n}\n", []);
+  countsAre("function f() {\n  const a = xs.map((x, i, all) => all.length);\n  const b = xs.reduce((acc, x, i, all) => acc, 0);\n  const c = xs.filter((x, i) => i > 0);\n  const d = xs.reduce((acc, x, i) => acc + i, 0);\n}\n", ["arrayCallbacks: 2"]);
 });
 
 test("forms that look alike are told apart", () => {
@@ -171,20 +179,21 @@ test("forms that look alike are told apart", () => {
   countsAre("const a = JSON.parse(s);\nconst b = JSON.stringify(a, null, 2);\nconst c = JSON.stringify(a, [\"k\"]);\n", []);
   countsAre("const b = JSON.stringify(a, (k, v) => v);\n", ["json: 1"]);
   countsAre("const b = structuredClone(a);\n", ["structuredClone: 1"]);
-  countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1", "json: 1"]);
+  countsAre("const a = JSON.parse(s, revive) as User;\n", ["A8: 1"]);
   countsAre('import os from "node:os";\nimport { hostname } from "os";\nimport { networkInterfaces } from "os";\n', ["nodeBuiltins: 1"]);
   countsAre('export { hostname } from "node:os";\nexport * from "os";\n', []);
   countsAre('export * as system from "os";\n', ["nodeBuiltins: 1"]);
+  countsAre('export * as shapes from "./shapes";\nexport * as pkg from "left-pad";\n', ["moduleForms: 1"]);
   countsAre('import { connect } from "node:tls";\nimport * as tls from "tls";\nexport const s = tls.connect(443, "x");\nimport https from "node:https";\n', ["nodeBuiltins: 3"]);
   same(`${featureOf("nodeBuiltins", "tls") ?? "undefined"}, ${featureOf("nodeBuiltins", "https") ?? "undefined"}`, "node:tls, node:http server shim", "featureOf");
   countsAre('import path from "path";\nimport { sep } from "path";\nexport function f(x: string) {\n  return path.join(x, sep) + path.toNamespacedPath(x);\n}\n', ["nodeBuiltins: 1"]);
   countsAre('import path from "node:path";\nexport const b = path.isAbsolute(x) ? path.format(path.parse(x)) : x;\n', []);
-  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.dir(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
+  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.dir(5);\n  console.table(4);\n  console.profile();\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
   countsAre("function f() {\n  const a = process.argv[2];\n  const h = process.env.HOME;\n  process.exit(1);\n}\n", []);
   countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n  const c = { ...process.env, Z: "1" };\n  process.env.W += "x";\n}\n', ["process: 1"]);
   countsAre('function f() {\n  process.stdout.write("a");\n  process.stderr.write("b");\n  const t = process.stdout.isTTY;\n  const o = process.stdout;\n}\n', ["process: 1"]);
   countsAre("function f() {\n  const { HOME } = process.env;\n  const k = Object.keys(process.env);\n  const e = process.env;\n  const h = process.env?.HOME;\n  process.env.N++;\n}\n", ["process: 4"]);
-  countsAre('async function f() {\n  const t = await Bun.file("a").text();\n  Bun.spawnSync(["ls"], { cwd: Bun.env.HOME });\n  await Bun.sleep(1);\n  return Bun.which("sh") + Bun.version;\n}\n', []);
+  countsAre('async function f() {\n  const t = await Bun.file("a").text();\n  Bun.spawnSync(["ls"], { cwd: Bun.env.HOME });\n  await Bun.sleep(1);\n  return Bun.which("sh") + Bun.version + new Bun.CryptoHasher("sha256").digest("hex");\n}\n', []);
   countsAre("function f() {\n  const c = Bun.gc(true);\n  return Bun.build({ entrypoints: [] });\n}\n", ["bunGlobals: 2"]);
   countsAre("const Bun = { spawn() {} };\nfunction f() {\n  Bun.spawn();\n}\n", []);
   countsAre('import { which, sleep, serve, $ } from "bun";\nimport { password } from "bun";\n', ["bunModules: 1"]);
@@ -196,6 +205,7 @@ test("forms that look alike are told apart", () => {
   countsAre("for (const [k, v] of m) {}\nfor (const { x, y: z } of ps) {}\nfor (const [a = 1, [b], ...c] of q) {}\nfor await (const { d: { e } = f, ...g } of r) {}\n", []);
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
+  countsAre("type P = { x: number };\nfunction f({ x }: P = { x: 1 }) {}\nclass C { constructor(public n: number = 1, readonly s = \"a\") {} }\nfunction g({ y } = { y: 1 }) {}\n", ["defaults: 1"]);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
   countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", ["G9: 1"]);
   countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", []);
@@ -209,12 +219,12 @@ test("forms that look alike are told apart", () => {
   countsAre("function f() { a ??= 1; g(b ??= 2); }\n", ["nullishAssignment: 1"]);
   countsAre("const id = <T>(x: T) => x;\nconst g = f(<T>(x: T) => x);\ntype F = <T>(x: T) => T;\ninterface I { m<T>(x: T): T }\nclass C { m<T>(x: T): T { return x; } }\n", []);
   countsAre("class D { f: <T>(x: T) => T = id; }\nconst xs: (<T>(x: T) => T)[] = [];\nconst u: (<T>(x: T) => T) | number = 1;\n", ["genericFunctionsHeld: 3"]);
-  countsAre('const a = s.match("x") && s.search(`y`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 3"]);
+  countsAre('const a = s.match("x") && s.search(`y${z}`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 2"]);
   countsAre('const r = new RegExp(p);\nconst t = s.replace(/a/g, "b").split(/,/);\nconst u = s.replace("a", "b");\n', ["dynamicRegex: 1"]);
   countsAre('declare let d: number;\ndeclare global { var g: number; }\ndeclare module "m" { export const x: number; }\n', ["namespaces: 2", "R7: 2"]);
   countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", []);
   countsAre("function main(): void {}\nmain();\nmain().catch(report);\n", []);
-  countsAre('const a = String.raw`\\d+${x}`;\nconst b = sql`select ${x}`;\nconst c = String.raw({ raw: ["a"] });\n', ["tagged: 1"]);
+  countsAre('const a = String.raw`\\d+${x}`;\nconst b = sql`select ${x}`;\nconst c = String.raw({ raw: ["a"] });\nconst d = db.query`select ${x}`;\n', ["tagged: 1"]);
 });
 
 test("each file names the planned features it waits on", () => {
@@ -343,7 +353,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 62, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 63, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -414,6 +424,35 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
   done(dir);
 });
 
+test("--exclude leaves out a directory, every one a ** glob names, and a file", () => {
+  const dir = project([["src/a.ts", "var a = 1;\n"], ["src/a.test.ts", "var t = 1;\n"], ["dist/b.ts", "var b = 1;\n"], ["packages/p/generated/c.ts", "var c = 1;\n"], ["packages/p/d.ts", "var d = 1;\n"]]);
+  const names = (exclude: string[]): string[] => sorted(scanFiles(dir, false, exclude).map((f) => f.file));
+  list(names([]), ["dist/b.ts", "packages/p/d.ts", "packages/p/generated/c.ts", "src/a.test.ts", "src/a.ts"], "nothing excluded");
+  list(names(["dist", "**/generated/", "**/*.test.ts"]), ["packages/p/d.ts", "src/a.ts"], "excluded");
+  assert(survey(dir, ["dist", "packages"]).files === 2, "the report counts what is left");
+  assert(readiness(dir, ["src"]).length === 3, "--files lists what is left");
+  const r = ranked([dir], undefined, undefined, ["src", "dist"]);
+  assert(r.repos[0]!.files === 2, `the ranking reads ${r.repos[0]!.files} files`);
+  const run = cli(["survey", dir, "--exclude", "dist", "--exclude", "packages", "--json"]);
+  try {
+    assert(JSON.parse<Report>(run.out).files === 2, run.out);
+  } catch (e) {
+    assert(false, `${e.message}\n${run.out}${run.err}`);
+  }
+  done(dir);
+});
+
+test("fishc survey refuses an --exclude reaching outside, and says when it leaves nothing", () => {
+  const dir = project([["src/a.ts", "var a = 1;\n"]]);
+  for (const g of ["../x", "/abs", ""]) {
+    const run = cli(["survey", dir, "--exclude", g]);
+    assert(run.code === 2 && run.err.includes("reaches outside the project"), `${g}: ${run.code} ${run.err}`);
+  }
+  const none = cli(["survey", dir, "--exclude", "src"]);
+  assert(none.code === 2 && none.err.includes("and what --exclude leaves out"), none.err);
+  done(dir);
+});
+
 function big(): string {
   return "const xs = new WeakMap();\n".repeat(10);
 }
@@ -477,18 +516,38 @@ test("imports wait on other files or Node built-ins by how they are written, and
   assert(rules.includes("bunModules"), rules.join(", "));
   done(second);
   const third = project([["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'], ["b.ts", 'import q = require("ws");\nexport = q;\n'], ["c.ts", 'export * from "ws";\n'], ["d.ts", 'import q = Outer.Inner;\n']]);
-  same(features(third), '[[],[],["Dynamic imports and whole-package re-exports"],["Dynamic imports and whole-package re-exports"]]', "namespace and CommonJS forms");
+  same(features(third), '[[],[],[],["Dynamic imports and whole-package re-exports"]]', "namespace and CommonJS forms, and a package re-exported whole");
   done(third);
 });
 
-test("an installed package with no declarations waits on calling JsValues; a typed or missing one doesn't", () => {
+test("the ranking waits on what replaces each package a file imports, or on the package when nothing does", () => {
+  const dir = project([
+    ["a.ts", 'import { Command } from "commander";\nimport express from "express";\n'],
+    ["b.ts", 'import mongoose from "mongoose";\nimport type { Options } from "yargs";\nimport { type Meow } from "meow";\n'],
+    ["c.ts", 'import { left } from "left-pad/lib";\nimport { rpc } from "@acme/rpc/client";\nexport * from "left-pad";\n'],
+    ["d.ts", 'import nodemailer from "nodemailer";\nimport cors from "cors";\n'],
+    ["plan.md", "- [ ] 4. **Typed CLI arguments**\n"],
+  ]);
+  same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => f.packages.clone())), '[["commander","express"],["mongoose"],["left-pad","@acme/rpc"],["nodemailer","cors"]]', "the packages");
+  const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
+  same(`${r.curve.start.files}`, "2", "files portable at the start");
+  list(r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`), [
+    "Typed CLI arguments: 4 false packages",
+    "package @acme/rpc: null packages",
+    "package left-pad: null packages",
+  ], "the steps");
+  same(`${r.curve.steps[2]!.gained.files} ${r.curve.steps[2]!.portable.share}`, "1 100", "the last step");
+  done(dir);
+});
+
+test("an installed package with no declarations imports as JsValues, as a typed one imports; a missing one is the dependency report's", () => {
   const dir = project([
     ["a.ts", 'import u from "untyped";\n'], ["b.ts", 'import t from "typed";\n'], ["c.ts", 'import m from "missing";\n'],
     ["node_modules/untyped/package.json", '{"name":"untyped","main":"i.js"}'], ["node_modules/untyped/i.js", "module.exports = 1;\n"],
     ["node_modules/typed/package.json", '{"name":"typed","main":"i.js","types":"i.d.ts"}'], ["node_modules/typed/i.js", "module.exports = 1;\n"],
     ["node_modules/typed/i.d.ts", "declare const t: number;\nexport default t;\n"],
   ]);
-  same(features(dir), '[["Calling JsValues"],[],[]]', "the features");
+  same(features(dir), '[[],[],[]]', "the features");
   done(dir);
 });
 
@@ -535,6 +594,32 @@ test("a plan names each feature's item and whether it is done", () => {
   }
   assert(thrown.includes("no '- [ ] N. **Title**' items"), `readPlan gives: ${thrown === "" ? "a plan" : thrown}`);
   done(readme);
+});
+
+test("a plan line's needs are read as item numbers, ranges spelled out", () => {
+  same(needsOf("- [ ] 9. **X** - y; needs 24, 29, 653 and a `CompileError`; also needs 754").join(" "), "24 29 653 754", "a list then another needs");
+  same(needsOf("- [ ] 9. **X** - needs 178a to 178c, 183 and 873 to 875").join(" "), "178a 178b 178c 183 873 874 875", "ranges");
+  same(needsOf("- [ ] 9. **X** - needs 161, since codegen; needs its own plan").join(" "), "161", "words after the numbers");
+});
+
+function waitShown(s: Ref<Step>): string {
+  const w: Ref<string[] | undefined> = s.waits;
+  return w === undefined ? s.feature : `${s.feature} waits ${w.join(",")}`;
+}
+
+test("a feature whose plan item needs an open item is ranked after what it needs", () => {
+  let units: Unit[] = [{ lines: 10, waits: new Set<string>(["Big"]), rules: [] }, { lines: 1, waits: new Set<string>(["Small"]), rules: [] }, { lines: 5, waits: new Set<string>(["Lone"]), rules: [] }];
+  let plan: Plan = new Map<string, PlanItem>();
+  plan.set("big", { item: "2", done: false, needs: ["1"] });
+  plan.set("small", { item: "1", done: false, needs: [] });
+  plan.set("lone", { item: "3", done: false, needs: ["4"] });
+  plan.set("elsewhere", { item: "4", done: false, needs: [] });
+  const made = stepsOf(units, 16, plan);
+  same(made.steps.map((s) => waitShown(s)).join(", "), "Small, Big, Lone waits 4", "the order");
+  plan.set("elsewhere", { item: "4", done: true, needs: [] });
+  same(stepsOf(units, 16, plan).steps.map((s) => s.feature).join(", "), "Lone, Small, Big", "a done prerequisite holds nothing back");
+  const r: Ranking = { repos: [], curve: { start: made.start, steps: made.steps, unread: [] } };
+  assert(formatRanking(r, true).includes("Lone  (plan item 3, needs 4 first)"), formatRanking(r, true));
 });
 
 test("fishc survey --rank prints and gives JSON, and refuses what it can't read", () => {
@@ -672,6 +757,35 @@ test("fishc survey --compare shows what changed since a saved report, and refuse
   done(dir);
 });
 
+test("fishc survey --compare old.json new.json compares two saved reports, surveying nothing", () => {
+  const dir = project([["app/a.ts", "var a = 1;\n"], ["old.json", ""], ["new.json", ""], ["bad.json", "{}"]]);
+  const app = join(dir, "app");
+  try {
+    writeFileSync(join(dir, "old.json"), cli(["survey", app, "--json"]).out);
+    writeFileSync(join(app, "a.ts"), "var a = 1;\nvar b = 2;\n");
+    writeFileSync(join(dir, "new.json"), cli(["survey", app, "--json"]).out);
+    // Only the saved reports are read, so the project changing again shows nowhere.
+    writeFileSync(join(app, "a.ts"), "");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const run = cli(["survey", "--compare", join(dir, "old.json"), join(dir, "new.json")]);
+  assert(run.code === 0, `exit code ${run.code}: ${run.err}`);
+  assert(run.out.includes("      +1  var: const or let (1 -> 2)"), run.out);
+  const back = cli(["survey", "--compare", join(dir, "new.json"), join(dir, "old.json"), "--json"]);
+  assert(back.code === 0 && back.out.includes("\"change\": -1"), `${back.code}: ${back.out}${back.err}`);
+  const expectations: [string[], string][] = [
+    [["survey", "--compare", join(dir, "old.json"), join(dir, "bad.json")], `the report '${join(dir, "bad.json")}' can't be compared: it isn't a 'fishc survey --json' report`],
+    [["survey", "--compare", join(dir, "bad.json"), join(dir, "new.json")], `the baseline '${join(dir, "bad.json")}' can't be compared`],
+    [["survey", join(dir, "new.json")], "is a file; give the directory"],
+  ];
+  for (const [args, said] of expectations) {
+    const err = cli(args.clone()).err;
+    assert(err.includes(said), `${args.join(" ")}: ${err}`);
+  }
+  done(dir);
+});
+
 function depsOf(dir: string): Dependencies {
   const d = dependencies(dir);
   if (d === undefined) {
@@ -743,6 +857,40 @@ test("a project without package.json has no dependency section, and a broken one
   const broken = project([["a.ts", "const x = 1;\n"], ["package.json", "[1, 2]"]]);
   assert(formatReport(survey(broken)).includes("package.json can't be read: it isn't an object"), formatReport(survey(broken)));
   done(broken);
+});
+
+test("a workspace root's dependencies take in each workspace's package.json from its globs", () => {
+  const dir = project([
+    ["package.json", '{"workspaces":["packages/*","./apps/*/","!packages/skipped"],"devDependencies":{"vitest":"^1"}}'],
+    ["packages/core/package.json", '{"name":"@m/core","dependencies":{"express":"^4","plain":"1"}}'],
+    ["packages/core/a.ts", "const x = 1;\n"],
+    ["packages/web/package.json", '{"name":"@m/web","dependencies":{"@m/core":"workspace:*","plain":"2","local":"1"},"devDependencies":{"vitest":"^1"}}'],
+    ["packages/web/node_modules/local/package.json", pkg("")],
+    ["packages/skipped/package.json", '{"dependencies":{"skipped-dep":"1"}}'],
+    ["packages/notes/readme.md", "no package here\n"],
+    ["apps/site/package.json", '{"name":"site","dependencies":{"@m/web":"1"},"devDependencies":{"tsx":"4"}}'],
+    ["apps/site/nested/package.json", '{"dependencies":{"too-deep":"1"}}'],
+    ["node_modules/plain/package.json", pkg("")],
+  ]);
+  const d = depsOf(dir);
+  list(described(d), sorted([
+    "express: std serve and Router false", "plain: pure undefined false", "local: pure undefined false",
+    "vitest: std describe, it and test blocks run by fishc test, with std:test's expect true", "tsx: unknown undefined true",
+  ]), "the dependencies");
+  same(`${d.workspaces ?? 0}`, "3", "the workspaces read");
+  assert(formatReport(survey(dir)).includes("dependencies (5, 2 dev, 3 workspaces)"), formatReport(survey(dir)));
+  done(dir);
+  const yarn = project([
+    ["package.json", '{"workspaces":{"packages":["libs/**"]}}'],
+    ["libs/a/b/package.json", '{"dependencies":{"deep":"1"}}'],
+    ["a.ts", "const x = 1;\n"],
+  ]);
+  list(described(depsOf(yarn)), ["deep: unknown undefined false"], "Yarn's workspaces object");
+  done(yarn);
+  const plain = project([["package.json", '{"workspaces":3,"dependencies":{"lodash":"1"}}'], ["a.ts", "const x = 1;\n"]]);
+  const p = depsOf(plain);
+  assert(p.workspaces === undefined && p.list.length === 1, `${p.list.length} dependencies`);
+  done(plain);
 });
 
 // Each dependency as its name, group, equivalent and whether it is a dev dependency.
@@ -860,15 +1008,19 @@ test("the OpenTelemetry packages are replaced by std's std:trace module", () => 
 });
 
 // Node's own sqlite is synchronous and names its classes otherwise, so an import of it is found
-// as a member std lacks, and the report says where std's is.
-test("node:sqlite is answered by std:sqlite, bun:sqlite still waits", () => {
+// as a member std lacks, and the report says where std's is. bun:sqlite's Database is std's, and
+// a name it lacks still waits.
+test("node:sqlite is answered by std:sqlite, bun:sqlite by its own module", () => {
   const dir = project([
     ["a.ts", 'import { DatabaseSync } from "node:sqlite";\n'],
-    ["b.ts", 'import { Database } from "bun:sqlite";\n'],
+    ["b.ts", 'import { Database, Statement, SQLiteError } from "bun:sqlite";\n'],
   ]);
-  same(features(dir), `[["Node built-ins"],["Bun's own modules"]]`, "the features");
+  same(features(dir), `[["Node built-ins"],[]]`, "the features");
   list(builtinsOf(survey(dir)), ["sqlite 1 std:sqlite's Database, each call awaited false"], "the built-ins");
   done(dir);
+  const lacking = project([["c.ts", 'import { constants } from "bun:sqlite";\n']]);
+  same(features(lacking), `[["Bun's own modules"]]`, "a name bun:sqlite lacks");
+  done(lacking);
 });
 
 test("ws and the frameworks' WebSocket helpers are replaced by Router.ws and the WebSocket client", () => {
@@ -901,6 +1053,21 @@ function builtinsOf(r: Ref<Report>): string[] {
     return e !== undefined ? `${b.module} ${b.files} ${e.name} ${e.planned}` : `${b.module} ${b.files}`;
   });
 }
+
+test("each process member Fish lacks waits on the plan item that provides it, or on itself", () => {
+  const dir = project([
+    ["a.ts", "export function f() {\n  process.exitCode = 1;\n  process.on(\"exit\", () => {});\n  process.once(\"beforeExit\", () => {});\n}\n"],
+    ["b.ts", 'export function g() {\n  process.once("SIGINT", () => {});\n  return process.hrtime();\n}\n'],
+    ["c.ts", "export const t = process.title;\n"],
+    ["plan.md", "- [x] 1. **process.exitCode**\n- [ ] 2. **process.hrtime**\n"],
+  ]);
+  same(features(dir), '[[],["process.hrtime"],["process.title"]]', "the features");
+  const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
+  list(sorted(r.curve.steps.map((s) => planShown(s))), ["process.hrtime: 2 false", "process.title: null"], "the steps");
+  const text = formatReadiness(readiness(dir));
+  assert(text.includes("c.ts") && text.includes(": process.title (1)"), text);
+  done(dir);
+});
 
 test("each Node built-in waits on the feature that replaces it, and the ranking names those features", () => {
   const dir = project([
@@ -1005,9 +1172,15 @@ test("optional and rest tuple elements are portable, wherever the rest is; one b
   done(dir);
 });
 
-test("node:fs, fs/promises and util are std, and a util member std lacks waits on Node built-ins", () => {
+test("node:fs, fs/promises and util are std, and a util member std lacks waits on its own feature", () => {
   const dir = project([["a.ts", 'import { readFileSync } from "node:fs";\n'], ["b.ts", 'import { readFile } from "node:fs/promises";\nreadFile("x");\n'], ["c.ts", 'import { parseArgs, format } from "node:util";\n'], ["d.ts", 'import { callbackify } from "node:util";\n']]);
-  same(features(dir), '[[],[],[],["Node built-ins"]]', "the features");
+  same(features(dir), '[[],[],[],["util.callbackify"]]', "the features");
+  done(dir);
+});
+
+test("node:dns/promises' lookup is std; another member waits on Node built-ins", () => {
+  const dir = project([["a.ts", 'import { lookup } from "node:dns/promises";\nlookup("x", { all: true });\n'], ["b.ts", 'import { resolveMx } from "dns/promises";\n']]);
+  same(features(dir), '[[],["Node built-ins"]]', "the features");
   done(dir);
 });
 
@@ -1017,13 +1190,31 @@ test("generic arrows not held by a const are portable", () => {
   done(dir);
 });
 
-test("node:fs members the std module answers are portable; others are Node built-ins", () => {
+test("node:fs members the std module answers are portable; others wait on themselves", () => {
   const dir = project([
     ["a.ts", 'import { readFileSync, statSync, rmSync, mkdirSync, renameSync, copyFileSync, unlinkSync, accessSync, utimesSync, lutimesSync, chmodSync, symlinkSync, linkSync, readlinkSync, constants, openSync, readSync, writeSync, closeSync, fstatSync, ftruncateSync, fchmodSync, fsyncSync } from "node:fs";\n'],
     ["c.ts", 'import { access, utimes, lutimes, chmod, symlink, link, readlink, realpath, constants, open } from "fs/promises";\n'],
-    ["b.ts", 'import { appendFileSync } from "fs";\n'],
+    ["b.ts", 'import { watchFile } from "fs";\n'],
   ]);
-  same(features(dir), '[[],["Node built-ins"],[]]', "the features");
+  same(features(dir), '[[],["fs.watchFile"],[]]', "the features");
+  done(dir);
+});
+
+test("each fs, fs/promises, path, util and os member std lacks waits on its own plan item, or on itself", () => {
+  const dir = project([
+    ["a.ts", 'import { watchFile, readFileSync, createReadStream } from "node:fs";\nimport { opendir } from "fs/promises";\n'],
+    ["b.ts", 'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.networkInterfaces();\n'],
+    ["c.ts", 'import { promisify, inspect } from "util";\n'],
+  ]);
+  same(features(dir), '[["fs.createReadStream","fs.watchFile","fs/promises.opendir"],["os.networkInterfaces","path.posix, sep and delimiter"],["Survey guidance for modules Fish replaces by design"]]', "the features");
+  same(featureOf("nodeBuiltins", "fs", "watchFile") ?? "undefined", "fs.watchFile", "featureOf");
+  const r = readiness(dir);
+  const a = r.find((x) => x.file === "a.ts")!;
+  same(a.blockers.map((b) => `${b.name} ${b.count}`).join(", "), "fs.createReadStream 1, fs.watchFile 1, fs/promises.opendir 1", "the blockers");
+  const all = survey(dir).builtins;
+  const p = all !== undefined ? all.find((b) => b.module === "path") : undefined;
+  const e = p === undefined ? "no path" : p.equivalent !== undefined ? p.equivalent.name : "no equivalent";
+  assert(e.startsWith("std:path, for ") && e.includes("join") && e.includes(" and "), e);
   done(dir);
 });
 
@@ -1103,43 +1294,45 @@ test("randomBytes gives a Buffer, so Buffer methods called on it port", () => {
   done(dir);
 });
 
-test("node:assert ports for its default export and ok, and its other names wait on nothing planned", () => {
+test("node:assert ports for its default export, ok and its comparisons, and its other names wait on nothing planned", () => {
   const dir = project([
     ["a.ts", 'import assert from "node:assert";\nassert(1 < 2);\nassert.ok(true, "fine");\n'],
     ["b.ts", 'import { ok } from "assert";\nok(1 < 2);\n'],
     ["c.ts", 'import { ok, strictEqual } from "node:assert";\nok(true);\nstrictEqual(1, 1);\n'],
     ["d.ts", 'import assert from "assert";\nassert.deepStrictEqual([1], [1]);\n'],
+    ["e.ts", 'import { notStrictEqual } from "node:assert";\nnotStrictEqual(1, 2);\n'],
   ]);
-  same(features(dir), '[[],[],["Node built-ins"],["Node built-ins"]]', "the features");
+  same(features(dir), '[[],[],[],[],["Node built-ins"]]', "the features");
   const all = survey(dir).builtins;
-  same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "assert std:assert, for the default export and ok", "the built-ins");
+  same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "assert std:assert, for the default export, ok, equal, notEqual, strictEqual, deepStrictEqual and throws", "the built-ins");
   done(dir);
 });
 
 test("crypto names std lacks still wait when randomBytes beside them ports", () => {
   const a = project([["a.ts", 'import { randomBytes, createCipheriv } from "node:crypto";\nconsole.log(randomBytes(4), createCipheriv);\n']]);
-  const b = project([["b.ts", 'import { randomBytes, randomInt } from "crypto";\nconsole.log(randomBytes(4), randomInt(3));\n']]);
+  const b = project([["b.ts", 'import { randomBytes, randomInt, timingSafeEqual } from "crypto";\nconsole.log(randomBytes(4), randomInt(3), timingSafeEqual);\n']]);
   const c = project([["c.ts", 'import crypto from "crypto";\nconsole.log(crypto.randomBytes(4), crypto.createCipheriv, crypto.randomUUID());\n']]);
-  for (const dir of [a, b, c]) {
+  for (const dir of [a, c]) {
     same(features(dir), '[["Node built-ins"]]', `${dir}'s features`);
     list(ranked([dir]).curve.steps.map((s) => `${s.gained.files} ${s.portable.share}`), ["1 100"], `${dir}'s steps`);
   }
-  const listed = survey(b).builtins;
-  const all = listed !== undefined ? listed.filter((x) => x.files > 0) : undefined;
-  same(all !== undefined ? all.map((x) => `${x.module} ${x.equivalent !== undefined ? x.equivalent.name : "undefined"}`).join(", ") : "none", "crypto.randomInt undefined", "b's built-ins");
+  same(features(b), "[[]]", "randomInt and timingSafeEqual port");
   done(a);
   done(b);
   done(c);
 });
 
-test("a spread argument is a guided rewrite unless it spreads a name the file types as a tuple", () => {
+test("a spread argument is a guided rewrite unless it spreads a name the file types as a tuple or into a built-in that takes one", () => {
   countsAre([
     "function f(a: number, b: string) {}",
     "function g(t: readonly [number, string], xs: number[]) {",
     "  f(...t);",
     "  const u: [number, string] = [1, \"a\"];",
     "  f(...u);",
+    "  f(...xs);",
     "  Math.max(...xs);",
+    "  xs.push(...xs);",
+    "  console.log(...xs);",
     "}",
     "",
   ].join("\n"), ["spread: 1"]);
@@ -1371,4 +1564,126 @@ test("cluster, util.promisify, v8.serialize and module.createRequire are guided 
   const text = formatReport(survey(dir));
   assert(text.includes("rewrite: one process, as the runtime uses every core"), text);
   done(dir);
+});
+
+// A project whose functions compile, are refused, are refused through a callee, and need another file.
+function trialProject(): string {
+  return project([
+    ["a.ts", "import { helper } from \"./b\";\n\nexport function add(a: number, b: number): number {\n  return a + b;\n}\n\nfunction truthy(n: number): number {\n  if (n) return 1;\n  return 0;\n}\n\nfunction caller(n: number): number {\n  return truthy(n) + 1;\n}\n\nexport function usesHelper(): number {\n  return helper();\n}\n"],
+    ["b.ts", "export function helper(): number {\n  return 1;\n}\n"],
+  ]);
+}
+
+function triedAs(t: Ref<Trial>, name: string): Tried {
+  for (const f of t.tried) if (f.name === name) return f.clone();
+  assert(false, `no function ${name} in ${JSON.stringify(t)}`);
+  return { file: "", name: "", line: 0, lines: 0, result: "" };
+}
+
+test("a refusal leaves out the names it quotes, but keeps a name Fish can't find", () => {
+  same(refusalOf("E0301", "expected 'boolean', found 'f64'"), "E0301 expected '_', found '_'", "quoted names");
+  same(refusalOf("E0401", "cannot find name 'require'; did you mean 'request'?"), "E0401 cannot find 'require'", "a missing name");
+  same(refusalOf("E0401", "unknown function 'eval'"), "E0401 cannot find 'eval'", "a missing function");
+});
+
+test("fishc survey --try checks each function alone, through what it calls, leaving other files untried", () => {
+  const dir = trialProject();
+  const t = trial(dir);
+  same(`${t.files} ${t.unparsed} ${t.functions}`, "2 0 5", "files, unparsed and functions");
+  same(triedAs(t, "add").result, "compiles", "add");
+  same(triedAs(t, "helper").result, "compiles", "helper, in a file of its own");
+  const truthy = triedAs(t, "truthy");
+  same(truthy.result, "refused", "truthy");
+  const caller = triedAs(t, "caller");
+  same(caller.result, "refused", "caller");
+  same(JSON.stringify(caller.refusal), JSON.stringify(truthy.refusal), "caller waits on truthy's refusal");
+  same(JSON.stringify(caller.through), "\"truthy\"", "through truthy");
+  const uses = triedAs(t, "usesHelper");
+  same(`${uses.result}: ${uses.refusal ?? ""}`, "untried: imports another file of the project", "usesHelper");
+  same(`${t.compiled} ${t.refused} ${t.untried}`, "2 2 1", "the counts");
+  same(`${t.refusals.length} ${t.refusals[0]!.functions}`, "1 2", "one refusal blocks both");
+  const text = formatTrial(t);
+  assert(text.startsWith("fishc survey --try: 2 of 4 functions and classes tried compile (50%); 2 refused, 1 untried"), text);
+  assert(text.includes("blocks 2 functions") && text.includes("imports another file of the project: 1 function"), text);
+  const cliText = cli(["survey", dir, "--try"]);
+  same(cliText.out.trimEnd(), text, "the CLI's text");
+  const json = cli(["survey", dir, "--try", "--json"]).out;
+  try {
+    same(JSON.stringify(JSON.parse<Trial>(json)), JSON.stringify(t), "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse as a trial: ${e.message}\n${json}`);
+  }
+  const mixed = cli(["survey", dir, "--try", "--files"]);
+  assert(mixed.code === 2 && mixed.err.includes("--try prints as text or json"), mixed.err);
+  done(dir);
+});
+
+test("fishc survey --rank --try ranks the refusals by the functions they free", () => {
+  const dir = trialProject();
+  const r = ranked2([dir]);
+  same(`${r.repos[0]!.files} ${r.repos[0]!.lines}`, "2 13", "the files read and the lines of the functions tried");
+  same(`${r.curve.steps.length} ${r.curve.steps[0]!.gained.files}`, "1 2", "one refusal freeing two functions");
+  assert(r.curve.start.share === 46.1, `${r.curve.start.share}`);
+  const text = cli(["survey", "--rank", dir, "--try"]).out;
+  assert(text.includes("  1. E"), text);
+  done(dir);
+});
+
+function ranked2(dirs: Ref<string[]>): Ranking {
+  try {
+    return rank(dirs, undefined, undefined, [], true);
+  } catch (e) {
+    assert(false, `rank throws ${e.message}`);
+    return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };
+  }
+}
+
+test("fishc survey --ownership suggests each parameter's mode from writes, mutating calls and stores", () => {
+  const dir = project([
+    ["a.ts", "export class Store {\n  items: Item[] = [];\n  count = 0;\n  constructor(private readonly name: string, private log: Log) {}\n  add(item: Item): void {\n    this.items.push(item);\n    this.count++;\n  }\n  size(): number {\n    return this.items.length;\n  }\n}\n\nexport function rename(user: User, name: string): void {\n  user.name = name;\n}\n\nexport function total(order: Order): number {\n  let sum = 0;\n  for (const line of order.lines) sum += line.price;\n  return sum;\n}\n\nexport function index(users: User[], byId: Map<string, User>, extra: User): void {\n  for (const u of users) byId.set(u.id, u);\n  users.push(extra);\n  const pair = { first: extra, second: extra };\n}\n"],
+  ]);
+  const s = sketch(dir);
+  const text = formatSketch(s);
+  list(text.split("\n"), [
+    "fishc survey --ownership: 6 functions; 7 parameters: 1 Ref, 3 Mut, 3 owned; 1 value stored twice",
+    "suggested from each body's writes, mutating calls and stores, apart from the grade; the checker decides",
+    "",
+    "a.ts:4 Store.constructor",
+    "    log: owned - kept as a field",
+    "",
+    "a.ts:5 Store.add",
+    "    this: Mut<this> - line 6 changes it in place",
+    "    item: owned - line 6 stores it",
+    "",
+    "a.ts:14 rename",
+    "    user: Mut - line 15 writes through it",
+    "",
+    "a.ts:18 total",
+    "    order: Ref - only read",
+    "",
+    "a.ts:24 index",
+    "    users: Mut - line 26 changes it in place",
+    "    byId: Mut - line 25 changes it in place",
+    "    extra: owned - line 26 stores it",
+    "    extra stored twice - line 27; one place needs a clone or a shared value",
+  ], "the sketch");
+  same(cli(["survey", dir, "--ownership"]).out.trimEnd(), text, "the CLI's text");
+  const json = cli(["survey", dir, "--ownership", "--json"]).out;
+  try {
+    same(JSON.stringify(JSON.parse<Sketch>(json)), JSON.stringify(s), "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse as a sketch: ${e.message}\n${json}`);
+  }
+  const graded = cli(["survey", dir]).out;
+  assert(!graded.includes("Mut"), graded);
+  const mixed = cli(["survey", dir, "--ownership", "--try"]);
+  assert(mixed.code === 2 && mixed.err.includes("--ownership sketches one project alone"), mixed.err);
+  done(dir);
+});
+
+test("route registrations on Hono, Express and Fastify apps are counted", () => {
+  countsAre(`import { Hono } from "hono";\nexport function make() {\n  const app = new Hono();\n  app.get("/", (c) => c.text("hi"));\n  app.post("/u", async (c) => c.json({}));\n  return app;\n}\n`, ["routes: 2"]);
+  countsAre(`import express from "express";\nfunction make() {\n  const r = express.Router();\n  r.delete("/x", (req, res) => res.end());\n  r.use(log);\n  return r;\n}\n`, ["routes: 1"]);
+  countsAre(`import Fastify from "fastify";\nfunction make() {\n  const f = Fastify({ logger: true });\n  f.get("/", async () => ({ ok: true }));\n}\n`, ["routes: 1"]);
+  countsAre(`function make(app: App) {\n  app.get("/", h);\n}\n`, []);
 });

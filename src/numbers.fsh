@@ -185,6 +185,7 @@ export class Numbers<H extends CodegenHost> {
     const name = (e.callee as Extract<Expr, { kind: "member" }>).name;
     const type = this.host.cur().types.get(e) as Numeric;
     const t = this.host.llvm(type);
+    if ((name === "min" || name === "max") && this.host.tables.spreadArgs.has(e.args[0]!)) return this.spreadMath(e, name, type);
     const args = e.args.map((a) => this.host.value(a, false));
     const r = (cg: Mut<H>) => cg.temp();
     const call = (cg: Mut<H>, fn: string, xs: string[], of: string = t) => {
@@ -199,9 +200,14 @@ export class Numbers<H extends CodegenHost> {
       return result;
     };
     if (MATH_INTRINSICS.has(name)) return call(this.host, `@llvm.${name}.f64`, args);
+    if (name === "fround") {
+      const narrow = op(this.host, `fptrunc double ${args[0]!} to float`);
+      return op(this.host, `fpext float ${narrow} to double`);
+    }
     if (name in MATH_FLOAT && name !== "round") return call(this.host, `@fsh_math_${name}`, args);
     const x = args[0]!;
     const float = isFloat(type);
+    if (name === "imul" || name === "clz32") return this.thirtyTwo(name, type, args);
     const number = (n: f64) => (float ? floatConstant(n, type as "f32" | "f64") : `${n}`);
     if (name === "round") {
       const down = call(this.host, "@llvm.floor.f64", [x]);
@@ -234,19 +240,114 @@ export class Numbers<H extends CodegenHost> {
       const line5 = `select i1 ${op(this.host, `${more} ${t} ${x}, ${number(0)}`)}, ${t} ${number(1)}, ${t} ${below}`;
       return op(this.host, line5);
     }
-    const better = name === "min" ? less : more;
-    return args.reduce((a, b) => {
-      const line6 = `select i1 ${op(this.host, `${better} ${t} ${a}, ${b}`)}, ${t} ${a}, ${t} ${b}`;
-      const pick = op(this.host, line6);
-      if (!float) return pick;
-      const bits = type === "f32" ? "i32" : "i64";
-      const line7 = `${name === "min" ? "or" : "and"} ${bits} ${op(this.host, `bitcast ${t} ${a} to ${bits}`)}, ${op(this.host, `bitcast ${t} ${b} to ${bits}`)}`;
-      const joined = op(this.host, line7);
-      const line8 = `select i1 ${op(this.host, `fcmp oeq ${t} ${a}, ${b}`)}, ${t} ${op(this.host, `bitcast ${bits} ${joined} to ${t}`)}, ${t} ${pick}`;
-      const zeros = op(this.host, line8);
-      const line9 = `select i1 ${op(this.host, `fcmp uno ${t} ${a}, ${a}`)}, ${t} ${a}, ${t} ${zeros}`;
-      return op(this.host, line9);
-    });
+    return args.reduce((a, b) => this.picked(name, type, a, b));
+  }
+
+  // The smaller or larger of two numbers of `type`, as `Math.min` or `Math.max` picks it.
+  private picked(this: Mut<this>, name: string, type: Numeric, a: string, b: string): string {
+    const t = this.host.llvm(type);
+    const float = isFloat(type);
+    const signed = !float && integerInfo(type as Integer).signed;
+    const op = (cg: Mut<H>, line: string) => {
+      const result = cg.temp();
+      cg.emit(`${result} = ${line}`);
+      return result;
+    };
+    const better = name === "min" ? (float ? "fcmp olt" : signed ? "icmp slt" : "icmp ult") : float ? "fcmp ogt" : signed ? "icmp sgt" : "icmp ugt";
+    const line6 = `select i1 ${op(this.host, `${better} ${t} ${a}, ${b}`)}, ${t} ${a}, ${t} ${b}`;
+    const pick = op(this.host, line6);
+    if (!float) return pick;
+    const bits = type === "f32" ? "i32" : "i64";
+    const line7 = `${name === "min" ? "or" : "and"} ${bits} ${op(this.host, `bitcast ${t} ${a} to ${bits}`)}, ${op(this.host, `bitcast ${t} ${b} to ${bits}`)}`;
+    const joined = op(this.host, line7);
+    const line8 = `select i1 ${op(this.host, `fcmp oeq ${t} ${a}, ${b}`)}, ${t} ${op(this.host, `bitcast ${bits} ${joined} to ${t}`)}, ${t} ${pick}`;
+    const zeros = op(this.host, line8);
+    const line9 = `select i1 ${op(this.host, `fcmp uno ${t} ${a}, ${a}`)}, ${t} ${a}, ${t} ${zeros}`;
+    return op(this.host, line9);
+  }
+
+  // `Math.min(...xs)` and `Math.max(...xs)` folded over the array their numbers were gathered
+  // into. Over no numbers a float one gives Infinity or -Infinity, as JavaScript does; an integer
+  // has neither, so it panics, as `reduce` with no initial value does.
+  private spreadMath(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string, type: Numeric): string {
+    const t = this.host.llvm(type);
+    const array = this.host.value(e.args[0]!, false);
+    const [data, length] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${data} = extractvalue { ptr, i64, i64 } ${array}, 0`);
+    this.host.emit(`${length} = extractvalue { ptr, i64, i64 } ${array}, 1`);
+    const [best, index] = [this.host.alloca(t), this.host.alloca("i64")];
+    if (isFloat(type)) {
+      this.host.emit(`store ${t} ${floatConstant(name === "min" ? 1 / 0 : -1 / 0, type as "f32" | "f64")}, ptr ${best}`);
+      this.host.emit(`store i64 0, ptr ${index}`);
+    } else {
+      const [empty, fail, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+      this.host.emit(`${empty} = icmp eq i64 ${length}, 0`);
+      this.host.emit(`br i1 ${empty}, label %${fail}, label %${ok}`);
+      this.host.startBlock(fail);
+      const place = this.host.where({ start: e.start, end: e.end });
+      const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${place}:\n'Math.${name}' of no numbers\n`)})`;
+      this.transfers().unwinding(line);
+      this.host.emit("unreachable");
+      this.host.startBlock(ok);
+      const first = this.host.temp();
+      this.host.emit(`${first} = load ${t}, ptr ${data}`);
+      this.host.emit(`store ${t} ${first}, ptr ${best}`);
+      this.host.emit(`store i64 1, ptr ${index}`);
+    }
+    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    const [slot, x, so, next] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${x} = load ${t}, ptr ${slot}`);
+    this.host.emit(`${so} = load ${t}, ptr ${best}`);
+    const kept = this.picked(name, type, so, x);
+    this.host.emit(`store ${t} ${kept}, ptr ${best}`);
+    this.host.emit(`${next} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${next}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+    const result = this.host.temp();
+    this.host.emit(`${result} = load ${t}, ptr ${best}`);
+    return result;
+  }
+
+  // `Math.imul` and `Math.clz32` on each value's 32 bits as ToInt32 reads them: an integer's low
+  // bits, a float truncated modulo 2^32 with NaN and the infinities as 0. The result is read back
+  // in the arguments' type, signed unless that type is unsigned.
+  thirtyTwo(this: Mut<this>, name: string, type: Numeric, args: string[]): string {
+    const t = this.host.llvm(type);
+    const op = (cg: Mut<H>, line: string) => {
+      const result = cg.temp();
+      cg.emit(`${result} = ${line}`);
+      return result;
+    };
+    const info = isFloat(type) ? undefined : integerInfo(type as Integer);
+    let words: string[] = [];
+    for (const v of args) {
+      if (info === undefined) {
+        const d = type === "f32" ? op(this.host, `fpext float ${v} to double`) : v;
+        this.host.intrinsics.add("declare i64 @llvm.fptosi.sat.i64.f64(double)");
+        const wrapped = op(this.host, `frem double ${d}, ${floatConstant(4294967296, "f64")}`);
+        const whole = op(this.host, `call i64 @llvm.fptosi.sat.i64.f64(double ${wrapped})`);
+        words.push(op(this.host, `trunc i64 ${whole} to i32`));
+      } else if (info.bits === 32) words.push(v);
+      else words.push(op(this.host, `${info.bits > 32 ? "trunc" : info.signed ? "sext" : "zext"} ${t} ${v} to i32`));
+    }
+    let r: string;
+    if (name === "imul") r = op(this.host, `mul i32 ${words[0]!}, ${words[1]!}`);
+    else {
+      this.host.intrinsics.add("declare i32 @llvm.ctlz.i32(i32, i1)");
+      r = op(this.host, `call i32 @llvm.ctlz.i32(i32 ${words[0]!}, i1 false)`);
+    }
+    if (info === undefined) return op(this.host, `sitofp i32 ${r} to ${t}`);
+    if (info.bits === 32) return r;
+    return op(this.host, `${info.bits < 32 ? "trunc" : info.signed ? "sext" : "zext"} i32 ${r} to ${t}`);
   }
 
   // `x.toFixed(digits)`: a float from its exact value, an integer exactly; digits past 100

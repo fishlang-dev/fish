@@ -124,7 +124,8 @@ function cmp(a: Point, b: Point): i64 { return a.x - b.x; }
 function main() { let ps: Point[] = [{ x: 2, y: 0 }, { x: 1, y: 0 }]; ps.sort(cmp); }
 // case: function_value_local_by_name
 // error: a local function passed by name isn't supported yet; write an arrow calling it, as in '(x) => helper(x)'
-function main() { function helper(x: i64): i64 { return x + 1; } console.log([1, 2].map(helper)); }
+function each(xs: i64[], helper: (x: i64) => i64): i64[] { return xs.map(helper); }
+function main() { console.log(each([1, 2], (x) => x + 1).length); }
 // case: function_value_type_shown
 // error: type '(s: string) => i64' is not assignable to type '(x: i64) => i64'
 function take(s: string): i64 { return 0; }

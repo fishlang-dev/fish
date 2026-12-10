@@ -41,9 +41,11 @@ export class Rendering<H extends CodegenHost> {
   }
 
   // An argument's description: its kind and value, and for a value with parts its String(x) when
-  // `need.text` and its inspect tree, cut at `need.depth`, when that isn't -1. A union is
-  // described by its member.
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void {
+  // `need.text`, its inspect tree, cut at `need.depth`, when that isn't -1, and its JSON when
+  // `need.json`. A union is
+  // described by its member. `start`, when given, is the depth the tree starts at, worked out
+  // while running.
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64; json: boolean }>, start: string): void {
     const t = this.host.tables.typing.lower(type);
     const r = this.host.recOf(t);
     const put = (cg: Mut<H>, index: usize, of: string, x: string) => {
@@ -68,7 +70,7 @@ export class Rendering<H extends CodegenHost> {
         iAt++;
         this.host.startBlock(cases[i as usize]!);
         const convert2 = this.host.convert(v, t, m);
-        this.describe(at, convert2, members[i as usize]!, need);
+        this.describe(at, convert2, members[i as usize]!, need, start);
         this.host.emit(`br label %${end}`);
       }
       this.host.startBlock(end);
@@ -121,8 +123,10 @@ export class Rendering<H extends CodegenHost> {
       put(this.host, 0, "i32", String(FARG_KINDS.parts));
       const chosen = need.text ? this.jsText(v, type) : "null";
       put(this.host, 3, "ptr", chosen);
-      const chosen2 = need.depth >= 0 ? this.inspectTree(v, type, String(2 - need.depth)) : "null";
+      const chosen2 = need.depth >= 0 ? this.inspectTree(v, type, start !== "" ? start : String(2 - need.depth)) : "null";
       put(this.host, 4, "ptr", chosen2);
+      const json = need.json ? this.glueCode().jsonText(v, type) : "null";
+      put(this.host, 5, "ptr", json);
     }
   }
 
@@ -569,7 +573,7 @@ export class Rendering<H extends CodegenHost> {
       }
       return node;
     }
-    const fields = r.kind === "class" ? this.host.jsonFields(this.host.classShape(written, t), false) : this.host.objectJsonFields(object, as);
+    const fields = r.kind === "class" ? this.host.jsonFields(this.host.classShape(written, t), false, false) : this.host.objectJsonFields(object, as);
     if (r.kind === "class" && this.errorClass(t as ClassType)) return this.errorTree(v, t as ClassType, fields, next);
     const name = r.kind === "class" ? r.name.replace(/[@<].*$/, "") : "";
     const embedded = r.kind === "class" ? this.glueCode().embeddedField(t as ClassType) : undefined;
@@ -627,7 +631,7 @@ export class Rendering<H extends CodegenHost> {
       cg.emit(line);
       return b;
     };
-    const all = this.host.jsonFields(t, false);
+    const all = this.host.jsonFields(t, false, false);
     const read = (cg: Mut<H>, name: string) => {
       const f = all.find((x) => x.name === name)!;
       const x = cg.temp();
@@ -713,7 +717,7 @@ export class Rendering<H extends CodegenHost> {
       this.host.emit(line);
       return node;
     }
-    const fields = r.kind === "class" ? this.host.jsonFields(this.host.classShape(written, t), false) : this.host.objectJsonFields(object, this.host.spelledFields(written, object));
+    const fields = r.kind === "class" ? this.host.jsonFields(this.host.classShape(written, t), false, false) : this.host.objectJsonFields(object, this.host.spelledFields(written, object));
     // Past the depth, an Error is its header alone, or its class's name when it has more to show.
     if (r.kind === "class" && this.errorClass(t as ClassType)) return this.errorTree(v, t as ClassType, fields, "0", true);
     const embedded = r.kind === "class" ? this.glueCode().embeddedField(t as ClassType) : undefined;
@@ -1099,9 +1103,29 @@ export class Rendering<H extends CodegenHost> {
     if (c.kind === "fixed") return this.readFixed(r, t as Exclude<Type, string> as FixedType);
     if (c.kind === "object" && this.host.tables.typing.isTuple(t)) return this.readTuple(r, t as Exclude<Type, string> as ObjectType);
     let fields: JsonField[] = [];
-    if (c.kind === "class") fields = this.host.jsonFields(t as Exclude<Type, string> as ClassType, true);
+    if (c.kind === "class") fields = this.host.jsonFields(t as Exclude<Type, string> as ClassType, true, true);
     else for (let i: usize = 0; i < c.fields.length; i++) fields.push({ name: c.fields[i]!.name, type: c.fields[i]!.type, path: [i] });
     return this.readObject(r, t as Exclude<Type, string>, fields);
+  }
+
+  // A missing field's `@json.default`, read from its JSON text as the field's type, which the
+  // checker made sure it fits; should a refinement still turn it down, the field reads as missing.
+  readFallback(this: Mut<this>, r: string, f: Ref<JsonField>, slot: string, undo: (cg: Mut<H>) => void) {
+    const [d, message] = [this.host.temp(), this.host.temp()];
+    const text = this.host.text(f.fallback!);
+    this.host.emit(`${d} = call ptr @fsh_rt_json_in(ptr ${text})`);
+    const [ok, v] = this.jsonRead(d, f.type);
+    this.host.emit(`${message} = call ptr @fsh_rt_json_close(ptr ${d})`);
+    this.host.emit(`call void @fsh_rt_str_release(ptr ${message})`);
+    const name = f.name;
+    this.jsonGuard(ok, "i1", (cg: Mut<H>) => {
+      const [ignored, text] = [cg.temp(), cg.cString(name)];
+      cg.emit(`${ignored} = call i32 @fsh_rt_json_missing(ptr ${r}, ptr ${text})`);
+      undo(cg);
+    });
+    const lower = this.host.tables.typing.lower(f.type);
+    const llvm = this.host.llvm(lower);
+    this.host.emit(`store ${llvm} ${v}, ptr ${slot}`);
   }
 
   // A literal type's value, read as its base and checked; the error points at where it starts.
@@ -1415,6 +1439,7 @@ export class Rendering<H extends CodegenHost> {
     this.jsonGuard(gotKey, "i32", undo);
     this.host.emit(`${key} = load ptr, ptr ${keySlot}`);
     for (const f of slots) {
+      if (f.skip === true) continue;
       const [found, match, skip] = [this.host.temp(), this.host.label(), this.host.label()];
       const same = this.host.temp();
       const line3 = `${found} = call i32 @fsh_rt_json_same(ptr ${key}, ptr ${this.host.cString(f.name)}, i64 ${new TextEncoder().encode(f.name).length})`;
@@ -1465,7 +1490,8 @@ export class Rendering<H extends CodegenHost> {
       this.host.startBlock(absent);
       const lower6 = this.host.tables.typing.lower(f.type);
       const empty = this.host.tables.typing.isOption(lower6);
-      if (empty) {
+      if (f.fallback !== undefined) this.readFallback(r, f, f.slot, undo);
+      else if (empty) {
         const lower7 = this.host.tables.typing.lower(f.type);
         const llvm3 = this.host.llvm(lower7);
         const lower8 = this.host.tables.typing.lower(f.type);

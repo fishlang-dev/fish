@@ -1,36 +1,40 @@
 // `fishc lsp`: the Language Server Protocol's JSON-RPC over stdin and stdout.
-import { closeSync, openSync, writeSync } from "node:fs";
-import { basename, dirname, relative, resolve } from "node:path";
+import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { Arenas, InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
-import { type Session } from "./compilation.fsh";
+import { newCompilation, type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { extractable, extractFunction } from "./extract.fsh";
-import { unchanged, type Kept } from "./incremental.fsh";
-import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
+import { textIn, unchanged, type Kept } from "./incremental.fsh";
+import { declaredFor, here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
-import { parse, parseWithComments, type Stmt } from "./parser.fsh";
+import { isReserved, parse, parseWithComments, type ClassMember, type Declarator, type Expr, type Param, type Span, type Stmt, type TypeNode, type TypeParam } from "./parser.fsh";
 import { folds, selection } from "./ranges.fsh";
 import { format } from "./printer.fsh";
+import { findManifest, MANIFEST } from "./manifest.fsh";
+import { checkManifest, loadManifest, readWorkspace } from "./workspace.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CODES, explain, explainShort } from "./codes.fsh";
 import { catalogued, CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
+import { suggestion } from "./suggest.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
-import type { Type } from "./typing.fsh";
+import type { Type, Typing } from "./typing.fsh";
+import { bodyOf, type Arenas, type ClassId, type ClassInfo, type InstanceId } from "./arenas.fsh";
+import { walk } from "./nodes.fsh";
+import { load, type Loaded, type Module } from "./modules.fsh";
 import { compiledOf } from "./emit.fsh";
-import { MANIFEST } from "./manifest.fsh";
-import { checkManifest } from "./workspace.fsh";
 import { importsOf, migrations, unsuppressedHits } from "./migrate.fsh";
 import { findingsIn, type Action } from "./survey.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; positions?: Position[]; context?: { includeDeclaration?: boolean }; name?: string; code?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; positions?: Position[]; context?: { includeDeclaration?: boolean }; name?: string; code?: string; newName?: string; query?: string;
+  rootUri?: string | null; workspaceFolders?: { uri: string }[] | null;
   initializationOptions?: Options; settings?: { fsh?: Settings };
   capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
   // A code action being resolved, as `textDocument/codeAction` gave it.
@@ -47,7 +51,9 @@ type Range = { start: Position; end: Position };
 type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
 // `tags` holds 1, LSP's `Unnecessary`, on unused and unreachable code, which editors fade.
-type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; tags?: i64[]; relatedInformation?: Related[] };
+// A diagnostic's quick fix, carried as its `data`: one edit of the document it is published for.
+type Quick = { title: string; edit: { range: Range; newText: string } };
+type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; tags?: i64[]; relatedInformation?: Related[]; data?: Quick };
 type Hint = { position: Position; label: string; paddingLeft?: boolean; paddingRight?: boolean; tooltip?: string };
 
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
@@ -127,6 +133,8 @@ export function diagnose(session: Session, path: string, text: string, open: Map
       if (at === undefined || at.uri !== uri) continue;
       let d: Diagnostic = { range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: said(w, w.names) };
       if (w.code === "W0001" || w.code === "W0002") d.tags = [1];
+      const fix = quickFix(lines, text, d);
+      if (fix !== undefined) d.data = fix;
       warnings.push(d);
     }
     return { diagnostics: warnings, kept: made, moves: [] };
@@ -214,9 +222,52 @@ function isManifest(uri: string): boolean {
   return uri.startsWith("file:") && uri.endsWith(`/${MANIFEST}`);
 }
 
+// Every diagnostic checking the program at `entry` gives, by the URI of the file it is in, every
+// `.fsh` file the check read given an entry so a file whose problems are gone is cleared. Open files
+// are read as they are now. `kept` is the program's last clean check, which this one starts from.
+// None carries a quick fix: code actions are asked of open documents, whose own check gives them.
+/** @throws {Error | IoError} */
+export function packageDiagnostics(session: Session, entry: string, open: Map<string, string>, kept: Kept | undefined): { files: Map<string, Diagnostic[]>; kept?: Kept; read: Map<string, string | undefined> } {
+  const text = textIn(open, entry) ?? "";
+  let queries = new Queries(entry, undefined, open.clone(), true);
+  let looked: string[] = [];
+  let files = new Map<string, Diagnostic[]>();
+  let lines = new Lines();
+  try {
+    let made = queries.checked(session, looked, kept);
+    for (const f of made.contents.keys()) if (f.endsWith(".fsh")) files.set(pathToFileURL(f).href, []);
+    for (const w of made.checked.warnings) {
+      const at = located(lines, entry, text, made.loaded.sources, w.start, w.end);
+      if (at !== undefined) filed(files, at.uri, { range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: shown(w.message, w.names) });
+    }
+    const read = made.contents.clone();
+    return { files, kept: made, read };
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    let read = new Map<string, string | undefined>();
+    for (const f of looked) {
+      read.set(f, textIn(open, f));
+      if (f.endsWith(".fsh")) files.set(pathToFileURL(f).href, []);
+    }
+    for (const x of errorsOf(e)) {
+      const at = located(lines, entry, text, x.sources, x.start, x.end);
+      filed(files, at === undefined ? pathToFileURL(entry).href : at.uri, diagnostic(lines, x, entry, text, true));
+    }
+    return { files, read };
+  }
+}
+
+function filed(files: Mut<Map<string, Diagnostic[]>>, uri: string, d: Diagnostic) {
+  let list: Diagnostic[] = [];
+  const had = files.get(uri);
+  if (had !== undefined) list = had!.clone();
+  list.push(d);
+  files.set(uri, list);
+}
+
 // An error as a diagnostic of the document at `path`; one in another file is shown at its start,
-// naming where it is.
-function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text: string): Diagnostic {
+// naming where it is, unless `anywhere`, when it is shown where it is, with no quick fix.
+function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text: string, anywhere = false): Diagnostic {
   const uri = pathToFileURL(path).href;
   const at = located(lines, path, text, e.sources, e.start, e.end);
   let related: Related[] = [];
@@ -224,11 +275,38 @@ function diagnostic(lines: Mut<Lines>, e: Ref<CompileError>, path: string, text:
     const there = located(lines, path, text, e.sources, e.note.start, e.note.end);
     if (there !== undefined) related.push({ location: there, message: shown(e.note.message, e.names) });
   }
-  if (at !== undefined && at.uri === uri) return withRelated({ range: at.range, severity: 1, code: e.code, source: "fish", message: said(e, e.names) }, related);
+  if (at !== undefined && (anywhere || at.uri === uri)) {
+    let d: Diagnostic = { range: at.range, severity: 1, code: e.code, source: "fish", message: said(e, e.names) };
+    const fix = anywhere ? undefined : quickFix(lines, text, d);
+    if (fix !== undefined) d.data = fix;
+    return withRelated(d, related);
+  }
   const elsewhere = sourceOf(text, path, e.start, e.sources);
   const { line, col } = lines.locate(elsewhere.file, elsewhere.src, Math.min(elsewhere.offset, elsewhere.src.length));
   if (at !== undefined) related.unshift({ location: at, message: said(e, e.names) });
   return withRelated({ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }, severity: 1, code: e.code, source: "fish", message: `${elsewhere.file}:${line}:${col}: ${said(e, e.names)}` }, related);
+}
+
+// The quick fix of a diagnostic of the document `text`: an unused name renamed to start with `_`,
+// or a misspelled name replaced by the one its message suggests. The range of a misspelled member
+// or import spans more than the name, so the name it ends with is replaced, and only when it is the
+// one the suggestion is near.
+function quickFix(lines: Mut<Lines>, text: string, d: Ref<Diagnostic>): Quick | undefined {
+  const start = offsetOf(text, d.range.start);
+  const end = offsetOf(text, d.range.end);
+  const said = text.slice(start as i64, end as i64);
+  if (d.code === "W0001") {
+    const range = { start: position(lines, "", text, start), end: position(lines, "", text, end) };
+    return { title: `Rename to '_${said}'`, edit: { range, newText: "_" + said } };
+  }
+  const meant = /; did you mean '([^']+)'\?$/.exec(d.message);
+  const name = /#?[\w$]+$/.exec(said);
+  if (meant === null || name === null) return undefined;
+  const near = meant[1]!;
+  if (suggestion(name[0]!, [near]) !== near) return undefined;
+  const from = end - name[0]!.length;
+  const range = { start: position(lines, "", text, from), end: position(lines, "", text, end) };
+  return { title: `Change to '${near}'`, edit: { range, newText: near } };
 }
 
 // A diagnostic with its related places, when it has any.
@@ -247,12 +325,46 @@ function named(checked: Ref<Checked>, t: Type): string {
   return shown(written(checked.tables.typing.show(t), checked.tables.names), checked.tables.names);
 }
 
-// A hint after each fallible call and `await` in `text` within `range`, naming what it can throw.
-// A generic body's definition and its instances share nodes, so a place is hinted once. Places are
-// mapped through `sources`, so a body a kept check read again is hinted where it is written now.
-export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: string, range: Ref<Range>): Hint[] {
+// A hint after each fallible call and `await` in `text` within `range`, naming what it can throw,
+// and after the name of each unannotated `let` and `const` in the document, `m`, naming its type.
+// A generic body's definition and its instances share nodes, so a place is hinted once, with the
+// definition's types. Places are mapped through `sources`, so a body a kept check read again is
+// hinted where it is written now.
+export function hints(checked: Ref<Checked>, loaded: Ref<Loaded>, text: string, range: Ref<Range>): Hint[] {
+  const sources: Ref<Source[]> = loaded.sources;
   let found = new Map<usize, Hint>();
   let lines = new Lines();
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  let names = new Map<string, Span>();
+  if (loaded.modules.length > 0) unannotated(loaded.modules[0]!.statements, names);
+  let typed = new Map<string, [Type, boolean]>();
+  for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+    const instance = arenas.instanceOf(i as InstanceId);
+    const definition = !instance.concrete;
+    const body = bodyOf(arenas, instance);
+    // A body an edit checked again isn't in the module as first loaded, only in the arena.
+    if (here(sources, body.end) <= text.length) unannotated(body.body, names);
+    if (body.comptime === "const" && body.name.startsWith("const ")) settle(typed, `${body.start}:${body.name.slice(6)}`, instance.returns, definition);
+    for (const [node, local] of instance.locals.entries()) {
+      if (!checked.tables.declarations.has(node.id)) continue;
+      const l = arenas.localOf(local);
+      settle(typed, `${node.start}:${l.name}`, l.type, definition);
+    }
+  }
+  for (const [key, at] of names.entries()) {
+    const t = typed.get(key);
+    if (t === undefined) continue;
+    const end = here(sources, at.end);
+    if (end > text.length || found.has(end)) continue;
+    const place = position(lines, "", text, end);
+    if (!before(range.start, place) || !before(place, range.end)) continue;
+    const shown = named(checked, t![0]);
+    if (shown.toLowerCase() === text.slice(here(sources, at.start) as i64, end as i64).toLowerCase()) continue;
+    // TypeScript's length, past which its hints are cut short.
+    let hint: Hint = { position: place, label: ": " + (shown.length > 30 ? shown.slice(0, 27) + "..." : shown), paddingLeft: false };
+    if (shown.length > 30) hint.tooltip = shown;
+    found.set(end, hint);
+  }
   for (const instance of compiledOf(checked)) {
     for (const [at, raised] of instance.raises.entries()) {
       const end = here(sources, at.end);
@@ -354,6 +466,40 @@ function wordIn(text: string, first: usize, last: usize, name: string): usize | 
   return undefined;
 }
 
+// Records a binding's type under `key`, a generic definition's over its instances'.
+function settle(typed: Mut<Map<string, [Type, boolean]>>, key: string, type: Type, definition: boolean) {
+  const was = typed.get(key);
+  if (was !== undefined && (was![1] || !definition)) return;
+  typed.set(key, [type, definition]);
+}
+
+// Where the name of each declarator in `statements` worth a type hint is written, added to `out`,
+// keyed as the checker keys the binding: by the start of the statement it was split into, the
+// declarator's own for all but the first, or the declarator's for a top-level const, and the name.
+// As TypeScript does, a `const` whose value says its type, a literal, `new`, an object or an
+// assertion, isn't hinted.
+function unannotated(statements: Ref<Stmt[]>, out: Mut<Map<string, Span>>) {
+  for (const s of statements) {
+    walk({ of: "stmt", node: s }, (n) => {
+      if (n.of !== "stmt" || n.node.kind !== "let") return;
+      const st = n.node;
+      for (let i: usize = 0; i < st.declarations.length; i++) {
+        const d: Ref<Declarator> = st.declarations[i]!;
+        if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined) continue;
+        if (st.keyword === "const" && plain(d.init!)) continue;
+        out.set(`${d.start}:${d.target.name}`, { start: d.target.start, end: d.target.end });
+        if (i === 0) out.set(`${st.start}:${d.target.name}`, { start: d.target.start, end: d.target.end });
+      }
+    });
+  }
+}
+
+function plain(e: Ref<Expr>): boolean {
+  if (e.kind === "unary") return (e.op === "-" || e.op === "+") && (e.operand.kind === "int" || e.operand.kind === "float" || e.operand.kind === "bigint");
+  if (e.kind === "template") return e.exprs.length === 0;
+  return ["int", "float", "bigint", "string", "bool", "null", "new", "object", "as", "satisfies"].includes(e.kind);
+}
+
 // The layout of the type `shown` names in the document, as `fishc layout` prints it, in a block
 // to append to a hover; empty when it names no type with a layout, such as a type parameter.
 // It checks the document again, so it runs only when a hover asks.
@@ -416,6 +562,43 @@ export function references(index: Ref<Index>, path: string, text: string, offset
     if (at !== undefined) out.push(at!);
   }
   return out;
+}
+
+// The workspace edit renaming the declaration at `offset`, and every place naming it, to `to`, as
+// `{ changes }` by file; a shorthand, as in `{ x }`, keeps its key as `x: to`. Only places reading
+// the old name are edited. `refused` says why there is nothing to rename.
+export function renamed(index: Ref<Index>, path: string, text: string, offset: usize, to: string): { edit: string } | { refused: string } {
+  const decl = index.declAt(offset);
+  if (decl === undefined) return { refused: "there's no name here to rename" };
+  if (decl!.start >= STD_BASE) return { refused: "this name is declared in std, which can't be renamed" };
+  const at = sourceOf(text, path, decl!.start, index.files);
+  const old = at.src.slice(at.offset as i64, (at.offset + (decl!.end - decl!.start)) as i64);
+  if (!/^#?[A-Za-z_$][\w$]*$/.test(old)) return { refused: "there's no name here to rename" };
+  const valid = old.startsWith("#") ? /^#[A-Za-z_$][\w$]*$/.test(to) : /^[A-Za-z_$][\w$]*$/.test(to) && !isReserved(to);
+  if (!valid) return { refused: old.startsWith("#") ? `'${to}' isn't a private name like '${old}'; start it with '#'` : `'${to}' isn't a name '${old}' can be renamed to` };
+  let places: Declared[] = index.usesOf(decl!);
+  places.unshift(decl!);
+  let lines = new Lines();
+  let files = new Map<string, string[]>();
+  let seen = new Set<string>();
+  for (const p of places) {
+    if (p.start >= STD_BASE || p.end - p.start !== old.length) continue;
+    const there = sourceOf(text, path, p.start, index.files);
+    if (!there.src.startsWith(old, there.offset as i64)) continue;
+    const loc = located(lines, path, text, index.files, p.start, p.end)!;
+    const key = `${loc.uri}:${p.start}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const newText = index.shorthands.has(p.start) ? `${old}: ${to}` : to;
+    let edits: string[] = [];
+    const had = files.get(loc.uri);
+    if (had !== undefined) edits = had!;
+    edits.push(JSON.stringify({ range: loc.range, newText }));
+    files.set(loc.uri, edits);
+  }
+  let out: string[] = [];
+  for (const [uri, edits] of files) out.push(`${JSON.stringify(uri)}:[${edits.join(",")}]`);
+  return { edit: `{"changes":{${out.join(",")}}}` };
 }
 
 // `fishc type`: the type of the expression at 1-based `line` and `col` of `path`, whose text is
@@ -570,12 +753,297 @@ function sameFiles(a: Ref<Map<string, string>>, b: Ref<Map<string, string>>): bo
   return true;
 }
 
-// The edit formatting `text` makes: the whole document replaced, or none when it is formatted
-// already or doesn't parse.
-export function formatting(text: string): string {
+// A signature as LSP shows it: parameter labels are offsets into its label.
+type Signature = { label: string; documentation?: string; parameters: { label: [usize, usize] }[] };
+
+// A callee the cursor's call names: where the whole callee starts, as in `a.b.c` or `new C`, and
+// where its last name is.
+type Callee = { from: usize; nameStart: usize; nameEnd: usize; isNew: boolean };
+
+// The call the cursor at `offset` is inside, and how many of its arguments come before the cursor.
+// The document is read from its start, so a bracket in a string or comment is no bracket. The
+// innermost open `(` whose callee is a name is the call; a block's `{` ends the search, since a
+// call around a block doesn't take what is typed in it.
+function callAt(text: string, offset: usize): { callee: Callee; active: usize } | undefined {
+  let opens: usize[] = [];
+  let commas: usize[] = [];
+  let i: usize = 0;
+  while (i < offset) {
+    const c = text.charAt(i as i64);
+    const next = text.charAt((i + 1) as i64);
+    if (c === "/" && next === "/") {
+      const end = text.indexOf("\n", i as i64);
+      if (end < 0 || (end as usize) >= offset) return undefined;
+      i = end as usize;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      const end = text.indexOf("*/", (i + 2) as i64);
+      if (end < 0 || (end as usize) + 2 > offset) return undefined;
+      i = (end as usize) + 2;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      i = stringEnd(text, i, offset);
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") {
+      opens.push(i);
+      commas.push(0);
+    } else if ((c === ")" || c === "]" || c === "}") && opens.length > 0) {
+      const _open = opens.pop();
+      const _commas = commas.pop();
+    } else if (c === "," && commas.length > 0) commas[commas.length - 1] = commas[commas.length - 1]! + 1;
+    i++;
+  }
+  for (let k = opens.length; k > 0; k--) {
+    const open = opens[k - 1]!;
+    if (text.charAt(open as i64) === "{") {
+      const before = text.slice(0, open as i64).trimEnd();
+      if (before.endsWith(")") || before.endsWith("=>")) return undefined;
+      continue;
+    }
+    if (text.charAt(open as i64) !== "(") continue;
+    const callee = calleeBefore(text, open);
+    if (callee !== undefined) return { callee: callee!, active: commas[k - 1]! };
+  }
+  return undefined;
+}
+
+// Just past the string, template or character literal opening at `at`, or `limit` when it doesn't
+// close before it.
+function stringEnd(text: string, at: usize, limit: usize): usize {
+  const quote = text.charAt(at as i64);
+  let i = at + 1;
+  while (i < limit && text.charAt(i as i64) !== quote) i += text.charAt(i as i64) === "\\" ? 2 : 1;
+  return Math.min(i + 1, limit);
+}
+
+// The callee of the `(` at `open`, past any type arguments; undefined when it is a keyword, as in
+// `if (`, or a function's name in its declaration.
+function calleeBefore(text: string, open: usize): Callee | undefined {
+  let end = open;
+  while (end > 0 && /\s/.test(text.charAt((end - 1) as i64))) end--;
+  if (end > 0 && text.charAt((end - 1) as i64) === ">") {
+    let depth: usize = 0;
+    while (end > 0) {
+      const c = text.charAt((end - 1) as i64);
+      end--;
+      if (c === ">") depth++;
+      else if (c === "<") {
+        depth--;
+        if (depth === 0) break;
+      } else if (c === ";" || c === "{" || c === "}") return undefined;
+    }
+    while (end > 0 && /\s/.test(text.charAt((end - 1) as i64))) end--;
+  }
+  let start = end;
+  while (start > 0 && /[\w$#]/.test(text.charAt((start - 1) as i64))) start--;
+  if (start === end) return undefined;
+  const name = text.slice(start as i64, end as i64);
+  if (/^\d/.test(name) || isReserved(name)) return undefined;
+  const from = chainStart(text, end);
+  const before = text.slice(0, from as i64).trimEnd();
+  if (/\bfunction\s*\*?$/.test(before)) return undefined;
+  return { from, nameStart: start, nameEnd: end, isNew: /\bnew$/.test(before) };
+}
+
+// Just past the `)` closing the call the cursor at `offset` is in, or `offset` when nothing does.
+function callEnd(text: string, offset: usize): usize {
+  let depth: usize = 0;
+  let i = offset;
+  while (i < text.length) {
+    const c = text.charAt(i as i64);
+    if (c === '"' || c === "'" || c === "`") {
+      i = stringEnd(text, i, text.length);
+      continue;
+    }
+    if (c === "(" || c === "[" || c === "{") depth++;
+    else if (c === ")" || c === "]" || c === "}") {
+      if (depth === 0) return c === ")" ? i + 1 : offset;
+      depth--;
+    }
+    i++;
+  }
+  return offset;
+}
+
+// The signature help for the call the cursor at `offset` is in: a function's or a method's every
+// signature, or a class's constructors' after `new`. The document is read with the call cut down to
+// its callee, or to a method's receiver, whose type comes from checking it, as completion checks it
+// and sharing completion's kept check; a name, which a call being typed needs no check to find, is
+// looked up in the files the cut document loads. Each signature is read from its file's own parse,
+// where overload signatures are as written.
+/** @throws {Error | IoError} */
+export function signatureHelp(path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>): string {
+  const call = callAt(text, offset);
+  if (call === undefined) return "null";
+  const c: Ref<Callee> = call!.callee;
+  const name = text.slice(c.nameStart as i64, c.nameEnd as i64);
+  let objectEnd = c.nameStart;
+  const member = objectEnd > c.from;
+  if (member) {
+    objectEnd--;
+    if (objectEnd > 0 && text.charAt((objectEnd - 1) as i64) === "?") objectEnd--;
+  }
+  if (c.isNew && member) return "null";
+  const cut = text.slice(0, (member ? objectEnd : c.nameEnd) as i64) + text.slice(callEnd(text, offset) as i64);
+  let found: Signature[] = [];
+  if (member) {
+    let files = open.clone();
+    files.set(path, cut);
+    if (checkedFor(cachedSession(), path, files, last)) {
+      const object = typeEnding(last[0]!.index, c.from, objectEnd);
+      if (object !== undefined) found = methodSignatures(last[0]!.kept.checked, last[0]!.kept.loaded, object!, name);
+    }
+  }
+  if (found.length === 0) {
+    const owner = member ? text.slice(c.from as i64, objectEnd as i64) : name;
+    if (!/^[A-Za-z_$][\w$]*$/.test(owner)) return "null";
+    let loaded: Loaded | undefined = undefined;
+    try {
+      let compilation = newCompilation(cachedSession());
+      loaded = load(compilation, path, cut, (p) => open.get(p));
+    } catch (e) {
+      if (e instanceof CompileError) return "null";
+      throw e;
+    }
+    const src = declaringText(loaded!, owner);
+    if (src === undefined) return "null";
+    found = member ? signaturesIn(src!, owner, name, true) : c.isNew ? signaturesIn(src!, name, "constructor", false) : signaturesIn(src!, name, undefined, false);
+  }
+  if (found.length === 0) return "null";
+  let active: usize = 0;
+  for (let i: usize = 0; i < found.length; i++) {
+    if (found[i]!.parameters.length > call!.active) {
+      active = i;
+      break;
+    }
+  }
+  return JSON.stringify({ signatures: found, activeSignature: active, activeParameter: call!.active });
+}
+
+// The text of the file declaring `name` for the program's entry file: its own top-level
+// declaration, or the one it imports, followed through re-exports.
+function declaringText(loaded: Ref<Loaded>, name: string): string | undefined {
+  if (loaded.modules.length === 0) return undefined;
+  const decl = declaredFor(loaded.modules, loaded.sources, loaded.modules[0]!, name);
+  return decl === undefined ? undefined : textAt(loaded, decl!.start);
+}
+
+// The text now of the file holding the program's offset `at`.
+function textAt(loaded: Ref<Loaded>, at: usize): string | undefined {
+  let found: i64 = -1;
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const base = loaded.modules[i]!.base;
+    if (base <= at && (found < 0 || base > loaded.modules[found as usize]!.base)) found = i as i64;
+  }
+  if (found < 0) return undefined;
+  const m: Ref<Module> = loaded.modules[found as usize]!;
+  for (const s of loaded.sources) if (s.base === m.base) return s.src;
+  return m.src;
+}
+
+// The signatures of the method `name` a value of type `t` has: its class's, or the nearest class
+// it extends that declares one.
+function methodSignatures(checked: Ref<Checked>, loaded: Ref<Loaded>, t: Type, name: string): Signature[] {
+  const typing: Ref<Typing> = checked.tables.typing;
+  let at: Type = t;
+  const r = typing.recOf(at);
+  if (r?.kind === "ref") at = r.to;
+  const d = typing.recOf(at);
+  if (d?.kind === "dyn") at = d.of;
+  if (typing.kindOf(at) !== "class") return [];
+  const arenas: Ref<Arenas> = checked.tables.arenas;
+  let id: ClassId | undefined = undefined;
+  for (let c: usize = 1; c <= arenas.classCount(); c++) if (arenas.classOf(c as ClassId).type === at) id = c as ClassId;
+  while (id !== undefined) {
+    const info: Ref<ClassInfo> = arenas.classOf(id!);
+    const src = textAt(loaded, info.node.start);
+    if (info.node.name !== undefined && src !== undefined) {
+      const found = signaturesIn(src!, info.node.name!, name, false);
+      if (found.length > 0) return found;
+    }
+    id = info.base;
+  }
+  return [];
+}
+
+// The signatures `src` declares at its top level for the function `name`; or, given `member`, for
+// the class `name`'s methods of that name, its static ones when `statics`, or its constructors for
+// "constructor". With overload signatures the implementation's is left out, as TypeScript leaves it.
+function signaturesIn(src: string, name: string, member: string | undefined, statics: boolean): Signature[] {
+  let program: Stmt[] = [];
+  try {
+    program = parse(src, { last: 0 });
+  } catch (e) {
+    return [];
+  }
+  let overloads: Signature[] = [];
+  let bodies: Signature[] = [];
+  for (const s of program) collectSignatures(src, s, name, member, statics, overloads, bodies);
+  return overloads.length > 0 ? overloads : bodies;
+}
+
+function collectSignatures(src: string, s: Ref<Stmt>, name: string, member: string | undefined, statics: boolean, overloads: Mut<Signature[]>, bodies: Mut<Signature[]>): void {
+  if (s.kind === "export") {
+    collectSignatures(src, s.body, name, member, statics, overloads, bodies);
+    return;
+  }
+  if (member === undefined) {
+    if (s.kind !== "function" || s.name !== name) return;
+    const made = signatureOf(src, name, s.typeParams, s.params, s.returnType, s.doc);
+    if (s.body === undefined) overloads.push(made);
+    else bodies.push(made);
+    return;
+  }
+  if (s.kind !== "class" || s.name !== name) return;
+  for (const m of s.members) {
+    const made = memberSignature(src, m, name, member!, statics);
+    if (made === undefined) continue;
+    if ((m.kind === "method" || m.kind === "constructor") && m.body === undefined) overloads.push(made!);
+    else bodies.push(made!);
+  }
+}
+
+// The signature of the class `owner`'s member `m` when it is the method `member`, static when
+// `statics`, or a constructor when `member` is "constructor".
+function memberSignature(src: string, m: Ref<ClassMember>, owner: string, member: string, statics: boolean): Signature | undefined {
+  if (m.kind === "constructor") return member === "constructor" ? signatureOf(src, `new ${owner}`, [], m.params, undefined, m.doc) : undefined;
+  if (m.kind !== "method" || typeof m.name !== "string" || m.name !== member || m.modifiers.includes("static") !== statics) return undefined;
+  return signatureOf(src, member, m.typeParams, m.params, m.returnType, m.doc);
+}
+
+// `name<T>(params): ret`, written as the declaration writes each part; a `this` parameter is left out.
+function signatureOf(src: string, name: string, typeParams: Ref<TypeParam[]>, params: Ref<Param[]>, returnType: Ref<TypeNode | undefined>, doc: string | undefined): Signature {
+  let label = name;
+  if (typeParams.length > 0) label += "<" + typeParams.map((t) => spanText(src, t)).join(", ") + ">";
+  label += "(";
+  let parameters: { label: [usize, usize] }[] = [];
+  for (const p of params) {
+    if (p.pattern.kind === "ident" && p.pattern.name === "this") continue;
+    if (parameters.length > 0) label += ", ";
+    const start = label.length;
+    label += spanText(src, p);
+    parameters.push({ label: [start, label.length] });
+  }
+  label += ")";
+  if (returnType !== undefined) label += ": " + src.slice(returnType!.start as i64, returnType!.end as i64);
+  let made: Signature = { label, parameters };
+  if (doc !== undefined) made.documentation = doc!;
+  return made;
+}
+
+function spanText(src: string, n: Ref<Span>): string {
+  return src.slice(n.start as i64, n.end as i64);
+}
+
+// The edit formatting `text` makes, at `width` columns: the whole document replaced, or none when
+// it is formatted already or doesn't parse.
+export function formatting(text: string, width: i64 = 80): string {
   let formatted = "";
   try {
-    formatted = format(text);
+    formatted = format(text, width);
   } catch (e) {
     return "null";
   }
@@ -642,6 +1110,18 @@ export function selectionRanges(text: string, at: Ref<Position[]>): string {
   return `[${out.join(",")}]`;
 }
 
+// The `[fmt] width` of the package holding `path`, or 80 when there is none or its manifest
+// doesn't load: a broken manifest shouldn't stop the editor formatting.
+function formatWidth(path: string): i64 {
+  try {
+    const found = findManifest(dirname(path));
+    if (found === undefined) return 80;
+    return loadManifest(found!).fmtWidth ?? 80;
+  } catch (_e) {
+    return 80;
+  }
+}
+
 // "Run" and "Debug" lenses above `main` and "Run test" and "Debug test" above each test, whose
 // commands the editor runs as `fishc run` and `fishc test <name>`, or builds with `-g` and starts
 // a debugger on; a document that doesn't parse has none.
@@ -682,6 +1162,233 @@ export function lenses(path: string, text: string): string {
     out.push({ range, command: { title: "Explain borrows", command: "fsh.explainBorrows", arguments: [path, f.name] } });
   }
   return JSON.stringify(out);
+}
+
+// An entry of a document's outline, LSP's `DocumentSymbol`; a class's and an enum's have their
+// members as `children`.
+type Outlined = { name: string; detail: string; kind: i64; range: Range; selectionRange: Range; children?: Outlined[] };
+
+// LSP's symbol kinds.
+const CLASS = 5;
+const METHOD = 6;
+const PROPERTY = 7;
+const FIELD = 8;
+const CONSTRUCTOR = 9;
+const ENUM = 10;
+const INTERFACE = 11;
+const FUNCTION = 12;
+const ENUM_MEMBER = 22;
+
+// The outline of `text` from its parse alone: its functions, classes with their members, statics
+// included, enums with theirs, interfaces and type aliases. Overload signatures fold into one entry
+// with the implementation after them, as TypeScript's outline shows them. A document that doesn't
+// parse has none.
+export function outline(text: string): string {
+  return JSON.stringify(outlined(text));
+}
+
+function outlined(text: string): Outlined[] {
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, { last: 0 });
+  } catch (e) {
+    return [];
+  }
+  let lines = new Lines();
+  let out: Outlined[] = [];
+  let overloads = new Overloads();
+  for (const s of program) outlineOf(text, lines, s, out, overloads);
+  return out;
+}
+
+// LSP's `SymbolInformation`: a declaration found by `workspace/symbol`.
+type Found = { name: string; kind: i64; location: Location; containerName?: string };
+
+// The `workspace/symbol` answer: every declaration of the outlines of `files`, text by path, whose
+// name matches `query`, files in path order, a class's and an enum's members named in them.
+// ponytail: every file is parsed again on each request; keep outlines by text if large workspaces lag.
+export function workspaceSymbols(files: Ref<Map<string, string>>, query: string): string {
+  let paths: string[] = [];
+  for (const [path, _text] of files) paths.push(path);
+  paths.sort();
+  const wanted = query.toLowerCase();
+  let out: Found[] = [];
+  for (const path of paths) {
+    const uri = pathToFileURL(path).href;
+    for (const e of outlined(files.get(path)!)) {
+      if (matches(e.name, wanted)) out.push({ name: e.name, kind: e.kind, location: { uri, range: e.range.clone() } });
+      if (e.children === undefined) continue;
+      for (const c of e.children!) if (matches(c.name, wanted)) out.push({ name: c.name, kind: c.kind, location: { uri, range: c.range.clone() }, containerName: e.name });
+    }
+  }
+  return JSON.stringify(out);
+}
+
+// Whether `query`'s characters, lowercase, appear in `name` in order, as editors filter symbols.
+function matches(name: string, query: string): boolean {
+  const lower = name.toLowerCase();
+  let at: i64 = 0;
+  for (const ch of query) {
+    at = lower.indexOf(ch, at);
+    if (at < 0) return false;
+    at += ch.length as i64;
+  }
+  return true;
+}
+
+// The path a `file:` URI names, or undefined for any other URI.
+function pathOf(uri: string): string | undefined {
+  if (!uri.startsWith("file:")) return undefined;
+  try {
+    return fileURLToPath(uri);
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// The text of the file at `path`, or undefined when it can't be read.
+function textOf(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// The `.fsh` files under `dir` and the directories below it, by path, but for hidden directories
+// and `node_modules`.
+function fshFilesUnder(dir: string, out: Mut<string[]>): void {
+  let names: string[] = [];
+  try {
+    names = readdirSync(dir);
+  } catch (_e) {
+    return;
+  }
+  for (const name of names) {
+    const path = join(dir, name);
+    let directory = false;
+    try {
+      const st = lstatSync(path);
+      if (st.isFile() && name.endsWith(".fsh")) out.push(path);
+      directory = st.isDirectory();
+    } catch (_e) {
+      continue;
+    }
+    if (directory && !name.startsWith(".") && name !== "node_modules") fshFilesUnder(path, out);
+  }
+}
+
+function outlineOf(text: string, lines: Mut<Lines>, s: Ref<Stmt>, out: Mut<Outlined[]>, overloads: Mut<Overloads>): void {
+  if (s.kind === "export" || s.kind === "declare") {
+    outlineOf(text, lines, s.body, out, overloads);
+    return;
+  }
+  if (s.kind === "exportDefault") {
+    if (s.declaration !== undefined) outlineOf(text, lines, s.declaration!, out, overloads);
+    return;
+  }
+  if (s.kind === "function") {
+    const name = s.name === "" ? "default" : s.name;
+    overloads.add(out, entry(text, lines, name, signatureOf(text, "", s.typeParams, s.params, s.returnType, undefined).label, FUNCTION, s), s.body !== undefined);
+    return;
+  }
+  overloads.close();
+  if (s.kind === "class") {
+    let made = entry(text, lines, s.name ?? "default", "", CLASS, s);
+    let children: Outlined[] = [];
+    let inner = new Overloads();
+    for (const m of s.members) memberOf(text, lines, m, children, inner);
+    made.children = children;
+    out.push(made);
+  } else if (s.kind === "enum") {
+    let made = entry(text, lines, s.name, "", ENUM, s);
+    let children: Outlined[] = [];
+    for (const m of s.members) children.push(entry(text, lines, m.name, "", ENUM_MEMBER, m));
+    made.children = children;
+    out.push(made);
+  } else if (s.kind === "interface") {
+    out.push(entry(text, lines, s.name, "", INTERFACE, s));
+  } else if (s.kind === "typeAlias") {
+    // typescript-language-server gives a type alias the class kind; LSP has none of its own.
+    out.push(entry(text, lines, s.name, "", CLASS, s));
+  }
+}
+
+// A class member's entry: its constructor, methods, fields and accessors, static or not. A member
+// with a computed name, an index signature and a static block have none.
+function memberOf(text: string, lines: Mut<Lines>, m: Ref<ClassMember>, out: Mut<Outlined[]>, overloads: Mut<Overloads>): void {
+  const statics = m.modifiers.includes("static") ? "static " : "";
+  if (m.kind === "constructor") {
+    overloads.add(out, entry(text, lines, "constructor", signatureOf(text, "", [], m.params, undefined, undefined).label, CONSTRUCTOR, m), m.body !== undefined);
+    return;
+  }
+  if (m.kind === "method" && typeof m.name === "string") {
+    overloads.add(out, entry(text, lines, m.name, statics + signatureOf(text, "", m.typeParams, m.params, m.returnType, undefined).label, METHOD, m), m.body !== undefined);
+    return;
+  }
+  overloads.close();
+  if (m.kind === "field" && typeof m.name === "string") {
+    out.push(entry(text, lines, m.name, statics + (m.type === undefined ? "" : text.slice(m.type!.start as i64, m.type!.end as i64)), FIELD, m));
+  } else if ((m.kind === "get" || m.kind === "set") && typeof m.name === "string") {
+    out.push(entry(text, lines, m.name, statics + m.kind, PROPERTY, m));
+  }
+}
+
+// An entry spanning the declaration `at`, with its name selected where it is first written in it.
+function entry(text: string, lines: Mut<Lines>, name: string, detail: string, kind: i64, at: Ref<Span>): Outlined {
+  const named = nameStart(text, name, at.start, at.end);
+  const range = { start: position(lines, "", text, at.start), end: position(lines, "", text, at.end) };
+  const selectionRange = { start: position(lines, "", text, named), end: position(lines, "", text, Math.min(named + name.length, at.end)) };
+  return { name, detail, kind, range, selectionRange };
+}
+
+// Where `name` is first written as a whole word in `text` between `from` and `to`, or `from`.
+function nameStart(text: string, name: string, from: usize, to: usize): usize {
+  let at = text.indexOf(name, from as i64);
+  while (at >= 0 && (at as usize) + name.length <= to) {
+    if (!/[\w$#]/.test(text.charAt(at - 1)) && !/[\w$]/.test(text.charAt(at + (name.length as i64)))) return at as usize;
+    at = text.indexOf(name, at + 1);
+  }
+  return from;
+}
+
+// A run of overload signatures, which have no body, and the implementation after them, folded
+// into the entry of the first: its range grown over each, its detail the first's signature and
+// how many more signatures there are.
+class Overloads {
+  open: boolean;
+  signatures: usize;
+  first: string;
+
+  constructor() {
+    this.open = false;
+    this.signatures = 0;
+    this.first = "";
+  }
+
+  // Adds `made` to `entries`, or folds it into the last of them.
+  add(this: Mut<this>, entries: Mut<Outlined[]>, made: Outlined, bodied: boolean): void {
+    const n = entries.length;
+    if (this.open && n > 0 && entries[n - 1]!.name === made.name && entries[n - 1]!.kind === made.kind) {
+      entries[n - 1]!.range.end = made.range.end;
+      if (!bodied) {
+        this.signatures += 1;
+        const more = this.signatures - 1;
+        entries[n - 1]!.detail = `${this.first} (+${more} overload${more === 1 ? "" : "s"})`;
+      }
+      this.open = !bodied;
+      return;
+    }
+    this.open = !bodied;
+    this.signatures = 1;
+    this.first = made.detail;
+    entries.push(made);
+  }
+
+  // Ends a run, since a declaration of another kind came between.
+  close(this: Mut<this>): void {
+    this.open = false;
+  }
 }
 
 // The errors that are what an explanation shows rather than what stops it.
@@ -770,16 +1477,42 @@ function failed(message: string) {
 function notify(method: string, params: string) {
   send(`{"jsonrpc":"2.0","method":${JSON.stringify(method)},"params":${params}}`);
 }
+// The programs the package at `root` builds, or each package of the workspace there: each one's
+// `entry` and `lib`, those that exist. A manifest that doesn't load gives nothing; checking one of
+// its files reports it.
+function programsUnder(root: string): string[] {
+  let dirs: string[] = [];
+  try {
+    const workspace = readWorkspace(join(root, MANIFEST));
+    for (const m of workspace.members) dirs.push(m.dir);
+  } catch (_e) {
+    const found = findManifest(root);
+    if (found !== undefined) dirs.push(dirname(found!));
+  }
+  let out: string[] = [];
+  for (const dir of dirs) {
+    try {
+      const m = loadManifest(join(dir, MANIFEST));
+      for (const f of [m.entry, m.lib]) {
+        const path = resolve(m.dir, f);
+        if (existsSync(path) && !out.includes(path)) out.push(path);
+      }
+    } catch (_e) {
+      continue;
+    }
+  }
+  return out;
+}
 
 // What a request gives: its result's JSON, or an error with its code.
 type Reply = { result: string } | { code: i64; message: string };
 
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
-  textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
+  textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true, renameProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
   foldingRangeProvider: true, selectionRangeProvider: true,
-  codeActionProvider: { codeActionKinds: ["quickfix", "refactor.extract"], resolveProvider: true },
+  codeActionProvider: { codeActionKinds: ["quickfix", "refactor.extract"], resolveProvider: true }, signatureHelpProvider: { triggerCharacters: ["(", ","] }, documentSymbolProvider: true, workspaceSymbolProvider: true,
   semanticTokensProvider: { legend: { tokenTypes: ["variable", "parameter"], tokenModifiers: ["declaration", "readonly", "mutable", "mutableBorrow"] }, full: true },
 };
 
@@ -792,6 +1525,9 @@ const EXPLAIN = "fsh.explain";
 // the open documents leaves one alone while they read the same, whether or not its check is held.
 type Settled = { text: string; contents: Map<string, string | undefined> };
 
+// The diagnostics a document's last check published, and the text it checked.
+type Published = { text: string; diagnostics: Diagnostic[] };
+
 // A document checked cleanly: which one, the text it was checked with, the check itself, which the
 // next check of the same document starts from, and the index hover, definition and references read
 // from it, made when one first asks, in an array since it is made after the check is held.
@@ -799,6 +1535,10 @@ export type Held = { uri: string; text: string; kept: Kept; index: Index[] };
 
 // A document whose check failed: the text checked, and the moves its use-after-move errors name.
 type Broken = { text: string; moves: Hint[] };
+
+// A program of the workspace's packages: its entry, its last clean check, the files its last check
+// read as they read then, and what that check found, by file URI.
+type Program = { entry: string; kept?: Kept; read?: Map<string, string | undefined>; files: Map<string, Diagnostic[]> };
 
 // How many documents' checks are held, the least recently checked dropped first, so editing across
 // a few open files keeps each one's check incremental while memory stays bounded.
@@ -813,9 +1553,9 @@ class Server {
   held: Held[];
   settled: Map<string, Settled>;
   broken: Map<string, Broken>;
-  // The diagnostics last published for each Fish document, and the text they were for.
-  published: Map<string, { text: string; diagnostics: Diagnostic[] }>;
   completed: Completed[];
+  // The diagnostics last published for each open document, with the text they were found in.
+  published: Map<string, Published>;
   changed: boolean;
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
   // for them again when either is turned on or off.
@@ -824,17 +1564,26 @@ class Server {
   refreshHints: boolean;
   refreshLenses: boolean;
   refreshes: i64;
+  // The folders of the workspace, whose `.fsh` files `workspace/symbol` searches.
+  roots: string[];
+  // The programs of the packages in those folders, checked whole so closed files get diagnostics,
+  // and the diagnostics last published from them, as JSON by the URI of a file no document has open.
+  programs: Program[];
+  fromPrograms: Map<string, string>;
   // Whether the client resolves a code action's edit once it is picked.
   resolvesEdits: boolean;
 
   constructor() {
+    this.roots = [];
+    this.programs = [];
+    this.fromPrograms = new Map<string, string>();
     this.shutdown = false;
     this.documents = new Map<string, string>();
     this.held = [];
     this.settled = new Map<string, Settled>();
     this.broken = new Map<string, Broken>();
-    this.published = new Map<string, { text: string; diagnostics: Diagnostic[] }>();
     this.completed = [];
+    this.published = new Map<string, Published>();
     this.changed = false;
     this.inlayHints = true;
     this.codeLens = true;
@@ -947,6 +1696,56 @@ class Server {
     this.changed = false;
     const uris = [...this.documents.keys()];
     for (const uri of uris) this.check(uri, true);
+    this.checkPrograms();
+  }
+
+  // Checks each program of the workspace's packages that a file it read changed in, and publishes
+  // what they found in the files no document has open, when it differs from what was published.
+  checkPrograms(this: Mut<this>) {
+    let open = new Map<string, string>();
+    // The open documents by the URI a check names their files with, which may spell it otherwise.
+    let shownAs = new Set<string>();
+    for (const [u, t] of this.documents) {
+      const path = pathOf(u);
+      if (path === undefined) continue;
+      open.set(resolve(path!), t);
+      shownAs.add(pathToFileURL(resolve(path!)).href);
+    }
+    let merged = new Map<string, Diagnostic[]>();
+    let rest: Program[] = [];
+    while (this.programs.length > 0) {
+      let p = this.programs.shift()!;
+      let stale = true;
+      try {
+        stale = p.read === undefined || !unchanged(p.read!, open);
+      } catch (_e) {
+        stale = true;
+      }
+      if (stale) {
+        try {
+          const found = packageDiagnostics(cachedSession(), p.entry, open.clone(), p.kept);
+          p = { entry: p.entry, kept: found.kept, read: found.read, files: found.files };
+        } catch (e) {
+          failed(`fishc couldn't check ${p.entry}: ${(e as { message: string }).message}`);
+          p = { entry: p.entry, files: new Map<string, Diagnostic[]>() };
+        }
+      }
+      // A file two programs read shows the problems either found, not both.
+      for (const [uri, ds] of p.files) if (!merged.has(uri) || (merged.get(uri)!.length === 0 && ds.length > 0)) merged.set(uri, ds.clone());
+      rest.push(p);
+    }
+    this.programs = rest;
+    for (const uri of [...this.fromPrograms.keys()]) if (!merged.has(uri) || shownAs.has(uri)) {
+      if (!shownAs.has(uri)) notify("textDocument/publishDiagnostics", `{"uri":${JSON.stringify(uri)},"diagnostics":[]}`);
+      this.fromPrograms.delete(uri);
+    }
+    for (const [uri, ds] of merged) {
+      if (shownAs.has(uri)) continue;
+      const json = JSON.stringify(ds);
+      if (this.fromPrograms.get(uri) === json) continue;
+      notify("textDocument/publishDiagnostics", `{"uri":${JSON.stringify(uri)},"diagnostics":${json}}`);
+      this.fromPrograms.set(uri, json);
+    }
   }
 
   /** @throws {Error} */
@@ -1062,23 +1861,42 @@ class Server {
     return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));
   }
 
-  // Completion, formatting, code lenses, folding and selection ranges, which read the document's
-  // text as it is now.
+  // Rename, at the request's position in the held check's document.
+  renaming(this: Mut<this>, params: Ref<Params>): Reply {
+    const uri = params.textDocument?.uri ?? "";
+    const at: Ref<Position | undefined> = params.position;
+    const to = params.newName;
+    if (at === undefined || to === undefined) return { code: -32602, message: "a rename needs a position and a new name" };
+    if (!this.current(uri)) return { code: -32602, message: "the document doesn't check cleanly yet, so its names can't be renamed" };
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    try {
+      const done = renamed(held.index[0]!, fileURLToPath(uri), held.text, offsetOf(held.text, at!), to!);
+      if ("refused" in done) return { code: -32602, message: done.refused };
+      return { result: done.edit };
+    } catch (e) {
+      return { code: -32603, message: `fishc couldn't rename in '${uri}': ${(e as { message: string }).message}` };
+    }
+  }
+
+  // Completion, signature help, formatting, code lenses, the outline, folding and selection ranges,
+  // which read the document's text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
     if (text === undefined || !uri.startsWith("file:")) return "null";
     try {
       const path = resolve(fileURLToPath(uri));
-      if (method === "textDocument/formatting") return formatting(text!);
+      if (method === "textDocument/formatting") return formatting(text!, formatWidth(path));
       if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
       if (method === "textDocument/foldingRange") return foldingRanges(text!);
       const positions: Ref<Position[] | undefined> = params.positions;
       if (method === "textDocument/selectionRange") return positions === undefined ? "null" : selectionRanges(text!, positions!);
+      if (method === "textDocument/documentSymbol") return outline(text!);
       const at: Ref<Position | undefined> = params.position;
       if (at === undefined) return "null";
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
+      if (method === "textDocument/signatureHelp") return signatureHelp(path, text!, offsetOf(text!, at!), open, this.completed);
       const i = this.heldAt(uri);
       let held: Held[] = i < 0 ? [] : this.held.splice(i, 1);
       const answer = complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed, held);
@@ -1118,31 +1936,84 @@ class Server {
     }
   }
 
-  // "Explain" for each diagnostic in the range whose code `fishc explain` knows, opening its whole
-  // explanation, then "Extract function" for a selection of statements. Making that edit checks the
-  // program twice, so a client that resolves actions is given the action alone, and the edit once
-  // it is picked.
-  actions(params: Ref<Params>): Reply {
+  // The code actions for the request's range: quick fixes, "Explain" for each diagnostic there,
+  // then "Extract function".
+  actions(this: Mut<this>, params: Ref<Params>): Reply {
+    const all = [...this.quickFixes(params), ...this.explanations(params), ...this.extraction(params)];
+    return { result: "[" + all.join(",") + "]" };
+  }
+
+  // The quick fixes of the diagnostics published for the document at `uri` that touch the request's
+  // range, checking the document first when it changed since they were, each as JSON.
+  quickFixes(this: Mut<this>, params: Ref<Params>): string[] {
     const uri = params.textDocument?.uri ?? "";
-    const text = this.documents.get(uri);
     const range: Ref<Range | undefined> = params.range;
-    if (text === undefined || range === undefined || !uri.startsWith("file:")) return { result: "[]" };
+    const text = this.documents.get(uri);
+    if (range === undefined || text === undefined) return [];
+    const now = text!;
+    if (this.published.get(uri)?.text !== now) this.check(uri, false);
+    const last = this.published.get(uri);
+    if (last === undefined || last!.text !== now) return [];
+    let out: string[] = [];
+    for (const d of last!.diagnostics) {
+      if (d.data === undefined || !before(range.start, d.range.end) || !before(d.range.start, range.end)) continue;
+      const fix: Ref<Quick> = d.data!;
+      out.push(`{"title":${JSON.stringify(fix.title)},"kind":"quickfix","isPreferred":true,"diagnostics":[${JSON.stringify(d)}],"edit":{"changes":{${JSON.stringify(uri)}:[${JSON.stringify(fix.edit)}]}}}`);
+    }
+    return out;
+  }
+
+  // Searches the folder `uri` names for symbols, when it names one on disk.
+  root(this: Mut<this>, uri: string): void {
+    const path = pathOf(uri);
+    if (path !== undefined) this.roots.push(path!);
+  }
+
+  // The workspace's declarations matching `query`: its folders' files as disk holds them, with the
+  // open documents, wherever they are, as they read now.
+  symbols(this: Ref<this>, query: string): string {
+    let found: string[] = [];
+    for (const root of this.roots) fshFilesUnder(root, found);
+    let files = new Map<string, string>();
+    for (const path of found) {
+      const text = textOf(path);
+      if (text !== undefined) files.set(resolve(path), text!);
+    }
+    for (const [u, t] of this.documents) {
+      const path = pathOf(u);
+      if (path !== undefined && path!.endsWith(".fsh")) files.set(resolve(path!), t.clone());
+    }
+    return workspaceSymbols(files, query);
+  }
+
+  // "Explain" for each diagnostic in the request's range whose code `fishc explain` knows, opening
+  // its whole explanation.
+  explanations(params: Ref<Params>): string[] {
+    const uri = params.textDocument?.uri ?? "";
+    const range: Ref<Range | undefined> = params.range;
+    if (this.documents.get(uri) === undefined || range === undefined || !uri.startsWith("file:")) return [];
     let out: string[] = [];
     for (const d of this.explainable(uri, range!.start, range!.end)) {
       const title = `Explain ${d.code}: ${CODES[d.code]!.title}`;
       out.push(JSON.stringify({ title, kind: "quickfix", diagnostics: [d.clone()], command: { title, command: EXPLAIN, arguments: [d.code] } }));
     }
+    return out;
+  }
+
+  // "Extract function" for a selection of statements. Making its edit checks the program twice, so
+  // a client that resolves actions is given the action alone, and the edit once it is picked.
+  extraction(params: Ref<Params>): string[] {
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    const range: Ref<Range | undefined> = params.range;
+    if (text === undefined || range === undefined || !uri.startsWith("file:")) return [];
     const start = offsetOf(text!, range!.start);
     const end = offsetOf(text!, range!.end);
-    if (end > start && extractable(text!, start, end)) {
-      if (this.resolvesEdits) out.push(JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }));
-      else {
-        const made = this.extracted(uri, start, end);
-        if ("reason" in made) out.push(JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }));
-        else out.push(`{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}`);
-      }
-    }
-    return { result: `[${out.join(",")}]` };
+    if (end <= start || !extractable(text!, start, end)) return [];
+    if (this.resolvesEdits) return [JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } })];
+    const made = this.extracted(uri, start, end);
+    if ("reason" in made) return [JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } })];
+    return [`{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}`];
   }
 
   // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
@@ -1185,7 +2056,7 @@ class Server {
       if (!this.inlayHints || range === undefined) return { result: "[]" };
       if (!this.current(uri)) return { result: JSON.stringify(this.brokenMoves(uri, range)) };
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
-      let out = hints(h.kept.checked, h.kept.loaded.sources, h.text, range);
+      let out = hints(h.kept.checked, h.kept.loaded, h.text, range);
       for (const m of moveHints(h.kept.checked, h.kept.loaded.sources, h.text, range)) out.push({ ...m });
       return { result: JSON.stringify(out) };
     }
@@ -1196,8 +2067,9 @@ class Server {
       return { result: JSON.stringify({ data: semanticTokens(h.kept.checked, h.kept.loaded.sources, h.text) }) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
-    if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/completion" || method === "textDocument/signatureHelp" || method === "textDocument/formatting" || method === "textDocument/codeLens" || method === "textDocument/documentSymbol") return { result: this.edited(method, params) };
     if (method === "textDocument/foldingRange" || method === "textDocument/selectionRange") return { result: this.edited(method, params) };
+    if (method === "textDocument/rename") return this.renaming(params);
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "fish/explain") {
       const code = params.code ?? "";
@@ -1205,6 +2077,7 @@ class Server {
       if (text === undefined) return { code: -32602, message: `'${code}' isn't a code fishc explains; 'fishc explain' lists them` };
       return { result: JSON.stringify({ text: text! }) };
     }
+    if (method === "workspace/symbol") return { result: this.symbols(params.query ?? "") };
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
     if (method === "initialize") {
@@ -1214,6 +2087,12 @@ class Server {
       if (options !== undefined) this.configure(options!);
       this.refreshHints = params.capabilities?.workspace?.inlayHint?.refreshSupport === true;
       this.refreshLenses = params.capabilities?.workspace?.codeLens?.refreshSupport === true;
+      const folders: Ref<{ uri: string }[] | null | undefined> = params.workspaceFolders;
+      if (Array.isArray(folders)) for (const f of folders) this.root(f.uri);
+      const root = params.rootUri;
+      if (this.roots.length === 0 && root !== undefined && root !== null) this.root(root!);
+      for (const r of this.roots) for (const entry of programsUnder(r)) if (!this.programs.some((p) => p.entry === entry)) this.programs.push({ entry, files: new Map<string, Diagnostic[]>() });
+      this.changed = this.programs.length > 0;
       const resolving: Ref<{ properties: string[] } | undefined> = params.capabilities?.textDocument?.codeAction?.resolveSupport;
       this.resolvesEdits = resolving !== undefined && resolving!.properties.includes("edit");
       return { result: JSON.stringify({ capabilities: CAPABILITIES, serverInfo: { name: "fishc" } }) };

@@ -16,8 +16,9 @@ import { cacheDir } from "./target.fsh";
 
 // A Fish package of a program: its manifest, its real directory, the packages its dependencies
 // name, by the names it imports them under, each by its directory, and for one from git, the
-// commit it was fetched at.
-export type Package = { manifest: Manifest; dir: string; deps: Map<string, string>; git?: { url: string; commit: string }; registry?: { url: string; version: string; unsafe: boolean } };
+// commit it was fetched at. `devDeps` is its dev-dependencies the same way, resolved only for the
+// program's own packages, and only its tests import them.
+export type Package = { manifest: Manifest; dir: string; deps: Map<string, string>; devDeps: Map<string, string>; git?: { url: string; commit: string }; registry?: { url: string; version: string; unsafe: boolean } };
 
 // Where in which manifest a dependency is written, for an error about it.
 type Blame = { file: string; start: usize; end: usize };
@@ -36,8 +37,8 @@ function refused(at: Ref<Blame>, key: string, args: string[]): CompileError {
 }
 
 // A registry dependency of one of the program's own packages, by the package's place, and where
-// it is written.
-type Wanted = { pkg: usize; name: string; version: string; blame: Blame };
+// it is written; `dev` when it is a dev-dependency.
+type Wanted = { pkg: usize; name: string; version: string; blame: Blame; dev: boolean };
 
 // A registry package resolution chose: from the index, with its listed dependencies, or from the
 // lock and cache, whose own manifest was checked against the index when it was first unpacked.
@@ -54,6 +55,8 @@ class Resolver {
   lockDir: string = "";
   // `--offline`: what isn't in the cache is refused rather than fetched.
   offline = false;
+  // The directories of the program's own packages: the one built and its workspace's members.
+  own = new Set<string>();
 
   add(this: Mut<this>, pkg: Package): usize {
     const at = this.packages.length;
@@ -67,19 +70,23 @@ class Resolver {
   }
 
   // Each package's dependencies come from its own manifest; a package reached twice from the
-  // same place is one package.
+  // same place is one package. One of the program's own packages brings its dev-dependencies too.
   /** @throws {CompileError | Error | IoError} */
   visit(this: Mut<this>, at: usize, path: usize[]): void {
-    const deps = [...this.packages[at]!.manifest.dependencies];
+    const dev = this.own.has(this.packages[at]!.dir);
+    let deps: [Dependency, boolean][] = [];
+    for (const d of this.packages[at]!.manifest.dependencies) deps.push([d.clone(), false]);
+    const devs: Ref<Dependency[] | undefined> = this.packages[at]!.manifest.devDependencies;
+    if (dev && devs !== undefined) for (const d of devs) deps.push([d.clone(), true]);
     const here = this.packages[at]!.dir;
     const pkgName = this.packages[at]!.manifest.name;
     const fromGit = this.packages[at]!.git !== undefined;
-    for (const dep of deps) {
+    for (const [dep, isDev] of deps) {
       const blame: Blame = { file: join(here, MANIFEST), start: dep.start, end: dep.end };
       // What a commit pins can't reach past it to files on this machine.
       if (fromGit && "path" in dep) throw refused(blame, "dependencies.gitPath", [pkgName]);
       if ("version" in dep) {
-        this.wanted.push({ pkg: at, name: dep.name, version: dep.version, blame });
+        this.wanted.push({ pkg: at, name: dep.name, version: dep.version, blame, dev: isDev });
         continue;
       }
       let dir = "";
@@ -115,14 +122,15 @@ class Resolver {
         named(manifest.name, dir, dep.name, here, blame);
         const other = this.byName.get(dep.name);
         if (other !== undefined) throw refused(blame, "dependencies.twoPlaces", [dep.name, relative(here, this.packages[other]!.dir), relative(here, dir)]);
-        const made = this.add({ manifest, dir, deps: new Map<string, string>(), git });
+        const made = this.add({ manifest, dir, deps: new Map<string, string>(), devDeps: new Map<string, string>(), git });
         this.byName.set(dep.name, made);
         this.visit(made, chain);
         found = made;
       }
       named(this.packages[found]!.manifest.name, this.packages[found]!.dir, dep.name, here, blame);
       const target = this.packages[found]!.dir;
-      this.packages[at]!.deps.set(dep.name, target);
+      if (isDev) this.packages[at]!.devDeps.set(dep.name, target);
+      else this.packages[at]!.deps.set(dep.name, target);
     }
   }
 
@@ -205,7 +213,7 @@ class Resolver {
         for (const [n, r] of listed) if (declared.get(n) !== r) differ = true;
         if (differ) throw blamed(first, new Error(`the registry lists other dependencies for '${entry.name}' ${entry.text} than its own ${MANIFEST} declares`), entry.name);
       }
-      const at = this.add({ manifest, dir, deps: new Map<string, string>(), registry: { url, version: entry.text, unsafe: entry.unsafe } });
+      const at = this.add({ manifest, dir, deps: new Map<string, string>(), devDeps: new Map<string, string>(), registry: { url, version: entry.text, unsafe: entry.unsafe } });
       made.set(entry.name, at);
       this.byName.set(entry.name, at);
     }
@@ -218,7 +226,8 @@ class Resolver {
     }
     for (const w of this.wanted) {
       const target = this.packages[made.get(w.name)!]!.dir;
-      this.packages[w.pkg]!.deps.set(w.name, target);
+      if (w.dev) this.packages[w.pkg]!.devDeps.set(w.name, target);
+      else this.packages[w.pkg]!.deps.set(w.name, target);
     }
     // As with path and git packages, registry packages can't depend on each other in a cycle.
     let visiting: string[] = [];
@@ -243,10 +252,10 @@ class Resolver {
 // The packages a program whose entry is `entry` is built from, the one holding the entry first,
 // or none when no `fish.toml` is at or above it. Each package's dependencies come from its own
 // manifest; a package reached twice from the same place is one package. `locking` says how the
-// lockfile may change.
+// lockfile may change. Without `dev`, what only the first package's dev-dependencies reach is left out.
 /** @throws {CompileError | Error | IoError} */
-export function resolvePackages(entry: string, locking: Ref<Locking>): Package[] | undefined {
-  const r = resolved(entry, locking);
+export function resolvePackages(entry: string, locking: Ref<Locking>, dev = true): Package[] | undefined {
+  const r = resolved(entry, locking, dev);
   return r === undefined ? undefined : r.packages;
 }
 
@@ -271,7 +280,7 @@ export function packageLinks(packages: Ref<Package[] | undefined>, given: Ref<st
 
 // The packages, as resolvePackages gives them, and the lock as it was and as it is now.
 /** @throws {CompileError | Error | IoError} */
-function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; lock: Written } | undefined {
+function resolved(entry: string, locking: Ref<Locking>, dev = true): { packages: Package[]; lock: Written } | undefined {
   const file = findManifest(dirname(resolve(entry)));
   if (file === undefined) return undefined;
   let r = new Resolver();
@@ -279,21 +288,22 @@ function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; 
   const manifest = loadManifest(file);
   const name = manifest.name;
   const dir = realpathSync(dirname(file));
-  const root = r.add({ manifest, dir, deps: new Map<string, string>() });
+  const root = r.add({ manifest, dir, deps: new Map<string, string>(), devDeps: new Map<string, string>() });
   r.byName.set(name, root);
-  r.visit(root, []);
   // Every member of a workspace is resolved with the one being built, so they share one version of
   // each registry package and one lock.
   const ws = workspaceOf(dir);
   r.lockDir = ws !== undefined ? ws.dir : dir;
   let own = new Set<string>([dir]);
+  if (ws !== undefined) for (const m of ws.members) own.add(m.dir);
+  r.own = own.clone();
+  r.visit(root, []);
   if (ws !== undefined) {
     for (const m of ws.members) {
-      own.add(m.dir);
       if (r.byDir.has(m.dir)) continue;
       const other = r.byName.get(m.name);
       if (other !== undefined) throw inManifest(catalogued("E0906", "dependencies.memberName", [m.name, relative(ws.dir, r.packages[other]!.dir)], 0, 1), ws.file);
-      const at = r.add({ manifest: loadManifest(join(m.dir, MANIFEST)), dir: m.dir, deps: new Map<string, string>() });
+      const at = r.add({ manifest: loadManifest(join(m.dir, MANIFEST)), dir: m.dir, deps: new Map<string, string>(), devDeps: new Map<string, string>() });
       r.byName.set(m.name, at);
       r.visit(at, []);
     }
@@ -301,7 +311,7 @@ function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; 
   if (r.wanted.length > 0) r.fromRegistry(locking);
   const lockDir = r.lockDir;
   const all = r.take();
-  const packages = reached(all.clone());
+  const packages = reached(all.clone(), dev);
   // A lib inside a package nested in this one would build as that package's file, and reach
   // what is private to it.
   for (const p of packages) {
@@ -325,13 +335,21 @@ function resolved(entry: string, locking: Ref<Locking>): { packages: Package[]; 
   return { packages, lock: written };
 }
 
-// The packages the first one reaches through its dependencies, itself first, in the order given:
-// the members of its workspace it doesn't depend on aren't part of its program.
-function reached(all: Package[]): Package[] {
+// The packages the first one reaches through its dependencies, and with `dev` its dev-dependencies,
+// itself first, in the order given: the members of its workspace it doesn't depend on aren't part
+// of its program.
+function reached(all: Package[], dev: boolean): Package[] {
   let at = new Map<string, usize>();
   for (let i: usize = 0; i < all.length; i++) at.set(all[i]!.dir, i);
   let seen = new Set<string>([all[0]!.dir]);
   let queue = [all[0]!.dir];
+  if (dev) {
+    for (const next of all[0]!.devDeps.values()) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      queue.push(next);
+    }
+  }
   while (queue.length > 0) {
     const dir = queue.pop()!;
     for (const next of all[at.get(dir)!]!.deps.values()) {
@@ -448,6 +466,103 @@ function shownVersions(file: string, src: string | undefined): Map<string, strin
   if (src === undefined || src === "") return shown;
   for (const [name, t] of locked(file, src)) shown.set(name, stringAt(t, "version") ?? stringAt(t, "source") ?? "");
   return shown;
+}
+
+// A registry dependency with a version newer than the lock pins: the pinned one, the newest its
+// range allows and the newest released, a missing one shown as `-`.
+export type Outdated = { name: string; current: string; wanted: string; latest: string };
+
+// Each registry dependency in `deps` that the index at `url` has a newer version of than fish.lock
+// in `rootDir` pins, within its range or beyond it, by name. The index is refreshed only when some
+// dependency comes from it.
+/** @throws {CompileError | Error | IoError} */
+export function outdatedDependencies(deps: Ref<Dependency[]>, rootDir: string, url: string): Outdated[] {
+  let ranges = new Map<string, string>();
+  for (const dep of deps) if ("version" in dep && !ranges.has(dep.name)) ranges.set(dep.name, dep.version);
+  if (ranges.size === 0) return [];
+  const index = openIndex(url, true);
+  const pinned = lockedVersions(rootDir, url);
+  let out: Outdated[] = [];
+  for (const [name, range] of ranges) {
+    let versions: Version[] = [];
+    for (const e of index.listed(name)) if (!e.yanked) versions.push({ major: e.version.major, minor: e.version.minor, patch: e.version.patch, pre: [...e.version.pre] });
+    const latest = maxSatisfying(versions, parseRange("*")!);
+    if (latest === undefined) continue;
+    const fits = parseRange(range);
+    const wanted = fits !== undefined ? maxSatisfying(versions, fits) : undefined;
+    const held = pinned.get(name);
+    const current = held !== undefined ? parseVersion(held.version) : undefined;
+    if (!newer(wanted, current) && !newer(latest, current)) continue;
+    out.push({ name, current: held !== undefined ? held.version : "-", wanted: wanted !== undefined ? formatVersion(wanted) : "-", latest: formatVersion(latest) });
+  }
+  out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  return out;
+}
+
+// Whether `v` is a version above `than`, any version being above none.
+function newer(v: Ref<Version | undefined>, than: Ref<Version | undefined>): boolean {
+  return v !== undefined && (than === undefined || compare(v, than) > 0);
+}
+
+// Resolved packages as `fishc tree` and `fishc why` draw them, each by its directory: how it is
+// shown, the directory of each name, and the packages below it.
+export type Graph = { labels: Map<string, string>; dirs: Map<string, string>; edges: Map<string, string[]> };
+
+// Adds one resolved program's packages to `g`, each package's dependencies below it, or under
+// `inverse` the packages depending on it. A path package is shown relative to `rootDir`.
+export function graphOf(g: Mut<Graph>, packages: Ref<Package[]>, rootDir: string, inverse: boolean): void {
+  for (const p of packages) {
+    if (!g.labels.has(p.dir)) g.labels.set(p.dir, shownPackage(p, rootDir));
+    if (!g.dirs.has(p.manifest.name)) g.dirs.set(p.manifest.name, p.dir);
+    for (const d of p.deps.values()) {
+      const from = inverse ? d : p.dir;
+      const to = inverse ? p.dir : d;
+      const had = g.edges.get(from);
+      let next: string[] = had !== undefined ? [...had] : [];
+      if (!next.includes(to)) next.push(to);
+      g.edges.set(from, next);
+    }
+  }
+}
+
+// A package as a graph shows it: its name and version, and where it comes from unless that is the
+// registry or `rootDir` itself.
+function shownPackage(p: Ref<Package>, rootDir: string): string {
+  const git: Ref<{ url: string; commit: string } | undefined> = p.git;
+  const registry: Ref<{ url: string; version: string; unsafe: boolean } | undefined> = p.registry;
+  if (registry !== undefined) return `${p.manifest.name} ${registry.version}`;
+  const shown = `${p.manifest.name} ${p.manifest.version}`;
+  if (git !== undefined) return `${shown} (git ${git.url}#${git.commit.slice(0, 7)})`;
+  const near = relative(rootDir, p.dir);
+  return near === "" ? shown : `${shown} (path ${near})`;
+}
+
+// The lines of the tree from `top` down `g`'s edges, children sorted as shown. A package already
+// expanded is shown again marked `(*)`, without what is below it.
+export function drawTree(g: Ref<Graph>, top: string): string[] {
+  let lines = [g.labels.get(top) ?? top];
+  let expanded = new Set<string>([top]);
+  drawBelow(g, top, "", expanded, lines);
+  return lines;
+}
+
+function drawBelow(g: Ref<Graph>, at: string, indent: string, expanded: Mut<Set<string>>, lines: Mut<string[]>): void {
+  const below = g.edges.get(at);
+  if (below === undefined) return;
+  let kids: [string, string][] = [];
+  for (const k of below) kids.push([g.labels.get(k) ?? k, k]);
+  kids.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (let i: usize = 0; i < kids.length; i++) {
+    const label = kids[i]![0];
+    const dir = kids[i]![1];
+    const last = i + 1 === kids.length;
+    const more = g.edges.get(dir);
+    const again = expanded.has(dir) && more !== undefined && more.length > 0;
+    lines.push(`${indent}${last ? "└── " : "├── "}${label}${again ? " (*)" : ""}`);
+    if (again) continue;
+    expanded.add(dir);
+    drawBelow(g, dir, indent + (last ? "    " : "│   "), expanded, lines);
+  }
 }
 
 // An error at the program's own request for the package it is about, or its first one.
@@ -941,15 +1056,20 @@ export function dependencyOf(packages: Ref<Package[]>, file: string): Ref<Packag
 }
 
 // The library file a bare import names, when the package holding the importing file depends on
-// a Fish package of that name; undefined sends it on to npm's packages.
+// a Fish package of that name; undefined sends it on to npm's packages. A dev-dependency is named
+// only when `test` says the importing file is a test compiled with its tests.
 /** @throws {CompileError | IoError} */
-export function dependencyLib(packages: Ref<Package[]>, from: string, specifier: string, at: { start: usize; end: usize }): string | undefined {
+export function dependencyLib(packages: Ref<Package[]>, from: string, specifier: string, at: { start: usize; end: usize }, test = false): string | undefined {
   const owner = packageOf(packages, from);
   if (owner === undefined) return undefined;
   const scoped = specifier.startsWith("@");
   const name = specifier.split("/").slice(0, scoped ? 2 : 1).join("/");
-  const depDir = owner.deps.get(name);
-  if (depDir === undefined) return undefined;
+  let depDir = owner.deps.get(name);
+  if (depDir === undefined) {
+    depDir = owner.devDeps.get(name);
+    if (depDir === undefined) return undefined;
+    if (!test) throw new CompileError("E0903", `'${name}' is a dev-dependency, which only tests import: a file under tests/ or one declaring tests, as fishc test builds it; to import it here, list it under [dependencies] in ${MANIFEST}`, at.start, at.end);
+  }
   for (const dep of packages) {
     if (dep.dir !== depDir) continue;
     // A package's lib is its public face: its other files' exports are for its own files alone.

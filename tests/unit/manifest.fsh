@@ -4,7 +4,7 @@
 // dependency is compared without its span, its `start` and `end` stripped.
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { TomlDatetime, TomlFloat } from "../../src/toml.fsh";
-import { aliasTargets, parseToml, readManifest, type Dependency, type Manifest, type PathAlias, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
+import { aliasTargets, parseToml, readManifest, spdxExpression, type Dependency, type Manifest, type PathAlias, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
 
 // The first line of the error a manifest gives, as the CLI prints it.
 function refused(src: string): string {
@@ -137,10 +137,16 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   has(refused(`[package]\nname = "a"\nversion = "01.0.0"\n`), "a version is MAJOR.MINOR.PATCH", "a leading zero");
   is(refused(`[package]\nname = 1\nversion = "1.0.0"\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "a number name");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nentry = "main.ts"\n`), `fish.toml:4:9: error[E0905]: the entry is a .fsh file, as in entry = "src/main.fsh"`, "a .ts entry");
-  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, links", "a misspelled key");
+  is(refused(`[package]
+nmae = "a"
+`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, description, license, repository, authors, links", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an unknown table");
+  is(refused(`[package]
+name = "a"
+version = "1.0.0"
+[dev]
+`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
 });
@@ -169,7 +175,8 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
   is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an array of packages");
+  is(refused(`[[package]]
+`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
@@ -243,6 +250,36 @@ test("a dependency is given by dotted keys or a [dependencies.x] header, in one 
   is(refused(pkg + `[dependencies]\nutil.path = "../u"\nutil = { path = "../u" }\n`), "fish.toml:6:1: error[E0904]: 'util' is a table already, [dependencies.util]; give it in one place", "dotted then inline");
   is(refused(pkg + `[dependencies.util]\npath = "../u"\n[dependencies]\nutil.git = "x"\n`), "fish.toml:7:1: error[E0904]: [dependencies.util] is a table of its own; give its keys under it", "a header then dotted keys");
   is(refused(pkg + `[dependencies]\nutil.pth = "../u"\n`), "fish.toml:5:6: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled dotted key");
+});
+
+test("description, license, repository and authors describe the package, each checked where it is written", () => {
+  const pkg = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  const m = manifest(pkg + `description = "Parses things"\nlicense = "Apache-2.0 OR MIT"\nrepository = "https://github.com/o/a"\nauthors = ["Ada <ada@example.com>", "Grace"]\n`);
+  is(`${m.description ?? "-"}|${m.license ?? "-"}|${m.repository ?? "-"}|${m.authors !== undefined ? m.authors.join(",") : "-"}`, "Parses things|Apache-2.0 OR MIT|https://github.com/o/a|Ada <ada@example.com>,Grace", "the metadata");
+  const none = manifest(pkg);
+  is(none.description === undefined && none.license === undefined && none.repository === undefined && none.authors === undefined ? "none" : "some", "none", "no metadata");
+  is(refused(pkg + `description = " "\n`), "fish.toml:4:15: error[E0905]: the description is empty; say in a sentence what the package does", "an empty description");
+  is(refused(pkg + `license = "MIT AND"\n`), `fish.toml:4:11: error[E0905]: 'MIT AND' isn't an SPDX license expression, such as "MIT", "Apache-2.0 OR MIT" or "GPL-2.0-or-later WITH Classpath-exception-2.0"`, "a dangling operator");
+  is(refused(pkg + `repository = "github.com/o/a"\n`), `fish.toml:4:14: error[E0905]: 'github.com/o/a' isn't a URL; name the repository as in repository = "https://github.com/owner/name"`, "a URL with no scheme");
+  is(refused(pkg + `authors = "Ada"\n`), `fish.toml:4:11: error[E0905]: 'authors' is a list of names, each with an optional email, as in authors = ["Ada Lovelace <ada@example.com>"]`, "authors not a list");
+  has(refused(pkg + `authors = ["Ada", 1]\n`), "fish.toml:4:19: error[E0905]: 'authors' is a list of names", "an author not a string");
+  is(refused(pkg + `license = 1\n`), `fish.toml:4:11: error[E0905]: 'license' is a string, as in license = "..."`, "a number license");
+});
+
+test("an SPDX license expression is read by its grammar", () => {
+  for (const ok of ["MIT", "GPL-2.0+", "LicenseRef-Mine", "MIT OR Apache-2.0", "(MIT OR Apache-2.0) AND BSD-3-Clause", "GPL-2.0-or-later WITH Classpath-exception-2.0", "((MIT))", "Apache-2.0 AND (MIT WITH x OR ISC)"]) assert(spdxExpression(ok), `${ok} is read`);
+  for (const bad of ["", "MIT AND", "OR MIT", "MIT MIT", "(MIT", "MIT)", "()", "MIT WITH", "(MIT) WITH x", "MIT WITH x WITH y", "MIT / Apache-2.0", "MIT,", "WITH"]) assert(!spdxExpression(bad), `${bad} is refused`);
+});
+
+test("[dev-dependencies] takes every form [dependencies] does, and a name in both is refused", () => {
+  const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n`;
+  const m = manifest(pkg + `[dependencies]\nutil = { path = "../util" }\n[dev-dependencies]\nmock = { path = "../mock" }\nassert-more = "^1.0.0"\n[dev-dependencies.fake]\ngit = "https://example.com/fake.git"\nrev = "3f2a9c1"\n`);
+  is(deps(m), `[{"name":"util","path":"../util"}]`, "the dependencies");
+  const dev: Ref<Dependency[] | undefined> = m.devDependencies;
+  is(dev === undefined ? "none" : `[${dev.map((d) => dep(d)).join(",")}]`, `[{"name":"mock","path":"../mock"},{"name":"assert-more","version":"^1.0.0"},{"git":"https://example.com/fake.git","name":"fake","rev":"3f2a9c1"}]`, "the dev-dependencies");
+  is(manifest(pkg).devDependencies === undefined ? "none" : "some", "none", "no table, no dev-dependencies");
+  is(refused(pkg + `[dependencies]\nutil = { path = "../util" }\n[dev-dependencies]\nutil = { path = "../util" }\n`), "fish.toml:7:1: error[E0905]: 'util' is under [dependencies] already, which tests can import too; list it once", "a name in both tables");
+  is(refused(pkg + `[dev-dependencies]\nmock = { pth = "x" }\n`), "fish.toml:5:10: error[E0905]: a dependency has no key 'pth'; it has version, path, or git and rev, workspace, and capabilities", "a misspelled key");
 });
 
 test("arrays are read over several lines, with comments and a trailing comma", () => {
@@ -320,6 +357,17 @@ test("a dependency can come from the workspace, alone or with capabilities, and 
   is(refused(pkg + `[dependencies]\nu = { workspace = false }\n`), "fish.toml:5:19: error[E0905]: 'workspace' is true, taking the dependency from the workspace's [workspace.dependencies]", "workspace = false");
   is(refused(pkg + `[dependencies]\nu = { workspace = true, version = "^1.0.0" }\n`), "fish.toml:5:25: error[E0905]: a dependency from the workspace takes where it comes from there; 'version' doesn't go with workspace = true", "a version beside it");
   is(refused(pkg + `[workspace]\nmember = ["b"]\n`), "fish.toml:5:1: error[E0905]: [workspace] has no key 'member'; it has members", "a misspelled [workspace] key");
+});
+
+test("[fmt] width is a whole number of columns, at least 1", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[fmt]\n`;
+  is(`${manifest(head + "width = 100\n").fmtWidth!}`, "100", "width = 100");
+  is(manifest(head).fmtWidth === undefined ? "undefined" : "some", "undefined", "no width");
+  const form = "error[E0905]: [fmt] width is a whole number of columns, as in width = 100";
+  is(refused(head + `width = "100"\n`), `fish.toml:5:9: ${form}`, "a string");
+  is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");
+  is(refused(head + "width = 80.5\n"), `fish.toml:5:9: ${form}`, "a float");
+  is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width", "a misspelled key");
 });
 
 // The paths an alias gives `specifier`, space-separated, or "" when none matches.

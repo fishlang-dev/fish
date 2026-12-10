@@ -187,12 +187,10 @@ function main() {
 function main() {
   break;
 }
-// case: messages_check_let_needs_type
-// error: error[E0406]: 'x' needs a type to be declared without a value, like 'let x: string'; Fish doesn't work it out from later assignments
+// case: messages_check_let_never_assigned
+// error: error[E0406]: 'x' is never assigned, so nothing gives it a type; declare it with one, like 'let x: string'
 function main() {
   let x;
-  x = 1;
-  console.log(x);
 }
 // case: messages_check_must_declare_throws
 // error: error[E0602]: 'f' must declare 'throws Error' after its return type to throw here, or catch it with try/catch

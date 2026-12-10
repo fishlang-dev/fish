@@ -72,7 +72,7 @@ const byStart = (a: Ref<Hit>, b: Ref<Hit>): i64 => (a.start < b.start ? -1 : a.s
 // hits were fixed. Throws a CompileError when `src` doesn't parse, or when the fixes give text
 // that doesn't, which would be the lint's mistake.
 /** @throws {CompileError} */
-export function fix(src: string, fsh?: Imported, rules?: string[]): { text: string; fixed: usize } {
+export function fix(src: string, fsh?: Imported, rules?: string[], ts?: TsOptions): { text: string; fixed: usize } {
   let text = src;
   let fixed: usize = 0;
   let edited = false;
@@ -83,7 +83,7 @@ export function fix(src: string, fsh?: Imported, rules?: string[]): { text: stri
     const parsed = parseWithComments(text, ids);
     const f = fileOf(parsed.program, text, parsed.tokens);
     for (const m of tsImports(f)) if (!answers.has(m)) answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-    let fixable = hitsIn(f, parsed, text, answers).filter((h) => h.edits !== undefined && h.edits.length > 0 && (rules === undefined || rules.includes(h.rule)));
+    let fixable = hitsIn(f, parsed, text, answers, ts).filter((h) => h.edits !== undefined && h.edits.length > 0 && (rules === undefined || rules.includes(h.rule)));
     fixable.sort(byStart);
     let taken: Edit[] = [];
     let count: usize = 0;
@@ -117,6 +117,10 @@ export function fix(src: string, fsh?: Imported, rules?: string[]): { text: stri
 const overlaps = (a: Ref<Edit>, b: Ref<Edit>) => (a.start === b.start && (a.start === a.end || b.start === b.end)) || (a.start < b.end && b.start < a.end);
 
 export type Parsed = { program: Stmt[]; comments: Comment[]; tokens: Token[] };
+// What the tsconfig.json over a TS-compat file decides: whether `noUncheckedIndexedAccess` is on,
+// whether a parameter may have no type (`noImplicitAny` off), the relative specifier each import
+// through `paths` or `baseUrl` resolves to, and the config's path, which the hits name.
+export type TsOptions = { indexed: boolean; implicitAny: boolean; aliases: Map<string, string>; config: string };
 // What a relative `.ts` import's target is to become: renamed to `.fsh` when that file is there or
 // will be, ambiguous when both the `.ts` and the `.fsh` file are there, or nothing to change.
 export type Imported = (specifier: string) => "rename" | "ambiguous" | undefined;
@@ -124,11 +128,11 @@ export type Imported = (specifier: string) => "rename" | "ambiguous" | undefined
 // Every migration rule's hits in a parsed file, in no particular order: the reject rules, the auto
 // rules with their edits, and the review markers among its comments. An edit that would delete a
 // comment is dropped, its hit reported but not fixed. `fsh` is as for `fix`, renaming by default.
-export function migrations(parsed: Ref<Parsed>, src: string, fsh?: Imported): Hit[] {
+export function migrations(parsed: Ref<Parsed>, src: string, fsh?: Imported, ts?: TsOptions): Hit[] {
   const f = fileOf(parsed.program, src, parsed.tokens);
   let answers = new Map<string, string>();
   for (const m of tsImports(f)) if (!answers.has(m)) answers.set(m, answerOf(fsh === undefined ? "rename" : fsh(m)));
-  return hitsIn(f, parsed, src, answers);
+  return hitsIn(f, parsed, src, answers, ts);
 }
 
 // The lint's hits no `// fish-ignore-next-line` comment or `@allow` turns off, then a W0009 hit for
@@ -173,11 +177,12 @@ function tsImports(f: Ref<File>): string[] {
 }
 
 // The hits of `migrations`, with what each relative `.ts` import is to become in `answers`.
-function hitsIn(f: Ref<File>, parsed: Ref<Parsed>, src: string, answers: Ref<Map<string, string>>): Hit[] {
+function hitsIn(f: Ref<File>, parsed: Ref<Parsed>, src: string, answers: Ref<Map<string, string>>, ts: Ref<TsOptions | undefined>): Hit[] {
   const dictionary = new Dictionaries(f);
   let hits = rejectsIn(f, dictionary);
   append(hits, autoFixes(f, answers));
   append(hits, guided(f));
+  if (ts !== undefined) append(hits, configured(f, dictionary, ts));
   append(hits, markers(src, parsed.comments));
   for (let i: usize = 0; i < hits.length; i++) {
     const edits: Ref<Edit[] | undefined> = hits[i]!.edits;
@@ -710,11 +715,14 @@ function exprItem(e: Ref<Expr>): Item {
   } else if (e.kind === "member") {
     it.object = e.object.id;
     it.name = e.name;
+    it.optional = e.optional;
   } else if (e.kind === "index") {
     it.object = e.object.id;
     it.index = e.index.id;
+    it.optional = e.optional;
   } else if (e.kind === "call") {
     it.callee = e.callee.id;
+    it.optional = e.optional;
     it.typeArgs = e.typeArgs.map((t) => t.id);
     it.args = e.args.map((a) => a.id);
   } else if (e.kind === "new") {
@@ -2004,6 +2012,66 @@ class Dictionaries {
     if (b.kind === "let") return this.dict(f, f.items[b.declarator]!.type);
     return false;
   }
+}
+
+// The hits tsconfig.json decides, for a TS-compat file under one: A11, A12 and G13.
+function configured(f: Ref<File>, dictionary: Ref<Dictionaries>, ts: Ref<TsOptions>): Hit[] {
+  let hits: Hit[] = [];
+  const config = ts.config;
+  for (const n of f.order) {
+    const x: Ref<Item> = f.items[n]!;
+    if (!ts.indexed && x.kind === "index" && dictionary.has(f, x.object) && kindAt(f, x.object) !== "member" && unhandled(f, n)) {
+      const read = text(f, spanOf(f, n));
+      hits.push(autoHit("A11", x.start, x.end, "migrate.tsconfigIndexed", [read, config], [{ start: x.end, end: x.end, text: "!" }]));
+    }
+    const module = x.module;
+    if ((x.kind === "import" || x.kind === "exportAll" || x.kind === "exportNamed") && module !== undefined && !x.attributes) {
+      const to = ts.aliases.get(module);
+      // The specifier is the last token, or the one before a closing ';'.
+      const last = to === undefined ? undefined : previous(f, x.end);
+      const literal = last === undefined || f.tokens[last]!.kind === "string" ? last : previous(f, f.tokens[last]!.start);
+      const t: Ref<Token> | undefined = literal === undefined ? undefined : f.tokens[literal];
+      if (to !== undefined && t !== undefined && t.kind === "string" && t.start >= x.start && f.src.slice((t.start + 1) as i64, (t.end - 1) as i64) === module) hits.push(autoHit("A12", t.start, t.end, "migrate.tsconfigPath", [module, to, config], [{ start: t.start + 1, end: t.end - 1, text: to }]));
+    }
+    if (ts.implicitAny && untypedParams(f, n)) {
+      for (const p of x.params) {
+        const pi: Ref<Item> = f.items[p]!;
+        if (pi.type !== undefined || pi.hasDefault || named(f, pi.pattern, "this")) continue;
+        hits.push(saying("G13", "guided", pi.start, pi.end, "migrate.tsconfigImplicitAny", [config]));
+      }
+    }
+  }
+  return hits;
+}
+
+// Whether a dictionary read is used as the entry itself, rather than tested or defaulted where it
+// may be missing, or written.
+function unhandled(f: Ref<File>, n: usize): boolean {
+  const holder = f.items[n]!.parent;
+  if (holder === undefined) return true;
+  const h: Ref<Item> = f.items[holder]!;
+  const key = f.items[n]!.key;
+  if (h.of === "pattern" || h.kind === "nonNull" || h.kind === "update" || (h.kind === "assign" && key === "target")) return false;
+  if (h.kind === "unary" && (h.op === "delete" || h.op === "typeof" || h.op === "!" || h.op === "void")) return false;
+  if (h.kind === "binary" && ["??", "===", "!==", "==", "!=", "||", "&&"].includes(h.op)) return false;
+  if ((h.kind === "member" || h.kind === "index" || h.kind === "call") && h.optional && (key === "object" || key === "callee")) return false;
+  // A condition is the first thing its statement or expression holds.
+  if ((h.kind === "if" || h.kind === "while" || h.kind === "doWhile" || h.kind === "for") && h.of === "stmt") return false;
+  return !(h.kind === "conditional" && h.of === "expr" && h.start === f.items[n]!.start);
+}
+
+// Whether a function's untyped parameters have implicit 'any': a function declaration, a class's
+// method, accessor or constructor, or a function bound to a variable with no type; nothing types
+// them from where they are used, as it does a callback's.
+function untypedParams(f: Ref<File>, n: usize): boolean {
+  const x: Ref<Item> = f.items[n]!;
+  if (x.params.length === 0) return false;
+  if (x.kind === "function" && x.of === "stmt") return true;
+  const holder = x.parent;
+  if (holder === undefined) return false;
+  const h: Ref<Item> = f.items[holder]!;
+  if ((x.kind === "method" || x.kind === "get" || x.kind === "constructor") && h.kind === "class") return true;
+  return (x.kind === "arrow" || x.kind === "function") && x.of === "expr" && x.key === "init" && h.of === "declarator" && h.type === undefined;
 }
 
 // The innermost class holding `n`.

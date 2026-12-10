@@ -634,3 +634,21 @@ function main() {
   console.log(adjacent.test("12"), split.test("abbab"), distinct.test("ab 12"), allowed.test("xx"));
   console.log(PATTERN, PLAIN, sent.source.length, allowed.source.length);
 }
+
+// case: warn_unused_import
+// expect: a.txt /tmp true
+// warning: warn_unused_import.fsh:6:29: warning[W0013]: unused import 'join'; remove it
+// warning: warn_unused_import.fsh:7:10: warning[W0013]: unused import 'arch'
+// An imported name nothing in the file uses warns at its specifier; a type-only import, a name
+// used only in a type and an import a comment turns off don't.
+import { basename, dirname, join } from "node:path";
+import { arch, hostname } from "node:os";
+import type { FormatInputPathObject } from "node:path";
+import { type ParsedPath } from "node:path";
+// fish-ignore-next-line unused-import
+import { platform } from "node:os";
+function show(p: ParsedPath): string { return p.dir; }
+function main() {
+  const p: ParsedPath = { root: "/", dir: "/tmp", base: "a.txt", ext: ".txt", name: "a" };
+  console.log(basename("/tmp/a.txt"), dirname(show(p) + "/x"), hostname().length > 0);
+}

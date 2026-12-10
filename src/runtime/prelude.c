@@ -755,6 +755,10 @@ struct sockaddr_un { sa_family_t sun_family; char sun_path[108]; };
 
 // Tasks run on several threads, so everything they share is counted atomically.
 static int64_t fsh_live = 0;
+// Every block allocated while counting, and how many of those came before `main` began, as
+// FISH_ALLOCS=1 reports: a top-level constant's constructor runs at load, not in `main`.
+static int64_t fsh_allocated = 0;
+static int64_t fsh_allocated_before_main = 0;
 // Whether blocks are counted, -1 until the first allocation asks. Only a leak report reads the
 // count, and one counter every thread writes at each allocation and free slows a server down, so
 // a program not asked for its leaks counts nothing. A top-level const's constructor may allocate
@@ -776,7 +780,8 @@ static int32_t fsh_counts(void) {
   int32_t counting = __atomic_load_n(&fsh_counting, __ATOMIC_RELAXED);
   if (counting < 0) {
     const char *check = getenv("FISH_LEAKS");
-    counting = (check && check[0] == '1') || fsh_leak_check_asked();
+    const char *allocs = getenv("FISH_ALLOCS");
+    counting = (check && check[0] == '1') || fsh_leak_check_asked() || (allocs && allocs[0] == '1');
     __atomic_store_n(&fsh_counting, counting, __ATOMIC_RELAXED);
   }
   return counting;
@@ -905,7 +910,10 @@ void *fsh_rt_alloc(int64_t size) {
     fputs("out of memory\n", stderr);
     exit(101);
   }
-  if (fsh_counts()) __atomic_fetch_add(&fsh_live, 1, __ATOMIC_RELAXED);
+  if (fsh_counts()) {
+    __atomic_fetch_add(&fsh_live, 1, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&fsh_allocated, 1, __ATOMIC_RELAXED);
+  }
   if (fsh_budget_now) fsh_budget_charge(fsh_budget_now, size);
 #ifdef FSH_LEAK_SITES
   fsh_site(b);
@@ -975,16 +983,22 @@ static int32_t fsh_panic_began = 0;
 // What frees the list of tasks that waited on the shutdown signal, when the program asked for it:
 // the signal itself lives to the end, so nothing else frees it.
 static void (*fsh_shutdown_end)(void) = NULL;
+// What drops the process.on("exit") listeners still held when the program ends without running
+// them, as a panic does, when the program registered any.
+static void (*fsh_exit_hooks_end)(void) = NULL;
 
 #ifdef FSH_LEAK_SITES
 static void fsh_leak_report(void);
 #endif
 
 __attribute__((destructor)) static void fsh_leaks(void) {
+  const char *allocs = getenv("FISH_ALLOCS");
+  if (allocs && allocs[0] == '1') fprintf(stderr, "fish: allocated %lld\n", (long long)(__atomic_load_n(&fsh_allocated, __ATOMIC_RELAXED) - fsh_allocated_before_main));
   __atomic_store_n(&fsh_stopping, 1, __ATOMIC_SEQ_CST);
   if (__atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0 || __atomic_load_n(&fsh_shutdown_busy, __ATOMIC_SEQ_CST) != 0) fsh_abandoned = 1;
   if (fsh_constants_drop && !fsh_abandoned) fsh_constants_drop();
   if (fsh_shutdown_end && !fsh_abandoned) fsh_shutdown_end();
+  if (fsh_exit_hooks_end && !fsh_abandoned) fsh_exit_hooks_end();
   // A program that never allocated never asked, and has nothing to report.
   int32_t check = __atomic_load_n(&fsh_counting, __ATOMIC_RELAXED) > 0;
   if (check && fsh_engine_end && !fsh_abandoned && !fsh_panic_began) fsh_engine_end();

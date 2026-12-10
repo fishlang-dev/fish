@@ -47,7 +47,8 @@ const TYPES: [string, string][] = [
   ["readonly i64", "'readonly' types"],
   ["unique symbol", "'unique' types"],
   ["typeof x.y", "'typeof' types other than of a variable, a top-level function or const"],
-  ["new () => i64", "constructor types"],
+  ["abstract new () => i64", "abstract constructor types"],
+  ["new <T>() => T", "generic constructor types"],
   ["import('m').A", "import types"],
 ];
 
@@ -108,7 +109,7 @@ test("Ref<A> | Ref<B>", () => {
 // Class forms that parse but have no meaning yet: the rejected part is the third column.
 const CLASSES: [string, string, string][] = [
   ["class A extends f() {}", "base class expressions", "f()"],
-  ["class A { n!: i64 }", "definite assignment assertions", "n!: i64"],
+  ["class A { static readonly n!: i64 }", "definite assignment assertions", "static readonly n!: i64"],
   ["class A { [k: string]: i64 }", "index signatures", "[k: string]: i64"],
   ["class A<T> { static {} }\nconst a = new A<i64>()", "static blocks in generic classes", "static {}"],
   ["class A { [Symbol.iterator] = 1 }", "'[Symbol.iterator]' members", "Symbol.iterator"],
@@ -128,7 +129,6 @@ test("class forms", () => {
 
 // Function signatures: the rejected part is the second column's text.
 const SIGNATURES: [string, string, string][] = [
-  ["(x: i64): asserts x is i64", "assertion signatures", "asserts x is i64"],
   ["(this: i64)", "'this' parameters", "this: i64"],
   ["(private x: i64)", "parameter properties", "private x: i64"],
   ["(@inject x: i64)", "decorators", "@inject x: i64"],
@@ -230,7 +230,6 @@ test("(1, 2)", () => {
 
 // Statements that parse but have no meaning yet, inside main().
 const STATEMENTS: [string, string][] = [
-  ["debugger", "'debugger' statements"],
   ["namespace N {}", "namespaces"],
   ["declare const x: i64", "ambient declarations"],
 ];

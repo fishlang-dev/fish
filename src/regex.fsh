@@ -3,6 +3,7 @@
 // flags a pattern is a sequence of UTF-16 code units, as JavaScript reads it; with them, of code
 // points.
 import { EMOJI_SEQUENCES } from "./emoji.fsh";
+import type { Expr } from "./parser.fsh";
 import { UNICODE_PROPERTIES } from "./uniprops.fsh";
 
 // Inclusive ranges of code units or code points, sorted and merged.
@@ -1234,4 +1235,46 @@ export function foldTable(tables: Mut<RegexTables>, unicode: boolean): u32[] {
     out.push(b);
   }
   return out;
+}
+
+// ES2025's `RegExp.escape`: `s` written so a pattern matches it literally. A leading ASCII letter
+// or digit is escaped too, so the text can follow an escape such as `\0` or `\c` safely.
+// `src/std/prelude.fsh`'s `__regexpEscape` is the same at run time.
+export function regexEscape(s: Ref<string>): string {
+  let out = "";
+  for (const c of s) {
+    const p = c.codePointAt(0)!;
+    const alnum = (p >= 0x30 && p <= 0x39) || (p >= 0x41 && p <= 0x5a) || (p >= 0x61 && p <= 0x7a);
+    if (out.length === 0 && alnum) out += `\\x${p.toString(16)}`;
+    else if (SYNTAX.has(p) || p === 0x2f) out += `\\${c}`;
+    else if (p >= 0x09 && p <= 0x0d) out += `\\${["t", "n", "v", "f", "r"][(p - 0x09) as usize]!}`;
+    else if (",-=<>#&!%:;@~'`\"".includes(c) || SPACE.some((r) => p >= r[0] && p <= r[1])) out += p <= 0xff ? `\\x${p.toString(16).padStart(2, "0")}` : `\\u${p.toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
+}
+
+// The text an expression gives that is known while compiling: a string literal, a template of
+// known parts, or `RegExp.escape` of known text.
+export function knownText(e: Ref<Expr>): string | undefined {
+  if (e.kind === "string") return e.value;
+  if (e.kind === "template") {
+    let out = e.quasis[0]!;
+    for (let i = 0; i < e.exprs.length; i++) {
+      const part = knownText(e.exprs[i]!);
+      if (part === undefined) return undefined;
+      out += part + e.quasis[i + 1]!;
+    }
+    return out;
+  }
+  if (e.kind === "call" && !e.optional && e.typeArgs.length === 0 && e.args.length === 1 && isRegexEscape(e.callee)) {
+    const text = knownText(e.args[0]!);
+    return text === undefined ? undefined : regexEscape(text);
+  }
+  return undefined;
+}
+
+// `RegExp.escape`, as written; the caller knows whether the program's own `RegExp` hides it.
+export function isRegexEscape(e: Ref<Expr>): boolean {
+  return e.kind === "member" && !e.optional && e.name === "escape" && e.object.kind === "ident" && e.object.name === "RegExp";
 }

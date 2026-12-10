@@ -238,6 +238,49 @@ function main() {
   const b: u8[] = [1, 2, 3];
   console.log(timingSafeEqual(a, b));
 }
+// case: crypto_random_int
+// expect: true true true true true
+import { randomInt } from "crypto";
+function main() {
+  let seen = new Set<i64>();
+  let inRange = true;
+  for (let i = 0; i < 2000; i++) {
+    const n = randomInt(3, 7);
+    if (n < 3 || n >= 7) inRange = false;
+    seen.add(n);
+  }
+  let below = true;
+  for (let i = 0; i < 200; i++) {
+    const n = randomInt(5);
+    if (n < 0 || n >= 5) below = false;
+  }
+  const neg = randomInt(-10, -9);
+  const wide = randomInt(0, 281474976710655);
+  console.log(inRange, seen.size === 4, below, neg === -10, wide >= 0 && wide < 281474976710655);
+}
+// case: crypto_random_int_order
+// panic: RangeError: randomInt's max must be greater than its min, not 3 with min 3
+import { randomInt } from "crypto";
+function main() {
+  console.log(randomInt(3, 3));
+}
+// case: crypto_random_int_range
+// panic: RangeError: randomInt's max - min must be less than 2^48, not 281474976710656
+function main() {
+  console.log(crypto.randomInt(0, 281474976710656));
+}
+// case: crypto_random_int_safe
+// panic: RangeError: randomInt takes safe integers, not 0 and 9007199254740992
+function main() {
+  console.log(crypto.randomInt(9007199254740992));
+}
+// case: crypto_random_int_comptime
+// error: 'crypto.randomInt' can't run while compiling; its value would be fixed into the program
+function roll(): i64 { return crypto.randomInt(6); }
+const ROLL = comptime roll();
+function main() {
+  console.log(ROLL);
+}
 // case: crypto_decrypt_vectors
 // expect: Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.
 // expect: d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39

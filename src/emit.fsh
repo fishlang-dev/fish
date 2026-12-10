@@ -216,6 +216,8 @@ export interface CodegenHost extends PrintHost {
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
   // holding one can't cross, as Rust's `CString` refuses it.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string;
+  // Checks that the argument a type predicate's call narrows holds what `answer` says it does.
+  predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string): void;
   // A map's entry: its state, hash and key bits for the runtime, then its key and value.
   entryType(t: MapType): string;
   // Which parameters of the method, constructor or static a call takes are written with `?`.
@@ -255,7 +257,7 @@ export interface CodegenHost extends PrintHost {
   // An object's fields as JSON writes them, typed and marked optional as the object was written.
   objectJsonFields(object: ObjectType, as: Ref<Field[]>): JsonField[];
   // Read, a field keeps the refinements it was written with, so each is checked.
-  jsonFields(c: ClassType, read: boolean): JsonField[];
+  jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[];
   printedType(a: Ref<Expr>): Type;
   // An object's fields in the order its written type spells them, when that type has as many.
   spelledFields(written: Type, object: ObjectType): Field[];
@@ -334,6 +336,9 @@ export interface CodegenHost extends PrintHost {
   // A method of a JS object called with it as `this`, its result read as `gives` says, or
   // dropped when the call's value goes unused.
   jsMethod(this: Mut<this>, object: string, name: string, args: Ref<Expr[]>, gives: Type | undefined, what: string, at: Ref<Expr>): string | undefined;
+  // `v.call(...)` or `v.invoke("m", ...)` on the JsValue box `handle`, raising a JsError when JS
+  // throws.
+  jsInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, handle: string, invoking: boolean): string;
   // A JsValue read as the type its declaration gives it, checked, giving up its box: `what` says
   // what gave it, as "'f' from 'pkg' gave". A union takes the first member the JS value is.
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string;
@@ -363,7 +368,7 @@ export interface CodegenHost extends PrintHost {
   // An argument's description: its kind and value, and for a value with parts its String(x) when
   // `need.text` and its inspect tree, cut at `need.depth`, when that isn't -1. A union is
   // described by its member.
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void;
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64; json: boolean }>, start: string): void;
   // A value's tree for the runtime's layout, through the function made for its type when it
   // has parts. The type as written is kept beside the lowered one, for how fields were spelled.
   // `depth` is how deep in the printed value this one sits, as Node counts it.
@@ -422,7 +427,7 @@ export interface CodegenHost extends PrintHost {
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
   // Writes a value to a place, giving the assignment's value: what was written, or, for a setter,
   // which keeps what it is given, a copy of its own released when the statement ends.
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string;
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string;
   // Keeps a value being assigned pending while its target's path runs, which may panic. Gives
   // whether it waits, for `letGo`.
   holding(this: Mut<this>, v: string, type: Type): boolean;
@@ -477,8 +482,8 @@ export function floatArithmetic(op: BinaryOp): string {
 export const UNWINDS = "uwtable personality ptr @__gcc_personality_v0";
 
 // An argument described for the runtime's util.format routine: its kind, an integer's or a
-// boolean's value, a float's, a string or String(x), and an inspect tree.
-export const FARG = "{ i32, i64, double, ptr, ptr }";
+// boolean's value, a float's, a string or String(x), an inspect tree, and JSON text.
+export const FARG = "{ i32, i64, double, ptr, ptr, ptr }";
 
 export const FARG_KINDS: { string: i32; int: i32; uint: i32; float: i32; boolean: i32; null: i32; parts: i32; digits: i32; bigint: i32 } = { string: 0, int: 1, uint: 2, float: 3, boolean: 4, null: 5, parts: 6, digits: 7, bigint: 8 };
 
@@ -701,7 +706,9 @@ export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<I
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
-export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean };
+// `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
+// missing field reads as.
+export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean; skip?: boolean; fallback?: string };
 
 // A node standing for another as a key of a table, which reads only its id.
 

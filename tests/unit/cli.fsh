@@ -75,7 +75,7 @@ test("a package's entry and its errors are found through the manifest", () => {
   const gone = dir(root, "gone", [["fish.toml", `[package]\nname = "gone"\nversion = "1.0.0"\nentry = "src/app.fsh"\n`]]);
   same(firstLine(fishcIn(gone, ["build"]).err), `fish.toml:4:9: error[E0905]: the entry 'src/app.fsh' doesn't exist; create it, or name another with entry = "..."`, "a missing entry");
   const typo = dir(root, "typo", [["fish.toml", `[package]\nname = "typo"\nverison = "1.0.0"\n`]]);
-  same(firstLine(fishcIn(typo, ["build"]).err), "fish.toml:3:1: error[E0905]: [package] has no key 'verison'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, links", "a misspelled key");
+  same(firstLine(fishcIn(typo, ["build"]).err), "fish.toml:3:1: error[E0905]: [package] has no key 'verison'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, description, license, repository, authors, links", "a misspelled key");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -116,6 +116,23 @@ test("fishc init makes a package where it is run, keeping code already there", (
   same(read(join(existing, ".gitignore")), "/out\n", "the kept .gitignore");
   removed(root);
 }, { timeout: 30_000 });
+
+test("fishc new --lib makes a library package whose example test passes", () => {
+  const root = scratch("fish-cli-");
+  const here = dir(root, "libs");
+  ran(fishcIn(here, ["new", "maths", "--lib"]), 0, "created the library package 'maths' in maths/\n", "", "fishc new --lib");
+  const p = join(here, "maths");
+  same(read(join(p, "fish.toml")), `[package]\nname = "maths"\nversion = "0.1.0"\nlib = "src/lib.fsh"\n\n[dependencies]\n`, "the manifest");
+  assert(!existsSync(join(p, "src", "main.fsh")), "a library got a main.fsh");
+  assert(read(join(p, "src", "lib.fsh")).includes("export function add"), "the lib exports nothing");
+  assert(fishcIn(p, ["test"]).code === 0, "the example test failed");
+  const fresh = dir(root, "tools");
+  ran(fishcIn(fresh, ["init", "--lib"]), 0, "created the library package 'tools'\n", "", "fishc init --lib");
+  assert(existsSync(join(fresh, "src", "lib.fsh")), "init --lib wrote no lib");
+  assert(fishcIn(here, ["new", "other", "--lib=shared"]).code === 2, "new took --lib=shared");
+  assert(!existsSync(join(here, "other")), "a refused new made a package");
+  removed(root);
+}, { timeout: 60_000 });
 
 test("new and init refuse bad names and overwriting", () => {
   const root = scratch("fish-cli-");
@@ -187,6 +204,21 @@ test("a file's directive sets its edition, over its package's, after any shebang
   ran(fishcIn(mixed, ["build", "main.fsh"]), 1, "", `two.fsh:1:1: error[E0006]: ${compat()}\n 1 | // @fish-edition ts-compat\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "a TS-compat import");
   const unknown = dir(root, "unknown-edition", [["main.fsh", "#!/usr/bin/env fishc\n// @fish-edition typescript\nfunction main() {}\n"]]);
   ran(fishcIn(unknown, ["build", "main.fsh"]), 1, "", "main.fsh:2:1: error[E0005]: an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'\n 2 | // @fish-edition typescript\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0005' to learn more about E0005\n", "an unknown edition");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("a .ts file builds in place under a native directive, and is TS-compat without one", () => {
+  const root = scratch("fish-cli-");
+  const at = dir(root, "ts-in-place", [
+    ["main.ts", '// @fish-edition native\nimport { two } from "./two.ts";\nimport { three } from "./three";\nfunction main() {\n  console.log(two() + three());\n}\n'],
+    ["two.ts", "// @fish-edition native\nexport function two(): i64 {\n  return 2;\n}\n"],
+    ["three.ts", "// @fish-edition native\nexport function three(): i64 {\n  return 3;\n}\n"],
+  ]);
+  assert(fishcIn(at, ["build", "main.ts"]).code === 0, "the build failed");
+  same(ranOut(join(at, "main")), "5\n", "the program, named without its extension");
+  ran(fishcIn(at, ["run", "main.ts"]), 0, "5\n", "", "fishc run main.ts");
+  const plain = dir(root, "ts-compat-default", [["main.ts", 'function main() {\n  console.log("hi");\n}\n']]);
+  ran(fishcIn(plain, ["build", "main.ts"]), 1, "", `main.ts:1:1: error[E0006]: ${compat()}\n 1 | function main() {\n   | ^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "an unmarked .ts file");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -384,6 +416,30 @@ test("fishc build --json prints errors and warnings as versioned JSON on stdout"
   ran(fishcIn(p, ["build", "fine.fsh", "--json"]), 0, `{"version":1,"diagnostics":[]}\n`, "", "a clean build");
   same(ranOut(join(p, "fine")), "1\n", "the clean build's program");
   assert(fishcIn(p, ["build", "fine.fsh", "--json", "--emit-llvm"]).err.includes("'--json' prints a build's errors and warnings as JSON"), "--emit-llvm is refused");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("fishc build --deny-warnings fails a build that reports a warning, showing each as an error", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "deny", [
+    ["warned.fsh", `function main() {\n  const x = 1;\n  const y = 2;\n}\n`],
+    ["fine.fsh", `function main() {\n  console.log(1);\n}\n`],
+  ]);
+  const denied = fishcIn(p, ["build", "warned.fsh", "--deny-warnings"]);
+  assert(denied.code === 1, `exited with ${denied.code}: ${denied.err}`);
+  assert(denied.err.includes("error[W0001]: unused variable 'x'") && denied.err.includes("error[W0001]: unused variable 'y'"), `stderr: ${denied.err}`);
+  assert(denied.err.endsWith("fishc build: 2 warnings denied by '--deny-warnings'\n"), `stderr: ${denied.err}`);
+  const json = fishcIn(p, ["build", "warned.fsh", "--deny-warnings", "--json"]);
+  assert(json.code === 1 && json.out.startsWith(`{"version":1,"diagnostics":[{"severity":"error","code":"W0001"`), `--json: ${json.code} ${json.out}`);
+  const github = fishcIn(p, ["build", "warned.fsh", "--deny-warnings", "--error-format", "github"]);
+  assert(github.code === 1 && github.err.startsWith("::error file=warned.fsh,line=2,"), `github: ${github.code} ${github.err}`);
+  const llvm = fishcIn(p, ["build", "warned.fsh", "--deny-warnings", "--emit-llvm"]);
+  assert(llvm.code === 1 && llvm.out === "", `--emit-llvm: ${llvm.code} ${llvm.out}`);
+  ran(fishcIn(p, ["build", "fine.fsh", "--deny-warnings"]), 0, "", "", "a clean build");
+  same(ranOut(join(p, "fine")), "1\n", "the clean build's program");
+  const warned = fishcIn(p, ["build", "warned.fsh"]);
+  assert(warned.code === 0 && warned.err.includes("warning[W0001]: unused variable 'x'"), `without the flag: ${warned.code} ${warned.err}`);
+  ran(fishcIn(p, ["check", "warned.fsh", "--deny-warnings"]), 2, "", "fishc check: '--deny-warnings' fails a build that reports a warning; build with 'fishc build --deny-warnings'\n", "another command");
   removed(root);
 }, { timeout: 60_000 });
 
@@ -593,6 +649,9 @@ test("fishc help lists the commands, and help, --help and -h show one's usage", 
   ran(fishcIn(root, ["help", "nope"]), 2, "", "fishc help: 'nope' isn't a command; run 'fishc help' for the list\n", "help for no command");
   ran(fishcIn(root, ["nope"]), 2, "", "fishc: 'nope' isn't a command; run 'fishc help' for the list\n", "no such command");
   ran(fishcIn(root, ["check", "--release", "x.fsh"]), 2, "", `${usageOf("check")}\n`, "check with a flag it doesn't take");
+  ran(fishcIn(root, ["buidl", "x.fsh"]), 2, "", "fishc: 'buidl' isn't a command; did you mean 'build'?\n", "a misspelled command");
+  ran(fishcIn(root, ["help", "tesst"]), 2, "", "fishc help: 'tesst' isn't a command; did you mean 'test'?\n", "help for a misspelled command");
+  ran(fishcIn(root, ["build", "--relase", "x.fsh"]), 2, "", "fishc: unknown option '--relase'; did you mean '--release'?\n", "a misspelled flag");
   removed(root);
 }, { timeout: 120_000 });
 
@@ -605,9 +664,9 @@ function bashOffers(script: string, cwd: string, words: string[]): string {
 
 test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
-  same(flagsOf("fmt").join(" "), "-p --check --exclude", "fmt, whose '-' reads stdin");
+  same(flagsOf("fmt").join(" "), "-p --check --diff --exclude", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip --bail --shuffle -u --update --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --check-unsafe --coverage --coverage-reporter --mutate -g -o", "test");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip --bail --shuffle -u --update --no-doc --seed --sim --seeds --show-output --reporter --comptime-steps --comptime-depth --target --sysroot --watch --interpret --check-unsafe --coverage --coverage-reporter --mutate -g -o --list", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });
@@ -620,7 +679,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
   same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\nexplore\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\naudit-unsafe\n", "commands and scripts");
-  same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
+  same(bashOffers(file, at, ["help", "comp"]), "compare\ncompletions\n", "help's command");
   same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");
   same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
   same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");

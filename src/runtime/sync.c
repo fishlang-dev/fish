@@ -732,22 +732,25 @@ void fsh_rt_permit_drop(fsh_permit *p) {
 }
 
 // A channel's block: its count, its lock, a ring of up to capacity values of size bytes each,
-// whether it is closed, the function dropping a value it still holds, and the tasks waiting to
-// send and to receive.
+// whether it is closed or unbounded, the function dropping a value it still holds, and the tasks
+// waiting to send and to receive. An unbounded channel's ring doubles when a send finds it full.
 typedef struct {
   int64_t count;
   pthread_mutex_t lock;
   int64_t capacity, size, head, length;
-  int32_t closed;
+  int32_t closed, unbounded;
   char *ring;
   void (*drop)(void *);
   fsh_waiters senders, receivers;
 } fsh_channel;
 
+// A capacity of 0 makes an unbounded channel.
 fsh_channel *fsh_rt_channel_new(int64_t capacity, int64_t size, void (*drop)(void *)) {
   fsh_channel *c = fsh_rt_alloc(sizeof(fsh_channel));
   c->count = 1;
   pthread_mutex_init(&c->lock, NULL);
+  c->unbounded = capacity == 0;
+  if (c->unbounded) capacity = 16;
   c->capacity = capacity;
   c->size = size;
   c->head = c->length = 0;
@@ -759,13 +762,30 @@ fsh_channel *fsh_rt_channel_new(int64_t capacity, int64_t size, void (*drop)(voi
 }
 
 // A channel's 'length' (0), 'capacity' (1) or 'isClosed' (2). The length is a snapshot: other
-// tasks may send or receive before the caller uses it.
+// tasks may send or receive before the caller uses it. An unbounded channel's capacity is 0, as it
+// was made with; its ring's size is the runtime's business.
 int64_t fsh_rt_channel_inspect(fsh_channel *c, int32_t what) {
-  if (what == 1) return c->capacity;
+  if (what == 1) return c->unbounded ? 0 : c->capacity;
   pthread_mutex_lock(&c->lock);
   int64_t got = what == 0 ? c->length : c->closed;
   pthread_mutex_unlock(&c->lock);
   return got;
+}
+
+// Whether the ring has room for one more value, doubling an unbounded channel's when it is full,
+// its values moved to the front in order. Called under the channel's lock.
+static int fsh_channel_room(fsh_channel *c) {
+  if (c->length < c->capacity) return 1;
+  if (!c->unbounded) return 0;
+  int64_t width = c->size > 0 ? c->size : 1;
+  if (c->capacity > INT64_MAX / 2 / width) fsh_rt_panic("capacity overflow\n");
+  char *ring = fsh_rt_alloc(c->capacity * 2 * width);
+  for (int64_t i = 0; i < c->length; i++) memcpy(ring + i * c->size, c->ring + (c->head + i) % c->capacity * c->size, c->size);
+  fsh_rt_free(c->ring);
+  c->ring = ring;
+  c->head = 0;
+  c->capacity *= 2;
+  return 1;
 }
 
 void fsh_rt_channel_release(fsh_channel *c) {
@@ -786,7 +806,7 @@ int32_t fsh_rt_channel_send(fsh_channel *c, void *value, fsh_task *task, void *t
     pthread_mutex_unlock(&c->lock);
     return 3;
   }
-  if (c->length == c->capacity) {
+  if (!fsh_channel_room(c)) {
     fsh_wait_on(&c->senders, task, tag);
     pthread_mutex_unlock(&c->lock);
     fsh_task_wait(task, "channel.send", 0);
@@ -832,7 +852,7 @@ int32_t fsh_rt_channel_receive(fsh_channel *c, void *out, fsh_task *task, void *
 // where it is, giving 0, while the ring is full or the channel is closed.
 int32_t fsh_rt_channel_try_send(fsh_channel *c, void *value) {
   pthread_mutex_lock(&c->lock);
-  if (c->closed || c->length == c->capacity) {
+  if (c->closed || !fsh_channel_room(c)) {
     pthread_mutex_unlock(&c->lock);
     return 0;
   }

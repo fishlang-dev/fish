@@ -1,7 +1,7 @@
 
 import { statSync } from "std:fs";
 import { dirname, resolve } from "std:path";
-import { randomUUIDv7 as uuidV7 } from "std:crypto";
+import { randomUUIDv7 as uuidV7, createHash, createHmac, Hash, HashAlgorithm } from "std:crypto";
 import { bytes as stdinBytes } from "stdin";
 
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
@@ -632,3 +632,48 @@ export class BunHash {
 
 const hashing = new BunHash();
 export { hashing as hash };
+
+// Bun's incremental hasher over std:crypto's hashes, an HMAC when given a key. Unlike Bun's, digest
+// leaves it as it was, so it can be fed more and digested again.
+class CryptoHasher {
+  readonly algorithm: HashAlgorithm;
+  readonly byteLength: i64;
+  #hash: Hash;
+
+  constructor(algorithm: HashAlgorithm, key?: string | u8[]) {
+    this.algorithm = algorithm;
+    this.byteLength = algorithm === "sha1" ? 20 : algorithm === "sha256" ? 32 : algorithm === "sha384" ? 48 : 64;
+    this.#hash = key === undefined ? createHash(algorithm) : createHmac(algorithm, key);
+  }
+
+  update(this: Mut<this>, data: string | u8[]): Mut<this> {
+    this.#hash.update(data);
+    return this;
+  }
+
+  digest(): Buffer;
+  digest(encoding: "hex" | "base64" | "base64url"): string;
+  digest(encoding?: "hex" | "base64" | "base64url"): Buffer | string {
+    const e = encoding;
+    if (e === null) return this.#hash.digest();
+    return this.#hash.digest(e);
+  }
+
+  copy(): CryptoHasher {
+    let c = new CryptoHasher(this.algorithm);
+    c.#hash = this.#hash.copy();
+    return c;
+  }
+
+  static hash(algorithm: HashAlgorithm, data: string | u8[]): Buffer;
+  static hash(algorithm: HashAlgorithm, data: string | u8[], encoding: "hex" | "base64" | "base64url"): string;
+  static hash(algorithm: HashAlgorithm, data: string | u8[], encoding?: "hex" | "base64" | "base64url"): Buffer | string {
+    let h = new CryptoHasher(algorithm);
+    h.update(data);
+    const e = encoding;
+    if (e === null) return h.digest();
+    return h.digest(e);
+  }
+}
+
+export { CryptoHasher };

@@ -250,6 +250,47 @@ declare function printf(format: Ptr<u8>, ...rest: i64[]): i32;
 
 function main() {}
 // error: a C function's variadic arguments are written last, as '...args: CVarArgs'
+// case: ffi_default_parameters
+declare function ldexp(x: f64, exp: i32 = 1): f64;
+declare function abs(n: i32 = -5): i32;
+declare function strtol(s: Ptr<u8>, end: usize = 0, base: i32 = 10): i64;
+
+function main() {
+  console.log(unsafe { ldexp(3.0) }, unsafe { ldexp(3.0, 3) });
+  console.log(unsafe { abs() }, unsafe { abs(-2) });
+  console.log(unsafe { strtol(cString("42")) }, unsafe { strtol(cString("ff"), 0, 16) });
+}
+// expect: 6 24
+// expect: 5 2
+// expect: 42 255
+// case: ffi_default_not_literal
+const BASE: i32 = 10;
+declare function strtol(s: Ptr<u8>, end: usize, base: i32 = BASE): i64;
+
+function main() {}
+// error: a C function's default is given in place of the argument at each call leaving it out, so it is a literal, as in '= 0'
+// case: ffi_default_before_required
+declare function ldexp(x: f64 = 1.0, exp: i32): f64;
+
+function main() {}
+// error: a parameter with a default has to come after the required ones
+// case: ffi_default_wrong_type
+declare function abs(n: i32 = true): i32;
+
+function main() {
+  console.log(unsafe { abs() });
+}
+// error: boolean
+// case: ffi_default_variadic
+declare function printf(format: Ptr<u8>, width: i32 = 0, ...args: CVarArgs): i32;
+
+function main() {}
+// error: a variadic C function's parameters can't have defaults
+// case: ffi_optional_parameter
+declare function abs(n?: i32): i32;
+
+function main() {}
+// error: a C function's parameter can't be optional, since C has no empty value to pass; give it a default, as in 'flags: i32 = 0'
 // case: ffi_string_parameter
 declare function puts(s: string): i32;
 

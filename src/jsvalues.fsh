@@ -57,7 +57,7 @@ export class JsValues<H extends CodegenHost> {
   jsCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: Ref<JsName>, target: InstanceId): string | undefined {
     const fn = this.jsExport(name, { start: e.start, end: e.end });
     const map2 = this.host.bodyAt(target).params.map((p) => p.optional);
-    const argv = this.jsArgv(e.args, map2);
+    const argv = this.jsArgv(e.args, map2, 0);
     const result = this.host.temp();
     const thrown = this.jsThrows(e) ? this.host.alloca("ptr") : undefined;
     const line = `call ptr @fsh_rt_js_${thrown !== undefined ? "try_" : ""}call(ptr ${fn}, ptr null, i64 ${e.args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })}${thrown !== undefined ? `, ptr ${thrown}` : ""})`;
@@ -89,18 +89,35 @@ export class JsValues<H extends CodegenHost> {
     this.host.startBlock(ok);
   }
 
+  // `v.call(...)` or `v.invoke("m", ...)` on the JsValue box `handle`, which it only lends: each
+  // argument a new JS value, and what JS throws the JsError raised here.
+  jsInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, handle: string, invoking: boolean): string {
+    const key = invoking ? this.host.value(e.args[0]!, false) : "";
+    const first: usize = invoking ? 1 : 0;
+    const none: boolean[] = [];
+    const argv = this.jsArgv(e.args, none, first);
+    const count = e.args.length - first;
+    const [thrown, result] = [this.host.alloca("ptr"), this.host.temp()];
+    const where = this.host.panicAt({ start: e.start, end: e.end });
+    const line = invoking ? `call ptr @fsh_rt_js_invoke(ptr ${handle}, ptr ${key}, i64 ${count}, ptr ${argv}, ptr ${thrown}, ptr ${where})` : `call ptr @fsh_rt_js_apply(ptr ${handle}, i64 ${count}, ptr ${argv}, ptr ${thrown}, ptr ${where})`;
+    this.transfers().unwinding(line, result);
+    const [failed, bad, good] = [this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`${failed} = icmp eq ptr ${result}, null`);
+    this.host.emit(`br i1 ${failed}, label %${bad}, label %${good}`);
+    this.host.startBlock(bad);
+    const error = this.host.cur().raises.get(e)!.from as ClassType;
+    const made = this.host.jsError(thrown, error);
+    this.host.raised(e, made);
+    this.host.startBlock(good);
+    return result;
+  }
+
   // Arguments going to JS, each a new JS value in a buffer of boxes the call gives up; `optional`
-  // says which parameters JS may leave out, so an empty value is undefined there.
-  jsArgv(this: Mut<this>, args: Ref<Expr[]>, optional: Ref<boolean[]>): string {
-    const boxes = args.map((a, i) => {
-      this.host.jsSite = { start: a.start, end: a.end };
-      const handed = this.handedOver(a, (i as usize) < optional.length && optional[i as usize]! ? "undefined" : "null");
-      if (handed !== undefined) return handed;
-      const jsOperand2 = this.jsOperand(a);
-      const get2 = this.host.cur().types.get(a)!;
-      const get3 = this.host.cur().coercions.get(a);
-      return this.toJs(jsOperand2, get2, (i as usize) < optional.length && optional[i as usize]! ? "undefined" : "null", get3);
-    });
+  // says which parameters JS may leave out, so an empty value is undefined there. Those before
+  // `first` aren't arguments.
+  jsArgv(this: Mut<this>, args: Ref<Expr[]>, optional: Ref<boolean[]>, first: usize): string {
+    let boxes: string[] = [];
+    for (let i = first; i < args.length; i++) boxes.push(this.jsArgBox(args[i]!, i - first < optional.length && optional[i - first]!));
     const argv = this.host.alloca(`[${Math.max(boxes.length, 1)} x ptr]`);
     let iAt: usize = 0;
     for (const box of boxes) {
@@ -185,6 +202,17 @@ export class JsValues<H extends CodegenHost> {
     } else this.host.dispose(v, type);
   }
 
+  // One argument going to JS as a new JS value; an empty one is undefined when it is `optional`.
+  private jsArgBox(this: Mut<this>, a: Ref<Expr>, optional: boolean): string {
+    this.host.jsSite = { start: a.start, end: a.end };
+    const empty: "undefined" | "null" = optional ? "undefined" : "null";
+    const handed = this.handedOver(a, empty);
+    if (handed !== undefined) return handed;
+    const jsOperand2 = this.jsOperand(a);
+    const get2 = this.host.cur().types.get(a)!;
+    const get3 = this.host.cur().coercions.get(a);
+    return this.toJs(jsOperand2, get2, empty, get3);
+  }
   // A value going to JS, as its own type rather than one it meets, as JS takes any; one made
   // for the statement is dropped once it ends.
   jsOperand(this: Mut<this>, a: Ref<Expr>): string {
@@ -222,7 +250,7 @@ export class JsValues<H extends CodegenHost> {
     const line = `call ptr @fsh_rt_js_get(ptr ${object}, ptr ${this.host.text(name)}, ptr ${this.host.panicAt({ start: at.start, end: at.end })})`;
     this.transfers().unwinding(line, fn);
     this.host.emit(`call void @fsh_rt_block_retain(ptr ${object})`);
-    const argv = this.jsArgv(args, this.host.optionalAt(at));
+    const argv = this.jsArgv(args, this.host.optionalAt(at), 0);
     const result = this.host.temp();
     const thrown = this.jsThrows(at) ? this.host.alloca("ptr") : undefined;
     const line2 = `call ptr @fsh_rt_js_${thrown !== undefined ? "try_" : ""}call(ptr ${fn}, ptr ${object}, i64 ${args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: at.start, end: at.end })}${thrown !== undefined ? `, ptr ${thrown}` : ""})`;

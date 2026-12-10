@@ -2,7 +2,7 @@ import assert from "node:assert";
 import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { EMBEDDED, literalText, literalBase, type FixedType, type GeneratorType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
 import { Printer, plain } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
@@ -58,7 +58,10 @@ export class Glue<H extends CodegenHost> {
     // Types described alike and laid out alike are dropped and copied alike, so they share one
     // helper, named by what they are rather than by which of them came first. A drop that runs
     // disposers is told apart by which it runs.
-    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}`;
+    // A drop that closes a generator first is told apart by the generator it resumes.
+    const closes = kind === "drop" && r.kind === "generator" && r.async !== true && r.finalizes === true;
+    const resumed = closes ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}` : "";
+    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
     const shared = this.host.glueByShape.get(shape);
     if (shared !== undefined) {
       if (kind === "copy") this.host.glue.copy.set(type, shared);
@@ -177,7 +180,7 @@ export class Glue<H extends CodegenHost> {
         this.host.emit(`${result} = load ${t}, ptr ${copy}`);
       }
     } else {
-      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : "%v";
+      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : closes ? this.statements().closeDropped(type as GeneratorType) : "%v";
       for (const [part, i] of this.host.parts(type)) {
         if (!this.host.needsDrop(part)) continue;
         const v = this.host.temp();
@@ -390,6 +393,15 @@ export class Glue<H extends CodegenHost> {
     return result;
   }
 
+  // A value's JSON text, a new string, as `JSON.stringify(v)` gives it.
+  jsonText(this: Mut<this>, v: string, type: Type): string {
+    const [w, s] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${w} = call ptr @fsh_rt_json_new()`);
+    this.jsonWrite(w, v, type);
+    this.host.emit(`${s} = call ptr @fsh_rt_json_done(ptr ${w})`);
+    return s;
+  }
+
   // `JSON.stringify`'s list of keys and indent: the runtime function shaping the text w holds,
   // with its arguments. A literal indent has no value at run time, so its gap is written here.
   jsonShape(this: Mut<this>, list: Ref<Expr>, indent: Ref<Expr> | undefined, w: string): string {
@@ -583,7 +595,7 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "class") {
-      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false));
+      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false, true));
       return;
     }
     const object = t as ObjectType;
@@ -755,7 +767,7 @@ export class Glue<H extends CodegenHost> {
       const v = a.kind === "string" ? this.host.text(a.value) : this.transfers().operand(a, e.args, from + i + 1);
       const at = this.host.temp();
       this.host.emit(`${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`);
-      this.host.describe(at, v, this.host.printedType(a), needs[i]!);
+      this.host.describe(at, v, this.host.printedType(a), needs[i]!, "");
     }
     const result = this.host.temp();
     const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
@@ -781,22 +793,22 @@ export class Glue<H extends CodegenHost> {
 
   // What each argument's description needs: a literal format says which specifier takes each,
   // so only that is built; one read at run time may ask anything of any.
-  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64 }[] {
+  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64; json: boolean }[] {
     const n = args.length - from;
     const format = n >= 2 && args[from]!.kind === "string" ? textOf(args[from]!) : undefined;
-    let needs: { text: boolean; depth: i64 }[] = [];
+    let needs: { text: boolean; depth: i64; json: boolean }[] = [];
     if (format === undefined) {
       const inspected = !this.formats(args, from);
-      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2 } : { text: true, depth: 4 });
+      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2, json: false } : { text: true, depth: 4, json: this.host.tables.jsonArgs.has(args[from + i]!) });
       return needs;
     }
     const { specs, rest } = formatPlan(format, n);
     const DEPTHS: Record<string, i64> = { s: 0, O: 2, o: 4 };
     for (let i: usize = 0; i < n; i++) {
-      if (i === 0 || i >= rest) needs.push({ text: false, depth: 2 });
+      if (i === 0 || i >= rest) needs.push({ text: false, depth: 2, json: false });
       else {
         const spec = specs[i - 1]!;
-        needs.push({ text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1 });
+        needs.push({ text: "dif".includes(spec), depth: DEPTHS[spec] ?? -1, json: spec === "j" });
       }
     }
     return needs;
@@ -813,7 +825,10 @@ export class Glue<H extends CodegenHost> {
     let pieces: (string | [string, Type])[] = [];
     // console.table's text, which the statement releases once printed.
     let table = "";
-    if (this.formats(e.args, from)) {
+    let spreads = new Set<string>();
+    // With a spread among them, the arguments print one by one and no format is read.
+    const spreading = e.args.some((a) => this.host.tables.spreadArgs.has(a));
+    if (!spreading && this.formats(e.args, from)) {
       // The statement releases the line, as it does a format call's value it drops.
       const piece: [string, Type] = [this.formatted(e, from), "string"];
       pieces.push(piece);
@@ -822,7 +837,11 @@ export class Glue<H extends CodegenHost> {
       for (let i = from; i < e.args.length; i++) {
         const a: Ref<Expr> = e.args[i]!;
         if (a.kind === "string") pieces.push(a.value);
-        else {
+        else if (this.host.tables.spreadArgs.has(a)) {
+          spreads.add(evaluated[i]!);
+          const piece: [string, Type] = [evaluated[i]!, this.host.valueType(a)];
+          pieces.push(piece);
+        } else {
           const type = this.host.cur().spelled?.get(a) ?? this.host.valueType(a);
           if (name === "table" && !plain(this.host.tables.typing, type)) table = this.tabled(evaluated[i]!, type);
           const piece: [string, Type] = table !== "" ? [table, "string"] : [evaluated[i]!, type];
@@ -849,13 +868,57 @@ export class Glue<H extends CodegenHost> {
     const suffix = name === "trace" ? `\n    at ${this.host.where({ start: e.start, end: e.end })}` : "";
     // Node's group prints a line only when given something to print.
     const grouped = this.host.tables.consoleGroups.size > 0;
-    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix);
+    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix, spreads);
     if (table !== "") this.host.emit(`call void @fsh_rt_str_release(ptr ${table})`);
     if (done !== "") {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
     }
     if (name === "group") this.host.emit("call void @fsh_rt_console_group(i32 1)");
+  }
+
+  // `util.inspect(x, options)`, and `console.dir`, which prints what it gives to stdout. Each
+  // option is read after the value, as JavaScript reads them: `depth` into the depth the tree
+  // starts at, `compact` and `breakLength` into the layout's.
+  inspectCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+    const a: Ref<Expr> = e.args[0]!;
+    const [slot, result] = [this.host.alloca(FARG), this.host.temp()];
+    const chosen = a.kind === "string" ? this.host.text(a.value) : this.host.value(a, false);
+    let [start, compact, whole, width] = ["0", "3.0", "0", "80.0"];
+    const options: Ref<Expr> = e.args[e.args.length - 1]!;
+    if (e.args.length > 1 && options.kind === "object") {
+      for (const p of options.props) {
+        if (p.kind !== "property") continue;
+        const key = typeof p.key === "string" ? p.key : "";
+        const lowered = this.host.tables.typing.lower(this.host.valueType(p.value));
+        const t = literalBase(this.host.tables.typing, lowered);
+        const v = t === "null" ? "" : this.host.value(p.value, false);
+        if (t === "boolean") {
+          whole = this.host.temp();
+          this.host.emit(`${whole} = zext i1 ${v} to i32`);
+          compact = "0.0";
+          continue;
+        }
+        // null is no depth limit, as Infinity is.
+        const x = t === "null" ? "0x7FF0000000000000" : this.numbers().cast(v, t, "f64");
+        if (key === "depth") {
+          start = this.host.temp();
+          this.host.emit(`${start} = call i64 @fsh_rt_insp_start(double ${x})`);
+        } else if (key === "compact") [compact, whole] = [x, "0"];
+        else width = x;
+      }
+    }
+    this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2, json: false }, start);
+    this.host.emit(`${result} = call ptr @fsh_rt_inspect_with(ptr ${slot}, i64 ${start}, double ${compact}, i32 ${whole}, double ${width})`);
+    if (e.callee.kind !== "member" || e.callee.name !== "dir") {
+      if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+      return result;
+    }
+    const piece: [string, Type] = [result, "string"];
+    const grouped = this.host.tables.consoleGroups.size > 0;
+    new Printer(this.host, 1, grouped).write([piece]);
+    this.host.emit(`call void @fsh_rt_str_release(ptr ${result})`);
+    return undefined;
   }
 
   // `console.time`, `timeEnd`, `count` and `groupEnd`, which the runtime keeps and prints.

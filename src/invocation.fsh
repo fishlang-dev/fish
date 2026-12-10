@@ -44,6 +44,7 @@ export class Invocation<H extends CodegenHost> {
 
   assign(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): string {
     const target = bare(e.target);
+    if (this.host.tables.jsMembers.has(target) && target.kind === "member" && e.op !== "=") return this.jsCompound(e, target);
     // A handle's property is written in JS, with a new JS value of what is assigned; the
     // assignment's own value is what the property holds, a handle as the new JS value.
     if (this.host.tables.jsMembers.has(target) && target.kind === "member") {
@@ -81,7 +82,7 @@ export class Invocation<H extends CodegenHost> {
       const operand2 = this.host.value(target, false);
       return this.logical(op, operand2, (cg) => {
         const operand3 = cg.value(e.value, false);
-        return cg.store(target, operand3);
+        return cg.store(target, operand3, exprKey(e));
       });
     }
     // The target is read before the right-hand side runs, as in JavaScript.
@@ -92,7 +93,7 @@ export class Invocation<H extends CodegenHost> {
       const operand5 = this.host.value(e.value, false);
       const written2 = this.host.written(operand5, this.host.valueType(e.value));
       const concat2 = this.host.concat(operand4, written2);
-      return this.host.store(target, concat2);
+      return this.host.store(target, concat2, exprKey(e));
     }
     let chosen: string;
     if (op === "=") {
@@ -102,7 +103,50 @@ export class Invocation<H extends CodegenHost> {
       const operand7 = this.host.value(e.value, false);
       chosen = this.numbers().numeric(op, operand6, operand7, { start: e.start, end: e.end }, type);
     }
-    return this.host.store(target, chosen);
+    return this.host.store(target, chosen, exprKey(e));
+  }
+
+  // `+=` and the other compound forms on a handle's property, as JavaScript runs them: the
+  // object once, the property read, the right side, then the result written back.
+  jsCompound(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>, target: Ref<Extract<Expr, { kind: "member" }>>): string {
+    const op = assignedWith(e.op);
+    const [handle, old] = this.jsRead(target);
+    const span = { start: e.start, end: e.end };
+    // `&&=` and `||=` write only when they run the right side.
+    if (op === "&&" || op === "||") {
+      return this.logical(op, old, (cg) => {
+        const v = cg.value(e.value, false);
+        new Invocation(cg).jsWrite(handle, target, v, "boolean", span);
+        return v;
+      });
+    }
+    const type = this.host.cur().types.get(e)!;
+    const operand = this.host.value(e.value, false);
+    let result = operand;
+    if (op === "+" && type === "string") {
+      const text = this.host.written(operand, this.host.valueType(e.value));
+      result = this.host.concat(old, text);
+    } else if (op !== "=") result = this.numbers().numeric(op, old, operand, span, type);
+    if (this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+    this.jsWrite(handle, target, result, type, span);
+    return result;
+  }
+
+  // A handle's property as read before it is changed: the handle, and the property's value,
+  // which lasts the statement.
+  jsRead(this: Mut<this>, target: Ref<Extract<Expr, { kind: "member" }>>): [string, string] {
+    const handle = this.jsValues().jsHandle(target.object);
+    const type = this.host.cur().types.get(target)!;
+    const old = this.jsValues().jsGet(handle, target.name, type, `property '${target.name}' of '${this.host.tables.typing.show(this.host.referent(this.host.valueType(target.object)))}' is`, { start: target.start, end: target.end });
+    if (this.host.needsDrop(type)) this.host.pending.push({ v: old, type });
+    return [handle, old];
+  }
+
+  // A changed value written back to a handle's property, as a new JS value.
+  jsWrite(this: Mut<this>, handle: string, target: Ref<Extract<Expr, { kind: "member" }>>, v: string, type: Type, at: Ref<Span>): void {
+    const box = this.jsValues().toJs(v, type, "null");
+    const line = `call void @fsh_rt_js_set(ptr ${handle}, ptr ${this.host.text(target.name)}, ptr ${box}, ptr ${this.host.panicAt(at)})`;
+    this.transfers().unwinding(line);
   }
 
   // Whether `+=` can append to a string where it is stored: a variable, field or element that
@@ -174,7 +218,7 @@ export class Invocation<H extends CodegenHost> {
     const getter = this.host.callOf(e);
     if (getter !== undefined) {
       const thisPointer2 = this.thisPointer(getter, e.object);
-      const invoke2 = this.transfers().invoke(getter, thisPointer2, [])!;
+      const invoke2 = this.transfers().invoke(getter, thisPointer2, [], exprKey(e))!;
       const part = this.host.inst(getter).returns;
       const get3 = this.host.cur().types.get(e)!;
       return this.host.convert(invoke2, part, get3);

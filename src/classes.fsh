@@ -4,18 +4,25 @@ import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, ClassNode, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type JsonAttributes, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Arenas, BodyId, ClassId, Body, ClassInfo, FieldDecl, Overridden, AbstractMember } from "./arenas.fsh";
 import { deprecation, unstability } from "./docs.fsh";
+import { writtenName } from "./defaults.fsh";
 import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStmts, renumberTypeNode, Rewrites, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 
 // A type parameter bounded by `Lifetime` names a lifetime, which is checked and erased rather
 // than instantiated.
 export function isLifetime(p: Ref<TypeParam>): boolean {
   return p.constraint !== undefined && p.constraint.kind === "ref" && p.constraint.name === "Lifetime" && p.constraint.args.length === 0;
+}
+
+// A function or arrow written in a body that is a family of instances, one per call's type
+// arguments or comptime values, lifted out of the body around it.
+export function instantiated(f: Ref<{ typeParams: TypeParam[]; params: Param[] }>): boolean {
+  return f.typeParams.some((p) => !isLifetime(p)) || f.params.some((p) => p.comptime);
 }
 
 // Collects a class declaration's fields and builds the constructor it compiles to. A generic
@@ -54,6 +61,12 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   if (node.derives !== undefined && node.derives.includes("C")) {
     let r = tables.typing.rec(type);
     r.c = true;
+    tables.typing.setRec(type, r);
+  }
+  const json: JsonAttributes[] = node.derives !== undefined ? jsonMarks(node.derives) : [];
+  if (json.length > 0) {
+    let r = tables.typing.rec(type);
+    r.json = json;
     tables.typing.setRec(type, r);
   }
   if (node.derives !== undefined && node.derives.includes("Copy")) {
@@ -101,11 +114,12 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
       continue;
     }
     const access = modifiers(m.modifiers, { start: m.start, end: m.end }, m.name);
-    if (m.definite) throw unsupported("unsupported.definiteAssignmentAssertions", { start: m.start, end: m.end });
+    if (m.definite && m.init !== undefined) throw new CompileError("E0703", `'${m.name}' has an initializer, so it is assigned already; remove the '!'`, m.start, m.end);
+    if (m.definite && m.type === undefined) throw new CompileError("E0104", `a field declared with '!' needs its type written, as in '${m.name}!: T'`, m.start, m.end);
     if (m.type === undefined && m.init === undefined) throw catalogued("E0104", "resolve.propertyImplicitAny", [m.name], m.start, m.end);
-    // An optional field is an Option, empty until assigned.
-    const init: Expr | undefined = m.init !== undefined ? cloneExpr(m.init) : m.optional ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end } : undefined;
-    add(d, fieldOf(tables.ids, m.name, m.type !== undefined ? cloneTypeNode(m.type) : undefined, m.optional, init, access, m.modifiers.includes("readonly"), { start: m.start, end: m.end }));
+    // An optional field is an Option, empty until assigned, and so is a `!` field.
+    const init: Expr | undefined = m.init !== undefined ? cloneExpr(m.init) : m.optional || m.definite ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end } : undefined;
+    add(d, fieldOf(tables.ids, m.name, m.type !== undefined ? cloneTypeNode(m.type) : undefined, m.optional, init, access, m.modifiers.includes("readonly"), { start: m.start, end: m.end }, m.definite));
   }
   if (d.methods.has(DISPOSE) && tables.typing.rec(type).c === true) throw catalogued("E1007", "classes.cStructDispose", [], node.start, node.end);
   if (d.methods.has(DISPOSE) && tables.typing.rec(type).copy === true) throw catalogued("E1104", "classes.copyDispose", [], node.start, node.end);
@@ -124,9 +138,11 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     for (const p of ctor.params) {
       if (p.modifiers.length === 0) continue;
       if (p.pattern.kind !== "ident") throw unsupported("unsupported.destructuringPatterns", { start: p.pattern.start, end: p.pattern.end });
-      const access = modifiers(p.modifiers, { start: p.start, end: p.end }, p.pattern.name);
+      // A defaulted one is lowered to an optional parameter under a hidden name; its field isn't.
+      const field = writtenName(tables, p);
+      const access = modifiers(p.modifiers, { start: p.start, end: p.end }, field);
       // An optional parameter property is an Option, as the parameter is.
-      const f = fieldOf(tables.ids, p.pattern.name, p.type !== undefined ? cloneTypeNode(p.type) : undefined, p.optional, undefined, access, p.modifiers.includes("readonly"), { start: p.start, end: p.end });
+      const f = fieldOf(tables.ids, field, p.type !== undefined ? cloneTypeNode(p.type) : undefined, p.optional && !tables.defaulted.has(p), undefined, access, p.modifiers.includes("readonly"), { start: p.start, end: p.end });
       add(d, cloneFieldDecl(f));
       properties.push(f);
     }
@@ -165,8 +181,15 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     prelude.push(assignField(tables.ids, f.name, value, f));
   }
   for (const s of initializers) prelude.push(cloneStmt(s));
-  let body: Stmt[] = prelude.map((s) => cloneStmt(s));
-  if (ctor !== undefined && ctor.body !== undefined) for (const s of ctor.body) body.push(cloneStmt(s));
+  // A class extending nothing binds its parameters' defaults first, since the prelude may read
+  // them; a derived one moves its prelude after `super(...)` when it is linked.
+  let body: Stmt[] = [];
+  let from: usize = 0;
+  if (node.extends === undefined && ctor !== undefined && ctor.body !== undefined) {
+    while (from < ctor.body.length && tables.prologues.has(ctor.body[from]!)) body.push(cloneStmt(ctor.body[from++]!));
+  }
+  for (const s of prelude) body.push(cloneStmt(s));
+  if (ctor !== undefined && ctor.body !== undefined) for (let i = from; i < ctor.body.length; i++) body.push(cloneStmt(ctor.body[i]!));
   const at = ctor !== undefined ? { start: ctor.start, end: ctor.end } : { start: node.start, end: node.end };
   const rustName = ctor !== undefined ? tables.rust.names.get(ctor) : undefined;
   let ctorParams: Param[] = [];
@@ -201,7 +224,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     if (written !== undefined && m.modifiers.includes("override")) overrides.push({ name: written, static: m.modifiers.includes("static"), start: m.start, end: m.end });
   }
   if (ctor !== undefined) {
-    for (const p of ctor.params) if (p.modifiers.includes("override") && p.pattern.kind === "ident") overrides.push({ name: p.pattern.name, static: false, start: p.start, end: p.end });
+    for (const p of ctor.params) if (p.modifiers.includes("override") && p.pattern.kind === "ident") overrides.push({ name: writtenName(tables, p), static: false, start: p.start, end: p.end });
   }
   const baseName = node.extends !== undefined ? extendedName(node.extends) : undefined;
   return tables.arenas.addClass({ type, abstracts: d.abstracts, copies: new Map<BodyId, BodyId>(), fields: d.fields, constructor, required, initializers: new NodeSet(initializers), scope, overrides, methods: d.methods, statics: d.statics, staticFields: d.staticFields, getters: d.getters, setters: d.setters, baseName, prelude, node: cloneClassNode(node), wraps: [] }).classId;
@@ -270,12 +293,13 @@ function selfCapture(at: Ref<Span>): CompileError {
   return catalogued("E0210", "classes.arrowFieldThis", [], at.start, at.end);
 }
 
-function fieldOf(ids: Mut<Ids>, name: string, written: TypeNode | undefined, optional: boolean, init: Expr | undefined, access: Access, readonly: boolean, at: Ref<Span>): FieldDecl {
+function fieldOf(ids: Mut<Ids>, name: string, written: TypeNode | undefined, optional: boolean, init: Expr | undefined, access: Access, readonly: boolean, at: Ref<Span>, definite: boolean = false): FieldDecl {
   const span = { start: at.start, end: at.end };
-  const type: TypeNode | undefined = written === undefined ? undefined : optional ? { id: nextId(ids), kind: "union", types: [cloneTypeNode(written), { id: nextId(ids), kind: "ref", name: "null", args: [], ...span }], ...span } : cloneTypeNode(written);
+  const type: TypeNode | undefined = written === undefined ? undefined : optional || definite ? { id: nextId(ids), kind: "union", types: [cloneTypeNode(written), { id: nextId(ids), kind: "ref", name: "null", args: [], ...span }], ...span } : cloneTypeNode(written);
   let f: FieldDecl = { name, type, init, access, readonly, start: span.start, end: span.end };
   if (optional && written !== undefined) f.written = cloneTypeNode(written);
-  if (!optional && written !== undefined && spellsUndefined(written)) f.undefinedSpelled = true;
+  if (!optional && !definite && written !== undefined && spellsUndefined(written)) f.undefinedSpelled = true;
+  if (definite) f.definite = true;
   return f;
 }
 
@@ -283,6 +307,7 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
   let out: FieldDecl = { name: f.name, type: f.type !== undefined ? cloneTypeNode(f.type) : undefined, init: f.init !== undefined ? cloneExpr(f.init) : undefined, access: f.access, readonly: f.readonly, start: f.start, end: f.end };
   if (f.written !== undefined) out.written = cloneTypeNode(f.written);
   if (f.undefinedSpelled !== undefined) out.undefinedSpelled = true;
+  if (f.definite !== undefined) out.definite = true;
   return out;
 }
 
@@ -377,8 +402,6 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, name);
   if (name === "constructor") throw catalogued("E0705", "classes.accessorConstructor", [], m.start, m.end);
   if (m.body === undefined) throw unsupported("unsupported.accessorsWithoutBody", at);
-  // Only a JSDoc `@throws` gives an accessor an error type: reading a property can't fail yet.
-  if (m.throws !== undefined) throw unsupported("unsupported.accessorsThrow", { start: m.throws.start, end: m.throws.end });
   const key = isStatic ? `${m.kind} ${name}` : name;
   const taken = isStatic ? d.statics.has(key) : m.kind === "get" ? d.getters.has(key) : d.setters.has(key);
   if (taken) throw catalogued("E0705", m.kind === "get" ? "classes.duplicateGetter" : "classes.duplicateSetter", [name], m.start, m.end);
@@ -402,6 +425,7 @@ function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, 
   }).bodyId;
   let added = tables.arenas.bodyMut(made);
   if (!isStatic) added.self = { type: d.type, constructor: false, mutable: m.kind === "set" };
+  if (m.throws !== undefined) added.throws = cloneTypeNode(m.throws);
   const deprecated = deprecation(`${node.name ?? d.name}.${name}`, m.doc);
   if (deprecated !== undefined) added.deprecated = deprecated;
   const unstable = unstability(`${node.name ?? d.name}.${name}`, m.doc);
@@ -1580,4 +1604,24 @@ export function staticBlocks(ids: Mut<Ids>, node: Ref<ClassNode>, className: str
   if (fields.length === 0) return { body, gives: false };
   body.push({ id: nextId(ids), kind: "return", value: { id: nextId(ids), kind: "object", props, ...at }, ...at });
   return { body, gives: true };
+}
+
+// What the `json <attribute> <field> <argument>` marks `@json.rename`, `@json.skip` and
+// `@json.default` left among what a class derives say, by field.
+function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
+  let out: JsonAttributes[] = [];
+  for (const mark of derives) {
+    if (!mark.startsWith("json ")) continue;
+    const parts = mark.split(" ");
+    const attribute = parts[1]!;
+    const field = parts[2]!;
+    const argument = parts.slice(3).join(" ");
+    let at: usize = 0;
+    while (at < out.length && out[at]!.field !== field) at++;
+    if (at === out.length) out.push({ field });
+    if (attribute === "rename") out[at]!.key = argument;
+    else if (attribute === "skip") out[at]!.skip = true;
+    else out[at]!.fallback = argument;
+  }
+  return out;
 }

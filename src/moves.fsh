@@ -854,6 +854,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   /** @throws {CompileError} */
   expr(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, consume?: Consumer, discarded = false): void {
     this.exprIn(cx, e, consume, discarded);
+    // A getter or a setter that throws raises where it is read or written.
+    if ((e.kind === "member" || e.kind === "assign" || e.kind === "update") && cx.instance.raises.has(e)) this.raising(cx);
     if (this.bases.has(e.id) && !this.afterBase.has(e.id)) this.afterBase.set(e.id, join(this.state, null));
   }
 
@@ -1100,6 +1102,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (owns) this.bases.add(base!);
         const before = base !== undefined ? join(this.state, null) : null;
         if (consume !== undefined && this.element(cx, e) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) throw this.elementMove(cx, e, cx.instance.types.get(e)!);
+        // An element read through '?.' is moved out only as a plain index moves one: by a clone.
+        if (consume !== undefined && base !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
+          throw new CompileError("E0801", `moving '${this.text(cx, e)}' out through '?.' is not supported yet, since an element is moved out of an array only as a clone; check for null first, then clone the element`, e.start, e.end);
+        }
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
           this.assignedUnder(cx, e.object);
@@ -1562,7 +1568,14 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Printing, `format`, `inspect`, `JSON.stringify`, `Array.isArray`, `assert`, std:math's bit
     // operations, the explicit panics, and the copies between fixed arrays and arrays read their
     // arguments.
-    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.inspectCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e) || cx.tables.fixedArrays.has(e) || cx.tables.fixedFroms.has(e)) {
+    // An inspect's options are a literal the checker never typed as a whole: only their values are read.
+    if (cx.tables.inspectCalls.has(e)) {
+      this.expr(cx, e.args[0]!);
+      const options: Ref<Expr> = e.args[e.args.length - 1]!;
+      if (e.args.length > 1 && options.kind === "object") for (const p of options.props) if (p.kind === "property") this.expr(cx, p.value);
+      return;
+    }
+    if (cx.tables.asserts.has(e) || cx.tables.panics.has(e) || cx.tables.printCalls.has(e) || cx.tables.formatCalls.has(e) || cx.tables.bitCalls.has(e) || cx.tables.jsonCalls.get(e) === "stringify" || cx.tables.kindTests.has(e) || cx.tables.fixedArrays.has(e) || cx.tables.fixedFroms.has(e)) {
       for (const a of e.args) this.expr(cx, a);
       return;
     }

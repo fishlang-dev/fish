@@ -1,6 +1,6 @@
 import { memberKey, type Replaced } from "./edits.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
+import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, instantiated, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf, rustInstanceSymbol } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
 import { catalogued, copyNames, copyNote, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
@@ -15,9 +15,9 @@ import { markNote } from "./parser.fsh";
 import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed, type Suppression } from "./suppress.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
-import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Ids, type Site, holdsNode } from "./nodes.fsh";
+import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Ids, type Site, holdsNode, someNode } from "./nodes.fsh";
 import { boundNames } from "./scoping.fsh";
-import { cloneExpr, cloneInterface, clonePattern, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
+import { cloneDeclarator, cloneExpr, cloneInterface, clonePattern, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
 import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { bindingKey, covers, guard, isPath, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
@@ -26,7 +26,7 @@ import { unsatisfied, type Members, type Refused } from "./interfaces.fsh";
 import { Registry, RegistryState, type RegistryHost } from "./registry.fsh";
 import { addAlias, traitAlias, paramName, Resolver, ResolverState, tagStrings, typeName, type ResolverHost } from "./resolve.fsh";
 import { openParam, perInstance, PER_INSTANCE } from "./typefns.fsh";
-import { lowerDefaults, writtenName } from "./defaults.fsh";
+import { foreignDefaults, lowerDefaults, writtenName } from "./defaults.fsh";
 import { ASYNC_DISPOSE, cEnumMembers, DISPOSE, GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, idOf, TypeSet, TypeMap, type InterfaceType, type ObjectType, type FutureType, type Field, type GeneratorType, isInteger, isNumeric, type ClassType, type ClosureType, type FunctionType, type Integer, type RefType, type Type, type Typing, type VariantType, type Bound, type LiteralType } from "./typing.fsh";
 import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, holdsClassFactory, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
@@ -34,7 +34,7 @@ import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
-import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
+import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Narrowing, type Raise, emptyTables } from "./arenas.fsh";
 import { byteSize } from "./sizes.fsh";
 import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
@@ -86,7 +86,7 @@ function nestedFunctions(list: Ref<Stmt[]>): usize[] {
 // What makes a lifted function apart from the body around it, in messages.
 function liftKind(fn: Ref<Func>, overloaded: boolean): string {
   if (overloaded) return "overloaded";
-  if (fn.typeParams.some((p) => !isLifetime(p))) return "generic";
+  if (instantiated(fn)) return "generic";
   return fn.generator ? "a generator" : "mutually recursive";
 }
 
@@ -420,6 +420,10 @@ const MEMBERS = new Set(["field", "method", "constructor", "get", "set", "index"
 // A macro takes the declaration it is applied to, and no type parameters.
 /** @throws {CompileError} */
 function macroShape(f: Ref<Declared>) {
+  if (f.lint === true) {
+    lintShape(f);
+    return;
+  }
   const name = f.name.replace(/-fsh\d+$/, "");
   if (f.typeParams.length > 0) throw catalogued("E1103", "check.macroTypeParams", [name], f.typeParams[0]!.start, f.typeParams[0]!.end);
   if (f.params.length === 0 || f.params.some((p) => p.rest)) throw catalogued("E1103", "check.macroParams", [name], f.start, f.end);
@@ -431,6 +435,19 @@ function macroShape(f: Ref<Declared>) {
     throw catalogued("E1103", "check.macroParamType", [], f.params[0]!.start, f.params[0]!.end);
   }
   if (f.returnType === undefined) throw catalogued("E1103", "check.macroReturns", [name], f.start, f.end);
+}
+
+// A `lint function` takes one declaration and gives what it finds there.
+/** @throws {CompileError} */
+function lintShape(f: Ref<Declared>) {
+  const shape = `as in 'lint function ${f.name.replace(/-fsh\d+$/, "")}(input: AstStmt): AstLint[]'`;
+  if (f.typeParams.length > 0) throw new CompileError("E1103", `a lint takes no type parameters, ${shape}`, f.typeParams[0]!.start, f.typeParams[0]!.end);
+  if (f.params.length !== 1 || f.params[0]!.rest) throw new CompileError("E1103", `a lint takes the declaration it reads and nothing else, ${shape}`, f.start, f.end);
+  const t = cloneParam(f.params[0]!).type;
+  if (t?.kind !== "ref" || (t.name !== "Ast" && t.name !== "AstStmt") || t.args.length > 0) {
+    throw new CompileError("E1103", "a lint's parameter takes the declaration it reads, so its type is 'Ast' or 'AstStmt'", f.params[0]!.start, f.params[0]!.end);
+  }
+  if (f.returnType === undefined) throw new CompileError("E1103", `a lint gives what it finds, so it says so, ${shape}`, f.start, f.end);
 }
 
 // A library is checked with `exportsToC` holding the names C and the Fish runtime already use,
@@ -575,7 +592,7 @@ export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean
   lowerClassExpressions(written);
   if (holdsClassFactory(written)) return { statements: [], fallback: "the file declares or applies a class factory" };
   written = lowerOverloads(tables.ids, written);
-  if (holdsNode({ of: "stmts", node: written }, (n) => (n.of === "expr" && n.node.kind === "ident" && TIMER_GLOBALS.has(n.node.name)) || (n.of === "classMember" && privateMember(n.node)) || (n.of === "expr" && n.node.kind === "member" && typeof n.node.name === "string" && n.node.name.startsWith("#")))) return { statements: [], fallback: "the file uses a timer or a private name" };
+  if (holdsNode({ of: "stmts", node: written }, (n) => (n.of === "expr" && n.node.kind === "ident" && TIMER_GLOBALS.has(n.node.name)) || (n.of === "expr" && n.node.kind === "member" && n.node.name === "nextTick" && n.node.object.kind === "ident" && n.node.object.name === "process") || (n.of === "classMember" && privateMember(n.node)) || (n.of === "expr" && n.node.kind === "member" && typeof n.node.name === "string" && n.node.name.startsWith("#")))) return { statements: [], fallback: "the file uses a timer or a private name" };
   if (tables.timerMains.size > 0 && !library) return { statements: [], fallback: "the program's main runs timers" };
   localKeys(written);
   if (holdsNode({ of: "stmts", node: written }, (n) => n.of === "objectProp" && (n.node.kind === "method" || n.node.kind === "get" || n.node.kind === "set"))) return { statements: [], fallback: "the file has methods in object literals" };
@@ -1028,11 +1045,11 @@ export function recheckKept(checked: Checked, parts: CheckerParts, bodies: Repla
 }
 
 // What a checker holds besides its tables: what the next check of the same program starts from.
-export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Declarator, Integer>; candidates: Map<LocalId, Declarator>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
+export type CheckerParts = { library: boolean; takenInC: Set<string>; macros: boolean; module: boolean; program: Stmt[]; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; decls: Declarations; enums: Map<string, EnumInfo>; byName: Map<string, BodyId>; main: BodyId | undefined; assuming: Set<string>; registryState: RegistryState; genericClassesState: GenericClassesState; resolverState: ResolverState; beingChecked: InstanceId | undefined; done: Set<InstanceId>; rustTypes: Map<string, string>; views: Map<InstanceId, Type>; demands: NodeMap<Declarator, Integer>; candidates: Map<LocalId, Declarator>; firstTypes: Map<usize, Type>; demanded: usize; instancingState: InstancingState; querying: Set<string>; placeholders: NodeMap<Expr, Type>; broken: NodeSet<Stmt>; continued: NodeSet<Stmt>; exhaustive: NodeSet<Stmt>; inProgress: Set<InstanceId>; nextLocal: usize; closures: InstanceId[]; closureBodies: TypeMap<ClosureType, InstanceId>; errors: CompileError[]; unending: boolean; claimErrors: CompileError[]; refused: Refused[]; tryCallees: [CompileError, BodyId[]][]; failed: Map<BodyId, CompileError>; declaredClasses: Set<ClassId> };
 
 // A finished checker taken apart into its tables, which codegen takes, and the rest.
 function checkerApart(c: Checker): { tables: Tables; parts: CheckerParts } {
-  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
+  return { tables: c.tables, parts: { library: c.library, takenInC: c.takenInC, macros: c.macros, module: c.module, program: c.program, funcs: c.funcs, macroBodies: c.macroBodies, typedArrows: c.typedArrows, classes: c.classes, templates: c.templates, decls: c.decls, enums: c.enums, byName: c.byName, main: c.main, assuming: c.assuming, registryState: c.registryState, genericClassesState: c.genericClassesState, resolverState: c.resolverState, beingChecked: c.beingChecked, done: c.done, rustTypes: c.rustTypes, views: c.views, demands: c.demands, candidates: c.candidates, firstTypes: c.firstTypes, demanded: c.demanded, instancingState: c.instancingState, querying: c.querying, placeholders: c.placeholders, broken: c.broken, continued: c.continued, exhaustive: c.exhaustive, inProgress: c.inProgress, nextLocal: c.nextLocal, closures: c.closures, closureBodies: c.closureBodies, errors: c.errors, unending: c.unending, claimErrors: c.claimErrors, refused: c.refused, tryCallees: c.tryCallees, failed: c.failed, declaredClasses: c.declaredClasses } };
 }
 
 class Checker implements CheckerHost, RegistryHost, GenericClassesHost, InstancingHost, ResolverHost, EnumHost {
@@ -1072,6 +1089,9 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   // infers it, and the variables still open to that in the pass being checked.
   demands: NodeMap<Declarator, Integer>;
   candidates: Map<LocalId, Declarator>;
+  // The type each `let` with neither a type nor a value took from its first assignment, in the
+  // instance being checked.
+  firstTypes: Map<usize, Type>;
   // How many new demands the body being checked made itself, not counting its callees'.
   demanded: usize;
   instancingState: InstancingState;
@@ -1154,6 +1174,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.rustTypes = new Map<string, string>();
     this.views = new Map<InstanceId, Type>();
     this.demands = new NodeMap<Declarator, Integer>();
+    this.firstTypes = new Map<usize, Type>();
     this.candidates = new Map<LocalId, Declarator>();
     this.demanded = 0;
     this.instancingState = new InstancingState();
@@ -1191,6 +1212,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     c.views = p.views;
     c.demands = p.demands;
     c.candidates = p.candidates;
+    c.firstTypes = p.firstTypes;
     c.demanded = p.demanded;
     c.instancingState = p.instancingState;
     c.querying = p.querying;
@@ -1571,7 +1593,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       try {
         // A tag takes its strings, then its values as a rest parameter.
         const tag = f.params.length === 2 && tagStrings(f.params[0]) && f.params[1]!.rest;
-        if (!tag && f.params.length === 2 && f.params[1]!.rest && (f.params[0]!.comptime || refNamed(f.params[0]!.type, "TemplateStringsArray"))) {
+        if (!tag && f.params.length === 2 && f.params[1]!.rest && f.params[0]!.comptime) {
           const strings: Ref<Param> = f.params[0]!;
           throw catalogued("E1107", "check.tagStrings", [f.name], strings.start, strings.end);
         } else if (!tag && f.params.length > 0 && f.params[0]!.comptime && f.params[f.params.length - 1]!.rest) {
@@ -1775,6 +1797,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const outerSight = this.resolver().enterSight(sight);
     const outerScope = this.resolver().enterScope(copyScope(scope));
     try {
+      // A C or Rust function's default is given at each call, so its parameter is its plain type.
+      if (sig.foreign === true && sig.params[i]!.default !== undefined) return this.paramType({ ...sig.params[i]!, default: undefined }, sig.self !== undefined && sig.self.constructor);
       return this.paramType(sig.params[i]!, sig.self !== undefined && sig.self.constructor);
     } finally {
       this.resolverState.scope = outerScope;
@@ -1844,6 +1868,22 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (id === undefined) return undefined;
     const ctor = this.tables.arenas.classOf(id).constructor;
     return this.instancing().declaredParams(cloneSignature(this.tables.arenas.bodyOf(ctor)));
+  }
+
+  // `typeof C`: the constructor type of the class C named as a value, taking its constructor's
+  // parameters and giving a C.
+  /** @throws {CompileError} */
+  classValueType(this: Mut<this>, name: string, at: Span): FunctionType {
+    if (this.templates.has(name)) throw new CompileError("E0801", `'typeof' of the generic class '${name}' isn't supported yet: what it constructs depends on type arguments, and none are chosen here`, at.start, at.end);
+    const c = this.tables.arenas.classOf(this.classes.get(name)!);
+    const abstract = c.node.abstract === true;
+    const made = c.type;
+    const ctorId = c.constructor;
+    if (abstract) throw new CompileError("E0701", `'${name}' is an abstract class, which can't be constructed, so it has no constructor type`, at.start, at.end);
+    const ctor = cloneSignature(this.tables.arenas.bodyOf(ctorId));
+    const names = ctor.params.map((p, i) => (p.pattern.kind === "ident" ? p.pattern.name : `p${i}`));
+    const params = this.instancing().declaredParams(ctor);
+    return this.tables.typing.functionType(names, params, made, undefined, false, true);
   }
 
   // An interface is met by shape, as a conditional type's `extends` asks of it.
@@ -2290,6 +2330,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const regions = this.optIns();
     // A style warning is the program's to turn on.
     found = found.filter((w) => w.code !== "W0014" || optedIn(regions, "W0014", w.start));
+    if (this.tables.importWarnings !== undefined) for (const w of this.tables.importWarnings!) found.push(w.clone());
     let shadows = this.shadowWarnings(regions);
     while (shadows.length > 0) found.push(shadows.pop()!);
     found = this.unsuppressed(found);
@@ -2561,7 +2602,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   /** @throws {CompileError} */
   valueTypeOf(this: Mut<this>, name: string, at: Span, shadowed: boolean): Type {
     if (shadowed) throw catalogued("E0801", "check.typeofParam", [name], at.start, at.end);
-    if (this.classes.has(name)) throw catalogued("E0801", "check.typeofClass", [name], at.start, at.end);
+    if (this.classes.has(name) || this.templates.has(name)) return this.classValueType(name, at);
     const constant = this.byName.get(`const ${name}`);
     const f = constant !== undefined ? constant : this.byName.get(name);
     if (f === undefined) throw catalogued("E0114", "check.typeofMissing", [name], at.start, at.end);
@@ -2657,7 +2698,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     let names: string[] = [];
     for (const p of f.params) names.push(p.pattern.kind === "ident" ? writtenName(this.tables, p) : "_");
     const params = this.instancing().declaredParams(f);
-    return this.tables.typing.functionType(names, params, result);
+    return this.tables.typing.functionType(names, params, result, undefined, f.params.length > 0 && f.params[f.params.length - 1]!.rest);
   }
 
   // A comptime parameter's argument: its value, computed in the calling instance, as a literal
@@ -3002,7 +3043,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
         const [k, t] = narrowedFields.shift()!;
         instance.narrowedFields?.setValueById(k, t);
       }
-      let predicates: [usize, { index: usize; type: Type; yes: boolean; no: boolean }][] = [];
+      let predicates: [usize, Narrowing][] = [];
       if (instance.predicates !== undefined) {
         for (const k of instance.predicates.ids()) {
           const pr = instance.predicates.getById(k)!;
@@ -3026,13 +3067,15 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       seenLocals.add(l);
       localIds.push(l);
     }
+    // A closure's signature becomes its type, which keeps pattern types as a function type does.
+    const patterns = this.tables.arenas.bodyOf(this.tables.arenas.instanceOf(id).body).closure !== undefined;
     let params = new Map<LocalId, Type>();
     for (const l of localIds) {
       const local = this.tables.arenas.localOf(l);
-      if (local.param) params.set(l, this.tables.typing.lowerKeepingBrands(local.type));
+      if (local.param) params.set(l, this.tables.typing.lowerKeepingBrands(local.type, patterns));
     }
     // A caller reads these returns, so they take the counterparts' generators as the lowered ones do.
-    const keptBrands = this.tables.typing.lowerKeepingBrands(this.tables.arenas.instanceOf(id).returns);
+    const keptBrands = this.tables.typing.lowerKeepingBrands(this.tables.arenas.instanceOf(id).returns, patterns);
     const brandedReturns = made.size > 0 ? this.replaced(keptBrands, made) : keptBrands;
     {
       let made = this.tables.arenas.instanceMut(id);
@@ -3166,11 +3209,14 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (f.throws !== undefined) throw catalogued("E1002", "check.cThrows", [], f.throws.start, f.throws.end);
     if (f.returnType === undefined) throw catalogued("E1002", "check.cReturnType", [], f.start, f.end);
     const instance = this.tables.arenas.instanceOf(id);
+    foreignDefaults(f.params, false);
     const scope = this.instancing().scopeOf(id);
     const params = this.instancing().paramTypes(id, scope);
     for (let i: usize = 0; i < f.params.length; i++) {
       const p: Ref<Param> = f.params[i]!;
-      if (p.rest || p.optional || p.default !== undefined) throw unsupported("unsupported.restOptionalAndDefaultParametersOn", p);
+      if (p.rest) throw unsupported("unsupported.restParametersOnCFunctions", p);
+      if (p.optional) throw new CompileError("E1002", "a C function's parameter can't be optional, since C has no empty value to pass; give it a default, as in 'flags: i32 = 0'", p.start, p.end);
+      if (p.default !== undefined && f.variadic === true) throw new CompileError("E1002", "a variadic C function's parameters can't have defaults, since its call passes on every argument it is given", p.start, p.end);
       if (this.kindOf(params[i]!) === "function") {
         this.cCallbackType(params[i] as FunctionType, p);
         continue;
@@ -3255,7 +3301,11 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const f = cloneSignature(bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id)));
     const constructor = f.self?.constructor === true;
     if (f.generator === true || f.async === true) throw catalogued("E1004", f.async === true ? "check.rustAsync" : "check.rustGenerator", [f.name], f.start, f.end);
-    for (const p of f.params) if (p.rest || p.optional || p.default !== undefined || p.comptime) throw unsupported("unsupported.restOptionalDefaultAndComptimeParameters", p);
+    if (f.self !== undefined || f.owner !== undefined) {
+      for (const p of f.params) if (p.optional || p.default !== undefined) throw unsupported("unsupported.optionalAndDefaultParametersOnRustMethods", p);
+    }
+    foreignDefaults(f.params, true);
+    for (const p of f.params) if (p.rest || p.comptime) throw unsupported("unsupported.restAndComptimeParametersOnRustFunctions", p);
     if (f.returnType === undefined && !constructor) throw catalogued("E1004", "check.rustReturnType", [f.name], f.start, f.end);
     const typeParams = typeParamsOf(f);
     let scope = this.instancing().scopeOf(id);
@@ -3622,6 +3672,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (this.done.has(id)) return;
     const outer = this.beingChecked;
     const outerDemanded = this.demanded;
+    const outerFirst = new Map<usize, Type>([...this.firstTypes]);
+    this.firstTypes.clear();
     this.beingChecked = id;
     try {
       // An instance that differs from a checked one only in closures its body does nothing with
@@ -3693,6 +3745,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     } finally {
       this.beingChecked = outer;
       this.demanded = outerDemanded;
+      this.firstTypes = outerFirst;
     }
   }
 
@@ -3956,8 +4009,8 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   private instanceChecked(this: Mut<this>, id: InstanceId, outer: Mut<BodyState> | undefined, outerSt: Mut<ContextState> | undefined, outerExprs: Mut<ExpressionsState> | undefined): void {
     this.tables.counts.checks++;
     const f = bodyOf(this.tables.arenas, this.tables.arenas.instanceOf(id));
-    // A comptime parameter's value is the instance's own; one called from C, or kept in an async
-    // function's or a generator's state, or given to an accessor, has no instance per value.
+    // A comptime parameter's value is the instance's own; one called from C, or given to an
+    // accessor, has no instance per value.
     const fixedParam = f.params.find((p) => p.comptime);
     const fixedAt = fixedParam !== undefined ? { start: fixedParam.start, end: fixedParam.end } : undefined;
     const foreign = f.foreign === true;
@@ -3965,7 +4018,6 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const accessor = f.accessor === true;
     const abstract = f.abstract === true;
     const js = f.js !== undefined;
-    const pausable = f.async === true || f.generator === true;
     const exported = f.exported === true;
     const abstractSignature = abstract ? cloneSignature(f) : undefined;
     if (fixedAt !== undefined && foreign && !rust) throw catalogued("E1002", "check.cComptimeParam", [], fixedAt.start, fixedAt.end);
@@ -3988,7 +4040,6 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       this.jsSignature(id);
       return;
     }
-    if (fixedAt !== undefined && pausable) throw unsupported("unsupported.comptimeParametersOnAsyncFunctionsAnd", fixedAt);
     if (fixedAt !== undefined && exported) throw catalogued("E1003", "check.exportComptimeParam", [], fixedAt.start, fixedAt.end);
     this.inProgress.add(id);
     let state = new BodyState(id, outer, outerSt, outerExprs);
@@ -4046,6 +4097,17 @@ class ClassMembers implements Members {
     const written = cloneTypeNode(throws);
     const def = this.cx.definition(id);
     const scope = this.cx.instancing().scopeOf(def);
+    return this.cx.resolver().resolveIn(scope, written);
+  }
+
+  /** @throws {CompileError} */
+  thisPredicateOf(this: Mut<this>, id: BodyId): Type | undefined {
+    const r = this.cx.tables.arenas.bodyOf(id).returnType;
+    if (r === undefined || r.kind !== "predicate" || r.name !== "this" || r.asserts || r.type === undefined) return undefined;
+    const written = cloneTypeNode(r.type!);
+    const def = this.cx.definition(id);
+    let scope = this.cx.instancing().scopeOf(def);
+    scope.set("this", this.cx.tables.arenas.bodyOf(id).self!.type);
     return this.cx.resolver().resolveIn(scope, written);
   }
 
@@ -4205,6 +4267,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       const scope = this.cx.instancing().scopeOf(instanceId);
       const signature = cloneSignature(this.f());
       this.state.declared = this.cx.instancing().returnTypeOf(signature, scope);
+    } else if (this.f().returnType !== undefined && this.f().returnType!.kind === "predicate") {
+      this.state.declared = this.closurePredicate(cloneTypeNode(this.f().returnType!));
     } else if (this.f().returnType !== undefined) {
       const written = cloneTypeNode(this.f().returnType!);
       const resolved = this.cx.resolver().resolveType(written);
@@ -4781,6 +4845,17 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // A closure's capture stands for the variable it captures. The first demand decides,
   // and a different one is the usual mismatch once it applies.
   infer(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
+    const s = this.candidateOf(e);
+    if (s === undefined || s.init === undefined || !isInteger(to) || to === "i64") return false;
+    if (this.cx.demands.has(s)) return this.cx.demands.get(s) === to;
+    this.cx.demands.set(s, to);
+    this.cx.demanded++;
+    return true;
+  }
+
+  // The declaration of the variable `e` names, or of the one a closure's capture stands for,
+  // while its type may still change.
+  private candidateOf(this: Mut<this>, e: Ref<Expr>): Declarator | undefined {
     let local = e.kind === "ident" ? this.locals().get(e) : undefined;
     let at: InstanceId | undefined = this.state.instanceId;
     while (local !== undefined && at !== undefined) {
@@ -4789,12 +4864,25 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       local = from === "this" ? undefined : from;
       at = parentOf(this.cx.tables.arenas, at);
     }
-    const s = local !== undefined ? this.cx.candidates.get(local) : undefined;
-    if (s === undefined || !isInteger(to) || to === "i64") return false;
-    if (this.cx.demands.has(s)) return this.cx.demands.get(s) === to;
-    this.cx.demands.set(s, to);
+    return local !== undefined ? this.cx.candidates.get(local) : undefined;
+  }
+
+  // A `let` declared with neither a type nor a value: whether `e` names one no assignment has
+  // given a type yet, and the type its first assignment gave it once one has.
+  untyped(this: Mut<this>, e: Ref<Expr>): { waiting: boolean; type: Type | undefined } | undefined {
+    const s = this.candidateOf(e);
+    if (s === undefined || s.init !== undefined) return undefined;
+    const type = this.cx.firstTypes.get(s.id);
+    return { waiting: type === undefined, type };
+  }
+
+  // The first value assigned to a `let` with neither a type nor a value gives its type, for the
+  // next pass, as `infer` does.
+  typedFirst(this: Mut<this>, e: Ref<Expr>, to: Type): void {
+    const s = this.candidateOf(e)!;
+    if (this.cx.firstTypes.has(s.id)) return;
+    this.cx.firstTypes.set(s.id, to);
     this.cx.demanded++;
-    return true;
   }
 
   // A closure's change to what it captures, which a call of it could make at any time, so all
@@ -4885,12 +4973,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       this.cx.tables.typing.setRec(generatorType, r);
     }
     const gives = this.state.declared ?? this.state.inferred ?? this.neverGives() ?? "void";
-    // A closure's signature and an async result are kept as written, so a pattern in one would
-    // reach the binary.
-    if (this.cx.tables.typing.holdsPattern(gives) && (this.state.future !== undefined || this.f().closure !== undefined)) throw unsupported(this.state.future !== undefined ? "unsupported.templateLiteralPatternTypesInAsyncResults" : "unsupported.templateLiteralPatternTypesInClosureResults", this.returnSpan());
-    let patterned = false;
-    for (const t of this.state.params) if (this.cx.tables.typing.holdsPattern(t)) patterned = true;
-    if (this.f().closure !== undefined && patterned) throw unsupported("unsupported.templateLiteralPatternTypesInClosure", this.f());
     const future = this.state.future;
     if (future !== undefined) {
       if (this.cx.tables.typing.holdsRef(gives)) throw unsupported("unsupported.asyncFunctionsGivingReferences", this.returnSpan());
@@ -4898,7 +4980,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       // An inferred result widens as a `let` does: an async `return "x"` gives a string.
       const given = this.f().returnType !== undefined ? gives : this.cx.tables.typing.widenLet(gives);
       let r = { ...this.cx.tables.typing.rec(future) };
-      r.gives = this.instance().concrete ? this.cx.tables.typing.lowerKeepingBrands(given) : given;
+      r.gives = this.instance().concrete ? this.cx.tables.typing.lowerKeepingBrands(given, true) : given;
       const errorType = this.state.errorType;
       r.throws = errorType === undefined ? undefined : this.laidOut(layConcrete, errorType);
       r.params = this.f().params.map((p, i): Field => ({ name: paramName(p), type: this.state.params[i as usize]! }));
@@ -5200,30 +5282,66 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.drop((key) => below(key));
   }
 
-  // A call of a function whose result is `x is T` narrows its argument for x to T.
+  // A call of a function whose result is `x is T` narrows its argument for x to T, and one of a
+  // function asserting `x is T` or `c` narrows it, or proves c, for the statements after it.
   /** @throws {CompileError} */
-  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type } | undefined {
+  predicate(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>): { index: usize; type: Type | undefined; asserts: boolean } | undefined {
     const targetId = this.calls().get(call);
     if (targetId === undefined) return undefined;
     const target = this.cx.tables.arenas.instanceOf(targetId);
     const f = bodyOf(this.cx.tables.arenas, target);
-    if (f.returnType === undefined || f.returnType.kind !== "predicate" || f.returnType.type === undefined) return undefined;
+    if (f.returnType === undefined || f.returnType.kind !== "predicate") return undefined;
+    const asserts = f.returnType.asserts;
+    if (f.returnType.type === undefined && !asserts) return undefined;
     const name = f.returnType.name;
+    // A call on one class's receiver has no union to narrow; one on a union is a match.
+    if (name === "this") return undefined;
     const index = f.params.findIndex((x) => x.pattern.kind === "ident" && x.pattern.name === name) as usize;
+    if (f.returnType.type === undefined) return { index, type: undefined, asserts };
     const written = cloneTypeNode(f.returnType.type!);
     let scope = new Map<string, Type>();
     for (const [n, t] of target.bindings) scope.set(n, t);
     const type = this.cx.resolver().resolveIn(scope, written);
-    return { index, type };
+    return { index, type, asserts };
+  }
+
+  // An arrow's `x is T` is a boolean naming one of its parameters, as a function's is; what the
+  // arrow's caller narrows is read from the arrow where it is called.
+  /** @throws {CompileError} */
+  private closurePredicate(this: Mut<this>, p: TypeNode): Type {
+    if (p.kind !== "predicate") return "boolean";
+    if (p.asserts) throw unsupported("unsupported.assertionSignatures", p);
+    if (p.name === "this") throw unsupported("unsupported.thisTypePredicates", p);
+    if (!this.f().params.some((x) => x.pattern.kind === "ident" && x.pattern.name === p.name)) throw new CompileError("E0114", `a type predicate names one of the function's parameters, and '${p.name}' isn't one`, p.start, p.end);
+    if (p.type !== undefined) this.cx.resolver().resolveType(p.type);
+    return "boolean";
   }
 
   predicateNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "call" }>>, index: usize, type: Type, yes: boolean, no: boolean): void {
     if (!yes && !no) return;
+    this.noteNarrowing(call, { index, type, yes, no });
+  }
+
+  // Each arm calls the method on the member it matched, so whether that member is a T is known
+  // here, and codegen checks only the answer.
+  receiverNarrows(this: Mut<this>, call: Ref<Extract<Expr, { kind: "match" }>>, type: Type, yes: boolean, no: boolean): void {
+    if (!yes && !no) return;
+    const place = placeText(call.subject);
+    for (const arm of call.arms) {
+      const member = this.cx.tables.unionArms.get(arm.pattern.id);
+      if (member === undefined || arm.body.kind !== "call") continue;
+      const holds = this.cx.tables.typing.fits(member, type);
+      const held = this.cx.tables.typing.show(member);
+      this.noteNarrowing(arm.body, { index: 0, type, yes, no, receiver: { holds, place, held } });
+    }
+  }
+
+  private noteNarrowing(this: Mut<this>, call: Ref<Expr>, narrowing: Narrowing): void {
     let inst = this.instance();
-    if (inst.predicates !== undefined) inst.predicates.set(cloneExpr(call), { index, type, yes, no });
+    if (inst.predicates !== undefined) inst.predicates.set(cloneExpr(call), narrowing);
     else {
-      let made = new NodeMap<Expr, { index: usize; type: Type; yes: boolean; no: boolean }>();
-      made.set(cloneExpr(call), { index, type, yes, no });
+      let made = new NodeMap<Expr, Narrowing>();
+      made.set(cloneExpr(call), narrowing);
       inst.predicates = made;
     }
   }
@@ -5325,7 +5443,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     // A name the body declares itself is that, not the function.
     if (this.f().closure?.self !== name || this.scopeList().some((scope) => scope.has(name))) return undefined;
     if ((this.f().returnType === undefined)) throw catalogued("E0104", "check.selfCallReturnType", [name], e.start, e.end);
-    if (this.f().async === true) throw unsupported("unsupported.asyncNestedFunctionsCallThemselves", e);
     const required = this.f().params.filter((p) => !p.optional && !p.rest).length;
     if (e.args.length < required || e.args.length > this.f().params.length) throw catalogued("E0501", "expr.expectedArgs", [required === this.f().params.length ? `${required}` : `${required}-${this.f().params.length}`, `${e.args.length}`], e.start, e.end);
     e.args.forEach((a, i) => {
@@ -5339,10 +5456,33 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     this.cx.tables.selfCalls.add(cloneExpr(e));
     const id = this.instance().id;
     this.calls().set(e, id);
+    const written = cloneTypeNode(this.f().returnType!);
+    const declared = this.cx.resolver().resolveType(written);
+    if (this.f().async === true) return { type: this.boxedSelf(e, name, declared), what: `'${name}'` };
     const errorType = this.state.errorType;
     if (errorType !== undefined) this.raise(e, errorType, `'${name}'`);
-    const written = cloneTypeNode(this.f().returnType!);
-    return { type: this.cx.resolver().resolveType(written), what: `'${name}'` };
+    return { type: declared, what: `'${name}'` };
+  }
+
+  // An async nested function's future can't hold another of itself, so calling itself gives that
+  // future boxed, as a stored `Promise<T>`: throwing nothing and owning what it holds.
+  /** @throws {CompileError} */
+  private boxedSelf(this: Mut<this>, e: Ref<Call>, name: string, declared: Type): Type {
+    const boxed = this.cx.tables.typing.stored(declared);
+    if (this.state.errorType !== undefined) throw new CompileError("E0602", `'${name}' calls itself, so that call's future is boxed as a stored '${this.cx.tables.typing.show(declared)}', which can't throw yet; catch inside '${name}' instead`, e.start, e.end);
+    const ids = this.f().params.map((p) => p.id);
+    let params: Type[] = [];
+    for (const id of ids) {
+      const bound = this.locals().getById(id)!;
+      params.push(this.cx.localOf(bound).type);
+    }
+    for (const t of params) {
+      const blocker = this.exprs().interop().unsent(t);
+      if (blocker !== undefined) throw new CompileError("E0303", `'${name}' calls itself, so that call's future is boxed as a stored '${this.cx.tables.typing.show(declared)}', which may be awaited on any thread, so it can't take a '${this.cx.tables.typing.show(blocker)}'`, e.start, e.end);
+    }
+    const future = this.instance().future!;
+    for (const at of [boxed, this.cx.tables.typing.lower(boxed)]) this.cx.tables.dynMembers.set(`${this.cx.tables.typing.keyId(future)} ${this.cx.tables.typing.keyId(at)}`, { methods: [], fields: [], clone: undefined });
+    return boxed;
   }
 
   // A `using` declaration's own rules, checked before its value is: it binds one plain name, to a
@@ -5398,7 +5538,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // every use before that, as TypeScript's definite assignment does.
   /** @throws {CompileError} */
   unassigned(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>, name: string): undefined {
-    if ((d.type === undefined)) throw catalogued("E0406", "check.letNeedsType", [name], d.start, d.end);
+    if ((d.type === undefined)) return this.typedLater(s, d, name);
     const resolved = this.cx.resolver().resolveType(d.type);
     const type = this.cx.tables.typing.stored(resolved);
     if (this.cx.tables.typing.lower(type) === "void") throw catalogued("E0118", "check.letVoid", [name], d.start, d.end);
@@ -5406,6 +5546,20 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     const r = this.cx.recOf(type);
     if (r?.kind === "function" && r.generic !== undefined) throw catalogued("E0406", "check.letGenericFunction", [name], d.start, d.end);
     this.declare(name, type, true, false, cloneStmt(s), undefined, undefined);
+    return undefined;
+  }
+
+  // `let x;` takes the type of the first value assigned to it. Until a pass has met that
+  // assignment, `x` holds a stand-in no read may see; the assignment demands its value's type and
+  // the body is checked again, declaring `x` with it.
+  /** @throws {CompileError} */
+  private typedLater(this: Mut<this>, s: Ref<Stmt>, d: Ref<Declarator>, name: string): undefined {
+    const assigned = this.f().body.some((b) => someNode({ of: "stmt", node: b }, (n) => n.of === "expr" && n.node.kind === "assign" && n.node.op === "=" && n.node.target.kind === "ident" && n.node.target.name === name));
+    if (!assigned) throw catalogued("E0406", "check.letNeverAssigned", [name], d.start, d.end);
+    const demanded = this.cx.firstTypes.get(d.id);
+    this.declare(name, demanded !== undefined ? demanded : "never", true, false, cloneStmt(s), undefined, undefined);
+    const local = this.locals().get(s)!;
+    this.cx.candidates.set(local, cloneDeclarator(d));
     return undefined;
   }
 
@@ -5483,8 +5637,6 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     } finally {
       this.cx.resolverState.sight = outerSight;
     }
-    const sup = [...this.cx.tables.arenas.instanceOf(innerId).types.keys()].find((u) => u.kind === "super");
-    if (sup !== undefined) throw unsupported("unsupported.superInClosures", sup);
     // Copies of the locals, which are only read here.
     const captured = [...this.cx.tables.arenas.instanceOf(innerId).captures!].map(([alias, from]): [Local, Local | "this"] => [{ ...this.cx.localOf(alias) }, from === "this" ? from : { ...this.cx.localOf(from) }]);
     const moved = [...this.cx.tables.arenas.instanceOf(innerId).moved!].map((id): Local => ({ ...this.cx.localOf(id) }));
@@ -5582,7 +5734,8 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     }
     const returns: Type = futureOf !== undefined ? futureOf : brandedReturns !== undefined ? brandedReturns : this.cx.tables.arenas.instanceOf(innerId).returns;
     const movedName = moved.length > 0 ? moved[0]!.name : undefined;
-    const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws);
+    const rest = e.params.length > 0 && e.params[e.params.length - 1]!.rest;
+    const closureType = this.cx.tables.typing.closureType(names, paramTypes, returns, fields, movedName, this.cx.tables.arenas.instanceOf(innerId).concrete, throws, rest, this.cx.tables.constructArrows.has(e));
     const type = madeBy(this.cx.tables.typing, closureType, this.cx.tables.arenas.instanceOf(innerId).symbol);
     // Printed as Node prints it: an async one, or one standing for an async function, as such.
     const shownName = this.cx.tables.arrowNames.get(e);
@@ -5650,8 +5803,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       throw catalogued("E0506", n === 1 ? "check.closureExtraParamOne" : "check.closureExtraParam", [this.cx.tables.typing.show(expected), `${n}`, paramName(p)], p.start, p.end);
     }
     if (p.comptime) throw unsupported("unsupported.comptimeParametersOnClosures", p);
-    if (p.rest) throw unsupported("unsupported.restParametersOnArrowFunctions", p);
-    const plain = !p.rest && !p.optional && p.default === undefined && p.modifiers.length === 0 && p.decorators.length === 0 && paramName(p) !== "this";
+    // A function type gathering its last arguments into an array is met by a closure that gathers them too.
+    const gathers = expected !== undefined && takes !== undefined && this.cx.tables.typing.rec(expected).rest === true && i + 1 === takes.length;
+    if (gathers && !p.rest) throw new CompileError("E0506", `'${this.cx.tables.typing.show(expected!)}' gathers its last arguments into an array, so this closure takes them as '...${paramName(p)}'`, p.start, p.end);
+    if (p.rest && expected !== undefined && !gathers) throw new CompileError("E0506", `'${this.cx.tables.typing.show(expected)}' passes its arguments one by one, so this closure can't gather them into '...${paramName(p)}'`, p.start, p.end);
+    const plain = !p.optional && p.default === undefined && p.modifiers.length === 0 && p.decorators.length === 0 && paramName(p) !== "this";
     // A declared function's parameter, named as a value, is typed where the function is declared.
     // A closure is one compiled function, so a function it takes is a stored callable.
     const written = this.cx.tables.presetParams.get(p) ?? (p.type === undefined && given !== undefined && plain ? given : this.cx.resolver().paramType(p));
@@ -6465,11 +6621,6 @@ function reachAt(at: Ref<Expr>, target: InstanceId, through: string): Reach {
   return { start: at.start, end: at.end, named, target, through };
 }
 
-// Whether a written type names `name` with no type arguments' say: `T` or `T<...>`.
-function refNamed(t: Ref<TypeNode | undefined>, name: string): boolean {
-  return t !== undefined && t.kind === "ref" && t.name === name;
-}
-
 function cloneParams(ps: Ref<Param[]>): Param[] {
   let out: Param[] = [];
   for (const p of ps) out.push(cloneParam(p));
@@ -6636,4 +6787,10 @@ function lenderKey(body: BodyId, spelled: string, key: string): string {
 function isWordChar(src: string, i: i64): boolean {
   if (i < 0 || i >= (src.length as i64)) return false;
   return /[\w$]/.test(src[i as usize]!);
+}
+
+// How a place is written, as a type predicate's panic names it.
+function placeText(x: Ref<Expr>): string {
+  if (x.kind === "member") return `${placeText(x.object)}.${x.name}`;
+  return x.kind === "ident" ? x.name : "this";
 }

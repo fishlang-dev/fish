@@ -1134,12 +1134,33 @@ async function main() {
   console.log(inspect(streamed) === inspect(new Response("", { status: 201 })));
 }
 // case: http_response_clone_streamed
-// panic: a Response with a streamed body can't be cloned, since its generator runs once; read it with 'await res.text()' and make each copy from that text
-async function* one(): AsyncGenerator<string> { yield "x"; }
+// expect: streamed streamed
+// expect: text/plain;charset=UTF-8
+// expect: [ 1, 2 ] [ 1, 2 ]
+// A streamed body, of text pieces or bytes, is teed, so the response and its clone each read all of it.
+async function* pieces(): AsyncGenerator<string> {
+  yield "str";
+  yield "eamed";
+}
+async function* chunks(): AsyncGenerator<u8[]> {
+  const a: u8[] = [1];
+  yield a;
+  const b: u8[] = [2];
+  yield b;
+}
 
 async function main() {
-  const res = new Response(one());
+  const res = new Response(pieces());
   const copy = res.clone();
+  const copied = await copy.text();
+  const kept = await res.text();
+  console.log(copied, kept);
+  console.log(copy.headers.get("content-type"));
+  const raw = new Response(ReadableStream.from(chunks()));
+  const rawCopy = raw.clone();
+  const x = await rawCopy.bytes();
+  const y = await raw.bytes();
+  console.log(x, y);
 }
 // case: http_body_used
 // expect: false false default
@@ -1766,4 +1787,29 @@ async function main(): Promise<void> {
   let n: i64 = 0;
   for (const _entry of empty.entries()) n++;
   console.log("none " + String(n) + " " + String(empty.getSetCookie().length));
+}
+// case: http_headers_init
+// expect: response text/plain 1
+// expect: pairs a b, c
+// expect: request POST application/json yes
+// expect: copied x y
+// expect: given kept 7
+// Headers are made from an object literal or name and value pairs, in a ResponseInit and a
+// RequestInit as in new Headers, names lowercased; another Headers given is copied, so one kept
+// is passed as a clone.
+async function main(): Promise<void> {
+  const res = new Response("hi", { headers: { "Content-Type": "text/plain", "x-n": "1" } });
+  console.log("response", res.headers.get("content-type") ?? "-", res.headers.get("X-N") ?? "-");
+  const pairs = new Headers([["a", "b"], ["A", "c"]]);
+  console.log("pairs", pairs.names[0], pairs.get("a") ?? "-");
+  const req = new Request("http://h/", { method: "POST", headers: [["content-type", "application/json"], ["x-yes", "yes"]], body: "{}" });
+  console.log("request", req.method, req.headers.get("content-type") ?? "-", req.headers.get("x-yes") ?? "-");
+  let original = new Headers({ x: "y" });
+  const copy = new Headers(original.clone());
+  original.set("x", "changed");
+  console.log("copied", copy.names[0], copy.get("x") ?? "-");
+  let given = new Headers();
+  given.set("x-n", "7");
+  const kept = new Response(null, { status: 204, headers: given });
+  console.log("given kept", kept.headers.get("x-n") ?? "-");
 }

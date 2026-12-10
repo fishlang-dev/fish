@@ -1006,6 +1006,7 @@ test("Fish's own syntax prints in the layout of its nearest TypeScript form", ()
     ["const p = unsafe { someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, argumentNumber3) };", "const p = unsafe {\n  someVeryLongFunctionName(\n    argumentNumberOne,\n    argumentNumberTwo,\n    argumentNumber3,\n  )\n};\n"],
     ["unsafe { free(p); }", "unsafe {\n  free(p);\n}\n"],
     ["macro function m(a: Ast): Ast { return a; }", "macro function m(a: Ast): Ast {\n  return a;\n}\n"],
+    ["lint function l(a: AstStmt): AstLint[] { return []; }", "lint function l(a: AstStmt): AstLint[] {\n  return [];\n}\n"],
     ["@derive(Json) type Point = { x: i64; y: i64 };", "@derive(Json) type Point = { x: i64; y: i64 };\n"],
     ["@derive(Json)\ntype Point = { x: i64; y: i64 };", "@derive(Json)\ntype Point = { x: i64; y: i64 };\n"],
     ["@memo function f() {}", "@memo function f() {}\n"],
@@ -1466,5 +1467,19 @@ test("a declared C function's macros print before declare, its parameters' in pl
   differ([
     ["@owns declare function f(): MutPtr<T>;", "@owns declare function f(): MutPtr<T>;\n", "std:ffi's annotations on a C declaration"],
     ["@borrows declare function g(@owns p: MutPtr<T>): i32;", "@borrows declare function g(@owns p: MutPtr<T>): i32;\n", "std:ffi's annotations on a C declaration"],
+  ]);
+});
+
+test("a node a prettier-ignore comment leads prints as written", () => {
+  golden([
+    ["// prettier-ignore\nconst  x = [1,2,   3];\nconst y  = 1;", "// prettier-ignore\nconst  x = [1,2,   3];\nconst y = 1;\n"],
+    ["function f() {\n    // prettier-ignore\n    const  x  = 1;\n    const  y  = 2;\n}", "function f() {\n  // prettier-ignore\n  const  x  = 1;\n  const y = 2;\n}\n"],
+    ["// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n", "// prettier-ignore\nconst m = [\n  1, 0, // first row\n  0, 1,\n];\n"],
+    ["class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n   = 2;\n}", "class A {\n  // prettier-ignore\n  m = [\n      1,0,\n      0,1 ];\n  n = 2;\n}\n"],
+    ["const o = {\n  // prettier-ignore\n  a:   1,\n  b:   2,\n};", "const o = {\n  // prettier-ignore\n  a:   1,\n  b: 2,\n};\n"],
+    ["f(/* prettier-ignore */ a  +  b, c  +  d);", "f(/* prettier-ignore */ a  +  b, c + d);\n"],
+    ["x = a * (/* prettier-ignore */ b  +  c);", "x = a * /* prettier-ignore */ (b  +  c);\n"],
+    ["let x: /* prettier-ignore */ Map<string,   i64> = m;", "let x: /* prettier-ignore */ Map<string,   i64> = m;\n"],
+    ["const  a = 1; // prettier-ignore", "const a = 1; // prettier-ignore\n"],
   ]);
 });

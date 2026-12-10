@@ -361,6 +361,11 @@ function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, Rus
   const fallible = throws !== undefined ? `match ${call} {\n            Ok(v) => ${given(gives, "v")},\n            Err(e) => {\n                *err = ${failed};\n                std::mem::zeroed()\n            }\n        }` : given(gives, call);
   // Every reference made from a pointer Fish gave lives only as long as \`scope\`, the call.
   holders.unshift("let scope = ();");
+  // A value of a type that isn't Send keeps the task making it on this thread from now on.
+  let made: RustClass[] = gives !== undefined ? classesIn(gives) : [];
+  if (error !== undefined) made.push({ ...error });
+  const local = made.find((k) => k.local);
+  if (local !== undefined) holders.unshift(`if fsh_rt_task_pin() == 0 {\n            panic!("a '${typePath(local)}' is kept on the thread that made it, and this task isn't run by the runtime's workers");\n        }`);
   holders.push(fallible);
   const body = holders.join("\n        ");
   return `#[no_mangle]\npub extern "C" fn ${symbol}(${params.join(", ")})${returns} {\n    caught(panicked, || unsafe {\n        ${body}\n    })\n}\n`;
@@ -368,7 +373,7 @@ function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, Rus
 
 // The shim's source: each function calls its Rust function inside `caught`, its parameters
 // converted to what Rust's inference picks among the forms each crossing allows; each Rust type
-// gets a drop function and an assertion that it is Send.
+// gets a drop function and, unless it is `@rust.local`, an assertion that it is Send.
 /** @throws {Error} */
 function source(tables: Ref<Tables>, called: Ref<InstanceId[]>): string {
   let types = new Map<string, RustClass>();
@@ -377,7 +382,7 @@ function source(tables: Ref<Tables>, called: Ref<InstanceId[]>): string {
   const drops = [...types.values()].map((c) => {
     const named = dropSymbol({ ...c });
     const at = typePath(c);
-    const send = `const _: fn() = || {\n    fn send<T: Send + 'static>() {}\n    send::<${at}>();\n};\n\n`;
+    const send = c.local ? "" : `const _: fn() = || {\n    fn send<T: Send + 'static>() {}\n    send::<${at}>();\n};\n\n`;
     return `${send}#[no_mangle]\npub extern "C" fn ${named}(this: *mut ${at}, panicked: *mut *mut c_char) {\n    if !this.is_null() {\n        caught(panicked, || unsafe { drop(Box::from_raw(this)) })\n    }\n}\n`;
   });
   return `${PRELUDE}\n${[...wrappers, ...drops].join("\n")}`;
@@ -408,6 +413,7 @@ extern "C" {
     fn fsh_rt_rust_str_bytes(s: *const FishStr, length: *mut i64) -> *const u8;
     fn fsh_rt_rust_str(bytes: *const u8, length: i64) -> *mut FishStr;
     fn fsh_rt_alloc(size: i64) -> *mut u8;
+    fn fsh_rt_task_pin() -> i32;
 }
 
 // Runs f, a panic in it handed to the runtime for the call to raise as a Fish panic, and zero

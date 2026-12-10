@@ -144,6 +144,23 @@ function __mathSumPrecise(xs: Iterable<f64>): f64 {
   return hi;
 }
 
+// RegExp.escape(s) where s isn't a literal; the checker folds a literal's with src/regex.fsh's
+// regexEscape, which this matches.
+function __regexpEscape(s: string): string {
+  let out = "";
+  for (const c of s) {
+    const p = c.codePointAt(0)!;
+    const alnum = (p >= 0x30 && p <= 0x39) || (p >= 0x41 && p <= 0x5a) || (p >= 0x61 && p <= 0x7a);
+    const space = p === 0x20 || p === 0xa0 || p === 0x1680 || (p >= 0x2000 && p <= 0x200a) || p === 0x2028 || p === 0x2029 || p === 0x202f || p === 0x205f || p === 0x3000 || p === 0xfeff;
+    if (out.length === 0 && alnum) out += `\\x${p.toString(16)}`;
+    else if ("^$\\.*+?()[]{}|/".includes(c)) out += `\\${c}`;
+    else if (p >= 0x09 && p <= 0x0d) out += `\\${["t", "n", "v", "f", "r"][(p - 0x09) as usize]!}`;
+    else if (",-=<>#&!%:;@~'`\"".includes(c) || space) out += p <= 0xff ? `\\x${p.toString(16).padStart(2, "0")}` : `\\u${p.toString(16).padStart(4, "0")}`;
+    else out += c;
+  }
+  return out;
+}
+
 function __arrayChars(s: string): string[] {
   let out: string[] = [];
   for (const c of s) out.push(c);
@@ -284,10 +301,51 @@ function __iterCount(n: i64): i64 | null {
   if (n < 0) return null;
   return n;
 }
+// The size 'chunk' was given, or nothing when it is below 1, which panics at the call.
+function __iterSize(n: i64): i64 | null {
+  if (n < 1) return null;
+  return n;
+}
+function* __iterWithIndex<T>(g: Generator<T>): Generator<[i64, T]> {
+  let i = 0;
+  for (const x of g) {
+    yield [i, x];
+    i++;
+  }
+}
+// Ends as soon as either ends; 'b' isn't pulled once 'a' has ended.
+function* __iterZip<T, U>(a: Generator<T>, b: Generator<U>): Generator<[T, U]> {
+  let other = b;
+  for (const x of a) {
+    const y = other.next();
+    if (y.done === true) return;
+    yield [x, y.value];
+  }
+}
+function* __iterChunk<T>(g: Generator<T>, n: i64): Generator<T[]> {
+  let out: T[] = [];
+  let k = 0;
+  for (const x of g) {
+    out.push(x);
+    k++;
+    if (k === n) {
+      yield out;
+      out = [];
+      k = 0;
+    }
+  }
+  if (k > 0) yield out;
+}
 function __arrayRange(n: i64): i64[] {
   let out: i64[] = [];
   for (let i = 0; i < n; i++) out.push(i);
   return out;
+}
+// 'xs.length = n' drops the elements past n. A longer length would leave holes, which a Fish
+// array has no value for, so growing one panics, as a negative length throws in JavaScript.
+function __arrayTruncate<T>(xs: Mut<T[]>, n: i64): void {
+  assert(n >= 0 && n <= (xs.length as i64), "RangeError: an array's length can only shrink, and " + String(n) + " is not between 0 and its length " + String(xs.length));
+  xs.splice(n);
 }
 function __arrayFilled<T>(n: i64, x: T): T[] {
   let out: T[] = [];
@@ -739,12 +797,64 @@ async function __promiseResolve<T>(value: T): Promise<T> { return value; }
 async function __promiseResolveVoid(): Promise<void> {}
 async function __promiseReject<T, E>(reason: E): Promise<T> throws E { throw reason; }
 async function __promiseRejectVoid<E>(reason: E): Promise<void> throws E { throw reason; }
+// Promise.try(f): f runs now, and its promise gives what it gave or throws what it threw.
+function __promiseTry<T, E>(f: () => T throws E) {
+  let outcome: { ok: true; value: T } | { ok: false; reason: E };
+  try {
+    outcome = { ok: true, value: f() };
+  } catch (reason) {
+    outcome = { ok: false, reason };
+  }
+  return __promiseOutcome<T, E>(outcome);
+}
+async function __promiseOutcome<T, E>(outcome: { ok: true; value: T } | { ok: false; reason: E }): Promise<T> throws E {
+  if (outcome.ok === true) return outcome.value;
+  throw outcome.reason;
+}
+function __promiseTryVoid<E>(f: () => void throws E) {
+  let outcome: { ok: true } | { ok: false; reason: E };
+  try {
+    f();
+    outcome = { ok: true };
+  } catch (reason) {
+    outcome = { ok: false, reason };
+  }
+  return __promiseOutcomeVoid<E>(outcome);
+}
+async function __promiseOutcomeVoid<E>(outcome: { ok: true } | { ok: false; reason: E }): Promise<void> throws E {
+  if (outcome.ok === false) throw outcome.reason;
+}
+function __promiseTrySafe<T>(f: () => T) { return __promiseResolve<T>(f()); }
+function __promiseTrySafeVoid(f: () => void) {
+  f();
+  return __promiseResolveVoid();
+}
 class ParseArgsError {
   message: string;
   code: string;
   constructor(code: string, message: string) { this.code = code; this.message = message; }
 }
-class TextEncoder { encode(input: string): u8[] { return utf8Encode(input); } }
+class TextEncoder {
+  encode(input: string): u8[] { return utf8Encode(input); }
+  // Writes as many whole characters of input's UTF-8 as fit into destination from its start, and
+  // says how many UTF-16 units it read and bytes it wrote; a lone surrogate is U+FFFD, one unit
+  // read for its three bytes, as a four-byte character is two read.
+  encodeInto(input: string, destination: Mut<u8[]>): { read: i64; written: i64 } {
+    const bytes = utf8Encode(input);
+    const room = destination.length;
+    let i: usize = 0;
+    let read: i64 = 0;
+    while (i < bytes.length) {
+      const lead = bytes[i];
+      const size: usize = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+      if (i + size > room) break;
+      for (let k: usize = 0; k < size; k++) destination[i + k] = bytes[i + k];
+      i += size;
+      read += size === 4 ? 2 : 1;
+    }
+    return { read, written: i as i64 };
+  }
+}
 // A streaming decode's state: the bytes of a character the last chunk stopped inside, whether the
 // last call streamed, and whether the stream has given a character yet, after which a BOM is text.
 type __DecodeState = { held: u8[]; streaming: boolean; started: boolean };

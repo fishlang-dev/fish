@@ -135,6 +135,39 @@ async function main() {
   const ch = new Channel<string>(1);
   ch.send("dropped" + "");
 }
+// case: channel_unbounded
+// expect: 1000 499500 true
+async function main() {
+  const ch = new Channel<i64>();
+  for (let i = 0; i < 1000; i++) await ch.send(i);
+  const tried = ch.trySend(1000);
+  ch.close();
+  let n = 0;
+  let sum = 0;
+  while (true) {
+    const v = await ch.receive();
+    if (v === null) break;
+    if (v < 1000) sum += v;
+    n++;
+  }
+  console.log(n - 1, sum, tried === null);
+}
+// case: channel_unbounded_wraps
+// expect: a3 a4 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 b17 b18 b19
+async function main() {
+  const ch = new Channel<string>();
+  for (let i = 0; i < 5; i++) await ch.send("a" + i);
+  for (let i = 0; i < 3; i++) await ch.receive();
+  for (let i = 0; i < 20; i++) await ch.send("b" + i);
+  ch.close();
+  let got: string[] = [];
+  while (true) {
+    const v = await ch.receive();
+    if (v === null) break;
+    got.push(v);
+  }
+  console.log(got.join(" "));
+}
 // case: channel_waiting_at_exit
 // expect: main done
 async function stuck(ch: Channel<string>): Promise<i64> {

@@ -1,5 +1,5 @@
-import { llvmOf, type Slots } from "./layout.fsh";
-import { integerInfo, isInteger, literalText, type LiteralType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import { ARRAY, llvmOf, type Slots } from "./layout.fsh";
+import { integerInfo, isInteger, literalText, type ArrayType, type LiteralType, type Type, type Typing, type UnionType } from "./typing.fsh";
 
 // What compiled programs call into: libc's printf, and the C runtime. A panic is the runtime's
 // `fsh_rt_panic`, which prints its message, then aborts or unwinds, as the build chose.
@@ -197,6 +197,8 @@ export const RUNTIME = [
   "declare void @fsh_rt_js_raise(ptr)",
   "declare i32 @fsh_rt_js_raising()",
   "declare ptr @fsh_rt_js_error(ptr, ptr)",
+  "declare ptr @fsh_rt_js_apply(ptr, i64, ptr, ptr, ptr)",
+  "declare ptr @fsh_rt_js_invoke(ptr, ptr, i64, ptr, ptr, ptr)",
   "declare ptr @fsh_rt_js_of_string(ptr)",
   "declare ptr @fsh_rt_js_of_number(double)",
   "declare ptr @fsh_rt_js_of_boolean(i32)",
@@ -399,8 +401,11 @@ export const RUNTIME = [
   "declare void @fsh_rt_text_f32(ptr, float)",
   "declare ptr @fsh_rt_text_done(ptr)",
   "declare ptr @fsh_rt_format(ptr, i64, ptr)",
-  "declare ptr @fsh_rt_inspect(ptr)",
+  "declare ptr @fsh_rt_inspect_with(ptr, i64, double, i32, double)",
+  "declare i64 @fsh_rt_insp_start(double)",
   "declare void @fsh_rt_args(i32, ptr)",
+  "declare i32 @fsh_rt_exiting(i32, i32)",
+  "declare void @fsh_rt_exit_hook(ptr, ptr, i32)",
   "declare i64 @fsh_rt_date_now()",
   "declare i32 @fsh_rt_file_poll(ptr, ptr, ptr, i32, ptr, ptr, ptr)",
   "declare void @fsh_rt_file_job_release(ptr)",
@@ -438,19 +443,79 @@ export class Printer<H extends PrintHost> {
     this.held = held;
   }
 
-  // `suffix` is text after the last part, before the newline.
-  write(this: Mut<this>, parts: (string | [string, Type])[], suffix = ""): void {
+  // `suffix` is text after the last part, before the newline. A part whose value `spreads` holds
+  // is an array whose elements print as parts of their own.
+  write(this: Mut<this>, parts: (string | [string, Type])[], suffix = "", spreads: Set<string> = new Set<string>()): void {
     this.host.emit(`call void @fsh_rt_print_begin(i32 ${this.stream})`);
+    // Whether a part has printed, known while compiling until a spread that may print nothing;
+    // after one, a flag the spread sets says so while running.
+    let sure = false;
+    let some: string | undefined = undefined;
     for (let i: usize = 0; i < parts.length; i++) {
       const part: Ref<string | [string, Type]> = parts[i]!;
-      if (i > 0) this.format += " ";
+      if (typeof part !== "string" && spreads.has(part[0])) {
+        if (!sure && some === undefined) {
+          some = this.host.alloca("i1");
+          this.host.emit(`store i1 false, ptr ${some}`);
+        }
+        this.spread(part[0], part[1], sure ? undefined : some);
+        continue;
+      }
+      if (sure) this.format += " ";
+      else if (some !== undefined) this.space(some);
       if (typeof part === "string") this.literal(part);
       else this.piece(part[0], part[1]);
+      sure = true;
     }
     if (suffix !== "") this.literal(suffix);
     this.format += "\n";
     this.flush();
     this.host.emit(`call void @fsh_rt_print_end(i32 ${this.stream})`);
+  }
+
+  // An array's elements in turn, each after a space unless nothing has printed: never when
+  // `some` is undefined, or as the flag it names says, which an element sets.
+  private spread(this: Mut<this>, array: string, type: Type, some: string | undefined): void {
+    const element = this.host.tables.typing.rec(type as ArrayType).element;
+    const t = llvmOf(this.host.tables.typing, element);
+    this.flush();
+    const [data, length, index] = [this.host.temp(), this.host.temp(), this.host.alloca("i64")];
+    this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
+    this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
+    this.host.emit(`store i64 0, ptr ${index}`);
+    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(head);
+    const [i, more] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${i} = load i64, ptr ${index}`);
+    this.host.emit(`${more} = icmp slt i64 ${i}, ${length}`);
+    this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
+    this.host.startBlock(body);
+    if (some === undefined) this.format += " ";
+    else this.space(some);
+    const [slot, v, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
+    this.host.emit(`${v} = load ${t}, ptr ${slot}`);
+    this.piece(v, element);
+    this.flush();
+    if (some !== undefined) this.host.emit(`store i1 true, ptr ${some}`);
+    this.host.emit(`${next} = add i64 ${i}, 1`);
+    this.host.emit(`store i64 ${next}, ptr ${index}`);
+    this.host.emit(`br label %${head}`);
+    this.host.startBlock(done);
+  }
+
+  // A space when the flag `some` names says a part has printed.
+  private space(this: Mut<this>, some: string): void {
+    this.flush();
+    const [was, yes, no] = [this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`${was} = load i1, ptr ${some}`);
+    this.host.emit(`br i1 ${was}, label %${yes}, label %${no}`);
+    this.host.startBlock(yes);
+    this.format = " ";
+    this.flush();
+    this.host.emit(`br label %${no}`);
+    this.host.startBlock(no);
   }
 
   piece(this: Mut<this>, v: string, type: Type): void {

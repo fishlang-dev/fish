@@ -1457,3 +1457,23 @@ function main() {
   const conjunct = "\u{915}\u{94D}\u{937}\u{93F}";
   console.log(conjunct.graphemes().length, conjunct.length);
 }
+// case: string_locale_compare
+// expect: 0 -1 1 -1 1
+// expect: -1 1 1
+// expect: B a b é
+// expect: -1 1
+function main() {
+  const a: string = "apple";
+  console.log(a.localeCompare("apple"), a.localeCompare("banana"), "b".localeCompare("a"), "ab".localeCompare("abc"), "abc".localeCompare("ab"));
+  // UTF-16 code units, in every locale: upper case before lower, and a surrogate below U+FF61.
+  console.log("B".localeCompare("a"), "｡".localeCompare("\u{1F600}"), "é".localeCompare("z"));
+  let names = ["b", "é", "a", "B"];
+  names.sort((x, y) => x.localeCompare(y));
+  console.log(names.join(" "));
+  console.log(comptime "a".localeCompare("b"), comptime "b".localeCompare("a"));
+}
+// case: string_locale_compare_options
+// error: 'localeCompare' takes 1 argument: Fish orders strings by UTF-16 code units in every locale, so it takes no locales or options
+function main() {
+  console.log("a".localeCompare("b", "en"));
+}

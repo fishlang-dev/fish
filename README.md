@@ -213,6 +213,8 @@ built from it links that library with no `--link`.
 
 The first build compiles the `Math` runtime once into `~/.cache/fish` (or `$FISH_CACHE_DIR`).
 Its functions are correctly rounded, so a program prints the same numbers on every platform.
+`fishc cache` shows how many compiled objects that cache holds and their size, and `fishc cache clean`
+removes them; a clean refuses while a build, `fishc watch` or the daemon is using the cache.
 
 `FISH_SHARED_CACHE` shares compiled objects between machines: a directory, or an `http://` or
 `https://` base URL answering GET and PUT. An object the local cache lacks is fetched from it and

@@ -434,6 +434,51 @@ fsh_js *fsh_rt_js_try_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv
   return fsh_js_call(fn, self, argc, argv, where, thrown);
 }
 
+// Calls f with me as this, both owned, giving what it gives, or NULL with what it threw boxed at
+// *thrown, which a JsError keeps. The arguments' boxes are given up. A queued job that throws
+// still panics, as for fsh_rt_js_call: it isn't the call's own throw.
+static fsh_js *fsh_js_try_call(JSContext *cx, JSValue f, JSValue me, int64_t argc, fsh_js **argv, fsh_js **thrown, const char *where) {
+  JSValue args[argc > 0 ? argc : 1];
+  for (int64_t i = 0; i < argc; i++) {
+    args[i] = JS_DupValue(cx, argv[i]->value);
+    fsh_js_drop(cx, argv[i]);
+  }
+  JSValue result = JS_IsException(f) ? JS_EXCEPTION : JS_Call(cx, f, me, argc, args);
+  JS_FreeValue(cx, f);
+  JS_FreeValue(cx, me);
+  for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
+  if (JS_IsException(result)) {
+    *thrown = fsh_js_box(JS_GetException(cx));
+    fsh_js_leave();
+    return NULL;
+  }
+  JSContext *ran;
+  for (int done; (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
+    if (done < 0) {
+      JS_FreeValue(cx, result);
+      fsh_js_throw(cx, where);
+    }
+  }
+  fsh_js_leave();
+  return fsh_js_box(result);
+}
+
+// `v.call(...)`: the value called with undefined as this; v is only lent.
+fsh_js *fsh_rt_js_apply(fsh_js *target, int64_t argc, fsh_js **argv, fsh_js **thrown, const char *where) {
+  JSContext *cx = fsh_js_enter_at(where);
+  return fsh_js_try_call(cx, JS_DupValue(cx, target->value), JS_UNDEFINED, argc, argv, thrown, where);
+}
+
+// `v.invoke("m", ...)`: v's method m called with v as this, v only lent; reading m may throw too.
+fsh_js *fsh_rt_js_invoke(fsh_js *target, fsh_str *key, int64_t argc, fsh_js **argv, fsh_js **thrown, const char *where) {
+  FSH_OPEN(key);
+  JSContext *cx = fsh_js_enter_at(where);
+  JSAtom name = JS_NewAtomLen(cx, key->bytes, key->length);
+  JSValue f = JS_GetProperty(cx, target->value, name);
+  JS_FreeAtom(cx, name);
+  return fsh_js_try_call(cx, f, JS_DupValue(cx, target->value), argc, argv, thrown, where);
+}
+
 // Whether a JS value is of a kind a declared type has: 0 anything, 1 null or undefined, 2 a
 // string, 3 a number, 4 a boolean, 5 the string text, 6 false, 7 true, 8 the number number, 9
 // an object that isn't an array, 10 an array, 11 anything but undefined. Inside the engine.

@@ -2,13 +2,12 @@ import { checkOverrideModifiers, checkOverrides, cloneFieldDecl, copySelfTyped, 
 import type { Tables } from "./compilation.fsh";
 import { nextId } from "./nodes.fsh";
 import type { BodyId, ClassId, Body, ClassInfo, FieldDecl } from "./arenas.fsh";
-import { unsupported } from "./unsupported.fsh";
 import { rustClassOf } from "./rust.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { didYouMean } from "./suggest.fsh";
 import { unsatisfied, type Members } from "./interfaces.fsh";
-import type { ClassNode, Param, Span, TypeNode } from "./parser.fsh";
+import { parseExpression, type ClassNode, type Expr, type Param, type Span, type TypeNode } from "./parser.fsh";
 import { CLASS_ASKER, type InstancingState } from "./generics.fsh";
 import { cloneTypeNode } from "./rebuild.fsh";
 import { type ResolverState, storable } from "./resolve.fsh";
@@ -362,10 +361,6 @@ export class Registry<H extends RegistryHost> {
     let laid = this.host.tables.typing.rec(type);
     laid.fields = fields;
     this.host.tables.typing.setRec(type, laid);
-    // A class is laid out as written, so a pattern in a field would reach the binary; one coming
-    // from a generic class's type argument goes when the class is made from the lowered argument.
-    const patterned = this.patterned(type);
-    if (patterned !== undefined) throw unsupported("unsupported.templateLiteralPatternTypesInClass", { start: spans[patterned]!.start, end: spans[patterned]!.end });
     if (this.host.tables.typing.rec(type).c === true) {
       const fields = this.host.tables.typing.rec(type).fields;
       for (let i: usize = 0; i < fields.length; i++) {
@@ -373,11 +368,58 @@ export class Registry<H extends RegistryHost> {
         if (!this.inC(t)) throw catalogued("E1007", "registry.cStructField", [this.host.tables.typing.show(t)], spans[i]!.start, spans[i]!.end);
       }
     }
+    this.jsonFields(type, spans);
     if (this.host.tables.typing.rec(type).copy === true && this.host.tables.typing.rec(type).generic === undefined) this.copyable(c, type, spans);
     this.host.registryState.laying.delete(type);
     // Before any body reads its fields, a class that contains itself holds itself in a block.
     let seen = new TypeSet<Type>();
     if (this.contains(type, type, seen)) this.holdItself(type);
+    return true;
+  }
+
+  // A `@json.default` value fits its field's type, and a field `@json.skip` leaves out of the JSON
+  // has a value to read as: its default, or empty when it is optional.
+  /** @throws {CompileError} */
+  private jsonFields(this: Mut<this>, type: ClassType, spans: Ref<Span[]>) {
+    const json = this.host.tables.typing.rec(type).json;
+    if (json === undefined) return;
+    const fields = this.host.tables.typing.rec(type).fields;
+    for (const a of json) {
+      let i: usize = 0;
+      while (i < fields.length && fields[i]!.name !== a.field) i++;
+      if (i === fields.length) continue;
+      const t = fields[i]!.type;
+      const [start, end] = [spans[i]!.start, spans[i]!.end];
+      const low = this.host.tables.typing.lower(t);
+      if (a.fallback !== undefined) {
+        const value = parseExpression(a.fallback!, this.host.tables.ids);
+        if (!this.constantFits(value, t)) throw new CompileError("E0101", `'@json.default(${a.fallback!})' doesn't fit the field '${a.field}: ${this.host.tables.typing.show(t)}'`, start, end);
+      } else if (a.skip === true && !this.host.tables.typing.isOption(low)) {
+        throw new CompileError("E1104", `'${a.field}' is left out of JSON by '@json.skip', so reading one needs a value for it: give it '@json.default(...)', or make it optional`, start, end);
+      }
+    }
+  }
+
+  // Whether a constant `@json.default` value can be read as a `t`.
+  /** @throws {CompileError} */
+  private constantFits(this: Mut<this>, e: Ref<Expr>, t: Type): boolean {
+    const low = this.host.tables.typing.lower(t);
+    const r = this.host.tables.typing.recOf(low);
+    if (r?.kind === "union") for (const m of r.members.slice()) if (this.constantFits(e, m)) return true;
+    if (e.kind === "null") return this.host.tables.typing.fits("null", low);
+    if (e.kind === "string" || e.kind === "bool") {
+      const literal = this.host.tables.typing.literalType(e.value);
+      return this.host.tables.typing.fits(literal, low);
+    }
+    if (e.kind === "unary") return isNumeric(low) && !low.startsWith("u") && this.constantFits(e.operand, low);
+    if (e.kind === "int") {
+      const literal = this.host.tables.typing.literalType(e.value);
+      return isNumeric(low) || this.host.tables.typing.fits(literal, low);
+    }
+    if (e.kind === "float") return low === "f64" || low === "f32";
+    if (e.kind !== "array" || r?.kind !== "array") return false;
+    const element = r.element;
+    for (const x of e.elements) if (x === undefined || !this.constantFits(x, element)) return false;
     return true;
   }
 
@@ -425,6 +467,15 @@ export class Registry<H extends RegistryHost> {
         const optional = this.host.tables.typing.optionalField(f.name, written).optional;
         if (optional !== undefined) field.optional = optional;
       } else if (f.undefinedSpelled === true) field.optional = "undefined";
+      if (f.definite === true) {
+        // Its `null` is the flag saying it isn't assigned yet, so its own type can't hold one.
+        const own = f.type.kind === "union" ? this.host.resolveIn(scope, f.type.types[0]!) : resolved;
+        if (own === "null" || this.host.tables.typing.isOption(own)) {
+          const bare = this.host.tables.typing.withoutNull(own);
+          throw new CompileError("E0703", `'${f.name}' is declared with '!', so its type can't hold 'null'; declare it '${f.name}?: ${this.host.tables.typing.show(bare)}' instead`, f.start, f.end);
+        }
+        field.definite = true;
+      }
       return field;
     }
     const init = f.init!;
@@ -444,14 +495,6 @@ export class Registry<H extends RegistryHost> {
     let field: Field = { name: f.name, type: held, access: f.access };
     if (f.readonly) field.readonly = true;
     return field;
-  }
-
-  // The first field holding a template literal pattern type that no type argument brought in.
-  private patterned(this: Mut<this>, type: ClassType): usize | undefined {
-    const laid = this.host.tables.typing.rec(type);
-    if (laid.generic !== undefined) for (const t of laid.generic.args) if (this.host.tables.typing.holdsPattern(t)) return undefined;
-    for (let i: usize = 0; i < laid.fields.length; i++) if (this.host.tables.typing.holdsPattern(laid.fields[i]!.type)) return i;
-    return undefined;
   }
 
   // `implements` is optional, since satisfying an interface is by shape, but checked when written.

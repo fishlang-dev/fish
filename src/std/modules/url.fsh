@@ -3,7 +3,8 @@ import { platform } from "std:os";
 import { resolve } from "std:path";
 
 // The path made absolute and percent-encoded where a URL's path can't hold it as written, with
-// '%', '\' and tabs and newlines encoded too. A trailing slash stays.
+// '%', '\', '[', ']', '^', '|', '~' and tabs and newlines encoded too, as Node encodes them. A
+// trailing slash stays.
 export function pathToFileURL(path: string): URL {
   let resolved = resolve(path);
   if (path.endsWith("/") && !resolved.endsWith("/")) resolved = resolved + "/";
@@ -12,7 +13,7 @@ export function pathToFileURL(path: string): URL {
   let out = "file://";
   for (const b of bytes) {
     const c = b as i64;
-    if (c <= 32 || c >= 127 || c === 34 || c === 35 || c === 37 || c === 60 || c === 62 || c === 63 || c === 92 || c === 96 || c === 123 || c === 125) {
+    if (c <= 32 || c >= 127 || c === 34 || c === 35 || c === 37 || c === 60 || c === 62 || c === 63 || c === 91 || c === 92 || c === 93 || c === 94 || c === 96 || (c >= 123 && c <= 126)) {
       out = out + "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
     } else out = out + String.fromCharCode(c as u16);
   }

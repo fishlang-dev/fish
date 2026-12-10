@@ -6,7 +6,7 @@ import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
 import { infoOf, openapiOf, panicTestsPlace } from "./openapi.fsh";
-import { integerInfo, SLEEP, type ArrayType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
+import { integerInfo, SLEEP, type ArrayType, type DynType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
 import { type CodegenHost, Emitted, FARG, UNWINDS, Hooks, PAIR, Placed, brief, crossed, crossing, exprKey, onPath, placeName, pointerSymbol, quoted, shortened } from "./emit.fsh";
 import { sizeOf } from "./sizes.fsh";
@@ -24,6 +24,8 @@ import { Constants } from "./constants.fsh";
 import { Rendering } from "./rendering.fsh";
 import { simpleKey } from "./typefns.fsh";
 
+const I64_MAX_TEXT = "9223372036854775807";
+
 // std's calls: files and processes, the methods of std's values and strings, panics and bounds,
 // and kept names.
 export class StdCalls<H extends CodegenHost> {
@@ -39,6 +41,21 @@ export class StdCalls<H extends CodegenHost> {
 
   futures(this: Mut<this>): Futures<H> {
     return new Futures(this.host);
+  }
+
+  // An AbortSignal in `select`'s list: a sleep that never ends on its own, holding a count on the
+  // signal, so only its abort settles it.
+  endlessSleep(this: Mut<this>, x: Ref<Expr>, future: FutureType): string {
+    const [made, handle, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const llvm = this.host.llvm(future);
+    this.host.emit(`${made} = insertvalue ${llvm} zeroinitializer, i64 ${I64_MAX_TEXT}, 1`);
+    const lent = this.host.value(x, false);
+    this.host.emit(`${handle} = load ptr, ptr ${lent}`);
+    const signal = this.host.tables.typing.blockType("AbortSignal");
+    const counted = this.host.copied(handle, signal);
+    const at = this.host.tables.typing.rec(future).frame.length - 2;
+    this.host.emit(`${next} = insertvalue ${llvm} ${made}, ptr ${counted}, ${at}`);
+    return next;
   }
 
   dynamic(this: Mut<this>): Dynamic<H> {
@@ -384,15 +401,7 @@ export class StdCalls<H extends CodegenHost> {
     if (statics !== undefined) return this.jsValues().jsStatic(e, statics);
     if (target === undefined) {
       if (this.host.tables.formatCalls.has(e)) return this.glueCode().formatted(e);
-      if (this.host.tables.inspectCalls.has(e)) {
-        const a: Ref<Expr> = e.args[0]!;
-        const [slot, result] = [this.host.alloca(FARG), this.host.temp()];
-        const chosen = a.kind === "string" ? this.host.text(a.value) : this.host.value(a, false);
-        this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2 });
-        this.host.emit(`${result} = call ptr @fsh_rt_inspect(ptr ${slot})`);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
-        return result;
-      }
+      if (this.host.tables.inspectCalls.has(e)) return this.glueCode().inspectCall(e);
       if (this.host.tables.printCalls.has(e)) {
         this.glueCode().printing(e);
         return undefined;
@@ -446,14 +455,15 @@ export class StdCalls<H extends CodegenHost> {
           return made;
         }
         const list = ((e.args.length > 0 ? e.args[0]! : undefined) as Extract<Expr, { kind: "array" }>).elements;
-        const given = list.map((x) => this.transfers().owned(x!));
+        const { futures, signals } = this.host.tables.typing.combinedOf.get(t)!;
+        const given = list.map((x, i) => (signals !== undefined && signals[i as usize] === true ? this.endlessSleep(x!, futures[i as usize] as FutureType) : this.transfers().owned(x!)));
         let frame = "zeroinitializer";
         let iAt2: usize = 0;
         for (const v of given) {
           const i = iAt2;
           iAt2++;
           const next = this.host.temp();
-          this.host.emit(`${next} = insertvalue ${this.host.llvm(t)} ${frame}, ${this.host.llvm(this.host.valueType(list[i]!))} ${v}, ${1 + 3 * i}`);
+          this.host.emit(`${next} = insertvalue ${this.host.llvm(t)} ${frame}, ${this.host.llvm(signals !== undefined && signals[i] === true ? futures[i]! : this.host.valueType(list[i]!))} ${v}, ${1 + 3 * i}`);
           frame = next;
         }
         return frame;
@@ -463,6 +473,16 @@ export class StdCalls<H extends CodegenHost> {
         const line3 = `call ptr @fsh_rt_js_evaluate(ptr ${this.host.value(e.args[0]!, false)}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
         this.transfers().unwinding(line3, made);
         return made;
+      }
+      if (this.host.tables.exitHooks.has(e)) {
+        const callable = this.transfers().owned(e.args[0]!);
+        const before = this.host.value(e.args[1]!, false);
+        const [block, table, kind] = [this.host.temp(), this.host.temp(), this.host.temp()];
+        this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
+        this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
+        this.host.emit(`${kind} = zext i1 ${before} to i32`);
+        this.host.emit(`call void @fsh_rt_exit_hook(ptr ${block}, ptr ${table}, i32 ${kind})`);
+        return undefined;
       }
       // The std's timers. A timer's callable goes to the runtime, the timer task started with
       // the first; the next one due is waited for as a leaf future holding only its state.
@@ -481,10 +501,10 @@ export class StdCalls<H extends CodegenHost> {
       }
       if (timer === "timerSet") {
         const callable = this.transfers().owned(e.args[0]!);
-        const [ms, repeats] = [this.host.value(e.args[1]!, false), this.host.value(e.args[2]!, false)];
+        const [ms, kind] = [this.host.value(e.args[1]!, false), this.host.value(e.args[2]!, false)];
         const loop = this.host.valueType(e.args[3]!) as FutureType;
         const held = this.transfers().owned(e.args[3]!);
-        const [block, table, repeat, claimed, id, start, skip, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+        const [block, table, narrow, claimed, id, start, skip, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
         this.host.emit(`${claimed} = call i32 @fsh_rt_timeouts_claim()`);
         const first = this.host.temp();
         this.host.emit(`${first} = icmp ne i32 ${claimed}, 0`);
@@ -503,8 +523,8 @@ export class StdCalls<H extends CodegenHost> {
         this.host.startBlock(done);
         this.host.emit(`${block} = extractvalue ${DYN} ${callable}, 0`);
         this.host.emit(`${table} = extractvalue ${DYN} ${callable}, 1`);
-        this.host.emit(`${repeat} = zext i1 ${repeats} to i32`);
-        this.host.emit(`${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${repeat})`);
+        this.host.emit(`${narrow} = trunc i64 ${kind} to i32`);
+        this.host.emit(`${id} = call i64 @fsh_rt_timeout_set(ptr ${block}, ptr ${table}, i64 ${ms}, i32 ${narrow})`);
         return id;
       }
       // A file's future: the path, and a write's bytes, in its frame for the pool to take.
@@ -851,7 +871,7 @@ export class StdCalls<H extends CodegenHost> {
           : this.statements().resume(resumed, receiver2, e, sent);
         const type = this.host.tables.typing.nextResult(generator.yields, generator.returns);
         if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
-        return result;
+        return this.transfers().chained(e, result, type);
       }
       // The compiler's `clone()`: a copy holding another reference to what the value owns.
       const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
@@ -915,14 +935,17 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(line23);
         frame = next;
       }
-      let iAt3: usize = 0;
+      // A comptime parameter's field is left for the body, which knows its value, to fill.
+      let field: usize = 0;
       for (const v of values) {
-        const i = iAt3;
-        iAt3++;
+        while (field < this.host.bodyAt(target).params.length && this.host.bodyAt(target).params[field]!.comptime) field++;
         const next = this.host.temp();
-        this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${i + (first as usize)}`);
+        this.host.emit(`${next} = insertvalue ${this.host.llvm(machine)} ${frame}, ${v}, ${field + (first as usize)}`);
         frame = next;
+        field++;
       }
+      // An async nested function calling itself gives its new frame boxed, as the checker typed it.
+      if (this.host.tables.selfCalls.has(e) && generator === undefined) return this.dynamic().box(frame, machine, this.host.cur().types.get(e)! as DynType);
       if (!this.host.cur().types.has(e)) this.host.pending.push({ v: frame, type: machine });
       return frame;
     }
@@ -1238,6 +1261,14 @@ export class StdCalls<H extends CodegenHost> {
         const clusters = this.host.tables.typing.arrayType("string");
         return given(this.host, result, clusters);
       }
+      // Fish has no collation tables, so this orders by UTF-16 code units, as '<' does, the
+      // same in every locale.
+      case "localeCompare": {
+        const order = this.host.temp();
+        this.host.emit(`${order} = call i32 @fsh_rt_str_compare(ptr ${s}, ptr ${args[0]!})`);
+        this.host.emit(`${result} = sext i32 ${order} to i64`);
+        return given(this.host, result, "i64");
+      }
       case "toWellFormed":
         this.host.emit(`${result} = call ptr @fsh_rt_str_to_well_formed(ptr ${s})`);
         return given(this.host, result, "string");
@@ -1265,12 +1296,34 @@ export class StdCalls<H extends CodegenHost> {
     return this.host.cString(`panicked at ${panicPlace}:\n`);
   }
 
+  // A `this is T` method called in one arm of a union call: the arm's member is a T or it isn't,
+  // so only one answer can be wrong, and only if the condition narrows on it.
+  private receiverCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string, type: Type, receiver: Ref<{ holds: boolean; place: string; held: string }>, yes: boolean, no: boolean) {
+    if (receiver.holds ? !no : !yes) return;
+    const bad = this.host.temp();
+    this.host.emit(`${bad} = icmp eq i1 ${answer}, ${receiver.holds ? "false" : "true"}`);
+    const [fail, ok] = [this.host.label(), this.host.label()];
+    this.host.emit(`br i1 ${bad}, label %${fail}, label %${ok}`);
+    this.host.startBlock(fail);
+    const name = shortened(this.host.bodyAt(this.host.callOf(e)!).name);
+    const is = receiver.holds ? "is not" : "is";
+    const panicPlace = this.host.where({ start: e.start, end: e.end });
+    const line = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\nthe type predicate '${name}' said '${receiver.place}' ${is} '${brief(this.host.tables.typing.show(type))}', but it holds a '${brief(receiver.held)}'\n`)})`;
+    this.transfers().unwinding(line);
+    this.host.emit("unreachable");
+    this.host.startBlock(ok);
+  }
+
   // A type predicate's answer narrows its argument, and a wrong one would have the narrowed code
   // read the union's payload as a member it doesn't hold, so its tag is checked against the
   // answer in every build, as an index is against the length.
   predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string) {
     const predicate = this.host.cur().predicates!.get(e)!;
     const { index, type, yes, no } = predicate;
+    if (predicate.receiver !== undefined) {
+      this.receiverCheck(e, answer, type, predicate.receiver, yes, no);
+      return;
+    }
     // Only a variable or a field is narrowed by a predicate's answer, so only one needs its answer
     // checked. A field is read again, which runs nothing: a field read through a getter isn't one
     // a check narrows. One moved into the call is gone, and nothing reads it after.

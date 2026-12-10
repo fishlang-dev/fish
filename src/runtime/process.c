@@ -74,6 +74,7 @@ static char fsh_exe[PATH_MAX];
 
 void fsh_rt_args(int32_t argc, char **argv) {
   fsh_stack_guard("main");
+  fsh_allocated_before_main = __atomic_load_n(&fsh_allocated, __ATOMIC_RELAXED);
   fsh_argc = argc;
   fsh_argv = argv;
   char found[PATH_MAX];
@@ -739,9 +740,19 @@ double fsh_rt_math_random(void) {
 // performance.now(): milliseconds, with fractions, since the program started, from a clock that
 // only goes forward.
 static struct timespec fsh_started;
+static struct timespec fsh_started_wall;
 
 __attribute__((constructor)) static void fsh_start_clock(void) {
   clock_gettime(CLOCK_MONOTONIC, &fsh_started);
+  clock_gettime(CLOCK_REALTIME, &fsh_started_wall);
+}
+
+// performance.timeOrigin: the Unix time in milliseconds, with fractions, performance.now() counts
+// from.
+double fsh_rt_performance_time_origin(void) {
+  fsh_sim_init();
+  if (FSH_VIRTUAL) return (double)FSH_SIM_EPOCH_MS;
+  return (double)fsh_started_wall.tv_sec * 1e3 + (double)fsh_started_wall.tv_nsec / 1e6;
 }
 
 double fsh_rt_performance_now(void) {
@@ -899,9 +910,89 @@ int64_t fsh_rt_set_rlimit(int64_t resource, int64_t soft, int64_t hard) {
 #endif
 }
 
-// process.exit: output flushed and the process ended at once, so what is still
-// alive isn't reported as leaked.
+// process.exitCode: the status a normal end of main, or process.exit() with no code, exits with.
+static int fsh_exit_code_set = 0;
+static int64_t fsh_exit_code = 0;
+
+void fsh_rt_exit_code_set(int64_t set, int64_t code) {
+  fsh_exit_code_set = set != 0;
+  fsh_exit_code = set != 0 ? code : 0;
+}
+
+int64_t fsh_rt_exit_code_is_set(void) { return fsh_exit_code_set; }
+
+int32_t fsh_rt_exit_code(void) { return (int32_t)fsh_exit_code; }
+
+// process.on("exit") and "beforeExit": each listener's callable, a block and its vtable, run once
+// at a normal exit with the code in hand, then dropped. Listeners run outside the lock, so one
+// may register another, which runs in its turn.
+typedef struct { void *block; void **vtable; int32_t before; } fsh_exit_hook;
+static pthread_mutex_t fsh_exit_hooks_lock = PTHREAD_MUTEX_INITIALIZER;
+static fsh_exit_hook *fsh_exit_hooks = NULL;
+static int64_t fsh_exit_hook_count = 0, fsh_exit_hook_capacity = 0;
+// Set once the exit listeners start, so process.exit() inside one exits at once.
+static int32_t fsh_exit_hooks_running = 0;
+
+// Drops the listeners no exit ran, unrun.
+static void fsh_exit_hooks_drop(void) {
+  for (int64_t at = 0; at < fsh_exit_hook_count; at++) ((void (*)(void *))fsh_exit_hooks[at].vtable[0])(fsh_exit_hooks[at].block);
+  fsh_exit_hook_count = 0;
+  free(fsh_exit_hooks);
+  fsh_exit_hooks = NULL;
+  fsh_exit_hook_capacity = 0;
+}
+
+void fsh_rt_exit_hook(void *block, void **vtable, int32_t before) {
+  pthread_mutex_lock(&fsh_exit_hooks_lock);
+  fsh_exit_hooks_end = fsh_exit_hooks_drop;
+  if (fsh_exit_hook_count == fsh_exit_hook_capacity) {
+    fsh_exit_hook_capacity = fsh_exit_hook_capacity ? fsh_exit_hook_capacity * 2 : 4;
+    fsh_exit_hooks = realloc(fsh_exit_hooks, fsh_exit_hook_capacity * sizeof(fsh_exit_hook));
+  }
+  fsh_exit_hooks[fsh_exit_hook_count++] = (fsh_exit_hook){ block, vtable, before };
+  pthread_mutex_unlock(&fsh_exit_hooks_lock);
+}
+
+// Runs and drops the first listener of the kind wanted, giving 0 once none is left.
+static int fsh_exit_hook_next(int32_t before) {
+  pthread_mutex_lock(&fsh_exit_hooks_lock);
+  int64_t at = 0;
+  while (at < fsh_exit_hook_count && fsh_exit_hooks[at].before != before) at++;
+  if (at == fsh_exit_hook_count) return pthread_mutex_unlock(&fsh_exit_hooks_lock), 0;
+  fsh_exit_hook h = fsh_exit_hooks[at];
+  memmove(&fsh_exit_hooks[at], &fsh_exit_hooks[at + 1], (fsh_exit_hook_count - at - 1) * sizeof(fsh_exit_hook));
+  fsh_exit_hook_count--;
+  pthread_mutex_unlock(&fsh_exit_hooks_lock);
+  ((void (*)(void *, int64_t))h.vtable[3])(h.block, fsh_exit_code);
+  ((void (*)(void *))h.vtable[0])(h.block);
+  return 1;
+}
+
+static void fsh_exit_hooks_run(void) {
+  if (fsh_exit_hooks_running) return;
+  fsh_exit_hooks_running = 1;
+  while (fsh_exit_hook_next(0)) {}
+}
+
+// A normal end of main: a main giving an i32 (returned) sets process.exitCode to it, beforeExit's
+// listeners run and then exit's, each given the code, and the code process.exitCode then holds,
+// which a listener may have changed, is the one to exit with.
+int32_t fsh_rt_exiting(int32_t returned, int32_t code) {
+  if (returned) fsh_rt_exit_code_set(1, code);
+  if (!fsh_exit_hooks_running)
+    while (fsh_exit_hook_next(1)) {}
+  fsh_exit_hooks_run();
+  return (int32_t)fsh_exit_code;
+}
+
+// process.exit: exit's listeners run with the code, unless one is calling it, then output is
+// flushed and the process ended at once, so what is still alive isn't reported as leaked.
 _Noreturn void fsh_rt_exit(int64_t code) {
+  if (!fsh_exit_hooks_running) {
+    fsh_rt_exit_code_set(1, code);
+    fsh_exit_hooks_run();
+    code = fsh_exit_code;
+  }
   fflush(NULL);
   fsh_abandoned = 1;
   exit((int)code);

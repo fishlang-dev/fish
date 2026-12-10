@@ -9,7 +9,7 @@ import { fields, interior } from "./resolve.fsh";
 import { type ParamRecord, type FunctionRecord, type FutureType, SLEEP, YIELD_NOW, isInteger, isNumeric, bare as bareOf, type DynType, type SharedType, INTERIORS, type Method, isTypedName, typedSize, type TypedName, type Typing } from "./typing.fsh";
 import type { ArrayType, GeneratorType, LiteralType, UnionType, ClassType, ClosureType, Field, ObjectType, RefType, RegexType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { compile as compileRegex, parsePattern, RegexSyntaxError } from "./regex.fsh";
+import { compile as compileRegex, knownText, parsePattern, RegexSyntaxError } from "./regex.fsh";
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";
 import type { BodyId, ClassId, InstanceId, LocalId, Local, DynTable } from "./arenas.fsh";
@@ -75,9 +75,16 @@ export class Coercion<C extends Context> {
   /** @throws {CompileError} */
   private regexNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, list: Ref<Expr[]>): Type {
     if (list.length < 1 || list.length > 2) throw catalogued("E0508", "expr.regExpArgs", [], e.start, e.end);
-    const known = list.map((a) => (a.kind === "string" ? a.value : a.kind === "template" && a.exprs.length === 0 ? a.quasis[0]! : undefined));
+    const known = list.map((a) => knownText(a));
     if (known.some((k) => k === undefined)) {
       throw catalogued("E0508", "expr.regExpLiterals", [], e.start, e.end);
+    }
+    // Text folded from calls, as `RegExp.escape("a.b")`'s is, stands in their place, so nothing
+    // after the check sees a call it never checked.
+    if (list.some((a) => a.kind !== "string" && (a.kind !== "template" || a.exprs.length > 0))) {
+      let args: Expr[] = [];
+      for (let i = 0; i < list.length; i++) args.push({ id: nextId(this.ctx.tables().ids), kind: "string", value: known[i]!, start: list[i]!.start, end: list[i]!.end });
+      this.ctx.tables().rewrites.replace(e, { id: 0, kind: "new", callee: cloneExpr(e.callee), typeArgs: e.typeArgs.map((t) => cloneTypeNode(t)), args, start: e.start, end: e.end });
     }
     this.ctx.tables().regexNews.addId(e.id);
     return this.regexLiteral(known[0]!, (known.length > 1 ? known[1] : undefined) ?? "", e, shownSource(known[0]!));
@@ -736,7 +743,6 @@ export class Coercion<C extends Context> {
         return kept;
       }
       this.ctx.instance().narrowedFields?.delete(place);
-      if (reads && this.ctx.view().jsMembers.has(target)) throw unsupported("unsupported.compoundAssignmentsToPackageProperties", target);
       return type;
     } finally {
       this.ctx.exprsState.writing = outer;
@@ -785,6 +791,10 @@ export class Coercion<C extends Context> {
     if (target.kind === "ident" && this.ctx.lookup(target.name, undefined) === undefined && this.ctx.tables().cGlobals.has(target.name)) return this.ctx.cGlobal(target, true);
     if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
+    const over = target.kind === "member" ? this.ctx.held().types.get(target.object) : undefined;
+    if (target.kind === "member" && over !== undefined && this.expecting().jsonValue(over)) {
+      throw new CompileError("E0502", `a 'Json' value's properties are read, not written; narrow it with 'instanceof Map' and call 'set', as in 'if (v instanceof Map) v.set("${target.name}", x)'`, target.start, target.end);
+    }
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     intoMember(tb.typing, target, tb.arenas.instanceOf(checking).types);
@@ -892,6 +902,17 @@ export class Coercion<C extends Context> {
     this.ctx.setters().set(cloneExpr(target), instance);
     this.ctx.types().set(target, type);
     return type;
+  }
+
+  // A write through a setter that throws raises at the assignment, apart from the read a compound
+  // update makes of the same place, which a getter that throws raises at the place itself.
+  /** @throws {CompileError} */
+  setterRaises(this: Mut<this>, at: Ref<Expr>, target: Ref<Expr>): void {
+    const place = this.expecting().bare(target);
+    const setter = this.ctx.held().setters.get(place);
+    if (setter === undefined || place.kind !== "member") return;
+    const error = this.ctx.errorOf(setter);
+    if (error !== undefined) this.ctx.raise(at, error, `the setter '${place.name}'`);
   }
 
   // Whether the class whose constructor or method this is declares a field of this name.
@@ -1078,7 +1099,7 @@ export class Coercion<C extends Context> {
     if (reason !== undefined) throw catalogued("E0101", "expr.because", [message, reason], e.start, e.end);
     const blocker = this.interop().unsent(held);
     if (blocker !== undefined) {
-      const key = typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "expr.crossesUnlocked" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "expr.crossesPointer" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? "expr.crossesCounted" : "expr.crossesBorrow";
+      const key = rustClassOf(this.ctx.tables().typing, blocker)?.local === true ? "expr.crossesLocal" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "expr.crossesUnlocked" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "expr.crossesPointer" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? "expr.crossesCounted" : "expr.crossesBorrow";
       throw catalogued("E0303", key, [this.typing().show(to), this.typing().show(blocker)], e.start, e.end);
     }
     // A Dyn of a generic interface made in a generic body is keyed as codegen finds it, lowered.
@@ -1122,17 +1143,24 @@ export class Coercion<C extends Context> {
       this.ctx.coercions().set(e, to);
       return;
     }
-    if (r?.kind !== "future" || type === YIELD_NOW || type === SLEEP || this.ctx.tables().typing.leafOf.has(type as FutureType)) {
-      throw r?.kind === "future" ? catalogued("E0101", "expr.storeAsyncCall", [message], e.start, e.end) : new CompileError("E0101", message, e.start, e.end);
-    }
-    if (this.ctx.tables().typing.lower(r.gives) !== this.ctx.tables().typing.lower(this.typing().promiseElement(this.typing().rec(to).of)!)) throw new CompileError("E0101", message, e.start, e.end);
-    const thrown = this.typing().promiseThrows(to);
-    if (r.throws !== undefined && !(thrown !== undefined && this.ctx.tables().typing.fits(r.throws, thrown))) throw catalogued("E0602", "expr.storedFutureThrows", [this.typing().show(to), this.typing().show(r.throws)], e.start, e.end);
-    const blocker = this.interop().unsent(type);
-    if ((blocker !== undefined)) throw catalogued("E0303", "expr.storedFutureHolds", [this.typing().show(to), this.typing().show(blocker)], e.start, e.end);
-    // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
-    for (const at of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.typing().keyId(type)} ${this.typing().keyId(at)}`, { methods: [], fields: [], clone: undefined });
+    this.storedFuture(type, to, message, { start: e.start, end: e.end });
     this.ctx.coercions().set(e, to);
+  }
+
+  // A future boxed as a `Promise<T>` where `at` makes it, as each call of `map`'s async callback does.
+  /** @throws {CompileError} */
+  storedFuture(this: Mut<this>, type: Type, to: DynType, message: string, at: Ref<Span>) {
+    const r = recOf(this.typing(), type);
+    if (r?.kind !== "future" || type === YIELD_NOW || type === SLEEP || this.ctx.tables().typing.leafOf.has(type as FutureType)) {
+      throw r?.kind === "future" ? catalogued("E0101", "expr.storeAsyncCall", [message], at.start, at.end) : new CompileError("E0101", message, at.start, at.end);
+    }
+    if (this.ctx.tables().typing.lower(r.gives) !== this.ctx.tables().typing.lower(this.typing().promiseElement(this.typing().rec(to).of)!)) throw new CompileError("E0101", message, at.start, at.end);
+    const thrown = this.typing().promiseThrows(to);
+    if (r.throws !== undefined && !(thrown !== undefined && this.ctx.tables().typing.fits(r.throws, thrown))) throw catalogued("E0602", "expr.storedFutureThrows", [this.typing().show(to), this.typing().show(r.throws)], at.start, at.end);
+    const blocker = this.interop().unsent(type);
+    if ((blocker !== undefined)) throw catalogued("E0303", "expr.storedFutureHolds", [this.typing().show(to), this.typing().show(blocker)], at.start, at.end);
+    // Keyed as written and lowered, as codegen finds a `Promise<T>` made in a generic body.
+    for (const key of [to, this.ctx.tables().typing.lower(to)]) this.ctx.tables().dynMembers.set(`${this.typing().keyId(type)} ${this.typing().keyId(key)}`, { methods: [], fields: [], clone: undefined });
   }
 
   // A closure stored as a callable: it fits the function type, owns what it captures, changes
@@ -1272,6 +1300,19 @@ export class Coercion<C extends Context> {
   newValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>): Type {
     const spread = this.builtins().spreadTuples(e);
     if (spread !== undefined) return this.ctx.typeOf(spread);
+    // `new ctor(...)` on a variable holding a class named as a value calls the closure
+    // constructing it.
+    const local = e.callee.kind === "ident" ? this.ctx.lookup(e.callee.name, undefined) : undefined;
+    const held = local !== undefined ? this.ctx.view().arenas.localOf(local).type : undefined;
+    if (held !== undefined && this.typing().constructs(held)) {
+      if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${e.callee.kind === "ident" ? e.callee.name : ""}' constructs one class, so it takes no type arguments`, e.start, e.end);
+      let args: Expr[] = [];
+      if (e.args !== undefined) for (const a of e.args) args.push(cloneExpr(a));
+      const tables = this.ctx.tables();
+      const call = tables.rewrites.replace(e, { id: e.id, kind: "call", callee: cloneExpr(e.callee), typeArgs: [], args, optional: false, start: e.start, end: e.end });
+      this.ctx.tables().constructCalls.addId(call.id);
+      return this.ctx.typeOf(call);
+    }
     return this.newList(e);
   }
 
@@ -1433,7 +1474,11 @@ export class Coercion<C extends Context> {
       throw catalogued("E0502", "expr.noProperty", [shownName(callee.name), this.typing().show(t), didYouMean(callee.name, this.receivers().memberNames(t))], callee.start, callee.end);
     }
     const m: Method = { ...this.typing().rec(this.typing().rec(t).of).methods[index as usize]! };
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingMethodsThroughDyn", callee);
+    if (this.receivers().linked(callee)) {
+      if (m.owned === true) throw unsupported("unsupported.optionalChainsCallingMethodsTakingDynOver", callee);
+      if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("unsupported.optionalChainsCallingAsyncMethodsThroughDyn", callee);
+      if (this.receivers().linkedRef(callee)) throw unsupported("unsupported.optionalChainsCallingMethodsThroughDynReference", callee);
+    }
     this.receivers().omittableCall(e, callee, m, this.typing().rec(this.typing().rec(t).of).name);
     if (m.generic !== undefined) throw catalogued("E0211", "expr.dynCallGeneric", [m.name, this.typing().rec(this.typing().rec(t).of).name], callee.start, callee.end);
     const async = this.typing().promiseElement(m.returns);
@@ -1445,6 +1490,10 @@ export class Coercion<C extends Context> {
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [m.name], e.start, e.end);
     // A boxed async generator's vtable only polls it, so it has nowhere to put a value.
     if (m.name === "next" && e.args.length > 0 && this.typing().generatorSends(this.typing().rec(t).of) !== undefined) throw unsupported("unsupported.valuesSentThroughDynAsyncGeneratorNext", e.args[0]!);
+    if (m.rest === true) {
+      const packed = this.expecting().packRestOf(e, m.params.length);
+      if (packed !== undefined && packed.kind === "call" && packed.callee.kind === "member") return this.dynCall(packed, packed.callee, t);
+    }
     if (e.args.length !== m.params.length) throw catalogued("E0501", m.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${m.params.length}`, `${e.args.length}`], e.start, e.end);
     // A reference it gives borrows the Dyn, unless the call frees the Dyn's block.
     if (this.typing().holdsRef(m.returns)) {

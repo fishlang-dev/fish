@@ -13,7 +13,7 @@ import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions, llvmOf, structNames, typeDefinitions, type Leaf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, jsonAttributes, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -728,17 +728,18 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const part3 = this.loc(local).type;
         // A lent one is the caller's to release.
         if (pointers.lent.length === 0 || !pointers.lent[k as usize]!) this.transfers().own(slot2, part3);
-        if (this.resuming !== undefined) return [""];
-        if (pointed !== "") {
-          return [`ptr noalias ${slot2}`];
-        }
-        // A comptime parameter isn't passed: its instance knows its value.
+        // A comptime parameter isn't passed: its instance knows its value, and a generator's or
+        // future's stores it in its frame as it starts.
         if (p.comptime) {
           const part4 = this.loc(local).type;
           const part5 = this.loc(local).type;
           const line3 = `store ${this.llvm(part5)} ${this.constants().bake(p.value, part4)}, ptr ${this.statements().slot(local)}`;
           this.emit(line3);
-          return [];
+          return this.resuming !== undefined ? [""] : [];
+        }
+        if (this.resuming !== undefined) return [""];
+        if (pointed !== "") {
+          return [`ptr noalias ${slot2}`];
         }
         const part6 = this.loc(local).type;
         const line4 = `store ${this.llvm(part6)} %"${this.loc(local).name}.arg", ptr ${this.statements().slot(local)}`;
@@ -842,6 +843,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
           }
           this.allocas.push(`  %resumed = and i32 %resumed.raw, ${THROWING - 1}`);
+        } else if (this.futures().closesAtAwaits()) {
+          // A cancel at an `await` inside a `try` with a `finally` resumes it with CLOSING, to leave.
+          this.allocas.push("  %resumed.raw = load i32, ptr %state");
+          this.allocas.push(`  %closing = icmp sge i32 %resumed.raw, ${CLOSING}`);
+          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`);
         } else this.allocas.push("  %resumed = load i32, ptr %state");
         this.allocas.push(`  switch i32 %resumed, label %${finished} [ ${resumes} ]`);
         // A generator taking values through `next(x)` is given one, and whether it was.
@@ -1932,22 +1938,33 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return out;
   }
 
-  // Read, a field keeps the refinements it was written with, so each is checked.
-  jsonFields(c: ClassType, read: boolean): JsonField[] {
+  // Read, a field keeps the refinements it was written with, so each is checked. `codec` applies
+  // the class's `@json` attributes, as JSON writes and reads it but printing doesn't: a renamed
+  // field under its key, a skipped one left out of what is written and only defaulted when read.
+  jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[] {
     const base = this.tables.typing.rec(c).base;
     let out: JsonField[] = [];
-    if (base !== undefined) for (const f of this.jsonFields(base, read)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
-    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read);
-    for (const f of own) out.push({ name: f.name, type: f.type, path: [...f.path], omit: f.omit });
+    if (base !== undefined) for (const f of this.jsonFields(base, read, codec)) out.push({ ...f, path: [0, ...f.path] });
+    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read, codec);
+    for (const f of own) out.push({ ...f, path: [...f.path] });
     return out;
   }
 
-  ownJsonFields(c: ClassType, offset: usize, read: boolean): JsonField[] {
+  ownJsonFields(c: ClassType, offset: usize, read: boolean, codec: boolean): JsonField[] {
     let out: JsonField[] = [];
     const fields = read ? this.tables.typing.fieldsAsWritten(c) : this.tables.typing.rec(c).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f: Ref<Field> = fields[i]!;
-      if (!f.name.startsWith("#")) out.push({ name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined });
+      if (f.name.startsWith("#")) continue;
+      let field: JsonField = { name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined };
+      const a = codec ? jsonAttributes(this.tables.typing.rec(c), f.name) : undefined;
+      if (a !== undefined) {
+        if (a.skip === true && !read) continue;
+        if (a.key !== undefined) field.name = a.key;
+        if (a.skip === true) field.skip = true;
+        if (a.fallback !== undefined) field.fallback = a.fallback;
+      }
+      out.push(field);
     }
     return out;
   }
@@ -2088,10 +2105,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.driver(part);
     }
     // The runtime keeps the program's arguments for `process.argv`.
-    // A `main` giving an i32 gives the process's exit code.
+    // A `main` giving an i32 gives the process's exit code; otherwise it is `process.exitCode`'s.
+    // Either way the exit listeners run first and may change it.
     const coded = this.inst(this.main).returns === "i32";
     if (this.inst(this.main).throws === undefined) {
-      const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  ret i32 0"];
+      const call = coded ? ['  %given = call i32 @"fsh.main"()', "  %code = call i32 @fsh_rt_exiting(i32 1, i32 %given)", "  ret i32 %code"] : ['  call void @"fsh.main"()', "  %code = call i32 @fsh_rt_exiting(i32 0, i32 0)", "  ret i32 %code"];
       return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", ...call, "}"];
     }
     this.current = this.main;
@@ -2107,8 +2125,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (coded) {
       const code = this.temp();
       this.emit(`${code} = extractvalue ${type} ${result}, 1`);
-      this.emit(`ret i32 ${code}`);
-    } else this.emit("ret i32 0");
+      this.exitWithCode(code);
+    } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${error} = extractvalue ${type} ${result}, 2`);
     // Output printed before the error stays ahead of it, as a panic's does.
@@ -2120,6 +2138,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.statements().dispose(error, part2);
     this.emit("ret i32 1");
     return [this.mainHead(), "entry:", ...this.allocas, ...this.body, "}"];
+  }
+
+  // A normal end of `main`: the exit listeners run, then the process ends with the code `main`
+  // gave, or else `process.exitCode`'s, 0 when unset, either as a listener left it.
+  exitWithCode(this: Mut<this>, given?: string): void {
+    const code = this.temp();
+    this.emit(`${code} = call i32 @fsh_rt_exiting(i32 ${given !== undefined ? 1 : 0}, i32 ${given ?? "0"})`);
+    this.emit(`ret i32 ${code}`);
   }
 
   // An async `main`, run by the runtime as its first task; an error it gives is reported as a
@@ -2143,8 +2169,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const [given, code] = [this.temp(), this.temp()];
       this.emit(`${given} = load ${type}, ptr ${out}`);
       this.emit(`${code} = extractvalue ${type} ${given}, 1`);
-      this.emit(`ret i32 ${code}`);
-    } else this.emit("ret i32 0");
+      this.exitWithCode(code);
+    } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${result} = load ${type}, ptr ${out}`);
     if (this.tables.typing.rec(future).throws !== undefined) {
@@ -2306,27 +2332,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Drops the value or the error in a finished future's poll result.
   outputDrop(this: Mut<this>, future: FutureType): string[] {
-    return this.helperBody((cg, v) => {
-      const type = cg.pollType(future);
-      const [tag, ready, failed, end] = [cg.temp(), cg.label(), cg.label(), cg.label()];
-      cg.emit(`${tag} = extractvalue ${type} ${v}, 0`);
-      cg.emit(`switch i8 ${tag}, label %${end} [ i8 1, label %${ready} i8 2, label %${failed} ]`);
-      cg.startBlock(ready);
-      if (cg.needsDrop(cg.tables.typing.rec(future).gives)) {
-        const value = cg.temp();
-        cg.emit(`${value} = extractvalue ${type} ${v}, 1`);
-        cg.statements().dispose(value, cg.tables.typing.rec(future).gives);
-      }
-      cg.emit(`br label %${end}`);
-      cg.startBlock(failed);
-      if (cg.tables.typing.rec(future).throws !== undefined && cg.needsDrop(cg.tables.typing.rec(future).throws)) {
-        const error = cg.temp();
-        cg.emit(`${error} = extractvalue ${type} ${v}, 2`);
-        cg.statements().dispose(error, cg.tables.typing.rec(future).throws!);
-      }
-      cg.emit(`br label %${end}`);
-      cg.startBlock(end);
-    });
+    return this.helperBody((cg, v) => cg.futures().dropPolled(v, future));
   }
 
   // A pointer to the base embedded in an instance of `from`, through as many bases as it
@@ -2702,6 +2708,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return new StdCalls(this);
   }
 
+  predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string): void {
+    this.stdCalls().predicateCheck(e, answer);
+  }
+
   evaluation(this: Mut<this>): Evaluation<Codegen> {
     return new Evaluation(this);
   }
@@ -2741,6 +2751,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   jsMethod(this: Mut<this>, object: string, name: string, args: Ref<Expr[]>, gives: Type | undefined, what: string, at: Ref<Expr>): string | undefined {
     return this.jsValues().jsMethod(object, name, args, gives, what, at);
+  }
+
+  jsInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, handle: string, invoking: boolean): string {
+    return this.jsValues().jsInvoke(e, handle, invoking);
   }
 
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string {
@@ -2791,8 +2805,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.glueCode().helper(kind, type);
   }
 
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void {
-    this.rendering().describe(at, v, type, need);
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64; json: boolean }>, start: string): void {
+    this.rendering().describe(at, v, type, need, start);
   }
 
   inspectTree(this: Mut<this>, v: string, type: Type, depth: string): string {
@@ -2879,8 +2893,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.futures().raised(at, error);
   }
 
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
-    return this.evaluation().store(targetGiven, result);
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string {
+    return this.evaluation().store(targetGiven, result, at);
   }
 
   holding(this: Mut<this>, v: string, type: Type): boolean {
