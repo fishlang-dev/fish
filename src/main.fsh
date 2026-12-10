@@ -1251,7 +1251,7 @@ const DEFAULT_BACKEND = "llvm";
 // targets always go to clang.
 function nativeBuild(session: Ref<BuildSession>, release: boolean, leaks: boolean, target: Ref<Target>): boolean {
   if ((session.backend ?? DEFAULT_BACKEND) !== "native") return false;
-  if (release || leaks || target.triple !== "" || target.sanitize !== undefined) return false;
+  if (release || leaks || target.triple !== "" || target.sanitize !== undefined || target.ownership === true) return false;
   return process.platform === "darwin" && process.arch === "arm64";
 }
 
@@ -3022,12 +3022,12 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
     if (linked.length > 0) throw new IoError(`fishc build: ${UNINSTRUMENTED} ${linked.join(", ")}, which this program links; build with '--sanitize address' instead`);
   }
   const allocatorFlags = allocator !== undefined && "compile" in allocator ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`] : [...none];
-  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
+  const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${target.ownership === true ? "-ownership" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
   // A debug build's runtime checks the order Locks are taken in.
   // A release build's runtime writes a crash report on a panic, naming the fishc that built it.
   const source = [...(release ? ["#define FSH_RELEASE", `#define FSH_FISHC ${JSON.stringify(VERSION)}`] : ["#define FSH_LOCK_ORDER"]), NATIVE, ...(js ? [JS_NATIVE] : none), ...(openssl === undefined ? none : ["missing" in openssl ? tlsStub(openssl.missing) : TLS_NATIVE])].join("\n");
   const tlsFlags = openssl !== undefined && "compile" in openssl ? openssl.compile : [...none];
-  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...allocatorFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : profile === "trace" ? ["-DFSH_TRACE_RUNTIME"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
+  const runtime: Unit = { name, args: ["-x", "c", "-", ...flags, ...tlsFlags, ...allocatorFlags, ...(leaks ? ["-DFSH_LEAK_SITES"] : none), ...(target.ownership === true ? ["-DFSH_CHECK_OWNERSHIP"] : none), ...(profile === true ? ["-DFSH_PROFILE"] : profile === "heap" ? ["-DFSH_HEAP_PROFILE"] : profile === "trace" ? ["-DFSH_TRACE_RUNTIME"] : none)], stdin: source, inputs: js ? files(engineDir()) : none };
   const engine: Unit[] = js ? engineSources().map((source): Unit => ({ name: basename(source, ".c"), args: ["-x", "c", source, ...flags], inputs: files(engineDir()) })) : [];
   const vendoredZlib = callsZlib(ir) && isWasm(target.triple);
   const zlibFlags: string[] = vendoredZlib ? ["-I", zlibDir()] : [];
@@ -6183,7 +6183,7 @@ async function main(): Promise<void> {
   const allocator = values.allocator;
   if (allocator !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes`);
   if (allocator !== undefined && !ALLOCATORS.includes(allocator)) fail(`fishc build: '--allocator' takes mimalloc or jemalloc, not '${allocator}'; leave it out for the system allocator`);
-  if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory', then run the binary it writes`);
+  if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes`);
   let target = file;
   let out = values.out;
   // With no file, the package around the working directory is built, as cargo builds one.
@@ -6375,6 +6375,11 @@ async function main(): Promise<void> {
   if (sanitize !== undefined && lib !== undefined) fail("fishc build: '--sanitize' can't build a library; build the program that uses it with '--sanitize' instead");
   if (sanitize !== undefined && llvm) fail("fishc build: '--emit-llvm' prints the IR before clang instruments it, so '--sanitize' doesn't apply; leave it out");
   if (sanitize !== undefined && sanitize.includes("memory") && links.length > 0) fail(`fishc build: ${UNINSTRUMENTED} '--link' libraries; build with '--sanitize address' instead`);
+  if (sanitize !== undefined && sanitize.includes("ownership")) {
+    if (release) fail("fishc build: '--sanitize ownership' adds a debug build's checks to its runtime, so it doesn't go with '--release'; leave one of them out");
+    // Its blocks carry a header of their own, as theirs do.
+    if (leaks || profile === "heap") fail(`fishc build: '--sanitize ownership' counts what is left undropped itself, so '${leaks ? "--leaks" : "--heap-profile"}' doesn't go with it; leave one of them out`);
+  }
   // An instrumented build is a release build, so its profile matches the release build that uses it.
   const instrumenting = values["pgo-instrument"] === true;
   const none: string[] = [];
