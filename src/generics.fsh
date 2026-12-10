@@ -1,6 +1,7 @@
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, emptyTables, type Instance, type Body, type ClassInfo } from "./arenas.fsh";
 import { cloneSignature, declareClass, inherited, isApart, isLifetime } from "./classes.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted, type Note } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import type { Declarations, Tables } from "./compilation.fsh";
 import { literalValue } from "./narrow.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -10,6 +11,7 @@ import { checkVariance, paramName, type BoundResolver, placeholders, withDefault
 import { inferredRef, type Candidate } from "./ownership.fsh";
 import { perInstance, perInstanceStandIn, unboxedClosure } from "./typefns.fsh";
 import { stdModuleAt } from "./program.fsh";
+import { STD_BASE } from "./std.fsh";
 import { INTERIORS, ITERATOR, TypeSet, TypeMap, digest, isNumeric, type RegexType, type FunctionType, type Bound, type ClassType, type InterfaceType, type ObjectType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
 import { NodeMap, NodeSet, forEachChild, nextId, renumberTypeNode, Rewrites, walkWhile, type AnyNode, type Ids, type SiteTable, holdsNode } from "./nodes.fsh";
 import { literalRetyped } from "./unions.fsh";
@@ -50,6 +52,72 @@ function instanceSymbol<H extends InstancingHost>(host: Mut<H>, name: string, bi
   return symbol;
 }
 
+// The call that first asked for an instance, and the instance being checked when it did.
+type Cause = { from: InstanceId; start: usize; end: usize };
+
+// How many instances an unending chain keeps at each end when it is longer than twice this.
+const KEPT: usize = 5;
+
+// An instance's type arguments as `T = i64`, only those changed from `before`'s when it has
+// one, each then with the value it had there.
+/** @throws {CompileError} */
+function argumentsShown<H extends InstancingHost>(host: Mut<H>, id: InstanceId, before: InstanceId | undefined): string {
+  const f = cloneSignature(bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id)));
+  const bindings = merged(host.tables.arenas.instanceOf(id).bindings, undefined);
+  const earlier = before !== undefined ? merged(host.tables.arenas.instanceOf(before!).bindings, undefined) : new Map<string, Type>();
+  let all: string[] = [];
+  let changed: string[] = [];
+  for (const [k, t] of bindings) {
+    if (isApart(k)) continue;
+    let name = k.startsWith("comptime ") ? k.slice(9) : k;
+    for (let i: usize = 0; i < f.params.length; i++) if (k === `#${i}`) name = paramName(f.params[i]!);
+    const shown = host.tables.typing.show(t);
+    all.push(message("generics.argument", [name, shown]));
+    const old = earlier.get(k);
+    if (old !== undefined && old !== t) changed.push(message("generics.argumentWas", [name, shown, host.tables.typing.show(old!)]));
+  }
+  if (changed.length > 0) return changed.join(", ");
+  return all.length > 0 ? all.join(", ") : message("generics.noArguments", []);
+}
+
+// The instances that led to `id`, innermost first, each as a note at the call that asked for
+// it with its type arguments, diffed against the next instance of the same body out, so the
+// argument that grows shows. A chain longer than twice KEPT keeps its ends and counts the rest.
+/** @throws {CompileError} */
+function instanceChain<H extends InstancingHost>(host: Mut<H>, id: InstanceId): Note[] {
+  let steps: InstanceId[] = [];
+  let starts: usize[] = [];
+  let ends: usize[] = [];
+  let cur: InstanceId | undefined = id;
+  // Bounded, as a cause recorded for an instance made earlier could point back along the chain.
+  while (cur !== undefined && steps.length < 1000) {
+    const cause = host.instancingState.causes.get(cur!);
+    if (cause !== undefined) {
+      steps.push(cur!);
+      starts.push(cause.start);
+      ends.push(cause.end);
+      cur = cause.from;
+      continue;
+    }
+    // A closure is checked inside the instance it is written in, which asked for nothing itself.
+    const closure = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(cur!)).closure;
+    cur = closure !== undefined ? closure.parent : undefined;
+  }
+  const deep = steps.length > 2 * KEPT;
+  let out: Note[] = [];
+  for (let i: usize = 0; i < steps.length; i++) {
+    if (deep && i >= KEPT && i < steps.length - KEPT) continue;
+    const body = host.tables.arenas.instanceOf(steps[i]!).body;
+    let before: InstanceId | undefined = undefined;
+    for (let j = i + 1; j < steps.length && before === undefined; j++) if (host.tables.arenas.instanceOf(steps[j]!).body === body) before = steps[j]!;
+    const shown = argumentsShown(host, steps[i]!, before);
+    const name = host.tables.arenas.bodyOf(body).name;
+    if (deep && i === steps.length - KEPT) out.push(noted("generics.instanceAfter", [name, shown, `${steps.length - 2 * KEPT}`], starts[i]!, ends[i]!));
+    else out.push(noted("generics.instance", [name, shown], starts[i]!, ends[i]!));
+  }
+  return out;
+}
+
 // A copy of a body's scope, empty when it has none.
 function scopeCopy(f: Ref<Body>): Map<string, Type> {
   let out = new Map<string, Type>();
@@ -60,6 +128,25 @@ function scopeCopy(f: Ref<Body>): Map<string, Type> {
 // A copy of a generic class's declaration.
 function named(t: Ref<ClassNode & { name: string }>): ClassNode & { name: string } {
   return { ...cloneClassNode(t), name: t.name };
+}
+
+// std's WeakMap and WeakSet, written over their key's Rc, `WeakMap<Rc<K>, V>`, and declared over
+// what that Rc holds, so their methods can downgrade a key.
+function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
+  return t.start >= STD_BASE && (t.name === "WeakMap" || t.name === "WeakSet");
+}
+
+// A weak collection's type arguments as written, its key's Rc taken off; a key that isn't an Rc
+// has no identity to hold it by.
+/** @throws {CompileError} */
+function rcKeyed(typing: Ref<Typing>, template: Ref<ClassNode & { name: string }>, args: Type[], at: Ref<Span>): Type[] {
+  if (!weakKeyed(template) || args.length === 0) return args;
+  let out = args;
+  const key = out[0]!;
+  const r = typeof key === "string" ? undefined : typing.rec(key);
+  if (r === undefined || r.kind !== "shared" || r.which !== "Rc") throw catalogued("E0107", "generics.weakKey", [template.name, typing.show(key)], at.start, at.end);
+  out[0] = r.of;
+  return out;
 }
 
 // A copy of `a` with `b`'s entries over it, either of which may be missing.
@@ -296,7 +383,14 @@ export function infer(tables: Mut<Tables>, declared: Ref<Declarations>, node: Re
   }
   // `Box<T>` against `Box<i64>` matches the type arguments.
   if (node.kind === "ref" && a?.kind === "class" && a.generic?.name === node.name) {
-    for (let i: usize = 0; i < node.args.length && i < a.generic!.args.length; i++) infer(tables, declared, node.args[i]!, a.generic!.args[i]!, names, bindings, at);
+    for (let i: usize = 0; i < node.args.length && i < a.generic!.args.length; i++) {
+      const n: Ref<TypeNode> = node.args[i]!;
+      const given = a.generic!.args[i]!;
+      // A weak collection holds the type its key's Rc holds.
+      const unkeyed = i === 0 && (node.name === "WeakMap" || node.name === "WeakSet") && n.kind === "ref" && n.name === "Rc" && n.args.length === 1 && tables.typing.kindOf(given) !== "shared";
+      if (unkeyed && n.kind === "ref") infer(tables, declared, n.args[0]!, given, names, bindings, at);
+      else infer(tables, declared, n, given, names, bindings, at);
+    }
     return;
   }
   // `Dyn<I>` against a Dyn matches the interface it holds.
@@ -623,6 +717,8 @@ export class InstancingState {
   // instances a program has are those its roots reach through these.
   requestFrom: usize[] = [];
   requestTo: usize[] = [];
+  // Why each instance a generic's call made exists, which an instantiation that never ends lists.
+  causes = new Map<InstanceId, Cause>();
 
   constructor() {
     this.concreteness = new Concreteness();
@@ -1024,10 +1120,14 @@ export class Instancing<H extends InstancingHost> {
     if ([...own].some(([name, t]) => lowered.get(name) !== t)) this.host.instancingState.sites.set({ id: at.id, start: at.start, end: at.end }, own);
     else this.host.instancingState.sites.delete(at);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
+    const checking = this.host.checking();
+    if (checking !== undefined && this.host.tables.arenas.instanceOf(id).depth > 0 && !this.host.instancingState.causes.has(id)) this.host.instancingState.causes.set(id, { from: checking!, start: at.start, end: at.end });
     if (this.host.tables.arenas.instanceOf(id).depth > 64) {
       const comptime = f.params.some((p) => p.comptime);
       const why = comptime && typeParamsOf(f).length === 0 && this.implicitOf(f.bodyId).size === 0 ? "generics.neverEndsComptime" : comptime ? "generics.neverEndsComptimeOrLarger" : "generics.neverEnds";
-      throw catalogued("E0113", why, [f.name], at.start, at.end);
+      let error = catalogued("E0113", why, [f.name], at.start, at.end);
+      error.notes = error.notes.concat(instanceChain(this.host, id));
+      throw error;
     }
     return this.host.tables.arenas.instanceOf(id);
   }
@@ -1542,7 +1642,8 @@ export class GenericClasses<H extends GenericClassesHost> {
     if (c !== undefined) return c.type;
     const template = this.host.templates.get(name);
     if (template === undefined) return undefined;
-    const id = this.classInstance(named(template), args, at, derived);
+    const given = derived ? args : rcKeyed(this.host.tables.typing, template, args, at);
+    const id = this.classInstance(named(template), given, at, derived);
     return this.host.tables.arenas.classOf(id).type;
   }
 
@@ -1581,6 +1682,7 @@ export class GenericClasses<H extends GenericClassesHost> {
     for (let i: usize = 0; i < count; i++) scope.set(template.typeParams[i]!.name, args[i]!);
     let shown: string[] = [];
     for (const t of args) shown.push(this.host.tables.typing.show(t));
+    if (weakKeyed(template) && shown.length > 0) shown[0] = `Rc<${shown[0]!}>`;
     const id = declareClass(this.host.tables, template, `${template.name}<${shown.join(", ")}>`, scope);
     let byKey = this.host.genericClassesState.instancesOf.get(template.id)!;
     byKey.set(key, id);
@@ -1642,7 +1744,8 @@ export class GenericClasses<H extends GenericClassesHost> {
     if (typeArgs.length > 0) {
       let args: Type[] = [];
       for (const t of typeArgs) args.push(this.host.resolveType(cloneTypeNode(t)));
-      const made = this.classInstance(named(template), args, { start: at.start, end: at.end }, false);
+      const keyed = rcKeyed(this.host.tables.typing, template, args, { start: at.start, end: at.end });
+      const made = this.classInstance(named(template), keyed, { start: at.start, end: at.end }, false);
       return this.host.tables.arenas.classOf(made);
     }
     let bindings = this.inferred(named(template), argTypes, { start: at.start, end: at.end }, new NodeSet<ClassNode>());

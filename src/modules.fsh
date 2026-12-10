@@ -29,6 +29,7 @@ import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
 import { lowerStaticEmbeds } from "./embeds.fsh";
+import { lowerFrontend } from "./frontend.fsh";
 import { lowerMemos } from "./memo.fsh";
 
 // A program spread over files: the entry and every file it imports, each parsed once with its own
@@ -211,6 +212,7 @@ class Loader {
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
     if (!std && !memory) lowerStaticEmbeds(cx.ids, parsed, key);
+    if (!std && !memory) lowerFrontend(cx.ids, parsed, key, cx.looked);
     if (!std) lowerMemos(cx, parsed, text, base);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);

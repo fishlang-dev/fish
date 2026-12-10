@@ -421,6 +421,23 @@ test("fishc watch --watch restarts on a file the program only reads, clearing th
   removed(root);
 }, { timeout: 120_000 });
 
+test("fishc watch --verify compares each rebuild from what it kept with a clean build", async () => {
+  const root = scratch("fish-watch-");
+  const d = dir(root, "verify", [["main.fsh", sleepy(`import { word } from "./word.fsh";\n`, "word()")], ["word.fsh", word("word", `"one"`)]]);
+  const w = watcher(d, ["main.fsh", "--verify"], "watch");
+  let failure = await until(w, "one\n");
+  if (failure === "") {
+    const at = seen(w).length;
+    write(join(d, "word.fsh"), word("word", `"two"`));
+    failure = await until(w, "two\n", at);
+    if (failure === "" && !seen(w).slice(at as i64).includes("[fishc] verified: the build matches a clean one")) failure = `the rebuild wasn't verified:\n${seen(w)}`;
+  }
+  const code = await ended(w, "SIGTERM");
+  assert(failure === "", failure);
+  assert(code === 143, `the watcher exited with ${code}`);
+  removed(root);
+}, { timeout: 120_000 });
+
 test("fishc watch refuses a debounce that isn't a whole number, and the flags on other commands", () => {
   const bad = spawnSync(fishcPath(), ["watch", "main.fsh", "--debounce", "soon"]);
   same(String(bad.status ?? -1), "2", "the exit code");
@@ -428,4 +445,7 @@ test("fishc watch refuses a debounce that isn't a whole number, and the flags on
   const elsewhere = spawnSync(fishcPath(), ["build", "main.fsh", "--clear"]);
   same(String(elsewhere.status ?? -1), "2", "the exit code");
   assert(text(elsewhere.stderr).includes("are 'fishc watch' flags"), text(elsewhere.stderr));
+  const verify = spawnSync(fishcPath(), ["build", "main.fsh", "--verify"]);
+  same(String(verify.status ?? -1), "2", "the exit code");
+  assert(text(verify.stderr).includes("'--verify'"), text(verify.stderr));
 }, { timeout: 120_000 });

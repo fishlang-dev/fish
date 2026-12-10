@@ -1,6 +1,6 @@
 // The pinned portability corpus read by scripts/pinned.fsh: which pins are refused, picking repos by
 // name, and the record of a release's ranking. In process, importing only the script.
-import { checkoutOf, picked, readCorpus, recordText, versionOf, type Corpus, type Pin } from "../../scripts/pinned.fsh";
+import { checkoutOf, picked, readCorpus, recordText, versionOf, type Corpus, type Graded, type Pin } from "../../scripts/pinned.fsh";
 
 const SHA = "f2d18687692ee6300620f80f392f9eaea2c1ab29";
 
@@ -89,8 +89,9 @@ test("a record holds the version, the pins and the ranking as fishc printed it",
   }
   assert(bad.includes("can't read a version"), "output that isn't a version");
   const c = corpus();
-  const text = recordText(version, c.repos, "{\"repos\":[]}\n");
-  type Record = { version: string; repos: Pin[]; ranking: { repos: string[] } };
+  const grades = [{ name: "hono", grade: "B" as string | null, score: 12.5, files: 3, lines: 400 }, { name: "zod", grade: null as string | null, score: 0.0, files: 1, lines: 10 }];
+  const text = recordText(version, c.repos, grades, "{\"repos\":[]}\n");
+  type Record = { version: string; repos: Pin[]; grades: Graded[]; ranking: { repos: string[] } };
   let r: Record | undefined = undefined;
   try {
     r = JSON.parse<Record>(text);
@@ -98,4 +99,5 @@ test("a record holds the version, the pins and the ranking as fishc printed it",
     assert(false, `the record isn't JSON: ${e.message}`);
   }
   assert(r!.version === "0.1.4" && r!.repos.length === 2 && r!.repos[1]!.name === "zod" && r!.ranking.repos.length === 0, "every part read back");
+  assert(r!.grades.length === 2 && r!.grades[0]!.grade === "B" && r!.grades[1]!.grade === null && r!.grades[0]!.lines === 400, "each repo's grade read back");
 });

@@ -709,6 +709,68 @@ export class NodeSet<K extends Id> {
   }
 }
 
+// Where a macro, derive or decorator was applied: the name an error shows for it, as written at
+// the site, and the span of the decorator.
+export type MacroSite = { macro: string; start: usize; end: usize };
+
+// The nodes macros made, by id, which no warning points into: their author can't change them. A
+// node made at a site is held with the site, under its span, unless what the user wrote at the
+// site holds the span, so an error raised at the span can say which macro made the code and where
+// it was applied. A macro's quote gives every node it makes the quote's span, so one span can
+// stand for each place that macro was applied.
+export class Generated {
+  private nodes = new Set<usize>();
+  private sites: MacroSite[] = [];
+  private spans = new Map<string, usize[]>();
+
+  has<K extends Id>(node: Ref<K>): boolean {
+    return this.nodes.has(idOf(node));
+  }
+
+  hasId(id: usize): boolean {
+    return this.nodes.has(id);
+  }
+
+  addId(this: Mut<this>, id: usize): void {
+    this.nodes.add(id);
+  }
+
+  // Registers `site`, giving the number `at` takes for it.
+  site(this: Mut<this>, site: Ref<MacroSite>): usize {
+    this.sites.push({ macro: site.macro, start: site.start, end: site.end });
+    return this.sites.length - 1;
+  }
+
+  // Holds the site numbered `site` under the span of a node it made.
+  at(this: Mut<this>, start: usize, end: usize, site: usize): void {
+    const key = `${start}:${end}`;
+    const held = this.spans.get(key);
+    if (held === undefined) this.spans.set(key, [site]);
+    else if (!held.includes(site)) this.spans.set(key, [...held, site]);
+  }
+
+  // The sites whose macros made a node spanning exactly `start` to `end`, each place once, in the
+  // order applied.
+  sitesAt(start: usize, end: usize): MacroSite[] {
+    const held = this.spans.get(`${start}:${end}`);
+    if (held === undefined) return [];
+    let out: MacroSite[] = [];
+    for (const i of held) {
+      const s: Ref<MacroSite> = this.sites[i]!;
+      if (!out.some((o) => o.start === s.start && o.end === s.end)) out.push({ macro: s.macro, start: s.start, end: s.end });
+    }
+    return out;
+  }
+
+  copy(): Generated {
+    let out = new Generated();
+    for (const id of this.nodes) out.nodes.add(id);
+    for (const s of this.sites) out.sites.push({ macro: s.macro, start: s.start, end: s.end });
+    for (const [k, v] of this.spans) out.spans.set(k, [...v]);
+    return out;
+  }
+}
+
 // The nodes lowering replaced, each under the id of the node it replaced, which the replacement
 // takes, so every table keyed by node reads the same entry for either. A tree reads a replacement
 // through `current` until a rebuild puts it in place: after a body's check, or at the end of a

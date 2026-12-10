@@ -42,6 +42,7 @@ To fix it, look at the caret and just before it for what is missing or extra.`,
   E0004: { title: "a form written where it isn't allowed" },
   E0005: { title: "malformed edition directive" },
   E0006: { title: "a file in the TS-compat edition, which Fish doesn't compile" },
+  E0007: { title: "a form only Fish has, which 'fishc check --portable' refuses since Bun can't run it" },
 
   E0101: {
     title: "mismatched types",
@@ -962,7 +963,9 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
   E1121: { title: "a type assertion that doesn't hold: 'expectType' given a type other than 'true'" },
   E1122: { title: "a '// fish-expect-error' comment whose error doesn't happen, or that names no error code" },
-  E1123: { title: "an invalid @memo function: one that isn't a plain top-level function with typed parameters, or that does I/O, reads the clock or randomness, or uses state other code shares" },
+  E1123: { title: "a frontend router.frontend can't bundle or serve: an entry that can't be read, one of Node's own modules imported, or too large" },
+  E1124: { title: "a 'fishc eval' file whose default export isn't a value a configuration format can write" },
+  E1125: { title: "an invalid @memo function: one that isn't a plain top-level function with typed parameters, or that does I/O, reads the clock or randomness, or uses state other code shares" },
 
   W0001: {
     title: "unused binding",

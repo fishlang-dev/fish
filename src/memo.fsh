@@ -20,7 +20,7 @@ const INNER = "__memo_";
 const DEFAULT_MAX = 1024;
 
 function memoError(key: string, at: Ref<Span>): CompileError {
-  return catalogued("E1123", key, [], at.start, at.end);
+  return catalogued("E1125", key, [], at.start, at.end);
 }
 
 function isMemo(d: Ref<Expr>): boolean {
@@ -187,8 +187,8 @@ export function checkMemos(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): vo
     const found = effectOf(tables, id, wrappers, seen);
     if (found === undefined) continue;
     const e = found!;
-    if (e.via === undefined) throw catalogued("E1123", "memo.impure", [b.name, e.what], e.at.start, e.at.end);
-    throw catalogued("E1123", "memo.impureThrough", [b.name, e.via!, e.what], e.at.start, e.at.end);
+    if (e.via === undefined) throw catalogued("E1125", "memo.impure", [b.name, e.what], e.at.start, e.at.end);
+    throw catalogued("E1125", "memo.impureThrough", [b.name, e.via!, e.what], e.at.start, e.at.end);
   }
 }
 

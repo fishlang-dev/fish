@@ -58,9 +58,13 @@ export function versionOf(printed: string): string throws Error {
   return m[1]!;
 }
 
-// A release's record: its version, the pins ranked, and `ranking`, what `fishc survey --rank
-// --json` printed, kept as it was.
-export function recordText(version: string, pins: Ref<Pin[]>, ranking: string): string {
+// A repo's survey as a release recorded it; `grade` is null when too little could be read.
+export type Graded = { name: string; grade: string | null; score: f64; files: usize; lines: usize };
+
+// A release's record: its version, the pins ranked, each repo's survey grade, and `ranking`, what
+// `fishc survey --rank --json` printed, kept as it was.
+export function recordText(version: string, pins: Ref<Pin[]>, grades: Ref<Graded[]>, ranking: string): string {
   const repos = pins.map((p) => `    ${JSON.stringify(p)}`).join(",\n");
-  return `{\n  "version": ${JSON.stringify(version)},\n  "repos": [\n${repos}\n  ],\n  "ranking": ${ranking.trim()}\n}\n`;
+  const graded = grades.map((g) => `    ${JSON.stringify(g)}`).join(",\n");
+  return `{\n  "version": ${JSON.stringify(version)},\n  "repos": [\n${repos}\n  ],\n  "grades": [\n${graded}\n  ],\n  "ranking": ${ranking.trim()}\n}\n`;
 }

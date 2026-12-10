@@ -13,7 +13,7 @@ import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern
 import { built, declaredBy, freshName, quoted } from "./quote.fsh";
 import { STD_BASE } from "./std.fsh";
 import type { Type } from "./typing.fsh";
-import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, respanStmt, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
+import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, respanStmt, Rewrites, walk, type AnyNode, type Ids, type MacroSite } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneFunc, cloneStmt, cloneStmts, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
 import { markGenerated } from "./warnings.fsh";
@@ -404,7 +404,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
       let made0 = made.shift();
       if (made0 === undefined || made0.kind !== "class") throw new Error("internal error: the derived 'equals' didn't parse as a class");
       const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });
-      markGenerated(compilation.generated, { of: "classMember", node: method });
+      markGenerated(compilation.generated, { of: "classMember", node: method }, derivedAt(at, d.start, d.end));
       compilation.upcasts.add(`${at.start}:${at.end}`);
       members.push(method);
     }
@@ -415,6 +415,13 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const start = decl.start;
   const end = decl.end;
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// Where a `@derive(...)` was applied, named as written, and the class it was applied to.
+function derivedAt(at: Ref<Expr>, start: usize, end: usize): { site: MacroSite; own: Span } {
+  let names: string[] = [];
+  if (at.kind === "call") for (const t of at.args) if (t.kind === "ident") names.push(t.name);
+  return { site: { macro: `@derive(${names.join(", ")})`, start: at.start, end: at.end }, own: { start, end } };
 }
 
 // `@c`: a class laid out as C lays out a struct, marked `C` among what it derives, which the
@@ -611,7 +618,7 @@ function codecMembers(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind
   let out: ClassMember[] = [];
   while (made0.members.length > 0) {
     const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });
-    markGenerated(compilation.generated, { of: "classMember", node: method });
+    markGenerated(compilation.generated, { of: "classMember", node: method }, derivedAt(at, d.start, d.end));
     out.push(method);
   }
   return out;
@@ -647,7 +654,7 @@ function compareMethod(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kin
   let made0 = made.shift();
   if (made0 === undefined || made0.kind !== "class") throw new Error("internal error: the derived 'compare' didn't parse as a class");
   const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });
-  markGenerated(compilation.generated, { of: "classMember", node: method });
+  markGenerated(compilation.generated, { of: "classMember", node: method }, derivedAt(at, d.start, d.end));
   compilation.upcasts.add(`${at.start}:${at.end}`);
   return method;
 }
@@ -700,7 +707,7 @@ function defaulted(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "
   const callee: Expr = { id: nextId(compilation.ids), kind: "ident", name: d.name!, ...span };
   const value: Expr = { id: nextId(compilation.ids), kind: "new", callee, typeArgs: [], args, ...span };
   method.body = [{ id: nextId(compilation.ids), kind: "return", value, ...span }];
-  markGenerated(compilation.generated, { of: "classMember", node: method });
+  markGenerated(compilation.generated, { of: "classMember", node: method }, derivedAt(at, d.start, d.end));
   out.push(method);
   return out;
 }
@@ -1391,7 +1398,7 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   let made: Stmt[] = [];
   for (const v of items) {
     const s = unquoteStmt(compilation.ids, v);
-    markGenerated(compilation.generated, { of: "stmt", node: s });
+    markGenerated(compilation.generated, { of: "stmt", node: s }, { site: { macro: `@${written(macro.name)}`, start: pending.decorator.start, end: pending.decorator.end }, own: { start: decl.start, end: decl.end } });
     made.push(s);
   }
   // A macro on a member gives the class back, and one on a parameter its function.

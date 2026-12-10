@@ -204,7 +204,7 @@ test("forms that look alike are told apart", () => {
   countsAre('const { [K]: a, [E.B]: b, ["c"]: c } = o;\nfor (const { [K]: x } of ps) {}\nconst { [f()]: d } = o;\nconst { [Symbol.iterator]: it } = o;\n', ["destructuring: 2"]);
   countsAre("function f() { enum E { A } class C {} }\n", []);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
-  countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", ["G9: 1"]);
+  countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", []);
   countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", ["classForms: 1"]);
   countsAre("﻿var y = 2;\n", ["A1: 1"]);
   countsAre("function f(a?: string) { return () => class {}; }\n", ["A2: 1"]);
@@ -236,11 +236,11 @@ test("each file names the planned features it waits on", () => {
 });
 
 test("a member call points at its method, and each rule keeps its first three examples", () => {
-  const dir = project([["main.ts", "const a = b.c.d.call(f).call(g).call(h).call(i);\n"]]);
+  const dir = project([["main.ts", "x.forEach(async () => {}); y.z.forEach(async () => {}); w.v.u.forEach(async () => {}); t.forEach(async () => {});\n"]]);
   const r = survey(dir);
-  const g9: Ref<RuleCount> = r.rules[rule(r, "G9", false)]!;
-  assert(g9.count === 4, `G9 counts ${g9.count}`);
-  same(g9.examples.map((e) => `${e.col}`).join(", "), "17, 25, 33", "the columns");
+  const g10: Ref<RuleCount> = r.rules[rule(r, "G10", false)]!;
+  assert(g10.count === 4, `G10 counts ${g10.count}`);
+  same(g10.examples.map((e) => `${e.col}`).join(", "), "3, 32, 63", "the columns");
   done(dir);
 });
 
@@ -422,7 +422,7 @@ test("fishc survey refuses a missing directory, a file, and a directory with no 
 });
 
 function big(): string {
-  return "const xs = new WeakMap();\n".repeat(10);
+  return 'declare module "m" {}\n'.repeat(10);
 }
 
 function steps(r: Ref<Ranking>): string[] {
@@ -434,7 +434,7 @@ test("the curve picks the feature freeing the most lines first, and frees a file
   const two = project([["d.ts", "function main(): void {}\n"]]);
   const r = ranked([one, two]);
   same(`${r.curve.start.files} ${r.curve.start.lines} ${r.curve.start.share}`, "1 1 7.1", "the start");
-  list(steps(r), ["WeakMap and WeakSet over Rc 1 10 78.5", "for...in 2 3 100"], "the steps");
+  list(steps(r), ["Namespaces 1 10 78.5", "for...in 2 3 100"], "the steps");
   const second: Ref<{ rules: string[]; files: usize; lines: usize }> = r.curve.steps[1]!;
   same(`${second.rules.join(",")} ${second.files} ${second.lines}`, "forIn 2 3", "the second step");
   same(r.repos.map((x) => `${x.files}`).join(", "), "3, 1", "the repos' files");
@@ -465,7 +465,7 @@ test("unread files are left out of the steps but not the shares, and the self cu
   const self = project([["s.ts", "for (k in o) {}\n"]]);
   const r = ranked([repo], self);
   same(`${r.repos[0]!.unread.files} ${r.repos[0]!.unread.lines}`, "2 3", "unread");
-  list(r.curve.steps.map((s) => `${s.feature} ${s.portable.share}`), ["WeakMap and WeakSet over Rc 76.9"], "the steps");
+  list(r.curve.steps.map((s) => `${s.feature} ${s.portable.share}`), ["Namespaces 76.9"], "the steps");
   list(r.curve.unread.map((u) => `${u.feature} ${u.files} ${u.lines}`), ["parser gaps 2 3"], "unread");
   assert(formatRanking(r).includes("also waiting, in files Fish couldn't read"), formatRanking(r));
   list(selfSteps(r), ["for...in 100"], "the self steps");
@@ -520,9 +520,9 @@ function planShown(s: Ref<Step>): string {
 }
 
 test("a plan names each feature's item and whether it is done", () => {
-  const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **WeakMap and WeakSet over Rc** - weak\n  - [x] 9b. **for...in** - keys\n"]]);
+  const dir = project([["a.ts", big() + "for (k in o) {}\nnamespace N {}\n"], ["plan.md", "## Plan\n\n- [ ] 7. **Namespaces** - modules\n  - [x] 9b. **for...in** - keys\n"]]);
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["WeakMap and WeakSet over Rc: 7 false", "for...in: 9b true"]), "the plan items");
+  list(sorted(r.curve.steps.map((s) => planShown(s))), sorted(["Namespaces: 7 false", "for...in: 9b true"]), "the plan items");
   assert(formatRanking(r, true).includes("(plan item 9b, done)"), formatRanking(r, true));
   done(dir);
   const crlf = project([["plan.md", "- [ ] 1. **`for...in`** - keys\r\n- [x]  2.  **Regex**\r\n- [ ] 3. **Regex**\r\n"]]);
@@ -574,7 +574,7 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
   const a = project([["a.ts", big()]]);
   const s = project([["s.ts", "const o = { ...p };\n"]]);
   const text = cli(["survey", "--rank", a, "--self", s]).out;
-  assert(text.includes("1. WeakMap and WeakSet over Rc"), text);
+  assert(text.includes("1. Namespaces"), text);
   assert(text.includes(`self-hosting (${s})`), text);
   const json = cli(["survey", "--rank", a, "--json"]).out;
   try {
@@ -1252,7 +1252,7 @@ test("the app-directory packages port to std:cli's appDirs", () => {
 
 test("--files lists the files waiting on nothing first, then by fewest blockers", () => {
   const dir = project([
-    ["d.ts", 'import vm from "vm";\nexport function f(m: WeakMap<object, number>): void {}\n'],
+    ["d.ts", 'import vm from "vm";\ndeclare global {}\n'],
     ["c.ts", 'import vm from "vm";\n'],
     ["b.ts", "export function f(x: any): void {}\n"],
     ["a.ts", "var a = 1;\n"],
@@ -1267,7 +1267,7 @@ test("--files lists the files waiting on nothing first, then by fewest blockers"
     "",
     "waiting on Fish, fewest blockers first",
     "  c.ts  (1 line, 0 rewrites): node:vm (1)",
-    "  d.ts  (2 lines, 0 rewrites): WeakMap and WeakSet over Rc (1), node:vm (1)",
+    "  d.ts  (2 lines, 0 rewrites): Namespaces (1), node:vm (1)",
   ].join("\n"), "the text");
   same(cli(["survey", dir, "--files"]).out, `${text}\n`, "the command");
   const json = cli(["survey", dir, "--files", "--json"]);
