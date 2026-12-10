@@ -1,4 +1,4 @@
-import { catalogued, CompileError, foundInstead } from "./diag.fsh";
+import { catalogued, CompileError, compileErrors, foundInstead } from "./diag.fsh";
 import { expression, sequence } from "./expressions.fsh";
 import { docText, isToken, lexer, type Comment, type Lexer, type Token } from "./lexer.fsh";
 import { atClass, atDeclarationKeyword, classDeclaration, decoratorList, exportDeclaration } from "./declarations.fsh";
@@ -402,6 +402,14 @@ export class Cursor {
   ids: Ids;
   // How many expressions, types, patterns and statements enclose the cursor, bounded by `NESTING`.
   depth: usize;
+  // Whether a statement that doesn't parse is kept in `errors` and skipped, so parsing goes on at
+  // the next one. Off inside `attempt`, whose failures must throw to be tried another way.
+  recovering: boolean;
+  errors: CompileError[];
+  // Set once nothing past the last error can be read as statements: the lexer can't read on, the
+  // nesting bound was passed, or skipping a statement reached the end of the text. Recovery ends
+  // there, and what follows would only be errors caused by the last.
+  stuck: boolean;
 
   constructor(src: string, ids: Ids, from: usize, docs: boolean) {
     this.lex = lexer(src, from);
@@ -415,6 +423,9 @@ export class Cursor {
     this.docs = docs;
     this.ids = ids;
     this.depth = 0;
+    this.recovering = false;
+    this.errors = [];
+    this.stuck = false;
   }
 
   // One level deeper, refused past `NESTING` so that a deeply nested file is a compile error rather
@@ -533,9 +544,14 @@ export class Cursor {
     const inPipe = this.inPipe;
     const topicUsed = this.topicUsed;
     const depth = this.depth;
+    const recovering = this.recovering;
+    this.recovering = false;
     try {
-      return parse(this);
+      const parsed = parse(this);
+      this.recovering = recovering;
+      return parsed;
     } catch (e) {
+      this.recovering = recovering;
       if (!(e instanceof CompileError)) throw e;
       this.pos = pos;
       this.conditionalAllowed = conditionalAllowed;
@@ -614,9 +630,9 @@ export function parse(src: string, ids: Mut<Ids>): Stmt[] {
 export function parseRange(src: string, ids: Mut<Ids>, start: usize, end: usize): Stmt[] {
   let c = cursor(src.slice(0, end as i64), ids, start, true);
   try {
-    let program: Stmt[] = [];
-    while (c.peek().kind !== "eof") program.push(statement(c));
-    return program;
+    let parsed = statements(c);
+    throwErrors(c);
+    return parsed;
   } finally {
     ids.last = c.ids.last;
   }
@@ -627,11 +643,139 @@ export function parseRange(src: string, ids: Mut<Ids>, start: usize, end: usize)
 export function parseWithComments(src: string, ids: Mut<Ids>, docs = false): { program: Stmt[]; comments: Comment[]; tokens: Token[] } {
   let c = cursor(src, ids, 0, docs);
   try {
-    let program: Stmt[] = [];
-    while (c.peek().kind !== "eof") program.push(statement(c));
+    let program = statements(c);
+    throwErrors(c);
     return { program, comments: c.lex.comments, tokens: c.tokens };
   } finally {
     ids.last = c.ids.last;
+  }
+}
+
+// The statements that parse, and an error for each that doesn't, in source order: parsing goes
+// on at the next statement after one that fails, so an editor sees every syntax error at once
+// and the declarations around them still check.
+/** @throws {CompileError} */
+export function parseRecovering(src: string, ids: Mut<Ids>): { program: Stmt[]; errors: CompileError[] } {
+  let c = cursor(src, ids, 0, true);
+  let program = statements(c);
+  ids.last = c.ids.last;
+  let errors: CompileError[] = [];
+  while (c.errors.length > 0) errors.push(c.errors.shift()!);
+  return { program, errors };
+}
+
+// Every statement to the end of the text, recovering from those that don't parse.
+/** @throws {CompileError} */
+function statements(c: Mut<Cursor>): Stmt[] {
+  c.recovering = true;
+  let out: Stmt[] = [];
+  while (!ended(c, undefined)) {
+    const s = recovered(c);
+    if (s !== undefined) out.push(s!);
+  }
+  return out;
+}
+
+// The errors recovery kept, thrown together; nothing when there are none.
+/** @throws {CompileError} */
+function throwErrors(c: Mut<Cursor>): void {
+  if (c.errors.length === 1) throw c.errors.shift()!;
+  if (c.errors.length > 1) throw compileErrors(c.errors.map((e) => e.clone()));
+}
+
+// Whether the statements before `close`, or before the end of the text, are all read. A token the
+// lexer can't read ends them, since nothing after it can be found.
+/** @throws {CompileError} */
+function ended(c: Mut<Cursor>, close: string | undefined): boolean {
+  if (c.stuck) return true;
+  try {
+    const t = c.peek();
+    return t.kind === "eof" || (close !== undefined && isToken(t, close!));
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    keep(c, e);
+    c.stuck = true;
+    return true;
+  }
+}
+
+// Keeps `e` among the cursor's errors, once: a lexer error is met again on each way past it.
+function keep(c: Mut<Cursor>, e: CompileError): void {
+  for (const x of c.errors) if (x.start === e.start && x.end === e.end && x.message === e.message) return;
+  c.errors.push(e);
+}
+
+// The statement at the cursor, or none when it doesn't parse: its error is kept, and the cursor
+// put where the next statement starts.
+/** @throws {CompileError} */
+function recovered(c: Mut<Cursor>): Stmt | undefined {
+  const pos = c.pos;
+  const conditionalAllowed = c.conditionalAllowed;
+  const inAllowed = c.inAllowed;
+  const inPipe = c.inPipe;
+  const topicUsed = c.topicUsed;
+  const depth = c.depth;
+  try {
+    return statement(c);
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    c.pos = pos;
+    c.conditionalAllowed = conditionalAllowed;
+    c.inAllowed = inAllowed;
+    c.inPipe = inPipe;
+    c.topicUsed = topicUsed;
+    c.depth = depth;
+    const at = e.start;
+    // A lexer error leaves no token after it to resynchronize on, and past the nesting bound every
+    // way on is as deep.
+    const fatal = e.code === "E0002" || e.key === "parser.nested";
+    keep(c, e);
+    if (fatal) c.stuck = true;
+    else skipStatement(c, at);
+    return undefined;
+  }
+}
+
+// The token at the cursor, or none once the lexer can't read on. What a skipped statement holds
+// may not lex as tokens, as a regex's or JSX text's body, so its error isn't kept.
+/** @throws {CompileError} */
+function peeked(c: Mut<Cursor>): Token | undefined {
+  if (c.stuck) return undefined;
+  try {
+    return c.token();
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    c.stuck = true;
+    return undefined;
+  }
+}
+
+// Moves past a statement that failed with an error at `at`, to where the next one starts: past the
+// error, the first token on a new line or after a `;`, outside any brackets the statement opened,
+// or the `}` closing the block it is in. A `}` closes what the statement opened back to its `{`, so
+// an unclosed `(` doesn't carry the skip out of the block. It always moves at least one token.
+/** @throws {CompileError} */
+function skipStatement(c: Mut<Cursor>, at: usize): void {
+  let open: string[] = [];
+  let first = true;
+  while (true) {
+    const t = peeked(c);
+    if (t === undefined) return;
+    if (t!.kind === "eof") {
+      c.stuck = true;
+      return;
+    }
+    const past = t!.start >= at;
+    const closing = isToken(t!, "}");
+    if (!first && ((closing && !open.includes("{")) || (open.length === 0 && past && t!.newlineBefore))) return;
+    first = false;
+    c.next();
+    if (isToken(t!, "(") || isToken(t!, "[") || isToken(t!, "{")) open.push(t!.text);
+    else if (closing) {
+      while (open.length > 0 && open.pop()! !== "{") {}
+    } else if (isToken(t!, ")") || isToken(t!, "]")) {
+      if (open.length > 0 && open[open.length - 1]! === (isToken(t!, ")") ? "(" : "[")) open.pop();
+    } else if (isToken(t!, ";") && open.length === 0 && past) return;
   }
 }
 
@@ -1074,6 +1218,17 @@ export function block(c: Mut<Cursor>): Stmt[] {
   c.expect("{");
   return allowingIn(c, true, (c) => {
     let stmts: Stmt[] = [];
+    if (c.recovering) {
+      while (!ended(c, "}")) {
+        const s = recovered(c);
+        if (s !== undefined) stmts.push(s!);
+      }
+      // Thrown again to end the enclosing statements, it is kept only once.
+      if (c.stuck) throw c.errors[c.errors.length - 1]!.clone();
+      if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
+      c.next();
+      return stmts;
+    }
     while (!c.eat("}")) {
       if (c.peek().kind === "eof") throw c.error("parser.expected", ["}"]);
       stmts.push(statement(c));

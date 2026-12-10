@@ -37,6 +37,8 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `editionWarnings`: what was found before checking, to report with the check's warnings: what
 // lowering files in the reference-counted edition warned about, the locale files std:i18n is made
 // from, and what the project's lints found.
+// `syntax`: when present, a file's syntax errors are kept here as it loads, and the statements
+// around them loaded, so an editor's check reports them with what checking the rest finds.
 // `reads`: the files the entry's package lets comptime read.
 // `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
 // order, which comptime reads by.
@@ -47,7 +49,7 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: Generated; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; topology?: SqlSchemaFile;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: Generated; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; syntax?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile; topology?: SqlSchemaFile;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
@@ -225,6 +227,7 @@ export type Tables = {
   fileNames?: Compilation["fileNames"];
   published?: Compilation["published"];
   editionWarnings?: Compilation["editionWarnings"];
+  syntax?: Compilation["syntax"];
   // What comptime code printed, as notes, until the check or codegen that ran it reports them.
   comptimeNotes: CompileError[];
   looked: string[];
@@ -584,7 +587,7 @@ export function tookNotes(tables: Mut<Tables>, into: Mut<CompileError[]>) {
   while (tables.comptimeNotes.length > 0) into.push(tables.comptimeNotes.shift()!);
 }
 
-export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, looked, reads, readsAt, sql, css, topology, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
+export function newTables({ session, names, enumInits, fileNames, published, editionWarnings, syntax, looked, reads, readsAt, sql, css, topology, typing, arenas, upcasts, ids, rewrites, counts, regex, files, rust, generated }: Compilation): Tables {
   return {
     session,
     names,
@@ -592,6 +595,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fileNames,
     published,
     editionWarnings,
+    syntax,
     looked,
     reads,
     readsAt,
