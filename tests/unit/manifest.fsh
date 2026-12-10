@@ -140,9 +140,18 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [frontend], [paths], [workspace] and [workspace.dependencies]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
+});
+
+test("[frontend] names the browser entry, in a directory of its own inside the package", () => {
+  const base = `[package]\nname = "a"\nversion = "1.0.0"\n[frontend]\n`;
+  is(manifest(`${base}entry = "web/main.ts"\n`).frontend ?? "none", "web/main.ts", "the entry");
+  is(manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).frontend ?? "none", "none", "no frontend");
+  has(refused(`${base}entry = "main.ts"\n`), "error[E0905]: the frontend entry 'main.ts' is in the package's own directory", "an entry at the root");
+  has(refused(`${base}entry = "../web/main.ts"\n`), "error[E0905]: '../web/main.ts' isn't a file inside the package", "an entry outside");
+  has(refused(`${base}main = "web/main.ts"\n`), "error[E0905]: [frontend] has no key 'main'; it has entry", "a misspelled key");
 });
 
 test("an integer TOML can't hold in 64 bits is refused where it is", () => {
