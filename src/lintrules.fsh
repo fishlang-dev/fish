@@ -80,6 +80,18 @@ function shown(): i64 { return hits.load(); }`,
     fixed: `import { parse } from "./parse.fsh";`,
   },
   {
+    id: "A11", kind: "auto", title: "a dictionary read gets '!' when tsconfig.json doesn't check indexed access",
+    text: `With 'noUncheckedIndexedAccess' off in tsconfig.json, TypeScript takes a dictionary's entry as there when it is read. Fish reads it as an Option, so a TS-compat file's read that isn't tested, defaulted or written gets '!', which panics when the entry is missing.`,
+    example: `function count(d: Record<string, i64>, k: string) { return d[k] + 1; }`,
+    fixed: `function count(d: Record<string, i64>, k: string) { return d[k]! + 1; }`,
+  },
+  {
+    id: "A12", kind: "auto", title: "an import through tsconfig.json's paths names the path",
+    text: `Fish doesn't read tsconfig.json's 'paths', so a TS-compat file's import of a name 'paths' maps is written as the relative path it names.`,
+    example: `import { db } from "@app/db";`,
+    fixed: `import { db } from "./src/db";`,
+  },
+  {
     id: "G1", kind: "guided", title: "any: choose a concrete type",
     text: `'any' turns type checking off, which Fish doesn't do. Choose a concrete type, a union, 'unknown' narrowed with 'typeof' or 'instanceof' before use, or the dynamic 'Json' value for data whose shape is only known while running.`,
     example: `function show(v: any) { console.log(v.name); }`,
@@ -175,6 +187,12 @@ stack.defer(() => file.close());`,
   [Symbol.dispose]() { this.file.close(); }
 }
 using closing = new Closing(file);`,
+  },
+  {
+    id: "G13", kind: "guided", title: "an untyped parameter when tsconfig.json allows implicit any",
+    text: `With 'noImplicitAny' off in tsconfig.json, TypeScript gives a parameter with no type 'any'. Fish has no 'any', so a TS-compat file's untyped parameter needs the type it takes, except where a callback's parameters are typed from their use.`,
+    example: `function twice(x) { return x * 2; }`,
+    fixed: `function twice(x: i64) { return x * 2; }`,
   },
   {
     id: "R1", kind: "reject", title: "eval and new Function",

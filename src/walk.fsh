@@ -9181,6 +9181,9 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   out.push({ name: "async", value: { kind: "boolean", value: n.async } });
   out.push({ name: "generator", value: { kind: "boolean", value: n.generator } });
   out.push({ name: "macro", value: { kind: "boolean", value: n.macro } });
+  if (n.lint !== undefined) {
+    out.push({ name: "lint", value: { kind: "boolean", value: n.lint } });
+  }
   let items68: QuoteValue[] = [];
   for (const x68 of n.typeParams) {
     items68.push({ kind: "node", of: "typeParam", fields: fieldsOfTypeParam(x68) });
@@ -9228,6 +9231,9 @@ function fieldsOfFunc_function(n: Ref<Extract<Func, { kind: "function" }>>): Quo
   }
   if (n.blocking !== undefined) {
     out.push({ name: "blocking", value: { kind: "boolean", value: n.blocking } });
+  }
+  if (n.noPanic !== undefined) {
+    out.push({ name: "noPanic", value: { kind: "boolean", value: n.noPanic } });
   }
   if (n.hints !== undefined) {
     let items73: QuoteValue[] = [];
@@ -9353,6 +9359,9 @@ function fieldsOfTypeMember_method(n: Ref<Extract<TypeMember, { kind: "method" }
   }
   if (n.doc !== undefined) {
     out.push({ name: "doc", value: { kind: "text", value: n.doc } });
+  }
+  if (n.static !== undefined) {
+    out.push({ name: "static", value: { kind: "boolean", value: n.static } });
   }
   return out;
 }

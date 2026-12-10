@@ -1077,7 +1077,7 @@ function main() {
   let rs: Ref<string>[] = [a];
   rs.sort();
 }
-// error: without a comparator orders numbers and strings, not 'Ref<string>'
+// error: without a comparator orders numbers, strings, tuples and instances with '@derive(Ord)', not 'Ref<string>'
 // case: ref_arrays_element_methods
 class B { s: string; constructor(s: string) { this.s = s; } }
 function eat(_b: B) {}
@@ -2650,7 +2650,7 @@ function main() {
 // error: spreads of owned values into arrays of references are not supported
 // case: ref_arrays_spread_bad_push_many
 class B { s: string; constructor(s: string) { this.s = s; } }
-function eat(_b: B) {}
+export function eat(_b: B) {}
 function main() {
   let b1 = new B("a");
   let rs: Ref<B>[] = [b1];
@@ -2659,7 +2659,7 @@ function main() {
   eat(b1);
   console.log(out[0].s);
 }
-// error: '...' spreads into an array literal, or as an argument into a rest parameter, as in
+// error: cannot move 'b1' while 'out' borrows 'b1' and is used later
 // case: ref_arrays_spread_bad_push_spread
 class B { s: string; constructor(s: string) { this.s = s; } }
 export function eat(_b: B) {}

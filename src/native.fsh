@@ -29,6 +29,7 @@ export const NATIVE =
   readText("src/runtime/format.c") +
   CASEMAP +
   readText("src/runtime/casing.c") +
+  readText("src/runtime/timeline.c") +
   readText("src/runtime/tasks.c") +
   readText("src/runtime/sync.c") +
   readText("src/runtime/signals.c") +
@@ -72,6 +73,17 @@ export function brotliStub(why: string): string {
 // and libbrotlidec linked, only when its IR calls it. An encoder is kept open across a body's chunks, as the
 // zlib half's deflate streams are, and each chunk's output is copied out as a zlib run's is.
 export const BROTLI_NATIVE = readText("src/runtime/brotli.c");
+
+// The image half of the runtime, a unit of its own compiled into a program only when its IR calls
+// it: resizing and cropping in plain C, and decoding and encoding over the system's libjpeg-turbo,
+// libpng and libwebp, or, where one wasn't found, a stub whose calls say how to install them.
+export const PIXELS_NATIVE = readText("src/runtime/pixels.c");
+export const IMAGE_NATIVE = readText("src/runtime/image.c");
+const IMAGE_STUB = readText("src/runtime/image_stub.c");
+
+export function imageStub(why: string): string {
+  return IMAGE_STUB.split("FSH_STUB_REASON").join(JSON.stringify(why + "\n"));
+}
 
 // The SQLite half of the runtime, a unit of its own compiled into a program, with -lsqlite3
 // linked, only when its IR calls it. Std's sqlite module runs every call here on the blocking

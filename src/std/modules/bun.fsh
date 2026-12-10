@@ -7,6 +7,7 @@ import { bytes as stdinBytes } from "stdin";
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function usleep(microseconds: u32): i32;
 declare function kill(pid: i32, signal: i32): i32;
+declare function fsh_rt_spawn_release(handle: i64): void;
 declare function fsh_rt_stream_write(stream: i32, bytes: Ptr<u8>, length: i64): void;
 
 // A file read when asked, by its path, or standard input's when name is null. Its calls take it
@@ -235,8 +236,25 @@ export function spawnSync(cmd: string[], options: SpawnOptions = {}): SyncSubpro
 export type BunSpawnOptions = { cwd?: string; env?: { [name: string]: string }; stdin?: u8[] | "inherit" | "ignore"; stdout?: SpawnStdio; stderr?: SpawnStdio; stdio?: ["inherit" | "ignore", SpawnStdio, SpawnStdio]; detached?: boolean };
 
 // How a child is doing, and the channels its exit code and output come through. The first of
-// exited, stdout and stderr awaited claims the wait, which reads the child's output as it runs.
-type ChildState = { handle: i64; claimed: Atomic<boolean>; status: Atomic<i64>; signal: Atomic<i64>; ended: Atomic<boolean>; killed: Atomic<boolean>; exit: Channel<i64>; out: Channel<string>; err: Channel<string> };
+// exited, stdout and stderr awaited claims the wait, which reads the child's output as it runs and
+// frees the runtime's handle on it; a handle no wait claimed is released when the state is dropped.
+class ChildState {
+  readonly handle: i64;
+  readonly claimed: Atomic<boolean> = new Atomic(false);
+  readonly status: Atomic<i64> = new Atomic(-1);
+  readonly signal: Atomic<i64> = new Atomic(0);
+  readonly ended: Atomic<boolean> = new Atomic(false);
+  readonly killed: Atomic<boolean> = new Atomic(false);
+  readonly exit: Channel<i64> = new Channel<i64>(1);
+  readonly out: Channel<string> = new Channel<string>(1);
+  readonly err: Channel<string> = new Channel<string>(1);
+  constructor(handle: i64) {
+    this.handle = handle;
+  }
+  [Symbol.dispose](): void {
+    if (!this.claimed.load()) unsafe { fsh_rt_spawn_release(this.handle) };
+  }
+}
 
 // A child Bun.spawn started, running beside the program. Unlike Bun's, its stdout and stderr are
 // given whole as text once it ends, each to the first reader, and nothing reads them or waits for
@@ -337,7 +355,7 @@ function spawning(cmd: string[], options: BunSpawnOptions = {}): Subprocess thro
   const [file, input, flags, pairs] = stdio === null ? spawnPlan(cmd, options, null, options.stdout ?? "pipe", options.stderr ?? "inherit") : spawnPlan(cmd, options, stdio[0], stdio[1], stdio[2]);
   const group: i64 = options.detached === true ? 1024 : 0;
   const [pid, handle, _signo, _out, _err] = processSpawn(file, cmd, options.cwd ?? "", input, flags + 512 + group, pairs);
-  const state = shared<ChildState>({ handle, claimed: new Atomic(false), status: new Atomic(-1), signal: new Atomic(0), ended: new Atomic(false), killed: new Atomic(false), exit: new Channel<i64>(1), out: new Channel<string>(1), err: new Channel<string>(1) });
+  const state = shared(new ChildState(handle));
   return new Subprocess(pid, state);
 }
 

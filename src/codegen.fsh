@@ -5,14 +5,14 @@ import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError, locate, sourceOf, type Source } from "./diag.fsh";
+import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
 import { comptimeBlock, comptimeBody, comptimeParameter, type ComptimeHost } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions, llvmOf, structNames, typeDefinitions, type Leaf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, jsonAttributes, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -700,17 +700,18 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         const part3 = this.loc(local).type;
         // A lent one is the caller's to release.
         if (pointers.lent.length === 0 || !pointers.lent[k as usize]!) this.transfers().own(slot2, part3);
-        if (this.resuming !== undefined) return [""];
-        if (pointed !== "") {
-          return [`ptr noalias ${slot2}`];
-        }
-        // A comptime parameter isn't passed: its instance knows its value.
+        // A comptime parameter isn't passed: its instance knows its value, and a generator's or
+        // future's stores it in its frame as it starts.
         if (p.comptime) {
           const part4 = this.loc(local).type;
           const part5 = this.loc(local).type;
           const line3 = `store ${this.llvm(part5)} ${this.constants().bake(p.value, part4)}, ptr ${this.statements().slot(local)}`;
           this.emit(line3);
-          return [];
+          return this.resuming !== undefined ? [""] : [];
+        }
+        if (this.resuming !== undefined) return [""];
+        if (pointed !== "") {
+          return [`ptr noalias ${slot2}`];
         }
         const part6 = this.loc(local).type;
         const line4 = `store ${this.llvm(part6)} %"${this.loc(local).name}.arg", ptr ${this.statements().slot(local)}`;
@@ -814,6 +815,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
             this.allocas.push("  %throwing = icmp ne i32 %throwing.bit, 0");
           }
           this.allocas.push(`  %resumed = and i32 %resumed.raw, ${THROWING - 1}`);
+        } else if (this.futures().closesAtAwaits()) {
+          // A cancel at an `await` inside a `try` with a `finally` resumes it with CLOSING, to leave.
+          this.allocas.push("  %resumed.raw = load i32, ptr %state");
+          this.allocas.push(`  %closing = icmp sge i32 %resumed.raw, ${CLOSING}`);
+          this.allocas.push(`  %resumed = and i32 %resumed.raw, ${CLOSING - 1}`);
         } else this.allocas.push("  %resumed = load i32, ptr %state");
         this.allocas.push(`  switch i32 %resumed, label %${finished} [ ${resumes} ]`);
         // A generator taking values through `next(x)` is given one, and whether it was.
@@ -1590,9 +1596,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     }
     const part = fault(this, type);
     if (part === undefined) return;
-    const inside = part === type ? "" : ` (in '${this.tables.typing.show(type)}')`;
-    const what = this.isRef(type) ? "a top-level const is already computed while compiling; read it without 'comptime'" : `'${this.tables.typing.show(part)}'${inside} can't be computed while compiling: comptime makes numbers, booleans, strings, and arrays, fixed arrays, Maps, Sets, objects, instances, unions and enums of them`;
-    this.deferred(new CompileError("E1102", what, at.start, at.end));
+    const named = this.tables.typing.show(part);
+    const e = this.isRef(type) ? catalogued("E1102", "codegen.comptimeConst", [], at.start, at.end) : part === type ? catalogued("E1102", "codegen.notComputable", [named], at.start, at.end) : catalogued("E1102", "codegen.notComputableIn", [named, this.tables.typing.show(type)], at.start, at.end);
+    this.deferred(e);
   }
 
   deferred(this: Mut<this>, e: CompileError): void {
@@ -1820,22 +1826,33 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return out;
   }
 
-  // Read, a field keeps the refinements it was written with, so each is checked.
-  jsonFields(c: ClassType, read: boolean): JsonField[] {
+  // Read, a field keeps the refinements it was written with, so each is checked. `codec` applies
+  // the class's `@json` attributes, as JSON writes and reads it but printing doesn't: a renamed
+  // field under its key, a skipped one left out of what is written and only defaulted when read.
+  jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[] {
     const base = this.tables.typing.rec(c).base;
     let out: JsonField[] = [];
-    if (base !== undefined) for (const f of this.jsonFields(base, read)) out.push({ name: f.name, type: f.type, path: [0, ...f.path], omit: f.omit });
-    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read);
-    for (const f of own) out.push({ name: f.name, type: f.type, path: [...f.path], omit: f.omit });
+    if (base !== undefined) for (const f of this.jsonFields(base, read, codec)) out.push({ ...f, path: [0, ...f.path] });
+    const own = this.ownJsonFields(c, base !== undefined ? 1 : 0, read, codec);
+    for (const f of own) out.push({ ...f, path: [...f.path] });
     return out;
   }
 
-  ownJsonFields(c: ClassType, offset: usize, read: boolean): JsonField[] {
+  ownJsonFields(c: ClassType, offset: usize, read: boolean, codec: boolean): JsonField[] {
     let out: JsonField[] = [];
     const fields = read ? this.tables.typing.fieldsAsWritten(c) : this.tables.typing.rec(c).fields;
     for (let i: usize = 0; i < fields.length; i++) {
       const f: Ref<Field> = fields[i]!;
-      if (!f.name.startsWith("#")) out.push({ name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined });
+      if (f.name.startsWith("#")) continue;
+      let field: JsonField = { name: f.name, type: f.type, path: [offset + i], omit: f.optional !== undefined };
+      const a = codec ? jsonAttributes(this.tables.typing.rec(c), f.name) : undefined;
+      if (a !== undefined) {
+        if (a.skip === true && !read) continue;
+        if (a.key !== undefined) field.name = a.key;
+        if (a.skip === true) field.skip = true;
+        if (a.fallback !== undefined) field.fallback = a.fallback;
+      }
+      out.push(field);
     }
     return out;
   }
@@ -2191,27 +2208,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   // Drops the value or the error in a finished future's poll result.
   outputDrop(this: Mut<this>, future: FutureType): string[] {
-    return this.helperBody((cg, v) => {
-      const type = cg.pollType(future);
-      const [tag, ready, failed, end] = [cg.temp(), cg.label(), cg.label(), cg.label()];
-      cg.emit(`${tag} = extractvalue ${type} ${v}, 0`);
-      cg.emit(`switch i8 ${tag}, label %${end} [ i8 1, label %${ready} i8 2, label %${failed} ]`);
-      cg.startBlock(ready);
-      if (cg.needsDrop(cg.tables.typing.rec(future).gives)) {
-        const value = cg.temp();
-        cg.emit(`${value} = extractvalue ${type} ${v}, 1`);
-        cg.statements().dispose(value, cg.tables.typing.rec(future).gives);
-      }
-      cg.emit(`br label %${end}`);
-      cg.startBlock(failed);
-      if (cg.tables.typing.rec(future).throws !== undefined && cg.needsDrop(cg.tables.typing.rec(future).throws)) {
-        const error = cg.temp();
-        cg.emit(`${error} = extractvalue ${type} ${v}, 2`);
-        cg.statements().dispose(error, cg.tables.typing.rec(future).throws!);
-      }
-      cg.emit(`br label %${end}`);
-      cg.startBlock(end);
-    });
+    return this.helperBody((cg, v) => cg.futures().dropPolled(v, future));
   }
 
   // A pointer to the base embedded in an instance of `from`, through as many bases as it
@@ -2412,13 +2409,28 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const slot = this.alloca(this.llvm(to));
     const made = this.evaluate(e);
     const get2 = this.cur().types.get(e)!;
-    const converted = this.convert(made, get2, to);
+    const fresh = this.arrays().fresh(e);
+    // A place's value that the conversion boxes into a recursive type's blocks, as an element lent
+    // as `vs[i]!`, is copied first, so the blocks it makes belong to a copy released after the loan.
+    const copying = !fresh && this.needsDrop(get2) && this.boxes(get2, to);
+    const lent = copying ? this.copied(made, get2) : made;
+    const converted = this.convert(lent, get2, to);
+    if (copying) {
+      this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
+      this.pending.push({ v: converted, type: to, slot, home: true });
+    }
     // A temporary lent as it is lives on in its slot, where a `Mut` borrower may change it, as
     // by taking its elements out, so it is released from there rather than as it was made.
-    if (this.arrays().fresh(e)) {
+    if (fresh) {
       if (converted === made && this.needsDrop(get2)) {
         this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
         this.pending.push({ v: made, type: get2, slot, home: true });
+      } else if (this.tables.typing.holdsPart(to, (t) => this.kindOf(t) === "recursive") && this.transfers().keepsAll(get2, to)) {
+        // Converted whole into a type with a recursive type's block inside, as `{ parent: Up }`
+        // lent as `{ parent: Up | undefined }`, it may have moved parts into blocks made for them,
+        // so it is released as what it became, those blocks with it, from its slot as above.
+        this.allocas.push(`  store ${this.llvm(to)} zeroinitializer, ptr ${slot}`);
+        this.pending.push({ v: converted, type: to, slot, home: true });
       } else this.pending.push({ v: made, type: get2 });
     }
     const line = `store ${this.llvm(to)} ${converted}, ptr ${slot}`;

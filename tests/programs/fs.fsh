@@ -425,6 +425,23 @@ function main(): void throws IoError {
   closeSync(r);
   rmSync(dir, { recursive: true });
 }
+// case: fs_fsync
+// expect: synced hello
+// expect: EBADF fsync
+// expect: EBADF fdatasync
+import { closeSync, fdatasyncSync, fsyncSync, mkdtempSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
+function main(): void throws IoError {
+  const dir = mkdtempSync("/tmp/fish-fsync-");
+  const fd = openSync(dir + "/f", "w");
+  writeSync(fd, "hello");
+  fsyncSync(fd);
+  fdatasyncSync(fd);
+  closeSync(fd);
+  console.log("synced", readFileSync(dir + "/f", "utf8"));
+  try { fsyncSync(fd); } catch (e) { console.log(e.code, e.syscall); }
+  try { fdatasyncSync(fd); } catch (e) { console.log(e.code, e.syscall); }
+  rmSync(dir, { recursive: true });
+}
 // case: fs_handle_read_overflow_release
 // mode: release
 // expect: overflow: ERR_OUT_OF_RANGE

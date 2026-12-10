@@ -636,12 +636,12 @@ function main() {
   }
 }
 // case: json_untyped_parse_own_json
-// error: property 'v' does not exist on type 'Json'
+// expect: 3 null
 type Json = { v: i64 };
 function main() {
   try {
     const x = JSON.parse("{\"v\": 3}");
-    console.log(x.v);
+    console.log(JSON.stringify(x.v), JSON.stringify(x.w));
   } catch (e) {}
 }
 // case: json_instanceof_primitive
@@ -897,4 +897,181 @@ function main() throws JsonError {
 // error: 'JSON.parse' takes the text to read and a reviver
 function main() throws JsonError {
   console.log(JSON.stringify(JSON.parse("1", (k, v) => v, 2)));
+}
+// case: json_field_attributes
+// expect: {"user_id":7,"name":"ann","age":30,"roles":["admin"]}
+// expect: 9 bo true 18 1 guest off
+@derive(Json)
+class User {
+  @json.rename("user_id") id: i64 = 0;
+  name: string = "";
+  @json.skip cache: string | null = null;
+  @json.default(18) age: i64 = 0;
+  @json.default(["guest"]) roles: string[] = [];
+  @json.skip
+  @json.default("off")
+  mode: string = "on";
+}
+function main(): void throws JsonError {
+  let u = new User();
+  u.id = 7;
+  u.name = "ann";
+  u.cache = "x";
+  u.age = 30;
+  u.roles = ["admin"];
+  console.log(JSON.stringify(u));
+  const back = JSON.parse<User>(`{"user_id":9,"name":"bo","cache":"ignored","mode":"read"}`);
+  console.log(back.id, back.name, back.cache === null, back.age, back.roles.length, back.roles[0], back.mode);
+}
+// case: json_rename_missing
+// expect: missing field 'user_id' at $
+@derive(Json)
+class P { @json.rename("user_id") id: i64 = 0; }
+function main() {
+  try {
+    const p = JSON.parse<P>(`{"id":1}`);
+    console.log(p.id);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_skip_needs_default
+// error: 'n' is left out of JSON by '@json.skip', so reading one needs a value for it
+@derive(Json)
+class P { @json.skip n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_wrong_type
+// error: '@json.default("x")' doesn't fit the field 'n: i64'
+@derive(Json)
+class P { @json.default("x") n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_not_constant
+// error: '@json.default' takes a constant: a number, string, boolean or null, or an array of them
+@derive(Json)
+class P { @json.default(Date.now()) n: f64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_attribute_without_derive
+// error: '@json.rename' applies to a field of a class with '@derive(Json)'
+class P { @json.rename("m") n: i64 = 0; }
+function main() {
+  console.log(new P().n);
+}
+// case: json_path_reads
+// expect: "ann" 3 null null
+// expect: "x" true null
+// expect: {"name":"x"} 2
+// expect: "ann" 2
+function name(v: Ref<Json>): Json {
+  return v.user.name;
+}
+function main() {
+  try {
+    const v = JSON.parse("{\"user\": {\"name\": \"ann\", \"age\": 3}, \"items\": [{\"name\": \"x\"}], \"a/b\": 1, \"m~n\": 2}");
+    console.log(JSON.stringify(name(v)), JSON.stringify(v.user.age), JSON.stringify(v.user.missing.deeper), JSON.stringify(v.items.name));
+    console.log(JSON.stringify(v.at("/items/0/name")), JSON.stringify(v.at("/a~1b") === 1), JSON.stringify(v.at("/items/1")));
+    const first = v.at("/items/0");
+    console.log(JSON.stringify(first), JSON.stringify(v.at("/m~0n")));
+    const user = v.user;
+    console.log(JSON.stringify(user.name), JSON.stringify(user.at("/age") === 3 ? 2 : 0));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_edges
+// expect: null null null null null
+// expect: {"xs":[10,20]}
+function main() {
+  try {
+    const v = JSON.parse("{\"xs\": [10, 20]}");
+    console.log(JSON.stringify(v.at("/xs/01")), JSON.stringify(v.at("/xs/-")), JSON.stringify(v.at("/xs/-1")), JSON.stringify(v.at("/xs/2")), JSON.stringify(v.at("/xs/0/deeper")));
+    console.log(JSON.stringify(v.at("")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_without_slash
+// error: a JSON Pointer is empty or starts with '/', like '/items'
+function main() {
+  try {
+    const v = JSON.parse("{}");
+    console.log(JSON.stringify(v.at("items")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_path_write
+// error: a 'Json' value's properties are read, not written
+function main() {
+  try {
+    let v = JSON.parse("{}");
+    v.a = 1;
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: json_parse_shared_strings
+// expect: a long escape-free name|tags: first long tag, second long tag|café is escaped "quoted"
+// expect: a long escape-free name!
+// expect: kept after the input is gone
+// expect: inner slice of a larger text
+// expect: "Unexpected token \t in JSON at position 12"
+// expect: 3 13 2
+// Escape-free strings share the input's bytes and escaped ones are decoded; both outlive the input.
+type Rec = { name: string; tags: string[]; note: string };
+function keep(): string throws JsonError {
+  const text = "{\"v\":\"kept after the input is gone\"}".repeat(1);
+  const o = JSON.parse<{ v: string }>(text);
+  return o.v;
+}
+function main(): void throws JsonError {
+  const text = "{\"name\":\"a long escape-free name\",\"tags\":[\"first long tag\",\"second long tag\"],\"note\":\"caf\\u00e9 is escaped \\\"quoted\\\"\"}";
+  const r = JSON.parse<Rec>(text);
+  console.log(r.name + "|tags: " + r.tags.join(", ") + "|" + r.note);
+  let name = r.name;
+  name += "!";
+  console.log(name);
+  console.log(keep());
+  const outer = "xx\"inner slice of a larger text\"yy";
+  console.log(JSON.parse<string>(outer.slice(2, (outer.length as i64) - 2)));
+  try {
+    console.log(JSON.parse<string>("\"long text a\tb\""));
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
+  const short = JSON.parse<string[]>("[\"abc\",\"exactly 13 by\",\"ok\"]");
+  console.log(short[0]!.length, short[1]!.length, short[2]!.length);
+}
+
+// case: json_parse_long_runs
+// expect: "0123456789abcde\nX0123456789abcdef0123"
+// expect: 36 true
+// expect: "Unexpected token \t in JSON at position 21"
+// expect: "Unexpected end of JSON input"
+// expect: "Unexpected non-whitespace character after JSON at position 46"
+// Strings and white space longer than the scanner's sixteen-byte blocks, with what ends a run
+// falling on either side of a block's edge.
+function main(): void throws JsonError {
+  const pretty = "{\n" + " ".repeat(20) + "\"k\": \"0123456789abcde\\nX0123456789abcdef0123\"" + "\n".repeat(20) + "}";
+  console.log(JSON.stringify(JSON.parse<{ k: string }>(pretty).k));
+  const accented = JSON.parse<string>("\"" + "a".repeat(15) + "\\u00e9" + "b".repeat(20) + "\"");
+  console.log(accented.length, accented === "a".repeat(15) + "é" + "b".repeat(20));
+  for (const bad of ["\"0123456789abcdefghij\tk\"", "\"" + "x".repeat(40)]) {
+    try {
+      JSON.parse<string>(bad);
+    } catch (e) {
+      console.log(JSON.stringify(e.message));
+    }
+  }
+  try {
+    JSON.parse<i64[]>("[1]" + " ".repeat(43) + "x");
+  } catch (e) {
+    console.log(JSON.stringify(e.message));
+  }
 }

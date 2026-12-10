@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { AssignOp, BinaryOp, Span } from "./parser.fsh";
 import { isFloat, isInteger, isNumeric, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -35,7 +35,7 @@ export function binaryType(typing: Mut<Typing>, op: BinaryOp, left: Type, right:
   // Value equality comes through Eq, which objects don't have yet. A literal's value is known.
   const comparable = (t: Type) => typeof t === "string" || ["literal", "pattern", "pointer"].includes(typing.kindOf(t));
   if ((op === "===" || op === "!==") && (!comparable(left) || !comparable(right))) {
-    throw unsupported("comparisons of objects", at);
+    throw unsupported("unsupported.comparisonsObjects", at);
   }
   if (op === "===" || op === "!==") {
     if (left === right) return "boolean";
@@ -44,39 +44,39 @@ export function binaryType(typing: Mut<Typing>, op: BinaryOp, left: Type, right:
       const l = typing.rec(left), r = typing.rec(right);
       if (l.kind === "pointer" && r.kind === "pointer" && l.to === r.to) return "boolean";
     }
-    throw new CompileError("E0112", `this comparison appears to be unintentional because the types '${typing.show(left)}' and '${typing.show(right)}' have no overlap`, at.start, at.end);
+    throw catalogued("E0112", "expr.noOverlap", [typing.show(left), typing.show(right)], at.start, at.end);
   }
   const logical = BITWISE_ON_BOOLEANS.get(op);
   if (logical !== undefined && left === "boolean" && right === "boolean") {
-    throw new CompileError("E0103", `operator '${op}' can't be applied to booleans; use '${logical}'`, at.start, at.end);
+    throw catalogued("E0103", "operators.booleans", [op, logical], at.start, at.end);
   }
   // Only booleans, so `&&` and `||` always produce a boolean rather than one of their operands.
   if (op === "&&" || op === "||") {
-    if (left !== "boolean" || right !== "boolean") throw new CompileError("E0103", `operator '${op}' cannot be applied to types '${typing.show(left)}' and '${typing.show(right)}'`, at.start, at.end);
+    if (left !== "boolean" || right !== "boolean") throw catalogued("E0103", "operators.operands", [op, typing.show(left), typing.show(right)], at.start, at.end);
     return "boolean";
   }
   // An Option has to be checked before its value is used.
   const option = [left, right].find((t) => typing.isOption(t));
-  if (option !== undefined) throw new CompileError("E0108", `operator '${op}' can't use the Option '${typing.show(option)}' until it is checked; check it with '!== null' first, or give a default with '??'`, at.start, at.end);
+  if (option !== undefined) throw catalogued("E0108", "operators.option", [op, typing.show(option)], at.start, at.end);
   // A bigint mixes with no number, as TypeScript refuses; it has no unsigned shift.
   if (left === "bigint" || right === "bigint") {
     const other = left === "bigint" ? right : left;
-    if (isNumeric(other)) throw new CompileError("E0111", `operator '${op}' can't mix 'bigint' and '${typing.show(other)}'; convert the number with 'BigInt(x)', or the bigint with 'as ${typing.show(other)}'`, at.start, at.end);
-    if (left === right && op === ">>>") throw new CompileError("E0103", "operator '>>>' cannot be applied to type 'bigint'; a bigint has no unsigned right shift, so use '>>'", at.start, at.end);
+    if (isNumeric(other)) throw catalogued("E0111", "operators.bigintMix", [op, typing.show(other)], at.start, at.end);
+    if (left === right && op === ">>>") throw catalogued("E0103", "operators.bigintUnsignedShift", [], at.start, at.end);
     if (left === right) return op === "<" || op === "<=" || op === ">" || op === ">=" ? "boolean" : left;
   }
   // Numbers of different types never mix, as in Rust: one side is converted with `as`.
   if (isNumeric(left) && isNumeric(right) && left !== right) {
-    throw new CompileError("E0111", `operator '${op}' can't mix '${typing.show(left)}' and '${typing.show(right)}'; convert one side with 'as', like 'x as ${typing.show(left)}'`, at.start, at.end);
+    throw catalogued("E0111", "operators.numberMix", [op, typing.show(left), typing.show(right)], at.start, at.end);
   }
   // Strings compare by their UTF-8 bytes, which is code point order.
   if (left === "string" && right === "string" && (op === "<" || op === "<=" || op === ">" || op === ">=")) return "boolean";
   const integers = BITWISE.has(op);
   if (integers && left === right && isFloat(left)) {
-    throw new CompileError("E0103", `operator '${op}' works on integers, and '${typing.show(left)}' is a float; convert it with 'as i64' first`, at.start, at.end);
+    throw catalogued("E0103", "operators.integersOnly", [op, typing.show(left)], at.start, at.end);
   }
   if (left !== right || !(integers ? isInteger(left) : isNumeric(left))) {
-    throw new CompileError("E0103", `operator '${op}' cannot be applied to types '${typing.show(left)}' and '${typing.show(right)}'`, at.start, at.end);
+    throw catalogued("E0103", "operators.operands", [op, typing.show(left), typing.show(right)], at.start, at.end);
   }
   return op === "<" || op === "<=" || op === ">" || op === ">=" ? "boolean" : left;
 }
@@ -85,19 +85,19 @@ export function binaryType(typing: Mut<Typing>, op: BinaryOp, left: Type, right:
 // std::simd does: integer lanes wrap. `===` compares whole vectors.
 /** @throws {CompileError} */
 function simdType(typing: Mut<Typing>, op: BinaryOp, left: Type, right: Type, at: Span): Type {
-  if (left !== right) throw new CompileError("E0111", `operator '${op}' takes two '${typing.show(left)}' vectors; '${typing.show(right)}' isn't one`, at.start, at.end);
+  if (left !== right) throw catalogued("E0111", "operators.vectorMix", [op, typing.show(left), typing.show(right)], at.start, at.end);
   const lane = typing.simd(left)!.element;
   if (op === "===" || op === "!==") return "boolean";
-  if (op === "<" || op === "<=" || op === ">" || op === ">=") throw new CompileError("E0103", `operator '${op}' doesn't compare vectors; compare their lanes with 'lt', 'le', 'gt' or 'ge', which give a mask`, at.start, at.end);
+  if (op === "<" || op === "<=" || op === ">" || op === ">=") throw catalogued("E0103", "operators.vectorCompare", [op], at.start, at.end);
   if (lane === "boolean") {
     if (op === "&" || op === "|" || op === "^") return left;
-    throw new CompileError("E0103", `operator '${op}' cannot be applied to the mask '${typing.show(left)}'; masks take '&', '|' and '^'`, at.start, at.end);
+    throw catalogued("E0103", "operators.mask", [op, typing.show(left)], at.start, at.end);
   }
   if (op === "+" || op === "-" || op === "*") return left;
   if ((op === "/" || op === "%") && isFloat(lane)) return left;
-  if (op === "/" || op === "%") throw unsupported("lane-wise integer division", at);
+  if (op === "/" || op === "%") throw unsupported("unsupported.laneWiseIntegerDivision", at);
   if ((op === "&" || op === "|" || op === "^") && isInteger(lane)) return left;
-  throw new CompileError("E0103", `operator '${op}' cannot be applied to the vector '${typing.show(left)}'`, at.start, at.end);
+  throw catalogued("E0103", "operators.vector", [op, typing.show(left)], at.start, at.end);
 }
 
 // The operators only integers have.
@@ -117,7 +117,7 @@ function brandedType(typing: Mut<Typing>, op: BinaryOp, left: Type, right: Type,
   if (l?.kind !== "brand" && r?.kind !== "brand") return undefined;
   if ((l?.kind === "brand" && l.unit !== undefined) || (r?.kind === "brand" && r.unit !== undefined)) return unitResult(typing, op, left, right, at);
   if (l?.kind === "brand" && r?.kind === "brand" && left !== right) {
-    throw new CompileError("E0111", `operator '${op}' can't mix '${typing.show(left)}' and '${typing.show(right)}'; convert one side with 'as'`, at.start, at.end);
+    throw catalogued("E0111", "operators.brandMix", [op, typing.show(left), typing.show(right)], at.start, at.end);
   }
   const ul = typing.unbranded(left);
   const ur = typing.unbranded(right);
@@ -134,7 +134,7 @@ function unitResult(typing: Mut<Typing>, op: BinaryOp, left: Type, right: Type, 
   const emptyRight: Record<string, i64> = {};
   const lu = l?.kind === "brand" ? l.unit : isNumeric(left) ? emptyLeft : undefined;
   const ru = r?.kind === "brand" ? r.unit : isNumeric(right) ? emptyRight : undefined;
-  if (lu === undefined || ru === undefined) throw new CompileError("E0111", `operator '${op}' can't mix '${typing.show(left)}' and '${typing.show(right)}'; a unit meets only the same unit, except that '*' and '/' combine them`, at.start, at.end);
+  if (lu === undefined || ru === undefined) throw catalogued("E0111", "operators.unitMix", [op, typing.show(left), typing.show(right)], at.start, at.end);
   const ul = typing.unbranded(left);
   const ur = typing.unbranded(right);
   const base = binaryType(typing, op, ul, ur, { start: at.start, end: at.end });
@@ -144,7 +144,7 @@ function unitResult(typing: Mut<Typing>, op: BinaryOp, left: Type, right: Type, 
     for (const [n, p] of Object.entries(ru)) powers[n] = (powers[n] ?? 0) + (op === "*" ? p : -p);
     return typing.unitType(base, powers);
   }
-  if (BITWISE.has(op)) throw new CompileError("E0103", `operator '${op}' can't be applied to '${typing.show(l?.kind === "brand" ? left : right)}', a unit`, at.start, at.end);
-  if (left !== right) throw new CompileError("E0111", `operator '${op}' can't mix '${typing.show(left)}' and '${typing.show(right)}'; a unit meets only the same unit, except that '*' and '/' combine them`, at.start, at.end);
+  if (BITWISE.has(op)) throw catalogued("E0103", "operators.unitBitwise", [op, typing.show(l?.kind === "brand" ? left : right)], at.start, at.end);
+  if (left !== right) throw catalogued("E0111", "operators.unitMix", [op, typing.show(left), typing.show(right)], at.start, at.end);
   return base === "boolean" ? base : left;
 }

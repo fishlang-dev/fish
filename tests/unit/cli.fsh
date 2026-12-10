@@ -147,6 +147,26 @@ test("new and init refuse bad names and overwriting", () => {
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc new --template api makes an API package that builds and passes its own tests", () => {
+  const root = scratch("fish-cli-");
+  const here = dir(root, "templates");
+  ran(fishcIn(here, ["new", "shop", "--template", "api"]), 0, "created the package 'shop' in shop/\n", "", "fishc new --template api");
+  const p = join(here, "shop");
+  for (const f of ["README.md", ".env.example", "migrations/001_users.sql", "src/main.fsh", "src/routes.fsh", "src/auth.fsh", "src/db.fsh", "src/jobs.fsh", "src/config.fsh", "tests/api.fsh"]) {
+    assert(existsSync(join(p, f)), `no ${f}`);
+  }
+  assert(read(join(p, "README.md")).startsWith("# shop\n"), "the README's name");
+  assert(read(join(p, "fish.toml")).includes(`reads = ["migrations/*.sql"]`), "the manifest's comptime reads");
+  same(read(join(p, ".gitignore")), "/target\n.env\n*.db\n", "the .gitignore");
+  const built = fishcIn(p, ["build"]);
+  assert(built.code === 0, `the build failed: ${built.err}`);
+  const tested = fishcIn(p, ["test"]);
+  assert(tested.code === 0 && tested.out.includes("3 passed, 0 failed"), `the tests: ${tested.out}${tested.err}`);
+  ran(fishcIn(here, ["new", "other", "--template", "web"]), 2, "", "fishc new: there is no template 'web'; the templates are api\n", "an unknown template");
+  assert(!existsSync(join(here, "other")), "an unknown template made a directory");
+  removed(root);
+}, { timeout: 300_000 });
+
 function compat(): string {
   return "this file is in the TS-compat edition, which Fish doesn't compile; run 'fishc lint' to find what to change, then mark it '// @fish-edition native'";
 }
@@ -183,6 +203,21 @@ test("a file's directive sets its edition, over its package's, after any shebang
   ran(fishcIn(mixed, ["build", "main.fsh"]), 1, "", `two.fsh:1:1: error[E0006]: ${compat()}\n 1 | // @fish-edition ts-compat\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "a TS-compat import");
   const unknown = dir(root, "unknown-edition", [["main.fsh", "#!/usr/bin/env fishc\n// @fish-edition typescript\nfunction main() {}\n"]]);
   ran(fishcIn(unknown, ["build", "main.fsh"]), 1, "", "main.fsh:2:1: error[E0005]: an edition directive is written '// @fish-edition native', '// @fish-edition rc' or '// @fish-edition ts-compat'\n 2 | // @fish-edition typescript\n   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0005' to learn more about E0005\n", "an unknown edition");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("a .ts file builds in place under a native directive, and is TS-compat without one", () => {
+  const root = scratch("fish-cli-");
+  const at = dir(root, "ts-in-place", [
+    ["main.ts", '// @fish-edition native\nimport { two } from "./two.ts";\nimport { three } from "./three";\nfunction main() {\n  console.log(two() + three());\n}\n'],
+    ["two.ts", "// @fish-edition native\nexport function two(): i64 {\n  return 2;\n}\n"],
+    ["three.ts", "// @fish-edition native\nexport function three(): i64 {\n  return 3;\n}\n"],
+  ]);
+  assert(fishcIn(at, ["build", "main.ts"]).code === 0, "the build failed");
+  same(ranOut(join(at, "main")), "5\n", "the program, named without its extension");
+  ran(fishcIn(at, ["run", "main.ts"]), 0, "5\n", "", "fishc run main.ts");
+  const plain = dir(root, "ts-compat-default", [["main.ts", 'function main() {\n  console.log("hi");\n}\n']]);
+  ran(fishcIn(plain, ["build", "main.ts"]), 1, "", `main.ts:1:1: error[E0006]: ${compat()}\n 1 | function main() {\n   | ^^^^^^^^^^^^^^^^^\n\nhelp: run 'fishc explain E0006' to learn more about E0006\n`, "an unmarked .ts file");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -578,7 +613,7 @@ test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check --diff --exclude", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip -u --update --no-doc --seed --sim --seeds --show-output --reporter --comptime-steps --comptime-depth --target --sysroot --watch --interpret --coverage --coverage-reporter -g -o --list", "test");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip -u --update --no-doc --seed --sim --seeds --show-output --reporter --comptime-steps --comptime-depth --target --sysroot --watch --interpret --coverage --coverage-reporter --mutate -g -o --list", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });
@@ -590,8 +625,8 @@ test("fishc completions prints bash's script, which completes commands, flags an
   ran(script, 0, completionScript("bash")!, "", "fishc completions bash");
   const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
   same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\n", "commands");
-  same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\n", "commands and scripts");
-  same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
+  same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\naudit-unsafe\n", "commands and scripts");
+  same(bashOffers(file, at, ["help", "comp"]), "compare\ncompletions\n", "help's command");
   same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");
   same(bashOffers(file, at, ["build", "--rel"]), "--release\n", "build's flags");
   same(bashOffers(file, at, ["check", ""]), "app.fsh\nlib\n", "files to check");

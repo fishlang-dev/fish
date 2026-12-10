@@ -327,7 +327,7 @@ function showStmt(s: Ref<Stmt>, src: string): string {
     case "doWhile":
       return `do { ${s.body.length} statements } while (${showExpr(s.cond, src)})`;
     case "function":
-      return `${s.macro ? "macro " : ""}function ${s.name}(${showParams(s.params, src)})${s.body !== undefined ? ` { ${s.body.length} }` : ";"}`;
+      return `${s.lint === true ? "lint " : s.macro ? "macro " : ""}function ${s.name}(${showParams(s.params, src)})${s.body !== undefined ? ` { ${s.body.length} }` : ";"}`;
     case "comptime":
       return `comptime { ${s.body.length} }`;
     case "unsafe":
@@ -795,6 +795,8 @@ const STATEMENTS: [string, string][] = [
   ["macro function m(input: Ast): Ast { return input }", "macro function m(input: Ast) { 1 }"],
   ["macro(x)", "macro(x)"],
   ["macro\n  function f() {}", "macro; function f() { 0 }"],
+  ["lint function l(input: AstStmt): AstLint[] { return [] }", "lint function l(input: AstStmt) { 1 }"],
+  ["lint(x)", "lint(x)"],
 ];
 
 test("statement shapes", () => table(STATEMENTS, statementsShape, ""));
@@ -1122,4 +1124,18 @@ test("TypeScript with JSDoc types Fish can't read still parses", () => {
   ].join("\n");
   const got = documented(src);
   assert(got === "none", got);
+});
+
+// `static` marks an interface's method only when a name follows it, so `static: T` stays a property.
+test("static methods in interfaces", () => {
+  const src = "function f() {\n  interface P { static parse(s: string): this; static: i64; parse(): i64 }\n}";
+  const got = inFunction(src, (stmts): string => {
+    const s: Ref<Stmt> = stmts[0]!;
+    if (s.kind !== "interface") return "expected an interface";
+    let out: string[] = [];
+    for (const m of s.members) out.push(m.kind === "method" ? `${m.static === true ? "static " : ""}method ${typeof m.name === "string" ? m.name : "?"}` : `${m.kind} ${m.kind === "property" && typeof m.name === "string" ? m.name : "?"}`);
+    return out.join(", ");
+  });
+  assert(got === "static method parse, property static, method parse", got);
+  throwsWith(statementsShape("interface P { static count: i64 }"), "an interface's static member is a method", "interface P { static count: i64 }");
 });

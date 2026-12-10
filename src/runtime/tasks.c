@@ -64,6 +64,44 @@ static void fsh_schedule(fsh_task *t) {
   fsh_notify();
 }
 
+// Queues a task that stopped at a loop's back-edge to let others run behind what waits on the
+// shared queue: on its worker's own it would be the next run again, so Go likewise puts a
+// preempted goroutine on its global queue.
+static void fsh_schedule_behind(fsh_task *t) {
+  if (fsh_sim_active || t->blocking || fsh_worker < 0) return fsh_schedule(t);
+  if (!fsh_push_checked(&fsh_injected, t, 1)) return;
+  __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
+  fsh_notify();
+}
+
+// An async function's loops ask at each back-edge whether to stop there for other tasks. The
+// clock is read once every FSH_PREEMPT_TICKS asks, and a poll that has run FSH_PREEMPT_SLICE
+// since the first read is told to stop, as Go preempts a goroutine running 10 ms.
+#define FSH_PREEMPT_TICKS 1024
+#define FSH_PREEMPT_SLICE 10000000
+static _Thread_local int32_t fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+static _Thread_local int64_t fsh_preempt_began = 0;
+static _Thread_local int32_t fsh_preempted = 0;
+
+static int64_t fsh_now(void);
+
+// Whether the task being polled should stop at this back-edge; one told to stop is woken by the
+// caller and queued behind the others. A blocking-pool poll may run as long as it likes, and code
+// polled outside any task has none to queue.
+int32_t fsh_rt_preempt(void) {
+  if (--fsh_preempt_ticks > 0) return 0;
+  fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+  if (!fsh_current || fsh_current->blocking) return 0;
+  int64_t now = fsh_now();
+  if (fsh_preempt_began == 0) {
+    fsh_preempt_began = now;
+    return 0;
+  }
+  if (now - fsh_preempt_began < FSH_PREEMPT_SLICE) return 0;
+  fsh_preempted = 1;
+  return 1;
+}
+
 void fsh_rt_signal_abort(struct fsh_signal *s);
 void fsh_rt_signal_release(struct fsh_signal *s);
 
@@ -150,9 +188,12 @@ void fsh_rt_wake(fsh_task *t) {
   for (;;) {
     int32_t state = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
     if (state == FSH_IDLE) {
-      if (__atomic_compare_exchange_n(&t->state, &state, FSH_QUEUED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fsh_schedule(t);
+      if (__atomic_compare_exchange_n(&t->state, &state, FSH_QUEUED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        fsh_tl_wake(t);
+        return fsh_schedule(t);
+      }
     } else if (state == FSH_RUNNING) {
-      if (__atomic_compare_exchange_n(&t->state, &state, FSH_NOTIFIED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+      if (__atomic_compare_exchange_n(&t->state, &state, FSH_NOTIFIED, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return fsh_tl_wake(t);
     } else return;
   }
 }
@@ -198,13 +239,25 @@ static void fsh_run(fsh_task *t) {
   // A blocking-pool poll may wait on I/O, so only a worker's polls are timed.
   int32_t timed = t->budget && !t->blocking;
   int64_t began = timed ? fsh_now() : 0;
+  // A poll started inside another's, as `spawn_now` makes, has a slice of its own.
+  int32_t ticks = fsh_preempt_ticks, preempted = fsh_preempted;
+  int64_t slice = fsh_preempt_began;
+  fsh_preempt_ticks = FSH_PREEMPT_TICKS;
+  fsh_preempt_began = 0;
+  fsh_preempted = 0;
+  int64_t traced = fsh_tl_now();
   int32_t result = __atomic_load_n(&t->aborted, __ATOMIC_ACQUIRE) ? 4 : t->poll(t, t->memory);
+  int32_t stopped = fsh_preempted;
+  fsh_preempt_ticks = ticks;
+  fsh_preempt_began = slice;
+  fsh_preempted = preempted;
   fsh_budget_now = budget;
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
   fsh_current = current;
   // A poll run in place inside another leaves what it queued for the outer one to hand over.
   if (!current) fsh_soon_flush();
+  fsh_tl_poll(t, traced, result, stopped);
   if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
   int32_t announced = t == fsh_main_task || t == __atomic_load_n(&fsh_timeouts_task, __ATOMIC_ACQUIRE);
@@ -225,7 +278,7 @@ static void fsh_run(fsh_task *t) {
     int32_t running = FSH_RUNNING;
     if (__atomic_compare_exchange_n(&t->state, &running, FSH_IDLE, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     __atomic_store_n(&t->state, FSH_QUEUED, __ATOMIC_RELEASE);
-    return fsh_schedule(t);
+    return stopped ? fsh_schedule_behind(t) : fsh_schedule(t);
   }
   fsh_alive_shard *shard = fsh_shard_of(t);
   pthread_mutex_lock(&shard->lock);
@@ -279,8 +332,6 @@ static fsh_task *fsh_next_task(int64_t me, int64_t least) {
   if (t) __atomic_fetch_sub(&fsh_queued, 1, __ATOMIC_SEQ_CST);
   return t;
 }
-
-static int64_t fsh_now(void);
 
 static void fsh_relax(void) {
 #if defined(__x86_64__)
@@ -390,6 +441,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->budget = fsh_timeouts_starting ? NULL : fsh_budget_now;
   if (t->budget) fsh_budget_spawned(t->budget);
   fsh_timeouts_starting = 0;
+  fsh_tl_spawn(t);
   fsh_alive_shard *shard = fsh_shard_of(t);
   pthread_mutex_lock(&shard->lock);
   t->prev = NULL;
@@ -774,6 +826,7 @@ static void fsh_timer_fire(fsh_timer t, int32_t fire) {
 }
 
 static void *fsh_timing(void *arg) {
+  FSH_TL_ROLE("timers");
   pthread_mutex_lock(&fsh_timer_lock);
   while (!fsh_timers_stopping) {
     if (fsh_timer_count > 0 && fsh_timers[0].deadline <= fsh_now()) {

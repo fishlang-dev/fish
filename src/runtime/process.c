@@ -74,6 +74,7 @@ static char fsh_exe[PATH_MAX];
 
 void fsh_rt_args(int32_t argc, char **argv) {
   fsh_stack_guard("main");
+  fsh_allocated_before_main = __atomic_load_n(&fsh_allocated, __ATOMIC_RELAXED);
   fsh_argc = argc;
   fsh_argv = argv;
   char found[PATH_MAX];

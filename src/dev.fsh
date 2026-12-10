@@ -3,9 +3,9 @@ import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { changed, changes, contentsOf, exited, listening, SETTLE_MS, settled, shown, signalled, snapshot, stopped, watchedFiles, type Signals } from "./watch.fsh";
 
-// One build of the handlers: whether it built, the files it read or looked for, and the shapes of
-// the state it keeps, one per line.
-export type Handlers = { built: boolean; loaded: string[]; shapes: string };
+// One build of the handlers: whether it built, the files it read or looked for, the shapes of the
+// state it keeps, one per line, and its routes as "GET /path", for the dashboard.
+export type Handlers = { built: boolean; loaded: string[]; shapes: string; routes: string[] };
 // What `fishc dev` runs: the entry, its scratch directory, which holds the host, the handlers and
 // the control file, and the two builds. `handlers` builds the library at the path it is given.
 export type Developing = { entry: string; dir: string; manifest?: string; host: () => boolean; handlers: (out: string) => Handlers; done: () => void };
@@ -31,6 +31,43 @@ export function hostSource(control: string): string {
   return `async function main(): Promise<void> throws IoError {\n  await __devHost(${JSON.stringify(control)});\n}\n`;
 }
 
+// The dashboard's page, served at /_fishc by the host. It reads /_fishc/state once a second.
+const DASHBOARD_PAGE = String.raw`<!doctype html>
+<html><head><meta charset="utf-8"><title>fishc dev</title>
+<style>
+body{font:13px ui-monospace,Menlo,monospace;margin:16px;color:#111;background:#fafafa}
+h1{font-size:16px;margin:0 0 12px}h2{font-size:14px;margin:18px 0 6px}
+pre,table{background:#fff;border:1px solid #ddd;margin:0}
+pre{padding:8px;white-space:pre-wrap;max-height:360px;overflow:auto}
+table{border-collapse:collapse;width:100%}td,th{border:1px solid #ddd;padding:4px 6px;text-align:left;vertical-align:top}
+th{background:#f0f0f0}.err{color:#b00}.none{color:#777}
+</style></head><body>
+<h1>fishc dev</h1>
+<h2>Last panic</h2><pre id="panic" class="none">none</pre>
+<h2>Routes</h2><table><tbody id="routes"></tbody></table>
+<h2>Logs</h2><pre id="logs"></pre>
+<h2>Traces</h2><table><thead><tr><th>Time</th><th>Trace</th><th>Span</th><th>Took</th><th>Attributes</th></tr></thead><tbody id="spans"></tbody></table>
+<h2>Tasks</h2><table><thead><tr><th>ID</th><th>State</th><th>Age</th><th>Polls</th><th>Awaiting</th><th>Name</th><th>Spawned at</th></tr></thead><tbody id="tasks"></tbody></table>
+<script>
+function el(id){return document.getElementById(id);}
+function time(ms){return new Date(ms).toLocaleTimeString();}
+function row(body,cells){var tr=document.createElement("tr");cells.forEach(function(c){var td=document.createElement("td");td.textContent=c;tr.appendChild(td);});body.appendChild(tr);}
+var SPAN=/^span (\S+) (\S+) <- (\S+) ("(?:[^"\\]|\\.)*") (\S+ms) ?(.*)$/;
+function tick(){fetch("/_fishc/state",{cache:"no-store"}).then(function(r){return r.json();}).then(function(s){
+var p=el("panic");p.textContent=s.panic?time(s.panic.at)+"\n"+s.panic.text:"none";p.className=s.panic?"err":"none";
+var routes=el("routes");routes.textContent="";s.routes.forEach(function(r){row(routes,[r]);});
+if(s.routes.length===0)row(routes,["no routes known while compiling"]);
+var logs=el("logs"),bottom=logs.scrollTop+logs.clientHeight>=logs.scrollHeight-4;logs.textContent="";
+s.logs.forEach(function(l){var span=document.createElement("span");if(l.err)span.className="err";span.textContent=time(l.at)+" "+l.text+"\n";logs.appendChild(span);});
+if(bottom)logs.scrollTop=logs.scrollHeight;
+var spans=el("spans");spans.textContent="";s.spans.slice().reverse().forEach(function(l){var m=SPAN.exec(l.text);
+if(m)row(spans,[time(l.at),m[1].slice(0,8),JSON.parse(m[4]),m[5],m[6]]);else row(spans,[time(l.at),"","",l.text,""]);});
+var tasks=el("tasks");tasks.textContent="";s.tasks.forEach(function(t){row(tasks,[String(t.id),t.state,t.ageMs+"ms",String(t.polls),t.awaiting||"-",t.name||"-",t.spawnSite||"-"]);});
+}).catch(function(){}).then(function(){setTimeout(tick,1000);});}
+tick();
+</script></body></html>
+`;
+
 // What the host hands each load of the handlers, laid out alike on both sides.
 const HOST_TABLE = String.raw`#include <stdint.h>
 typedef struct fishdev_host {
@@ -50,14 +87,17 @@ typedef struct fishdev_host {
 // enough for one developer's requests.
 export const HOST_C = HOST_TABLE + String.raw`
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct job { char *request; char *reply; int done; struct job *next; } job;
-typedef struct load { char *path; job *head; job *tail; int serving; } load;
+typedef struct load { char *path; void *lib; job *head; job *tail; int serving; } load;
 typedef struct kept { char *key; int64_t index; void *block; struct kept *next; } kept;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -135,9 +175,281 @@ static void keep(const char *key, int64_t index, void *block) {
 
 static const fishdev_host host = { next_job, request_of, reply_to, listening, state_of, keep };
 
+// The dashboard's view of the output: the host's fds 1 and 2, which the handlers share, go through
+// pipes read here. Each line is passed on to where the fd went and kept, the last LINES of them; a
+// span line from the console exporter fishc dev turned on is kept apart and not passed on. A line
+// starting "panicked at" begins the last panic, and lines within 100 ms after it are its reason and
+// backtrace, since a panic writes them at once.
+// ponytail: the app's stdout is a pipe now, so isTTY is false and styled text drops its color; a
+// pty would keep it. Output still in a pipe when the process dies by a signal is lost.
+#define LINES 500
+typedef struct line { int64_t at; int err; char *text; } line;
+static pthread_mutex_t logging = PTHREAD_MUTEX_INITIALIZER;
+static line logs[LINES];
+static int64_t logged;
+static line spans[LINES];
+static int64_t spanned;
+static char *panic_text;
+static int64_t panic_at;
+static int quiet_spans;
+static int original[3] = { -1, -1, -1 };
+static int readers[3] = { -1, -1, -1 };
+static char pending[3][4096];
+static size_t pending_length[3];
+
+static int64_t now_ms(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_REALTIME, &t);
+  return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int begins(const char *text, size_t n, const char *prefix) {
+  size_t k = strlen(prefix);
+  return n >= k && memcmp(text, prefix, k) == 0;
+}
+
+static int holds(const char *text, size_t n, const char *needle) {
+  size_t k = strlen(needle);
+  for (size_t i = 0; i + k <= n; i++) if (memcmp(text + i, needle, k) == 0) return 1;
+  return 0;
+}
+
+static void keep_line(line *ring, int64_t *count, int err, const char *text, size_t n) {
+  line *l = &ring[*count % LINES];
+  free(l->text);
+  l->text = strndup(text, n);
+  l->at = now_ms();
+  l->err = err;
+  (*count)++;
+}
+
+static void pass_on(int fd, const char *text, size_t n) {
+  while (n > 0) {
+    ssize_t w = write(original[fd], text, n);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return;
+    text += w;
+    n -= (size_t)w;
+  }
+}
+
+// One line of fd's output without its newline; ended says whether it had one. Holds logging.
+static void take(int fd, const char *text, size_t n, int ended) {
+  int span = begins(text, n, "span ");
+  // The dashboard's own requests are left out of what it shows.
+  if (span && holds(text, n, "url.path=\"/_fishc")) return;
+  int64_t now = now_ms();
+  if (span) keep_line(spans, &spanned, 0, text, n);
+  else keep_line(logs, &logged, fd == 2, text, n);
+  if (!span && fd == 2 && begins(text, n, "panicked at ")) {
+    free(panic_text);
+    panic_text = strndup(text, n);
+    panic_at = now;
+  } else if (!span && fd == 2 && panic_text != NULL && now - panic_at < 100 && strlen(panic_text) < 16384) {
+    size_t had = strlen(panic_text);
+    char *more = realloc(panic_text, had + n + 2);
+    if (more != NULL) {
+      more[had] = '\n';
+      memcpy(more + had + 1, text, n);
+      more[had + n + 1] = 0;
+      panic_text = more;
+    }
+  }
+  if (span && quiet_spans) return;
+  pass_on(fd, text, n);
+  if (ended) pass_on(fd, "\n", 1);
+}
+
+static void feed(int fd, const char *bytes, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    if (bytes[i] == '\n') {
+      take(fd, pending[fd], pending_length[fd], 1);
+      pending_length[fd] = 0;
+      continue;
+    }
+    if (pending_length[fd] == sizeof pending[fd]) {
+      take(fd, pending[fd], pending_length[fd], 0);
+      pending_length[fd] = 0;
+    }
+    pending[fd][pending_length[fd]++] = bytes[i];
+  }
+}
+
+static void *pump(void *given) {
+  int fd = (int)(intptr_t)given;
+  char buffer[4096];
+  for (;;) {
+    ssize_t n = read(readers[fd], buffer, sizeof buffer);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return NULL;
+    pthread_mutex_lock(&logging);
+    feed(fd, buffer, (size_t)n);
+    pthread_mutex_unlock(&logging);
+  }
+}
+
+// At exit, what the pipes still hold is passed on, and the fds go back to where they went.
+static void drain(void) {
+  fflush(stdout);
+  fflush(stderr);
+  pthread_mutex_lock(&logging);
+  for (int fd = 1; fd <= 2; fd++) {
+    if (readers[fd] < 0) continue;
+    fcntl(readers[fd], F_SETFL, fcntl(readers[fd], F_GETFL) | O_NONBLOCK);
+    char buffer[4096];
+    ssize_t n;
+    while ((n = read(readers[fd], buffer, sizeof buffer)) > 0) feed(fd, buffer, (size_t)n);
+    if (pending_length[fd] > 0) take(fd, pending[fd], pending_length[fd], 0);
+    pending_length[fd] = 0;
+    dup2(original[fd], fd);
+  }
+  pthread_mutex_unlock(&logging);
+}
+
+static void capture(void) {
+  const char *quiet = getenv("FISHC_DEV_SPANS");
+  quiet_spans = quiet != NULL && strcmp(quiet, "quiet") == 0;
+  fflush(stdout);
+  fflush(stderr);
+  for (int fd = 1; fd <= 2; fd++) {
+    int ends[2];
+    if (pipe(ends) != 0) continue;
+    original[fd] = dup(fd);
+    fcntl(original[fd], F_SETFD, FD_CLOEXEC);
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    dup2(ends[1], fd);
+    close(ends[1]);
+    readers[fd] = ends[0];
+    pthread_t t;
+    pthread_create(&t, NULL, pump, (void *)(intptr_t)fd);
+    pthread_detach(t);
+  }
+  // A pipe would make stdout fully buffered, holding the app's logs back.
+  setvbuf(stdout, NULL, _IOLBF, 0);
+  atexit(drain);
+}
+
+typedef struct text { char *data; size_t length; size_t room; } text;
+
+static void put(text *t, const char *bytes, size_t n) {
+  if (t->length + n + 1 > t->room) {
+    size_t room = t->room == 0 ? 4096 : t->room;
+    while (room < t->length + n + 1) room *= 2;
+    char *grown = realloc(t->data, room);
+    if (grown == NULL) return;
+    t->data = grown;
+    t->room = room;
+  }
+  memcpy(t->data + t->length, bytes, n);
+  t->length += n;
+  t->data[t->length] = 0;
+}
+
+static void puts_to(text *t, const char *s) {
+  put(t, s, strlen(s));
+}
+
+static void json_string(text *t, const char *s) {
+  put(t, "\"", 1);
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    char escaped[8];
+    if (*p == '"' || *p == '\\') {
+      escaped[0] = '\\';
+      escaped[1] = (char)*p;
+      put(t, escaped, 2);
+    } else if (*p == '\n') {
+      put(t, "\\n", 2);
+    } else if (*p < 0x20) {
+      snprintf(escaped, sizeof escaped, "\\u%04x", *p);
+      put(t, escaped, 6);
+    } else put(t, (const char *)p, 1);
+  }
+  put(t, "\"", 1);
+}
+
+static char *whole_file(const char *path) {
+  FILE *f = fopen(path, "r");
+  if (f == NULL) return NULL;
+  text t = { NULL, 0, 0 };
+  char buffer[4096];
+  size_t n;
+  while ((n = fread(buffer, 1, sizeof buffer, f)) > 0) put(&t, buffer, n);
+  fclose(f);
+  return t.data;
+}
+
+static void ring_json(text *t, line *ring, int64_t count, int with_stream) {
+  puts_to(t, "[");
+  int64_t first = count > LINES ? count - LINES : 0;
+  for (int64_t i = first; i < count; i++) {
+    line *l = &ring[i % LINES];
+    char head[64];
+    snprintf(head, sizeof head, "%s{\"at\":%lld,", i > first ? "," : "", (long long)l->at);
+    puts_to(t, head);
+    if (with_stream) puts_to(t, l->err ? "\"err\":true," : "\"err\":false,");
+    puts_to(t, "\"text\":");
+    json_string(t, l->text);
+    puts_to(t, "}");
+  }
+  puts_to(t, "]");
+}
+
+// The dashboard's page, which fishc dev writes beside the control file.
+char *fishdev_host_page(void) {
+  text path = { NULL, 0, 0 };
+  puts_to(&path, control);
+  puts_to(&path, ".html");
+  char *page = whole_file(path.data);
+  free(path.data);
+  return page != NULL ? page : strdup("fishc dev: the dashboard's page is missing\n");
+}
+
+// What the dashboard shows, as JSON: the serving load's routes, written beside its library, and
+// its tasks, from its own runtime; then the output kept, and the last panic.
+char *fishdev_host_state(void) {
+  pthread_mutex_lock(&lock);
+  load *l = current;
+  pthread_mutex_unlock(&lock);
+  text t = { NULL, 0, 0 };
+  puts_to(&t, "{\"routes\":");
+  char *routes = NULL;
+  if (l != NULL) {
+    text path = { NULL, 0, 0 };
+    puts_to(&path, l->path);
+    puts_to(&path, ".routes");
+    routes = whole_file(path.data);
+    free(path.data);
+  }
+  puts_to(&t, routes != NULL && routes[0] == '[' ? routes : "[]");
+  free(routes);
+  char *(*tasks_of)(void) = l != NULL && l->lib != NULL ? (char *(*)(void))dlsym(l->lib, "fsh_rt_tasks_json") : NULL;
+  char *tasks = tasks_of != NULL ? tasks_of() : NULL;
+  puts_to(&t, ",\"tasks\":");
+  puts_to(&t, tasks != NULL ? tasks : "[]");
+  free(tasks);
+  pthread_mutex_lock(&logging);
+  puts_to(&t, ",\"panic\":");
+  if (panic_text == NULL) puts_to(&t, "null");
+  else {
+    char head[64];
+    snprintf(head, sizeof head, "{\"at\":%lld,\"text\":", (long long)panic_at);
+    puts_to(&t, head);
+    json_string(&t, panic_text);
+    puts_to(&t, "}");
+  }
+  puts_to(&t, ",\"logs\":");
+  ring_json(&t, logs, logged, 1);
+  puts_to(&t, ",\"spans\":");
+  ring_json(&t, spans, spanned, 0);
+  pthread_mutex_unlock(&logging);
+  puts_to(&t, "}");
+  return t.data;
+}
+
 static void *run(void *self) {
   load *l = self;
   void *lib = dlopen(l->path, RTLD_NOW | RTLD_LOCAL);
+  l->lib = lib;
   if (lib == NULL) {
     fprintf(stderr, "[fishc] can't load the handlers: %s\n", dlerror());
     if (port < 0) exit(1);
@@ -208,6 +520,7 @@ static void *watch_control(void *unused) {
 }
 
 int64_t fishdev_host_start(const char *file) {
+  capture();
   control = strdup(file);
   char *path = read_control();
   if (path == NULL) return 1;
@@ -326,6 +639,18 @@ function publish(control: string, path: string): void {
   renameSync(`${control}.next`, control);
 }
 
+// The host's environment: this one, and with nowhere else for spans to go, the console exporter
+// writing them for the dashboard, which keeps them off the terminal.
+function hostEnv(): { [name: string]: string } {
+  let env: { [name: string]: string } = {};
+  for (const [k, v] of Object.entries(process.env) as [string, string][]) env[k] = v;
+  if ((process.env.OTEL_TRACES_EXPORTER ?? "") === "" && (process.env.OTEL_EXPORTER_OTLP_ENDPOINT ?? "") === "") {
+    env.OTEL_TRACES_EXPORTER = "console";
+    env.FISHC_DEV_SPANS = "quiet";
+  }
+  return env;
+}
+
 // A server already sent SIGTERM is killed, as is every server on a second signal, so none outlives
 // fishc dev.
 async function quit(d: Ref<Developing>, s: Ref<Signals>, child: Ref<Subprocess | undefined>, stopping: boolean): Promise<void> {
@@ -345,7 +670,7 @@ async function quit(d: Ref<Developing>, s: Ref<Signals>, child: Ref<Subprocess |
   process.exit(code);
 }
 
-// Builds the host once and the handlers, then serves through the host, building the handlers again
+// Builds the host once and the handlers, then serves through the host, with its dashboard at /_fishc, building the handlers again
 // each time a file they were built from changes and loading them into the running host: its
 // listener, connections and kept state stay. A build that fails leaves the last handlers serving;
 // one whose state has another shape restarts the host, saying so. Runs until SIGINT or SIGTERM.
@@ -353,6 +678,7 @@ async function quit(d: Ref<Developing>, s: Ref<Signals>, child: Ref<Subprocess |
 export async function develop(d: Developing): Promise<never> {
   const s = listening();
   const control = join(d.dir, "current");
+  writeFileSync(`${control}.html`, DASHBOARD_PAGE);
   if (!d.host()) {
     note("the host didn't build");
     d.done();
@@ -375,6 +701,7 @@ export async function develop(d: Developing): Promise<never> {
       const before = snapshot(files);
       const out = join(d.dir, `handlers-${n}.${suffix}`);
       const made = d.handlers(out);
+      if (made.built) writeFileSync(`${out}.routes`, JSON.stringify(made.routes));
       let wanted: string[] = made.built ? [] : [...files];
       for (const f of made.loaded) wanted.push(f);
       wanted.push(d.entry);
@@ -398,7 +725,7 @@ export async function develop(d: Developing): Promise<never> {
         }
         if (interrupted) await quit(d, s, child, true);
         publish(control, out);
-        child = Bun.spawn([join(d.dir, "host")], { stdio: ["inherit", "inherit", "inherit"] });
+        child = Bun.spawn([join(d.dir, "host")], { stdio: ["inherit", "inherit", "inherit"], env: hostEnv() });
         shapes = made.shapes;
       }
     }

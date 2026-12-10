@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, normalize, relative, resolve, sep } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import type { ZlibError } from "node:zlib";
-import { MAX_DOWNLOAD, MAX_UNPACKED } from "./dependencies.fsh";
+import { MAX_DOWNLOAD, MAX_UNPACKED, unpacked } from "./dependencies.fsh";
+import { breakingChanges, publicApi, type ApiEntry } from "./compat.fsh";
 import { firstLine, git } from "./git.fsh";
 import { MANIFEST, readManifest, withoutDependency, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
 import { workspaceOf, type Member, loadManifest } from "./workspace.fsh";
@@ -14,12 +15,14 @@ import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { parse, type Span, type Stmt } from "./parser.fsh";
 import { walkWhile, type Ids } from "./nodes.fsh";
 import { covers } from "./reads.fsh";
+import { compare, parseRange, parseVersion, satisfies, type Version } from "./semver.fsh";
 import { openIndex, registryUrl, resolveVersions, sparseBase, versions, type IndexEntry, type Request, type Unresolved } from "./registry_index.fsh";
 import { cacheDir } from "./target.fsh";
 
 // A package packed for the registry: its manifest, the archive's bytes and sha256, where it was
-// written, and the files it holds.
-export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; file: string; files: string[]; unsafe: UnsafeUse[] };
+// written, the files it holds, the public API its lib exports, and where a registry can fetch the
+// commit it was packed from to pack it again, as `<remote url>#<commit>`.
+export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; file: string; files: string[]; unsafe: UnsafeUse[]; api: ApiEntry[]; source: string | undefined };
 
 // Packs the package whose manifest is `file`: the files git tracks in its directory that its
 // include and exclude keep, checked as a build would check them once they come back from the
@@ -80,7 +83,7 @@ export function pack(file: string, dirty = false): Packed {
   if (unpacked.name !== manifest.name || unpacked.version !== manifest.version) throw new Error("the archive's fish.toml doesn't match the package's");
   // The index line and the unsafe check read the dependencies as the archive declares them.
   manifest.dependencies = [...unpacked.dependencies];
-  readsBack(back, normalize(manifest.lib), manifest.include !== undefined || manifest.exclude !== undefined);
+  const api = readsBack(back, normalize(manifest.lib), manifest.include !== undefined || manifest.exclude !== undefined);
   const out = join(dir, "target", "publish");
   mkdirSync(out, { recursive: true });
   const archive = join(out, `${manifest.name}-${manifest.version}.tar.gz`);
@@ -91,7 +94,21 @@ export function pack(file: string, dirty = false): Packed {
   const sha256 = createHash("sha256").update(bytes.slice()).digest("hex");
   let paths = files.map((f) => f.path);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-  return { manifest, bytes, sha256, file: archive, files: paths, unsafe: uses };
+  // Files allowed to differ from the commit can't be packed again from it.
+  const source = dirty ? undefined : sourceOf(dir);
+  return { manifest, bytes, sha256, file: archive, files: paths, unsafe: uses, api, source };
+}
+
+// HEAD's commit and the URL of the remote it can be fetched from, origin when there is one, with
+// any credentials an http URL holds left out; none when the repository has no remote.
+/** @throws {IoError} */
+function sourceOf(dir: string): string | undefined {
+  const head = text(git(dir, "rev-parse", "HEAD").stdout).trim();
+  const remotes = text(git(dir, "remote").stdout).split("\n").filter((r) => r !== "");
+  if (head === "" || remotes.length === 0) return undefined;
+  const url = text(git(dir, "remote", "get-url", remotes.includes("origin") ? "origin" : remotes[0]!).stdout).trim();
+  if (url === "" || /[\s#]/.test(url)) return undefined;
+  return `${url.replace(/^(https?:\/\/)[^/@]*@/i, "$1")}#${head}`;
 }
 
 // The fish.toml a package publishes: a path dependency on a member of its workspace written as
@@ -178,9 +195,10 @@ function sameBytes(a: Ref<Uint8Array>, b: Ref<Uint8Array>): boolean {
 
 // Refuses an archive missing its lib, or a file the lib reaches through relative imports, as
 // happens when git doesn't track one or the manifest's include or exclude leaves it out: unpacked
-// by itself, it wouldn't build. `filtered` says the manifest has include or exclude globs.
+// by itself, it wouldn't build. `filtered` says the manifest has include or exclude globs. Gives
+// the public API the unpacked lib exports.
 /** @throws {CompileError | Error | IoError} */
-function readsBack(files: Ref<TarFile[]>, lib: string, filtered: boolean) {
+function readsBack(files: Ref<TarFile[]>, lib: string, filtered: boolean): ApiEntry[] {
   const fix = filtered ? "if the manifest's include or exclude leaves it out, change them; if git doesn't track it, add and commit it" : "if git doesn't track it, add and commit it";
   if (!files.some((f) => f.path === lib)) throw new Error(filtered ? `the archive would leave out the lib '${lib}'; ${fix}` : `git doesn't track the lib '${lib}', so the archive would leave it out; add and commit it`);
   const at = mkdtempSync(join(tmpdir(), "fish-publish-"));
@@ -191,6 +209,7 @@ function readsBack(files: Ref<TarFile[]>, lib: string, filtered: boolean) {
     }
     let seen = new Set<string>();
     visitUnpacked(at, join(at, lib), seen, fix);
+    return publicApi(at, lib);
   } finally {
     rmSync(at, { recursive: true, force: true });
   }
@@ -284,6 +303,47 @@ export function unsafeDependencies(manifest: Ref<Manifest>): IndexEntry[] {
     if (e.unsafe) found.push(e);
   }
   return found;
+}
+
+// Refuses a release that breaks the public API of the version before it in the registry, the
+// greatest one below it not yanked, when a caret range on that version would still pick it up:
+// such a release needs the next major version, or the next minor below 1.0.0, as Cargo reads them.
+/** @throws {Error | IoError} */
+export function checkCompatible(packed: Ref<Packed>): void {
+  const { name, version } = packed.manifest;
+  const own = parseVersion(version);
+  if (own === undefined) return;
+  const index = openIndex(registryUrl(packed.manifest), true);
+  let previous: IndexEntry | undefined = undefined;
+  for (const e of index.listed(name)) {
+    if (e.yanked || compare(e.version, own!) >= 0) continue;
+    if (previous === undefined || compare(e.version, previous!.version) > 0) previous = e.clone();
+  }
+  if (previous === undefined) return;
+  const range = parseRange(`^${previous!.text}`);
+  if (range === undefined || !satisfies(own!, range!)) return;
+  let dir = "";
+  try {
+    dir = unpacked(index, previous!);
+  } catch (e) {
+    throw new Error(`can't read ${name} ${previous!.text} from the registry to compare its public API: ${(e as Error).message}`);
+  }
+  let lib = "";
+  try {
+    lib = normalize(readManifest(readFileSync(join(dir, MANIFEST), "utf8"), dir).lib);
+  } catch (e) {
+    throw new Error(`the registry's ${name} ${previous!.text} has a ${MANIFEST} this fishc can't read: ${(e as CompileError).message}`);
+  }
+  const changes = breakingChanges(publicApi(dir, lib), packed.api);
+  if (changes.length === 0) return;
+  throw new Error(`${name} ${version} breaks the public API of ${previous!.text}, which a caret range on ${previous!.text} would still pick up:\n${changes.map((c) => `  ${c}\n`).join("")}raise the version in ${MANIFEST} to ${breakingVersion(previous!.version)} or later to publish it`);
+}
+
+// The first version a caret range on `v` leaves out.
+function breakingVersion(v: Ref<Version>): string {
+  if (v.major > 0) return `${v.major + 1}.0.0`;
+  if (v.minor > 0) return `0.${v.minor + 1}.0`;
+  return `0.0.${v.patch + 1}`;
 }
 
 // A release prepared in a working clone of the index: its branch, and where the clone is.
@@ -422,7 +482,7 @@ export function upload(packed: Ref<Packed>): string {
   const { name, version } = packed.manifest;
   let dependencies: { [name: string]: string } = {};
   for (const d of packed.manifest.dependencies) if ("version" in d) dependencies[d.name] = d.version;
-  const headers = `fish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\ncontent-type: application/gzip\n`;
+  const headers = `fish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}content-type: application/gzip\n`;
   const base = toServer(registryUrl(packed.manifest), "PUT", `/api/v1/packages/${name}/${version}`, headers, packed.file, `${name} ${version}`);
   return `${base}/api/v1/packages/${name}`;
 }

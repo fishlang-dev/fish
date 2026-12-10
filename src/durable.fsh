@@ -1,5 +1,5 @@
 import type { Compilation } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { nextId, renumberTypeNode, respanFunc, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { parse, type Declarator, type Expr, type Func, type Param, type Pattern, type Span, type Stmt, type SwitchCase, type TypeNode } from "./parser.fsh";
 import { cloneExpr, cloneStmt, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
@@ -22,8 +22,8 @@ type Use = { name: string; at: usize };
 // name it reads and where, and the awaits lowered.
 type Lowering = { run: string; returns: TypeNode | undefined; uses: Use[]; handled: Set<usize> };
 
-function durableError(message: string, start: usize, end: usize): CompileError {
-  return new CompileError("E1108", message, start, end);
+function durableError(key: string, args: string[], start: usize, end: usize): CompileError {
+  return catalogued("E1108", key, args, start, end);
 }
 
 // `text`, statements, parsed with every span `at`'s.
@@ -131,7 +131,7 @@ function lowerStmt(compilation: Mut<Compilation>, l: Mut<Lowering>, s: Ref<Stmt>
     const e: Ref<Expr> = s.expr;
     if (e.kind === "assign" && isAwait(e.value)) {
       const target: Ref<Expr> = e.target;
-      if (e.op !== "=" || target.kind !== "ident") throw durableError("in a @durable function, an await assigned is assigned to a variable with '=', as in 'x = await f();'", s.start, s.end);
+      if (e.op !== "=" || target.kind !== "ident") throw durableError("durable.assignAwait", [], s.start, s.end);
       l.handled.add(e.value.id);
       const x = target.name;
       let out = checks(compilation, l, s, visible, loop);
@@ -140,14 +140,14 @@ function lowerStmt(compilation: Mut<Compilation>, l: Mut<Lowering>, s: Ref<Stmt>
     }
   }
   if (s.kind === "let" && s.declarations.some((d) => isAwait(d.init))) {
-    if (s.keyword === "using" || s.keyword === "await using") throw durableError(`'${s.keyword}' can't hold what an await gives in a @durable function: what an await gives is recorded as JSON`, s.start, s.end);
-    if (s.declarations.length !== 1) throw durableError("in a @durable function, a declaration holding an await declares one variable", s.start, s.end);
+    if (s.keyword === "using" || s.keyword === "await using") throw durableError("durable.usingAwait", [s.keyword], s.start, s.end);
+    if (s.declarations.length !== 1) throw durableError("durable.oneVariable", [], s.start, s.end);
     const d: Ref<Declarator> = s.declarations[0]!;
     const init: Ref<Expr> = d.init!;
     const target: Ref<Pattern> = d.target;
-    if (target.kind !== "ident") throw durableError("in a @durable function, what an await gives is held in a variable, not taken apart, as in 'const x: T = await f();'", d.start, d.end);
+    if (target.kind !== "ident") throw durableError("durable.destructured", [], d.start, d.end);
     const x = target.name;
-    if (d.type === undefined) throw durableError(`write the type of '${x}', as in 'const ${x}: T = await ...': a @durable function records what an await gives as JSON, and reads it back as that type`, d.start, d.end);
+    if (d.type === undefined) throw durableError("durable.untyped", [x], d.start, d.end);
     l.handled.add(init.id);
     const keyword = s.keyword;
     let out = checks(compilation, l, s, visible, loop);
@@ -194,7 +194,7 @@ function lowerStmt(compilation: Mut<Compilation>, l: Mut<Lowering>, s: Ref<Stmt>
     return [{ ...s, body }];
   }
   if (s.kind === "forIn" || s.kind === "forOf") {
-    if (s.await) throw durableError("'for await' isn't supported in a @durable function yet; await each value as a statement of its own", s.start, s.end);
+    if (s.await) throw durableError("durable.forAwait", [], s.start, s.end);
     let inner = copied(visible);
     const left: Ref<Stmt | Pattern> = s.left;
     if (left.kind === "let") for (const d of left.declarations) {
@@ -252,9 +252,8 @@ function names(body: Ref<Stmt[]>): Use[] {
 /** @throws {CompileError} */
 function promised(f: Ref<Func>): TypeNode | undefined {
   const written: Ref<TypeNode | undefined> = f.returnType;
-  const missing = `write what '${f.name}' gives, as in 'Promise<string>': a @durable function records what it awaits as JSON, and reads it back as that type`;
-  if (written === undefined) throw durableError(missing, f.start, f.end);
-  if (written.kind !== "ref" || written.name !== "Promise" || written.args.length !== 1) throw durableError(missing, written.start, written.end);
+  if (written === undefined) throw durableError("durable.returnType", [f.name], f.start, f.end);
+  if (written.kind !== "ref" || written.name !== "Promise" || written.args.length !== 1) throw durableError("durable.returnType", [f.name], written.start, written.end);
   const t: Ref<TypeNode> = written.args[0]!;
   if (t.kind === "ref" && t.name === "void" && t.args.length === 0) return undefined;
   return cloneTypeNode(t);
@@ -263,21 +262,20 @@ function promised(f: Ref<Func>): TypeNode | undefined {
 // The body of `@durable` function `f`, lowered. `at` is the decorator.
 /** @throws {CompileError | Error} */
 export function durableBody(compilation: Mut<Compilation>, f: Ref<Func>, at: Ref<Expr>): Stmt[] {
-  if (!f.async || f.generator) throw durableError("'@durable' marks an async function, whose awaits it records", at.start, at.end);
+  if (!f.async || f.generator) throw durableError("durable.async", [], at.start, at.end);
   const body: Ref<Stmt[] | undefined> = f.body;
-  if (body === undefined) throw durableError("'@durable' marks a function with a body", at.start, at.end);
-  const wanted = `'${f.name}' takes its run first, a 'Durable' from std:durable, as in 'run: Durable': the run records each await`;
-  if (f.params.length === 0) throw durableError(wanted, f.start, f.end);
+  if (body === undefined) throw durableError("durable.body", [], at.start, at.end);
+  if (f.params.length === 0) throw durableError("durable.runFirst", [f.name], f.start, f.end);
   const first: Ref<Param> = f.params[0]!;
   const type: Ref<TypeNode | undefined> = first.type;
   const pattern: Ref<Pattern> = first.pattern;
-  if (pattern.kind !== "ident" || type === undefined || type.kind !== "ref" || type.name !== "Durable" || type.args.length > 0) throw durableError(wanted, first.start, first.end);
+  if (pattern.kind !== "ident" || type === undefined || type.kind !== "ref" || type.name !== "Durable" || type.args.length > 0) throw durableError("durable.runFirst", [f.name], first.start, first.end);
   const run = pattern.name;
   let given: string[] = [];
   for (let i: usize = 1; i < f.params.length; i++) {
     const p: Ref<Param> = f.params[i]!;
     const named: Ref<Pattern> = p.pattern;
-    if (named.kind !== "ident" || p.rest || p.optional || p.default !== undefined) throw durableError("a @durable function's arguments after its run are plain names, as in 'amount: i64': they are recorded as its first step", p.start, p.end);
+    if (named.kind !== "ident" || p.rest || p.optional || p.default !== undefined) throw durableError("durable.plainArgs", [], p.start, p.end);
     given.push(named.name);
   }
   let l: Lowering = { run, returns: promised(f), uses: names(body), handled: new Set<usize>() };
@@ -298,7 +296,7 @@ export function durableBody(compilation: Mut<Compilation>, f: Ref<Func>, at: Ref
   }
   append(out, lowerList(compilation, l, body, visible, undefined));
   const missed = stray(body, l.handled);
-  if (missed !== undefined) throw durableError("in a @durable function, an await is a statement of its own, recorded as a step: 'await f();', 'const x: T = await f();', 'x = await f();' or 'return await f();'", missed.start, missed.end);
+  if (missed !== undefined) throw durableError("durable.awaitStatement", [], missed.start, missed.end);
   let ends = false;
   if (body.length > 0) {
     const last: Ref<Stmt> = body[body.length - 1]!;

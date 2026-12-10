@@ -135,3 +135,76 @@ test("fishc dev swaps a changed handler in on a kept connection, keeps its state
   assert(code === 143, `fishc dev exited with ${code}`);
   removed(root);
 }, { timeout: 600_000 });
+
+// A server logging each request, with a route that panics.
+function panicking(port: i64): string {
+  return `async function main(): Promise<void> throws IoError {
+  let app = new Router();
+  app.get("/", async (_req) => {
+    console.log("seen the root");
+    return new Response("root\\n");
+  });
+  app.get("/boom", async (req) => {
+    const z: i64 = req.path.length as i64 - 5;
+    return new Response(String(10 / z));
+  });
+  const server = await serve({ port: ${port}, hostname: "127.0.0.1" }, app.handler());
+  await server.finished;
+}
+`;
+}
+
+// The whole answer to a GET of `path` on a connection of its own, or why there is none.
+async function fetched(port: i64, path: string): Promise<string> {
+  try {
+    const socket = await TcpStream.connect("127.0.0.1", port);
+    await socket.write(new TextEncoder().encode(`GET ${path} HTTP/1.1\r\nHost: dev.test\r\nConnection: close\r\n\r\n`));
+    const signal = AbortSignal.timeout(20000);
+    let got = "";
+    while (true) {
+      const more = await socket.read(65536, signal.clone());
+      if (more.length === 0) return got;
+      got += new TextDecoder().decode(more);
+    }
+  } catch (e) {
+    return `no answer to ${path}: ${e.message}`;
+  }
+}
+
+async function dashboard(err: string, port: i64): Promise<string> {
+  const f = await until(err, "[fishc] dashboard on http://127.0.0.1:");
+  if (f !== "") return f;
+  const root = await fetched(port, "/");
+  if (!root.includes("root\n")) return `the root answered:\n${root}`;
+  const boom = await fetched(port, "/boom");
+  if (!boom.startsWith("HTTP/1.1 500")) return `a panicking handler answered:\n${boom}`;
+  const page = await fetched(port, "/_fishc");
+  if (!page.includes("<title>fishc dev</title>")) return `the page:\n${page}`;
+  // A span line is written once its request has been answered, so the state is read until it shows.
+  const deadline = performance.now() + 20000;
+  while (true) {
+    const state = await fetched(port, "/_fishc/state");
+    const wanted = ['"routes":["GET /', '"GET /boom"', '"text":"seen the root"', '"panic":{"at":', "attempt to divide by zero", '"tasks":[{', 'url.path=\\"/boom\\"'];
+    const missing = wanted.filter((w) => !state.includes(w));
+    if (missing.length === 0) break;
+    if (performance.now() > deadline) return `the state lacks ${missing.join(", ")}:\n${state}`;
+    await sleep(200);
+  }
+  if (readOr(err).includes("span ")) return `a span reached the terminal:\n${readOr(err)}`;
+  return "";
+}
+
+test("fishc dev serves a dashboard of the app's routes, logs, spans, tasks and last panic", async () => {
+  const root = scratch("fish-dev-dash-");
+  const port: i64 = 40000 + Date.now() % 20000;
+  write(join(root, "main.fsh"), panicking(port));
+  const err = join(root, "dev.err");
+  write(err, "");
+  const child = spawned(["sh", "-c", `exec env -u OTEL_TRACES_EXPORTER -u OTEL_EXPORTER_OTLP_ENDPOINT "$0" dev main.fsh > /dev/null 2> ${JSON.stringify(err)}`, fishcPath()], root)!;
+  const failure = await dashboard(err, port);
+  child.kill("SIGTERM");
+  await child.exited;
+  spawnSync("pkill", ["-9", "-f", root]);
+  assert(failure === "", failure);
+  removed(root);
+}, { timeout: 600_000 });

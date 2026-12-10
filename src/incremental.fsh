@@ -8,7 +8,7 @@ import type { InstanceId } from "./arenas.fsh";
 import type { NodeSet } from "./nodes.fsh";
 import { benchOf } from "./benches.fsh";
 import { fuzzOf } from "./fuzz.fsh";
-import { hookOf, testOf } from "./tests.fsh";
+import { groupOf, hookOf, testOf } from "./tests.fsh";
 import type { Emitted } from "./emit.fsh";
 
 // What `fishc watch` keeps from one build for the next: the checked program, what its checker held
@@ -27,7 +27,8 @@ export type Kept = { checked: Checked; parts: CheckerParts; loaded: Loaded; cont
 export function loadedContents(loaded: Ref<Loaded>, looked: Ref<string[]>, manifest: string | undefined, manifestText: string | undefined, open: Ref<Map<string, string>>): Map<string, string | undefined> {
   let contents = new Map<string, string | undefined>();
   for (const m of loaded.modules) {
-    if (m.path.startsWith("std:")) continue;
+    // `build:` is made from its script, among `looked`, and the files its package lets it read.
+    if (m.path.startsWith("std:") || m.path === "build:") continue;
     contents.set(m.path.startsWith("dts:") ? m.path.slice(4) : m.path, m.src);
   }
   for (const f of looked) if (!contents.has(f)) contents.set(f, textIn(open, f));
@@ -68,7 +69,7 @@ export function reloaded(kept: Mut<Kept>, index: usize, text: string): { stateme
   parsed.statements.reverse();
   while (parsed.statements.length > 0) {
     const s = parsed.statements.pop()!;
-    if (testOf(s) === undefined && hookOf(s) === undefined && fuzzOf(s) === undefined && benchOf(s) === undefined) statements.push(s);
+    if (!groupOf(s) && testOf(s) === undefined && hookOf(s) === undefined && fuzzOf(s) === undefined && benchOf(s) === undefined) statements.push(s);
   }
   let linked = relinkedFile(kept.checked.tables.ids, kept.loaded, index, text, statements, false);
   if (linked.fallback !== undefined) return linked;

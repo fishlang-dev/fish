@@ -1,10 +1,10 @@
 import assert from "node:assert";
 import type { Tables } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, ClassNode, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type JsonAttributes, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -17,6 +17,12 @@ import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStm
 // than instantiated.
 export function isLifetime(p: Ref<TypeParam>): boolean {
   return p.constraint !== undefined && p.constraint.kind === "ref" && p.constraint.name === "Lifetime" && p.constraint.args.length === 0;
+}
+
+// A function or arrow written in a body that is a family of instances, one per call's type
+// arguments or comptime values, lifted out of the body around it.
+export function instantiated(f: Ref<{ typeParams: TypeParam[]; params: Param[] }>): boolean {
+  return f.typeParams.some((p) => !isLifetime(p)) || f.params.some((p) => p.comptime);
 }
 
 // Collects a class declaration's fields and builds the constructor it compiles to. A generic
@@ -40,21 +46,21 @@ type Declaring = {
 
 /** @throws {CompileError} */
 export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: string }>, name: string = node.name, scope: Map<string, Type> = new Map<string, Type>()): ClassId {
-  if (node.decorators.length > 0) throw unsupported("decorators", { start: node.decorators[0]!.start, end: node.decorators[0]!.end });
+  if (node.decorators.length > 0) throw unsupported("unsupported.decorators", { start: node.decorators[0]!.start, end: node.decorators[0]!.end });
   // A template is copied into each concrete class by the abstract class's one declaration, which a
   // generic class doesn't have.
-  if (node.abstract && node.typeParams.length > 0) throw unsupported("generic abstract classes", { start: node.start, end: node.end });
+  if (node.abstract && node.typeParams.length > 0) throw unsupported("unsupported.genericAbstractClasses", { start: node.start, end: node.end });
   if (node.extends !== undefined && node.extends.kind !== "ident" && !(node.extends.kind === "instantiation" && node.extends.expr.kind === "ident")) {
-    throw unsupported("base class expressions", { start: node.extends.start, end: node.extends.end });
+    throw unsupported("unsupported.baseClassExpressions", { start: node.extends.start, end: node.extends.end });
   }
   let constructors: Extract<ClassMember, { kind: "constructor" }>[] = [];
   for (const m of node.members) if (m.kind === "constructor") constructors.push({ ...m });
   const count = constructors.length;
   const second = count > 1 ? { start: constructors[1]!.start, end: constructors[1]!.end } : undefined;
   const ctor = constructors.shift();
-  if (ctor !== undefined && ctor.body === undefined && count > 1) throw unsupported("constructor overloads", { start: ctor.start, end: ctor.end });
-  if (second !== undefined) throw new CompileError("E0703", "a class can have only one constructor", second.start, second.end);
-  if (ctor !== undefined && ctor.body === undefined) throw unsupported("constructor overloads", { start: ctor.start, end: ctor.end });
+  if (ctor !== undefined && ctor.body === undefined && count > 1) throw unsupported("unsupported.constructorOverloads", { start: ctor.start, end: ctor.end });
+  if (second !== undefined) throw catalogued("E0703", "classes.oneConstructor", [], second.start, second.end);
+  if (ctor !== undefined && ctor.body === undefined) throw unsupported("unsupported.constructorOverloads", { start: ctor.start, end: ctor.end });
 
   const type = tables.typing.classType(name, scope.size > 0 ? { name: node.name, args: [...scope.values()] } : undefined);
   if (node.abstract) {
@@ -65,6 +71,22 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   if (node.derives !== undefined && node.derives.includes("C")) {
     let r = tables.typing.rec(type);
     r.c = true;
+    tables.typing.setRec(type, r);
+  }
+  const json: JsonAttributes[] = node.derives !== undefined ? jsonMarks(node.derives) : [];
+  if (json.length > 0) {
+    let r = tables.typing.rec(type);
+    r.json = json;
+    tables.typing.setRec(type, r);
+  }
+  if (node.derives !== undefined && node.derives.includes("Copy")) {
+    let r = tables.typing.rec(type);
+    r.copy = true;
+    tables.typing.setRec(type, r);
+  }
+  if (node.derives !== undefined && node.derives.includes("Hash")) {
+    let r = tables.typing.rec(type);
+    r.hash = true;
     tables.typing.setRec(type, r);
   }
   // A generic class's statics can't use its type parameters, so every instance shares one set.
@@ -86,7 +108,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
       continue;
     }
     if (m.kind === "staticBlock") {
-      if (node.typeParams.length > 0) throw unsupported("static blocks in generic classes", { start: m.start, end: m.end });
+      if (node.typeParams.length > 0) throw unsupported("unsupported.staticBlocksInGenericClasses", { start: m.start, end: m.end });
       continue;
     }
     if (m.kind !== "field") throw unsupported(memberForm(m.kind), { start: m.start, end: m.end });
@@ -98,12 +120,13 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
     const access = modifiers(m.modifiers, { start: m.start, end: m.end }, m.name);
     if (m.definite && m.init !== undefined) throw new CompileError("E0703", `'${m.name}' has an initializer, so it is assigned already; remove the '!'`, m.start, m.end);
     if (m.definite && m.type === undefined) throw new CompileError("E0104", `a field declared with '!' needs its type written, as in '${m.name}!: T'`, m.start, m.end);
-    if (m.type === undefined && m.init === undefined) throw new CompileError("E0104", `property '${m.name}' implicitly has an 'any' type; add a type annotation`, m.start, m.end);
+    if (m.type === undefined && m.init === undefined) throw catalogued("E0104", "resolve.propertyImplicitAny", [m.name], m.start, m.end);
     // An optional field is an Option, empty until assigned, and so is a `!` field.
     const init: Expr | undefined = m.init !== undefined ? cloneExpr(m.init) : m.optional || m.definite ? { id: nextId(tables.ids), kind: "null", start: m.start, end: m.end } : undefined;
     add(d, fieldOf(tables.ids, m.name, m.type !== undefined ? cloneTypeNode(m.type) : undefined, m.optional, init, access, m.modifiers.includes("readonly"), { start: m.start, end: m.end }, m.definite));
   }
-  if (d.methods.has(DISPOSE) && tables.typing.rec(type).c === true) throw new CompileError("E1007", "a '@c' struct can't have a '[Symbol.dispose]' method: C copies its values, so one would be disposed of twice", node.start, node.end);
+  if (d.methods.has(DISPOSE) && tables.typing.rec(type).c === true) throw catalogued("E1007", "classes.cStructDispose", [], node.start, node.end);
+  if (d.methods.has(DISPOSE) && tables.typing.rec(type).copy === true) throw catalogued("E1104", "classes.copyDispose", [], node.start, node.end);
   if (d.methods.has(DISPOSE)) {
     let r = tables.typing.rec(type);
     r.disposes = true;
@@ -118,7 +141,7 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   if (ctor !== undefined) {
     for (const p of ctor.params) {
       if (p.modifiers.length === 0) continue;
-      if (p.pattern.kind !== "ident") throw unsupported("destructuring patterns", { start: p.pattern.start, end: p.pattern.end });
+      if (p.pattern.kind !== "ident") throw unsupported("unsupported.destructuringPatterns", { start: p.pattern.start, end: p.pattern.end });
       // A defaulted one is lowered to an optional parameter under a hidden name; its field isn't.
       const field = writtenName(tables, p);
       const access = modifiers(p.modifiers, { start: p.start, end: p.end }, field);
@@ -130,28 +153,28 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   }
 
   for (const [field, f] of d.staticFields) {
-    if (d.statics.has(field) || d.statics.has(`get ${field}`) || d.statics.has(`set ${field}`)) throw new CompileError("E0402", `duplicate property '${field}'`, f.start, f.end);
+    if (d.statics.has(field) || d.statics.has(`get ${field}`) || d.statics.has(`set ${field}`)) throw catalogued("E0402", "expr.duplicateProperty", [field], f.start, f.end);
   }
   for (const key of d.statics.keys()) {
     const found = /^[gs]et (.*)$/.exec(key);
     const accessorName = found !== null ? found[1] : undefined;
     if (accessorName !== undefined && d.statics.has(accessorName)) {
       const m = tables.arenas.bodyOf(d.statics.get(accessorName)!);
-      throw new CompileError("E0402", `duplicate property '${accessorName}'`, m.start, m.end);
+      throw catalogued("E0402", "expr.duplicateProperty", [accessorName], m.start, m.end);
     }
   }
   for (const member of [...d.methods.keys(), ...d.getters.keys(), ...d.setters.keys()]) {
     const clash = d.fields.find((f) => f.name === member);
-    if (clash !== undefined) throw new CompileError("E0402", `duplicate property '${member}'`, clash.start, clash.end);
+    if (clash !== undefined) throw catalogued("E0402", "expr.duplicateProperty", [member], clash.start, clash.end);
     if (d.methods.has(member) && (d.getters.has(member) || d.setters.has(member))) {
       const m = tables.arenas.bodyOf(d.methods.get(member)!);
-      throw new CompileError("E0402", `duplicate property '${member}'`, m.start, m.end);
+      throw catalogued("E0402", "expr.duplicateProperty", [member], m.start, m.end);
     }
   }
   // An abstract accessor's pair must be abstract too, as in TypeScript.
   for (const a of d.abstracts) {
     const pair = tables.arenas.bodyOf(a.table === "getters" ? d.setters.get(a.name) : a.table === "setters" ? d.getters.get(a.name) : undefined);
-    if (pair !== undefined && pair.abstract === undefined) throw new CompileError("E0701", `a getter and a setter for '${a.name}' must both be abstract or neither`, a.start, a.end);
+    if (pair !== undefined && pair.abstract === undefined) throw catalogued("E0701", "classes.accessorsBothAbstract", [a.name], a.start, a.end);
   }
   // As in TypeScript, parameter properties are assigned before field initializers run.
   let initializers: Stmt[] = [];
@@ -247,7 +270,7 @@ function capturesThis(e: Ref<Expr>): boolean {
 }
 
 function selfCapture(at: Ref<Span>): CompileError {
-  return new CompileError("E0210", "this arrow uses 'this', so storing it in a field would leave the object holding a borrow of itself; make it a method, or keep the shared state in an 'Rc' the arrow captures", at.start, at.end);
+  return catalogued("E0210", "classes.arrowFieldThis", [], at.start, at.end);
 }
 
 function fieldOf(ids: Mut<Ids>, name: string, written: TypeNode | undefined, optional: boolean, init: Expr | undefined, access: Access, readonly: boolean, at: Ref<Span>, definite: boolean = false): FieldDecl {
@@ -272,15 +295,15 @@ export function cloneFieldDecl(f: Ref<FieldDecl>): FieldDecl {
 /** @throws {CompileError} */
 function staticField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "field" }>>, field: string) {
   const at = { start: m.start, end: m.end };
-  if (node.typeParams.length > 0) throw unsupported("static fields in generic classes", at);
-  if (!m.modifiers.includes("readonly")) throw new CompileError("E0706", `a static field that isn't 'readonly' would be a global that changes; declare it 'static readonly ${field}', whose value is computed while compiling, or hold an Atomic or a Lock in one`, m.start, m.end);
-  if (m.optional) throw unsupported("optional static fields", at);
-  if (m.definite) throw unsupported("definite assignment assertions", at);
+  if (node.typeParams.length > 0) throw unsupported("unsupported.staticFieldsInGenericClasses", at);
+  if (!m.modifiers.includes("readonly")) throw catalogued("E0706", "classes.staticFieldReadonly", [field], m.start, m.end);
+  if (m.optional) throw unsupported("unsupported.optionalStaticFields", at);
+  if (m.definite) throw unsupported("unsupported.definiteAssignmentAssertions", at);
   const blocks = node.members.some((x) => x.kind === "staticBlock");
-  if (m.init === undefined && !blocks) throw new CompileError("E0706", `a 'static readonly' field needs its value where it is declared, as in 'static readonly ${field} = ...'`, m.start, m.end);
-  if (m.init === undefined && m.type === undefined) throw new CompileError("E0706", `a 'static readonly' field a static block assigns needs its type written, as in 'static readonly ${field}: T;'`, m.start, m.end);
+  if (m.init === undefined && !blocks) throw catalogued("E0706", "classes.staticReadonlyNeedsValue", [field], m.start, m.end);
+  if (m.init === undefined && m.type === undefined) throw catalogued("E0706", "classes.staticBlockFieldType", [field], m.start, m.end);
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, field);
-  if (d.staticFields.has(field)) throw new CompileError("E0402", `duplicate property '${field}'`, m.start, m.end);
+  if (d.staticFields.has(field)) throw catalogued("E0402", "expr.duplicateProperty", [field], m.start, m.end);
   // A field a static block assigns reads its value from what the blocks give.
   const init: Expr = m.init !== undefined ? cloneExpr(m.init) : { id: nextId(tables.ids), kind: "member", object: { id: nextId(tables.ids), kind: "ident", name: staticBlockConst(node.name!), start: m.start, end: m.end }, name: field, optional: false, start: m.start, end: m.end };
   d.staticFields.set(field, { name: field, type: m.type !== undefined ? cloneTypeNode(m.type) : undefined, init, access, readonly: true, start: m.start, end: m.end });
@@ -291,16 +314,16 @@ function staticField(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring
 /** @throws {CompileError} */
 function abstractMember(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<ClassMember>) {
   const at = { start: m.start, end: m.end };
-  if (!node.abstract) throw new CompileError("E0701", "abstract members can only appear in an abstract class", m.start, m.end);
-  if (m.kind === "field") throw unsupported("abstract fields", at);
-  if (m.kind !== "method" && m.kind !== "get" && m.kind !== "set") throw unsupported(m.kind === "index" || m.kind === "staticBlock" ? memberForm(m.kind) : "abstract members", at);
+  if (!node.abstract) throw catalogued("E0701", "classes.abstractOutsideAbstractClass", [], m.start, m.end);
+  if (m.kind === "field") throw unsupported("unsupported.abstractFields", at);
+  if (m.kind !== "method" && m.kind !== "get" && m.kind !== "set") throw unsupported(m.kind === "index" || m.kind === "staticBlock" ? memberForm(m.kind) : "unsupported.abstractMembers", at);
   const name = spelledName(m);
-  if (m.modifiers.includes("static")) throw new CompileError("E0701", "'static' can't be used with 'abstract'", m.start, m.end);
-  if (m.modifiers.includes("private") || name.startsWith("#")) throw new CompileError("E0701", "an abstract member can't be private, since subclasses must implement it", m.start, m.end);
-  if (hasBody(m)) throw new CompileError("E0701", `'${name}' can't have a body because it is marked abstract`, m.start, m.end);
-  if (m.kind === "method" && m.optional) throw unsupported("optional methods", at);
-  if (m.kind === "method" && m.typeParams.length > 0) throw unsupported("generic abstract methods", at);
-  if (m.kind !== "set" && m.returnType === undefined) throw new CompileError("E0701", `'${name}' needs its return type written, since it is abstract and has no body to infer it from`, m.start, m.end);
+  if (m.modifiers.includes("static")) throw catalogued("E0701", "classes.staticAbstract", [], m.start, m.end);
+  if (m.modifiers.includes("private") || name.startsWith("#")) throw catalogued("E0701", "classes.abstractPrivate", [], m.start, m.end);
+  if (hasBody(m)) throw catalogued("E0701", "classes.abstractBody", [name], m.start, m.end);
+  if (m.kind === "method" && m.optional) throw unsupported("unsupported.optionalMethods", at);
+  if (m.kind === "method" && m.typeParams.length > 0) throw unsupported("unsupported.genericAbstractMethods", at);
+  if (m.kind !== "set" && m.returnType === undefined) throw catalogued("E0701", "classes.abstractReturnType", [name], m.start, m.end);
   const access = modifiers(m.modifiers.filter((x) => x !== "abstract" && x !== "async"), { start: m.start, end: m.end }, name);
   const table: Table = m.kind === "method" ? "methods" : m.kind === "get" ? "getters" : "setters";
   const kept = m.modifiers.filter((x) => x !== "abstract");
@@ -316,19 +339,19 @@ function abstractMember(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declar
 function accessor(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declaring>, m: Ref<Extract<ClassMember, { kind: "get" | "set" }>>): BodyId {
   const isStatic = m.modifiers.includes("static");
   const at = { start: m.start, end: m.end };
-  if (isStatic && node.typeParams.length > 0) throw unsupported("static accessors in generic classes", at);
+  if (isStatic && node.typeParams.length > 0) throw unsupported("unsupported.staticAccessorsInGenericClasses", at);
   if (typeof m.name !== "string") throw symbolKey(m.name);
   const name = m.name;
   const access = modifiers(m.modifiers.filter((x) => x !== "static"), { start: m.start, end: m.end }, name);
-  if (name === "constructor") throw new CompileError("E0705", "'constructor' can't be the name of an accessor", m.start, m.end);
-  if (m.body === undefined) throw unsupported("accessors without a body", at);
+  if (name === "constructor") throw catalogued("E0705", "classes.accessorConstructor", [], m.start, m.end);
+  if (m.body === undefined) throw unsupported("unsupported.accessorsWithoutBody", at);
   const key = isStatic ? `${m.kind} ${name}` : name;
   const taken = isStatic ? d.statics.has(key) : m.kind === "get" ? d.getters.has(key) : d.setters.has(key);
-  if (taken) throw new CompileError("E0705", `duplicate ${m.kind === "get" ? "getter" : "setter"} '${name}'`, m.start, m.end);
-  if (m.kind === "set" && m.params.length !== 1) throw new CompileError("E0705", "a setter takes exactly one parameter", m.start, m.end);
-  if (m.kind === "set" && m.returnType !== undefined) throw new CompileError("E0705", "a setter can't have a return type annotation", m.returnType.start, m.returnType.end);
+  if (taken) throw catalogued("E0705", m.kind === "get" ? "classes.duplicateGetter" : "classes.duplicateSetter", [name], m.start, m.end);
+  if (m.kind === "set" && m.params.length !== 1) throw catalogued("E0705", "classes.setterOneParam", [], m.start, m.end);
+  if (m.kind === "set" && m.returnType !== undefined) throw catalogued("E0705", "classes.setterReturnType", [], m.returnType.start, m.returnType.end);
   const first = firstParam(m.params);
-  if (isStatic && first !== undefined && first.pattern.kind === "ident" && first.pattern.name === "this") throw new CompileError("E0706", "a static accessor has no 'this'", first.start, first.end);
+  if (isStatic && first !== undefined && first.pattern.kind === "ident" && first.pattern.name === "this") throw catalogued("E0706", "classes.staticAccessorThis", [], first.start, first.end);
   const made = tables.arenas.addBody({
     id: nextId(tables.ids),
     name: `${d.name}.${isStatic ? "static " : ""}${m.kind} ${name}`,
@@ -362,13 +385,13 @@ function method(tables: Mut<Tables>, node: Ref<ClassNode & { name?: string }>, d
   if (typeof m.name !== "string") throw symbolKey(m.name);
   const name = m.name;
   const access = modifiers(m.modifiers.filter((x) => x !== "static" && x !== "async"), { start: m.start, end: m.end }, name);
-  if (m.optional) throw unsupported("optional methods", { start: m.start, end: m.end });
-  if (m.body === undefined) throw new CompileError("E0410", `'${name}' has no implementation; follow its overload signatures with a '${name}' method that has a body`, m.start, m.end);
-  if (name === "constructor") throw new CompileError("E0407", "'constructor' can't be the name of a method", m.start, m.end);
-  if (isStatic ? d.statics.has(name) : d.methods.has(name)) throw new CompileError("E0402", `duplicate method '${name}'`, m.start, m.end);
+  if (m.optional) throw unsupported("unsupported.optionalMethods", { start: m.start, end: m.end });
+  if (m.body === undefined) throw catalogued("E0410", "classes.noImplementation", [name], m.start, m.end);
+  if (name === "constructor") throw catalogued("E0407", "classes.methodConstructor", [], m.start, m.end);
+  if (isStatic ? d.statics.has(name) : d.methods.has(name)) throw catalogued("E0402", "classes.duplicateMethod", [name], m.start, m.end);
   const first = firstParam(m.params);
   const receiver = first !== undefined && first.pattern.kind === "ident" && first.pattern.name === "this" ? first : undefined;
-  if (receiver !== undefined && isStatic) throw new CompileError("E0706", "a static method has no 'this'", receiver.start, receiver.end);
+  if (receiver !== undefined && isStatic) throw catalogued("E0706", "resolve.staticNoThis", [], receiver.start, receiver.end);
   const rustName = tables.rust.names.get(m);
   if (name === DISPOSE || name === ASYNC_DISPOSE) disposerShape(m, receiver, rustName !== undefined, name === ASYNC_DISPOSE);
   let params: Param[] = [];
@@ -441,31 +464,32 @@ function disposerShape(m: Ref<Extract<ClassMember, { kind: "method" }>>, receive
   const extra = m.params.length > (receiver !== undefined ? 1 : 0);
   const promised = m.returnType !== undefined && m.returnType.kind === "ref" && m.returnType.name === "Promise" && m.returnType.args.length === 1 && isVoid(m.returnType.args[0]!);
   const gives = m.returnType !== undefined && !(awaited ? promised : isVoid(m.returnType));
+  // The key of the message saying what is wrong with it.
   let wrong: string | undefined = undefined;
   let at: Span = { start: m.start, end: m.end };
-  if (m.modifiers.includes("static")) wrong = "can't be static, since it disposes one instance";
-  else if (!awaited && m.modifiers.includes("async")) wrong = "can't be async, since a drop doesn't wait";
-  else if (awaited && !m.modifiers.includes("async")) wrong = "is async, since 'await using' awaits it";
-  else if (m.generator) wrong = "can't be a generator";
-  else if (foreign) wrong = awaited ? "can't be a Rust method" : "can't be a Rust method, since Rust's own Drop runs for a Rust type";
-  else if (m.typeParams.length > 0) wrong = "takes no type parameters, since nothing calls it with any";
+  if (m.modifiers.includes("static")) wrong = "classes.disposerStatic";
+  else if (!awaited && m.modifiers.includes("async")) wrong = "classes.disposerAsync";
+  else if (awaited && !m.modifiers.includes("async")) wrong = "classes.disposerNotAsync";
+  else if (m.generator) wrong = "classes.disposerGenerator";
+  else if (foreign) wrong = awaited ? "classes.disposerRust" : "classes.disposerRustDrop";
+  else if (m.typeParams.length > 0) wrong = "classes.disposerTypeParams";
   else if (extra) {
-    wrong = "takes no parameters, since nothing calls it with any";
+    wrong = "classes.disposerParams";
     const last = m.params.length - 1;
     at = { start: m.params[last]!.start, end: m.params[last]!.end };
   } else if (!awaited && m.throws !== undefined) {
-    wrong = "can't throw, since a drop has nowhere to send an error; handle it inside";
+    wrong = "classes.disposerThrows";
     at = { start: m.throws.start, end: m.throws.end };
   } else if (receiver !== undefined && owns(receiver)) {
-    wrong = awaited ? "borrows the instance, which its scope still holds, so it can't take 'this: Own<this>'" : "borrows the instance being dropped, so it can't take 'this: Own<this>'";
+    wrong = awaited ? "classes.disposerOwnsHeld" : "classes.disposerOwns";
     at = { start: receiver.start, end: receiver.end };
   } else if (gives) {
-    wrong = awaited ? "returns 'Promise<void>'" : "returns nothing";
+    wrong = awaited ? "classes.disposerReturnsPromise" : "classes.disposerReturnsNothing";
     at = { start: m.returnType!.start, end: m.returnType!.end };
   }
   if (wrong === undefined) return;
   const shape = awaited ? "'async [Symbol.asyncDispose](this: Mut<this>): Promise<void> { ... }'" : "'[Symbol.dispose](this: Mut<this>): void { ... }'";
-  throw new CompileError("E0710", `a '${awaited ? ASYNC_DISPOSE : DISPOSE}' method ${wrong}; write it as ${shape}`, at.start, at.end);
+  throw catalogued("E0710", wrong, [awaited ? ASYNC_DISPOSE : DISPOSE, shape], at.start, at.end);
 }
 
 // As in TypeScript, a static member can't name the class's type parameters, only its own.
@@ -474,7 +498,7 @@ function classParamIn(node: Ref<ClassNode>, m: Ref<Extract<ClassMember, { kind: 
   let outer = new Set<string>();
   for (const p of node.typeParams) outer.add(p.name);
   const used = classParamUse({ of: "classMember", node: m }, outer, new Set<string>());
-  if (used !== undefined) throw new CompileError("E0706", `a static method can't use the class's type parameter '${used.name}'; give the method its own, as in 'static ${typeof m.name === "string" ? m.name : ""}<${used.name}>(...)'`, used.start, used.end);
+  if (used !== undefined) throw catalogued("E0706", "classes.staticMethodTypeParam", [used.name, typeof m.name === "string" ? m.name : ""], used.start, used.end);
 }
 
 // Where a node names one of `outer` that isn't `hidden`. A function inside declaring its own type
@@ -519,7 +543,7 @@ function namesClass(ids: Mut<Ids>, rewrites: Mut<Rewrites>, node: Ref<ClassNode 
 
 /** @throws {CompileError} */
 function add(d: Mut<Declaring>, f: FieldDecl): void {
-  if (d.fields.some((other) => other.name === f.name)) throw new CompileError("E0402", `duplicate property '${f.name}'`, f.start, f.end);
+  if (d.fields.some((other) => other.name === f.name)) throw catalogued("E0402", "expr.duplicateProperty", [f.name], f.start, f.end);
   d.fields.push(f);
 }
 
@@ -621,7 +645,7 @@ export function extend(tables: Mut<Tables>, classId: ClassId, baseId: ClassId, g
     const of = tables.arenas.classOf(b);
     for (const f of c.fields) {
       if (of.fields.some((g) => g.name === f.name)) {
-        throw new CompileError("E0704", `'${f.name}' is already a field of '${tables.typing.rec(of.type).name}'; with 'extends' as embedding it would be a second, separate field, so set it in the constructor after 'super(...)' instead, as in 'this.${f.name} = ...'`, f.start, f.end);
+        throw catalogued("E0704", "classes.fieldInBase", [f.name, tables.typing.rec(of.type).name], f.start, f.end);
       }
     }
   }
@@ -719,7 +743,7 @@ function superAt(tables: Ref<Tables>, ctorId: BodyId, preludeLength: usize): usi
   let at = preludeLength;
   while (at < ctor.body.length && tables.prologues.has(ctor.body[at]!)) at++;
   if (at >= ctor.body.length || !callsSuper(ctor.body[at]!)) {
-    throw new CompileError("E0703", "a derived class's constructor must start with 'super(...)'", ctor.start, ctor.end);
+    throw catalogued("E0703", "classes.superFirst", [], ctor.start, ctor.end);
   }
   return at - preludeLength;
 }
@@ -742,7 +766,7 @@ export function markLive(tables: Mut<Tables>, classId: ClassId): void {
       const theirs = tables.arenas.classOf(b).methods.get(DISPOSE);
       if (theirs === undefined || tables.arenas.bodyOf(theirs).template !== true) continue;
       const at = tables.arenas.bodyOf(own);
-      throw new CompileError("E0704", `'${tables.typing.rec(c.type).name}' can't declare a '[Symbol.dispose]' method: the one '${tables.typing.rec(tables.arenas.classOf(b).type).name}' declares reaches an abstract member, so each subclass runs its own copy of it, which this would replace; dispose in the abstract member it calls instead`, at.start, at.end);
+      throw catalogued("E0704", "classes.disposeOverTemplate", [tables.typing.rec(c.type).name, tables.typing.rec(tables.arenas.classOf(b).type).name], at.start, at.end);
     }
   }
   if (c.base !== undefined && tables.typing.disposable(tables.arenas.classOf(c.base).type)) return;
@@ -936,7 +960,7 @@ export function checkOverrides(arenas: Ref<Arenas>, typing: Ref<Typing>, c: Ref<
     for (const entry of own) {
       const name = entry[0];
       const m = arenas.bodyOf(entry[1]);
-      if (info.fields.some((f) => f.name === name)) throw new CompileError("E0704", `'${name}' is already a field of '${base}'`, m.start, m.end);
+      if (info.fields.some((f) => f.name === name)) throw catalogued("E0704", "classes.alreadyField", [name, base], m.start, m.end);
       if (!info.methods.has(name) && !info.getters.has(name) && !info.setters.has(name)) continue;
       // A template reaches the override, through the copy this class gets. A base's own code
       // calling one reaches its own copy, and through it the base's member.
@@ -973,13 +997,13 @@ export function checkOverrides(arenas: Ref<Arenas>, typing: Ref<Typing>, c: Ref<
         }
       }
       if (via === name) {
-        throw new CompileError(
-          "E0704", `overriding '${name}' is an error here: '${base}' reaches it through 'this', and with 'extends' as embedding that would still run '${base}.${name}'; extract an interface instead`,
+        throw catalogued(
+          "E0704", "classes.overrideThroughThis", [name, base],
           m.start, m.end);
       }
       if (via !== undefined) {
-        throw new CompileError(
-          "E0704", `overriding '${name}' is an error here: '${base}' calls 'this.${via}', which reaches '${name}', and with 'extends' as embedding the copy of '${via}' in '${base}' would still run '${base}.${name}'; extract an interface instead`,
+        throw catalogued(
+          "E0704", "classes.overrideThroughMember", [name, base, via],
           m.start, m.end);
       }
     }
@@ -991,9 +1015,9 @@ export function checkOverrides(arenas: Ref<Arenas>, typing: Ref<Typing>, c: Ref<
 export function checkOverrideModifiers(arenas: Ref<Arenas>, typing: Ref<Typing>, c: Ref<ClassInfo>): void {
   const name = typing.rec(c.type).name;
   for (const o of c.overrides) {
-    if (c.baseName === undefined && c.embedded === undefined) throw new CompileError("E0704", `'${o.name}' can't be marked 'override': class '${name}' doesn't extend another class`, o.start, o.end);
+    if (c.baseName === undefined && c.embedded === undefined) throw catalogued("E0704", "classes.overrideNoBase", [o.name, name], o.start, o.end);
     if (!hasMember(arenas, c, o)) {
-      throw new CompileError("E0704", `'${o.name}' can't be marked 'override': '${c.embedded !== undefined ? c.embedded : (c.baseName ?? "")}' has no ${o.static ? "static " : ""}member '${o.name}' for it to replace`, o.start, o.end);
+      throw catalogued("E0704", o.static ? "classes.overrideNoStaticMember" : "classes.overrideNoMember", [o.name, c.embedded !== undefined ? c.embedded : (c.baseName ?? "")], o.start, o.end);
     }
   }
 }
@@ -1046,13 +1070,13 @@ function checkAbstracts(arenas: Ref<Arenas>, typing: Ref<Typing>, classId: Class
       if (!missing.includes(named)) missing.push(named);
     }
   }
-  if (missing.length > 0) throw new CompileError("E0701", `class '${typing.rec(c.type).name}' must implement the abstract ${missing.join(", ")}`, c.node.start, c.node.end);
+  if (missing.length > 0) throw catalogued("E0701", "classes.missingAbstract", [typing.rec(c.type).name, missing.join(", ")], c.node.start, c.node.end);
   for (let i: usize = 1; i < chain.length; i++) {
     const b = arenas.classOf(chain[i]!);
     for (const a of b.abstracts) {
       const f = inherited(arenas, c, a.table, a.name)!;
       if (f.abstract !== true && (f.access === "private" || (f.access === "protected" && a.access === "public"))) {
-        throw new CompileError("E0701", `'${a.name}' implements a ${a.access} abstract member of '${typing.rec(b.type).name}', so it must be ${a.access === "public" ? "public" : "public or protected"}`, f.start, f.end);
+        throw catalogued("E0701", a.access === "public" ? "classes.implementsPublic" : "classes.implementsProtected", [a.name, typing.rec(b.type).name], f.start, f.end);
       }
     }
   }
@@ -1284,10 +1308,10 @@ function markTemplates(tables: Mut<Tables>, classId: ClassId): void {
   let early: string | undefined = undefined;
   for (const n of names) if (early === undefined && usesOnThis(constructor.body, n, true)) early = n;
   if (early !== undefined) {
-    throw new CompileError("E0701", `'${tables.typing.rec(c.type).name}' can't reach its abstract member '${early}' while it is being constructed, since the subclass that implements it isn't built yet`, constructor.start, constructor.end);
+    throw catalogued("E0701", "classes.abstractReachedInConstructor", [tables.typing.rec(c.type).name, early], constructor.start, constructor.end);
   }
   if (thisEscapes(constructor.body)) {
-    throw new CompileError("E0701", `'${tables.typing.rec(c.type).name}' is abstract, so its constructor can't hand 'this' on as a value: the subclass being built isn't finished yet`, constructor.start, constructor.end);
+    throw catalogued("E0701", "classes.abstractThisInConstructor", [tables.typing.rec(c.type).name], constructor.start, constructor.end);
   }
 }
 
@@ -1339,7 +1363,7 @@ function usesOnThisIn(root: AnyNode, name: string, viaSuper: boolean): boolean {
 export function mutates(p: Ref<Param>): boolean {
   if (wraps(p, "Mut") || wraps(p, "Own")) return true;
   if (wraps(p, "Ref") || changesWithin(p)) return false;
-  throw unsupported("receivers other than 'this: Ref<this>', 'this: Mut<this>' and 'this: Own<this>'", { start: p.start, end: p.end });
+  throw unsupported("unsupported.receiversOtherThanThisRefThis", { start: p.start, end: p.end });
 }
 
 // `this: Cell<this>`, which only std may write: the method changes the object, as a `Cell` is
@@ -1373,11 +1397,11 @@ function assignField(ids: Mut<Ids>, name: string, value: Expr, at: Ref<Span>): S
 /** @throws {CompileError} */
 function modifiers(written: Ref<Modifier[]>, at: Span, name: string): Access {
   const other = written.find((m) => m !== "public" && m !== "private" && m !== "protected" && m !== "readonly" && m !== "override");
-  if (other !== undefined) throw unsupported(`'${other}' modifiers`, at);
+  if (other !== undefined) throw unsupported("unsupported.modifiers", at, [other]);
   const list = written.filter((m) => m !== "readonly" && m !== "override");
-  if (list.length > 1) throw new CompileError("E0709", "a member can have only one accessibility modifier", at.start, at.end);
+  if (list.length > 1) throw catalogued("E0709", "classes.oneAccessibility", [], at.start, at.end);
   if (name.startsWith("#") && list.length > 0) {
-    throw new CompileError("E0709", "an accessibility modifier can't be used with a private identifier", at.start, at.end);
+    throw catalogued("E0709", "classes.accessibilityPrivateName", [], at.start, at.end);
   }
   if (name.startsWith("#")) return "private";
   const first = list.length > 0 ? list[0] : undefined;
@@ -1439,9 +1463,9 @@ function setIn(c: Mut<ClassInfo>, table: Table, name: string, id: BodyId): void 
   else c.setters.set(name, id);
 }
 
-// What each kind of class member besides a field and the constructor is called when rejected.
+// The message rejecting each kind of class member besides a field and the constructor, by its key.
 function memberForm(kind: ClassMember["kind"]): string {
-  return kind === "index" ? "index signatures" : "static blocks";
+  return kind === "index" ? "unsupported.indexSignatures" : "unsupported.staticBlocks";
 }
 
 // Whether a type is written `T | undefined`, spelling out its `undefined` beside other members.
@@ -1505,7 +1529,7 @@ export function staticBlocks(ids: Mut<Ids>, node: Ref<ClassNode>, className: str
   });
   rebuiltStmts(blocks, rewrites);
   for (const f of fields) {
-    if (!assigned.has(f.name)) throw new CompileError("E0706", `a 'static readonly' field needs its value where it is declared, as in 'static readonly ${f.name} = ...', or assigned in a static block`, f.start, f.end);
+    if (!assigned.has(f.name)) throw catalogued("E0706", "classes.staticReadonlyUnassigned", [f.name], f.start, f.end);
   }
   const at = { start: node.start, end: node.end };
   let body: Stmt[] = [];
@@ -1520,4 +1544,24 @@ export function staticBlocks(ids: Mut<Ids>, node: Ref<ClassNode>, className: str
   if (fields.length === 0) return { body, gives: false };
   body.push({ id: nextId(ids), kind: "return", value: { id: nextId(ids), kind: "object", props, ...at }, ...at });
   return { body, gives: true };
+}
+
+// What the `json <attribute> <field> <argument>` marks `@json.rename`, `@json.skip` and
+// `@json.default` left among what a class derives say, by field.
+function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
+  let out: JsonAttributes[] = [];
+  for (const mark of derives) {
+    if (!mark.startsWith("json ")) continue;
+    const parts = mark.split(" ");
+    const attribute = parts[1]!;
+    const field = parts[2]!;
+    const argument = parts.slice(3).join(" ");
+    let at: usize = 0;
+    while (at < out.length && out[at]!.field !== field) at++;
+    if (at === out.length) out.push({ field });
+    if (attribute === "rename") out[at]!.key = argument;
+    else if (attribute === "skip") out[at]!.skip = true;
+    else out[at]!.fallback = argument;
+  }
+  return out;
 }

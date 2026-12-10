@@ -3,7 +3,7 @@ import { type InstanceId } from "./arenas.fsh";
 import { STD_BASE } from "./std.fsh";
 import { stdModuleAt } from "./program.fsh";
 import { crossed as rustCrossing, rustClassOf } from "./rust.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued } from "./diag.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
@@ -388,7 +388,7 @@ export class Transfers<H extends CodegenHost> {
       for (const t of targets) {
         if (!this.host.moveOnly(t) || !this.host.tables.typing.fits(whole, t)) continue;
         if (this.leavesFields(whole, t) && this.leavesAny(whole, t)) {
-          this.host.deferred(new CompileError("E0801", `converting a '${this.host.tables.typing.show(from)}' to a '${this.host.tables.typing.show(to)}', which keeps only some fields of a value that is never copied, is not supported yet; check which member it holds first, then convert that`, e.start, e.end));
+          this.host.deferred(catalogued("E0801", "transfers.partOfNeverCopied", [this.host.tables.typing.show(from), this.host.tables.typing.show(to)], e.start, e.end));
           return;
         }
         this.partOfMember(e, whole, t);
@@ -1270,6 +1270,18 @@ export class Transfers<H extends CodegenHost> {
     const label2 = this.host.label();
     this.host.startBlock(label2);
     return (type !== undefined ? "undef" : undefined);
+  }
+
+  // Whether a method call is a link of an optional chain, reading its receiver through an Option.
+  linkedCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): boolean {
+    return e.callee.kind === "member" && this.host.unwraps(e.callee.object);
+  }
+
+  // What a builtin's call made, `v` of `type`, as the call's own type: in an optional chain, the
+  // chain's Option of it, which `link` gives when the receiver is there.
+  chained(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, v: string | undefined, type: Type): string | undefined {
+    if (v === undefined || v === "" || !this.linkedCall(e) || !this.host.cur().types.has(e)) return v;
+    return this.host.convert(v, type, this.host.cur().types.get(e)!);
   }
 
   // A link of an optional chain: empty when the Option it reads through is, and otherwise

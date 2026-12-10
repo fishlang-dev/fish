@@ -1,8 +1,10 @@
 // case: spread_argument
+// error: a spread argument fills only a rest parameter
+function f(a: i64, b: i64): i64 { return a + b; }
 function main() {
-  print(...[1])
+  const xs = [1, 2];
+  console.log(f(...xs));
 }
-// error: '...' spreads into an array literal, or as an argument into a rest parameter
 // case: spread_arrays
 // expect: 1,2,3,1,2 2
 // expect: 1 9 3
@@ -70,8 +72,92 @@ function main() {
   console.log([...zs, setFirst(zs)].join());
 }
 // case: spread_push
-// error: '...' spreads into an array literal, or as an argument into a rest parameter
-function main() { let xs = [1]; const ys = [2, 3]; xs.push(...ys); }
+// expect: 1,2,3,4 2,3
+// expect: 0,5,1,2,3,4
+// expect: 0,5,1,2,3,4,0,5,1,2,3,4
+// expect: a,b,c,x,y 0
+// expect: m,a
+function main() {
+  let xs = [1];
+  const ys = [2, 3];
+  xs.push(...ys, 4);
+  console.log(xs.join(), ys.join());
+  xs.unshift(0, ...[5]);
+  console.log(xs.join());
+  xs.push(...xs);
+  console.log(xs.join());
+  let words = ["a", "b"];
+  const none: string[] = [];
+  words.push(..."c", ...new Set(["x", "y"]), ...none);
+  console.log(words.join(), none.length);
+  let front = ["a"];
+  front.unshift(..."m");
+  console.log(front.join());
+}
+// case: spread_push_owned
+// expect: 3 a b c
+// expect: 2
+class Item { name: string; constructor(name: string) { this.name = name; } clone(): Item { return new Item(this.name); } }
+function main() {
+  let items = [new Item("a")];
+  const more = [new Item("b"), new Item("c")];
+  items.push(...more);
+  console.log(items.length, items[0].name, items[1].name, items[2].name);
+  console.log(more.length);
+}
+// case: spread_push_wrong_type
+// error: type 'string' is not assignable to type 'i64'
+function main() { let xs = [1]; const ys = ["a"]; xs.push(...ys); }
+// case: spread_push_const
+// error: cannot push to 'xs' because it is a constant
+function main() { const xs = [1]; const ys = [2]; xs.push(...ys); }
+// case: spread_math
+// expect: 9 1 9.5 -2
+// expect: 7 -Infinity Infinity
+// expect: NaN 3
+function main() {
+  const xs = [4, 9, 1];
+  const fs: f64[] = [1.5, 9.5, -2];
+  const none: f64[] = [];
+  console.log(Math.max(...xs), Math.min(...xs), Math.max(...fs), Math.min(...fs));
+  console.log(Math.max(...xs.slice(1, 1), 7), Math.max(...none), Math.min(...none));
+  const odd: f64[] = [1, Number.NaN, 3];
+  console.log(Math.max(...odd), Math.max(...[3]));
+}
+// case: spread_math_empty
+// panic: 'Math.max' of no numbers
+function main() {
+  const xs: i64[] = [];
+  console.log(Math.max(...xs));
+}
+// case: spread_math_strings
+// error: 'Math.max' takes numbers, not 'string'
+function main() { const xs = ["a"]; console.log(Math.max(...xs)); }
+// case: spread_print
+// expect: a b c
+// expect: 1 2 3 x
+// expect: x 1 2
+// expect: x y
+// expect: 
+// expect: [ 1 ] [ 2, 3 ]
+// expect: h i
+// expect: true false
+// stderr: e 1 2
+function main() {
+  const xs = ["a", "b", "c"];
+  const ns = [1, 2];
+  const none: i64[] = [];
+  console.log(...xs);
+  console.log(...ns, 3, "x");
+  console.log("x", ...none, ...ns);
+  console.log(...none, "x", ...none, "y", ...none);
+  console.log(...none);
+  const nested = [[1], [2, 3]];
+  console.log(...nested);
+  print(..."hi");
+  console.log(...[true, false]);
+  console.error("e", ...ns);
+}
 // case: spread_wider
 // error: type 'string' is not assignable to type 'i64'
 function main() { const xs = ["a"]; const ys: i64[] = [...xs]; }

@@ -10,6 +10,10 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   const jar = init !== null && init.cookieJar !== null ? init.cookieJar!.clone() : null;
   let req = __urlFetchRequest(input, init);
   if (!req.__streaming()) await req.__drain();
+  const taping = __fetchTapeMode();
+  if (taping === 1) return __fetchReplay(req.method.clone(), req.url.clone());
+  const method = req.method.clone();
+  const asked = req.url.clone();
   const to = __urlFetchAddress(req.url);
   let traced = __traceFetch(req.method.clone(), to.url.clone(), to.host.clone(), to.port);
   const parent = __traceHeader(traced);
@@ -18,12 +22,161 @@ async function fetch(input: string | Request | URL, init?: RequestInit): Promise
   try {
     let res = await __fetchFollow(req, unix, ca, keep, jar);
     __fetchDecode(res);
+    if (taping === 2) {
+      if (res.__streamed()) {
+        const whole = await res.bytes();
+        res.__setBody(whole);
+      }
+      __fetchRecord(method, asked, res);
+    }
     __traceFetched(traced, res.status);
     return res;
   } catch (e) {
     __traceDone(traced, e.message);
     throw e;
   }
+}
+
+// One exchange a cassette holds: the request's method and URL, the URL the response came from,
+// and the response, its body as text or, when it isn't UTF-8, as base64. Request headers and
+// bodies are never kept.
+type __FetchExchange = { method: string; url: string; final: string; status: i64; statusText: string; headers: string[][]; body: string; base64: boolean };
+
+// What a cassette scrubs before keeping an exchange: secret values wherever they appear, and the
+// values of the response headers and URL query parameters named, in lowercase.
+type __FetchScrub = { secrets: string[]; headers: string[]; params: string[] };
+
+// The cassette std:cassette put in: recording, or replaying the exchanges it read, each at most
+// once and in order.
+type __FetchTape = { path: string; recording: boolean; exchanges: __FetchExchange[]; played: boolean[]; scrub: __FetchScrub };
+
+// At most one cassette, lazy as the connection pool is.
+const __fetchTapes = lazy(() => new Lock<__FetchTape[]>([]));
+
+// Puts a cassette in, or gives false when one already is.
+function __fetchTapeStart(tape: __FetchTape): boolean {
+  return __fetchTapes.update((t): boolean => {
+    if (t.length > 0) return false;
+    t.push(tape);
+    return true;
+  });
+}
+
+// Takes the cassette out, or gives null when none is in.
+function __fetchTapeStop(): __FetchTape | null {
+  return __fetchTapes.update((t) => t.pop());
+}
+
+// 0 with no cassette in, 1 replaying one, 2 recording one.
+function __fetchTapeMode(): i64 {
+  return __fetchTapes.update((t): i64 => t.length === 0 ? 0 : t[0].recording ? 2 : 1);
+}
+
+// The first exchange not yet replayed with the request's method and scrubbed URL, as a Response.
+// The error names the scrubbed URL, so a secret in it isn't printed either.
+function __fetchReplay(method: string, url: string): Response throws IoError {
+  const found = __fetchTapes.update((t): __FetchExchange | string => {
+    if (t.length === 0) return "can't fetch '" + url + "': its cassette was taken out";
+    const key = __fetchScrubbedUrl(t[0].scrub, url);
+    for (let i: usize = 0; i < t[0].exchanges.length; i++) {
+      if (!t[0].played[i] && t[0].exchanges[i].method === method && t[0].exchanges[i].url === key) {
+        t[0].played[i] = true;
+        return t[0].exchanges[i].clone();
+      }
+    }
+    return "can't fetch '" + key + "': the cassette '" + t[0].path + "' has no recorded " + method + " of it left to replay; delete the cassette to record it again";
+  });
+  if (typeof found === "string") throw new IoError(found);
+  let headers = new Headers();
+  for (const pair of found.headers) if (pair.length === 2) headers.append(pair[0], pair[1]);
+  let bytes: u8[] = [];
+  if (found.base64) {
+    try {
+      bytes = u8.fromBase64(found.body);
+    } catch (e) {
+      throw new IoError("can't replay " + method + " '" + found.url + "': its recorded body isn't valid base64");
+    }
+  } else bytes = new TextEncoder().encode(found.body);
+  let res = new Response(bytes, { status: found.status, statusText: found.statusText, headers });
+  res.url = found.final.clone();
+  res.redirected = found.final !== found.url;
+  return res;
+}
+
+// Keeps a response fetch gave, scrubbed, in the cassette being recorded.
+function __fetchRecord(method: string, url: string, res: Ref<Response>): void {
+  const scrub = __fetchTapes.update((t): __FetchScrub | null => t.length === 0 ? null : { secrets: t[0].scrub.secrets.clone(), headers: t[0].scrub.headers.clone(), params: t[0].scrub.params.clone() });
+  if (scrub === null) return;
+  let headers: string[][] = [];
+  for (const [name, value] of res.headers.entries()) headers.push([name, scrub.headers.includes(name) ? "[scrubbed]" : __fetchScrubbed(scrub, value)]);
+  const bytes = res.__bytes();
+  const text = new TextDecoder().decode(bytes);
+  const back = new TextEncoder().encode(text);
+  let utf8 = back.length === bytes.length;
+  for (let i: usize = 0; utf8 && i < back.length; i++) utf8 = back[i] === bytes[i];
+  const one: __FetchExchange = { method: method, url: __fetchScrubbedUrl(scrub, url), final: __fetchScrubbedUrl(scrub, res.url.clone()), status: res.status, statusText: __fetchScrubbed(scrub, res.statusText.clone()), headers: headers, body: utf8 ? __fetchScrubbed(scrub, text) : bytes.toBase64(), base64: !utf8 };
+  __fetchTapes.update((t) => {
+    if (t.length === 0) return;
+    t[0].exchanges.push(one);
+    t[0].played.push(true);
+  });
+}
+
+// Text with every secret replaced by [scrubbed].
+function __fetchScrubbed(scrub: Ref<__FetchScrub>, text: string): string {
+  let out = text;
+  for (const secret of scrub.secrets) if (secret.length > 0) out = out.replaceAll(secret, "[scrubbed]");
+  return out;
+}
+
+// A URL scrubbed: the values of the query parameters named, then every secret.
+function __fetchScrubbedUrl(scrub: Ref<__FetchScrub>, url: string): string {
+  const at = url.indexOf("?");
+  if (at < 0) return __fetchScrubbed(scrub, url);
+  let parts: string[] = [];
+  for (const pair of url.slice(at + 1).split("&")) {
+    const eq = pair.indexOf("=");
+    const name = (eq < 0 ? pair : pair.slice(0, eq)).toLowerCase();
+    parts.push(eq >= 0 && scrub.params.includes(name) ? pair.slice(0, eq + 1) + "[scrubbed]" : pair);
+  }
+  return __fetchScrubbed(scrub, url.slice(0, at + 1) + parts.join("&"));
+}
+
+// What a typed router client's method throws: the status a request was answered with and the text
+// it came with, or status 0 and why when no answer came or it wasn't the JSON its type reads.
+class ClientError extends Error {
+  status: i64;
+  body: string;
+  constructor(status: i64, body: string) {
+    super(status === 0 ? body : "request failed with " + String(status) + ": " + body);
+    this.name = "ClientError";
+    this.status = status;
+    this.body = body;
+  }
+}
+
+// A typed router client's request: `path` below `base`, with a JSON body when there is one,
+// answered ok or thrown as a ClientError.
+async function __routerClientSend(base: string, method: string, path: string, body: string | null): Promise<Response> throws ClientError {
+  let headers = new Headers();
+  if (body !== null) headers.set("content-type", "application/json");
+  const init: RequestInit = body === null ? { method, headers } : { method, headers, body };
+  let res: Response;
+  try {
+    res = await fetch((base.endsWith("/") ? base.slice(0, -1) : base) + path, init);
+  } catch (e) {
+    throw new ClientError(0, e.message);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ClientError(res.status, text);
+  }
+  return res;
+}
+
+// A path parameter as one segment, as encodeURIComponent writes it.
+function __routerClientSegment(value: string): string {
+  return __urlEncoded(value, "component");
 }
 
 // fetch's exchanges for a request whose body is whole: one, and one more for each redirect
@@ -223,7 +376,8 @@ function __urlFetchRequest(input: string | Request | URL, init?: RequestInit): R
     const m = init.method;
     if (m !== null) req.method = m.toUpperCase();
     const h = init.headers;
-    if (h !== null) req.headers = h;
+    if (h instanceof Headers) req.headers = h;
+    else if (h !== null) req.headers = new Headers(h);
     const b = init.body;
     if (b !== null) req.__setBody(b);
     const s = init.signal;

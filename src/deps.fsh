@@ -1,16 +1,18 @@
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { globMatches } from "./reads.fsh";
 
 // The dependencies a project's package.json names, sorted by what a port to Fish does with them:
 // replace them with Fish's std, wait for a planned feature that replaces them, give up on native
-// addons, or bring pure JavaScript and TypeScript across. Only the installed copies are read.
+// addons, or bring pure JavaScript and TypeScript across. Only the installed copies are read. An
+// npm workspace root's members, found from its `workspaces` globs, add their own dependencies.
 
 export type Group = "std" | "planned" | "native" | "pure" | "unknown";
 export type Dependency = {
   name: string; version: string; dev: boolean; group: Group; kind: "native" | "pure" | "unknown";
   equivalent?: { name: string; planned: boolean };
 };
-export type Dependencies = { counts: Record<Group, usize>; list: Dependency[]; problem?: string };
+export type Dependencies = { counts: Record<Group, usize>; list: Dependency[]; problem?: string; workspaces?: usize };
 
 // What replaces a package: Fish's std, or a planned feature named by its title.
 type Equivalent = { name: string; planned: boolean };
@@ -59,10 +61,16 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["pg", "postgres"], IN_STD("the postgres module's Pool"));
   add(m, ["mysql", "mysql2"], IN_STD("std:mysql's Pool"));
   add(m, ["better-sqlite3", "sqlite3"], IN_STD("std:sqlite's Database"));
+  add(m, ["lmdb", "node-lmdb", "level", "classic-level", "leveldown"], IN_STD("std:kv's KvStore"));
+  add(m, ["minisearch", "lunr", "flexsearch", "elasticlunr"], IN_STD("std:search's SearchIndex"));
+  add(m, ["make-plural", "plurals-cldr", "@formatjs/intl-pluralrules"], IN_STD("std:intl's pluralCategory and ordinalCategory"));
+  add(m, ["intl-messageformat", "@formatjs/intl", "messageformat", "@messageformat/core"], IN_STD("std:i18n's typed Messages catalog, made from the locale files fish.toml names under [i18n]"));
   add(m, ["node-pg-migrate", "umzug", "postgres-migrations", "db-migrate"], IN_STD("std:migrations, applied by Pool.migrate and Database.migrate"));
   add(m, ["pg-boss", "graphile-worker"], IN_STD("std:postgres's PostgresQueue and std:sqlite's SqliteQueue, from std:jobs"));
   m.set("pg-logical-replication", IN_STD("std:postgres's Replication, committed row changes from a logical replication slot"));
   m.set("kysely", IN_STD("std:query's Kysely, compiling to SQL for std:postgres and std:sqlite"));
+  m.set("kysely-codegen", IN_STD("fishc db pull, writing a DB type from a live Postgres or SQLite schema"));
+  m.set("drizzle-kit", IN_STD("fishc db diff, writing SQL migrations from changed table types"));
   add(m, ["tar", "tar-stream", "tar-fs"], IN_STD("the std:tar module"));
   add(m, ["adm-zip", "jszip", "yauzl", "yazl", "unzipper", "extract-zip"], IN_STD("the std:zip module"));
   m.set("archiver", IN_STD("the std:zip and std:tar modules"));
@@ -90,6 +98,8 @@ function equivalents(): Map<string, Equivalent> {
   m.set("express-idempotency", IN_STD("std:idempotency's idempotency"));
   m.set("etag", IN_STD("std:etag's etagOf"));
   m.set("zod", IN_STD("zod's schemas lowered to Fish types while compiling, read by JSON.parse"));
+  add(m, ["@pollyjs/core", "nock-record"], IN_STD("std:cassette's cassette, fetch recorded once and replayed offline"));
+  add(m, ["k6", "@types/k6", "autocannon", "artillery"], IN_STD("fishc load, running a k6-style scenario with std:load's check"));
   add(m, ["express-rate-limit", "hono-rate-limiter"], IN_STD("std:ratelimit's rateLimit"));
   add(m, ["lru-cache", "quick-lru", "node-cache"], IN_STD("std:cache's Cache"));
   add(m, ["generic-pool", "tarn"], IN_STD("std:pool's Pool"));
@@ -107,6 +117,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["marked", "markdown-it", "commonmark"], IN_STD("std:markdown's markdownToHtml"));
   add(m, ["sanitize-html", "dompurify"], IN_STD("std:sanitize's sanitizeHtml"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
+  add(m, ["sharp", "jimp", "pngjs", "jpeg-js"], IN_STD("std:image's Image: decode, resize, crop and encode JPEG, PNG and WebP"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   add(m, ["peggy", "pegjs"], IN_STD("std:peg's @grammar, typed from labels rather than actions"));
@@ -125,8 +136,9 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["inquirer", "prompts", "@inquirer/prompts", "enquirer"], IN_STD("std:cli's confirm, input, password and select"));
   add(m, ["string-width", "text-table", "cli-table3", "columnify"], IN_STD("std:cli's displayWidth, formatTable and printTable"));
   add(m, ["env-paths", "xdg-basedir", "appdirsjs", "platform-folders"], IN_STD("std:cli's appDirs"));
-  add(m, ["jest", "vitest", "mocha"], PLANNED("Jest-style test API"));
+  add(m, ["jest", "vitest", "mocha"], IN_STD("describe, it and test blocks run by fishc test, with std:test's expect"));
   m.set("@grpc/grpc-js", IN_STD("std:grpc, with messages and services as @message classes and @service interfaces"));
+  add(m, ["graphql", "graphql-yoga", "@apollo/server", "apollo-server", "apollo-server-express", "type-graphql", "@graphql-tools/schema", "express-graphql", "graphql-http", "dataloader", "graphql-ws", "graphql-subscriptions"], IN_STD("std:graphql, with @objectType, @inputType and @interfaceType declarations, enums and unions as the schema, DataLoader batching, Schema.handler serving it and Schema.ws serving subscriptions over graphql-ws"));
   add(m, ["@aws-sdk/client-s3", "@aws-sdk/s3-request-presigner"], IN_STD("std:s3's S3Client, as Bun's"));
   add(m, ["passport-http-bearer", "passport-http", "passport-headerapikey", "express-basic-auth"], IN_STD("std:auth's bearerAuth, basicAuth and apiKeyAuth, with req.user<User>()"));
   add(m, ["accesscontrol", "@casl/ability", "express-jwt-permissions"], IN_STD("std:auth's requireRole and Permissions, over typed role and action unions"));
@@ -221,17 +233,39 @@ export function dependencies(dir: string): Dependencies | undefined {
   } catch (e) {
     return { counts, list: [], problem: `package.json can't be read: ${messageOf(e, "it can't be opened")}` };
   }
-  // A package in both lists counts once, as the dependency it is at run time.
-  const runtime = named(manifest.dependencies, false);
-  let devs = named(manifest.devDependencies, true);
+  let runtime = named(manifest.dependencies, false, dir);
+  let devs = named(manifest.devDependencies, true, dir);
+  const members = workspaceDirs(dir, workspaceGlobs(path));
+  let local = new Set<string>();
+  for (const m of members) {
+    const name = packageName(join(m, "package.json"));
+    if (name !== undefined) local.add(name);
+  }
+  for (const m of members) {
+    let fields: PackageFields = {};
+    try {
+      const read = readPackage(join(m, "package.json"));
+      if (typeof read !== "string") fields = read;
+    } catch (_e) {
+      continue;
+    }
+    for (const n of named(fields.dependencies, false, m)) {
+      if (!local.has(n.name) && !runtime.some((r) => r.name === n.name)) runtime.push(n.clone());
+    }
+    for (const n of named(fields.devDependencies, true, m)) {
+      if (!local.has(n.name)) devs.push(n.clone());
+    }
+  }
+  // A package in both lists counts once, as the dependency it is at run time, and a package
+  // several workspaces list counts once.
   let devOnly: Named[] = [];
   while (devs.length > 0) {
     const d = devs.shift()!;
-    if (!runtime.some((r) => r.name === d.name)) devOnly.push(d);
+    if (!runtime.some((r) => r.name === d.name) && !devOnly.some((o) => o.name === d.name)) devOnly.push(d);
   }
   let list: Dependency[] = [];
-  for (const { name, version, dev } of [...runtime, ...devOnly]) {
-    const kind = kindOf(installed(dir, name));
+  for (const { name, version, dev, from } of [...runtime, ...devOnly]) {
+    const kind = kindOf(installed(from, name));
     const equivalent = EQUIVALENTS.get(name);
     let group: Group = kind;
     if (equivalent !== undefined) group = equivalent.planned ? "planned" : "std";
@@ -243,19 +277,101 @@ export function dependencies(dir: string): Dependencies | undefined {
   // Yarn's Plug'n'Play keeps packages in zip archives, with no node_modules to read.
   const pnp = existsSync(join(dir, ".pnp.cjs")) && !existsSync(join(dir, "node_modules"));
   let result: Dependencies = { counts, list };
+  if (members.length > 0) result.workspaces = members.length;
   if (pnp) result.problem = "this project installs with Yarn Plug'n'Play, whose packages Fish can't read, so they show as not installed";
   return result;
 }
 
-type Named = { name: string; version: string; dev: boolean };
+// A dependency as a manifest names it, with the directory of that manifest, where its installed
+// copy is looked for first.
+type Named = { name: string; version: string; dev: boolean; from: string };
 
-function named(deps: Ref<Versions | undefined>, dev: boolean): Named[] {
+function named(deps: Ref<Versions | undefined>, dev: boolean, from: string): Named[] {
   let out: Named[] = [];
   if (deps === undefined || !isObject(deps)) return out;
   for (const [name, version] of Object.entries(deps)) {
-    if (typeof version === "string") out.push({ name, version, dev });
+    if (typeof version === "string") out.push({ name, version, dev, from });
   }
   return out;
+}
+
+// A root's `workspaces` as npm writes them, a list of globs, or as Yarn also allows, an object
+// whose `packages` holds them. Anything else names none.
+function workspaceGlobs(path: string): string[] {
+  try {
+    const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
+    try {
+      const listed = JSON.parse<{ workspaces?: string[] }>(text).workspaces;
+      if (listed !== undefined) return listed;
+    } catch (_e) {
+      const packages = JSON.parse<{ workspaces?: { packages?: string[] } }>(text).workspaces?.packages;
+      if (packages !== undefined) return packages;
+    }
+  } catch (_e) {
+    return [];
+  }
+  return [];
+}
+
+function packageName(path: string): string | undefined {
+  try {
+    return JSON.parse<{ name?: string }>(readFileSync(path, "utf8").replace(/^\uFEFF/, "")).name;
+  } catch (_e) {
+    return undefined;
+  }
+}
+
+// The directories below the root holding a package.json whose path matches one of the globs and
+// none of the `!` ones, in sorted order. Hidden directories, node_modules
+// and links are passed over; a glob without `**` is followed no deeper than its own segments.
+function workspaceDirs(root: string, globs: Ref<string[]>): string[] {
+  let include: string[] = [];
+  let exclude: string[] = [];
+  let depth: usize = 0;
+  for (const g of globs) {
+    const negated = g.startsWith("!");
+    const p = (negated ? g.slice(1) : g).replace(/^(\.\/)+/, "").replace(/\/+$/, "");
+    if (p === "" || p === ".") continue;
+    if (negated) {
+      exclude.push(p);
+      continue;
+    }
+    include.push(p);
+    const segments = p.split("/");
+    const most: usize = segments.includes("**") ? WORKSPACE_DEPTH : segments.length;
+    if (most > depth) depth = most;
+  }
+  let out: string[] = [];
+  if (include.length > 0) findWorkspaces(root, "", include, exclude, depth, out);
+  return out;
+}
+
+// ponytail: how far a `**` glob is followed, deep enough for any monorepo's layout.
+const WORKSPACE_DEPTH: usize = 6;
+
+function findWorkspaces(root: string, rel: string, include: Ref<string[]>, exclude: Ref<string[]>, depth: usize, out: Mut<string[]>): void {
+  if (depth === 0) return;
+  let names: string[] = [];
+  try {
+    names = readdirSync(rel === "" ? root : join(root, rel));
+  } catch (_e) {
+    return;
+  }
+  names.sort();
+  for (const name of names) {
+    if (name === "node_modules" || name.startsWith(".")) continue;
+    const r = rel === "" ? name : `${rel}/${name}`;
+    const path = join(root, r);
+    let directory = false;
+    try {
+      directory = lstatSync(path).isDirectory();
+    } catch (_e) {
+      continue;
+    }
+    if (!directory) continue;
+    if (existsSync(join(path, "package.json")) && include.some((g) => globMatches(g, r)) && !exclude.some((g) => globMatches(g, r))) out.push(path);
+    findWorkspaces(root, r, include, exclude, depth - 1, out);
+  }
 }
 
 function bump(counts: Mut<Record<Group, usize>>, g: Group) {
@@ -361,7 +477,7 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
   const problem = d.problem;
   if (problem !== undefined && problem !== "" && d.list.length === 0) return ["", "dependencies", `  ${problem}`];
   const dev = d.list.filter((x) => x.dev).length;
-  let lines = ["", `dependencies (${d.list.length}${dev > 0 ? `, ${dev} dev` : ""})`];
+  let lines = ["", `dependencies (${dependencyCounts(d)})`];
   if (problem !== undefined && problem !== "") lines.push(`  ${problem}`);
   for (const g of GROUPS) {
     const count = countOf(d.counts, g);
@@ -369,4 +485,12 @@ export function formatDependencies(d: Ref<Dependencies>): string[] {
     lines.push(`  ${`${groupTitle(g)}:`.padEnd(15)}${String(count).padStart(4)}  ${groupNames(d, g)}`);
   }
   return lines;
+}
+
+// A dependency list's size, its dev dependencies and the workspaces it was read from, as in
+// `12, 3 dev, 4 workspaces`.
+export function dependencyCounts(d: Ref<Dependencies>): string {
+  const dev = d.list.filter((x) => x.dev).length;
+  const workspaces = d.workspaces ?? 0;
+  return `${d.list.length}${dev > 0 ? `, ${dev} dev` : ""}${workspaces > 0 ? `, ${workspaces} workspace${workspaces === 1 ? "" : "s"}` : ""}`;
 }

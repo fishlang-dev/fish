@@ -5,8 +5,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
-import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
+import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { formatSketch, sketch, type Sketch } from "../../src/sketch.fsh";
+import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
 
 function sample(): string {
@@ -104,7 +106,7 @@ function planOf(path: string): Plan {
     return readPlan(path);
   } catch (e) {
     assert(false, `readPlan throws ${e.message}`);
-    return new Map<string, { item: string; done: boolean }>();
+    return new Map<string, PlanItem>();
   }
 }
 
@@ -163,6 +165,12 @@ test("the timer forms Fish doesn't take are counted, and the timers it does aren
   countsAre("function main() {\n  setTimeout(f, 1);\n  const t = setInterval(f, 2, a, b);\n  clearTimeout(t);\n}\n", []);
   countsAre("function main() {\n  setImmediate(f);\n  setImmediate(f, a, b, c);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 3"]);
   countsAre("function main() {\n  auth.refresh();\n  page.hasRef();\n}\n", []);
+});
+
+test("a const changed later and a callback taking the array are counted", () => {
+  countsAre("function f() {\n  const xs = [1];\n  xs.push(2);\n  const m = new Map<string, i64>();\n  m.set(\"a\", 1);\n  const o = { n: 1 };\n  o.n++;\n  const p: { k: i64[] } = g();\n  p.k[0] = 1;\n  const d = { a: 1 };\n  delete d.a;\n}\n", ["R3: 1", "constMutation: 5"]);
+  countsAre("function f() {\n  const xs = [1];\n  const n = xs.length;\n  const ys = xs.map((x) => x);\n  let zs = [1];\n  zs.push(2);\n  const t = g();\n  t.push(1);\n}\n", []);
+  countsAre("function f() {\n  const a = xs.map((x, i, all) => all.length);\n  const b = xs.reduce((acc, x, i, all) => acc, 0);\n  const c = xs.filter((x, i) => i > 0);\n  const d = xs.reduce((acc, x, i) => acc + i, 0);\n}\n", ["arrayCallbacks: 2"]);
 });
 
 test("forms that look alike are told apart", () => {
@@ -344,7 +352,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 58, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 61, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -501,7 +509,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   same(features(first), '[[],[],["Node built-ins","Terminal detection and styled text"]]', "relative, npm and built-in imports");
   done(first);
   const second = project([["a.ts", 'import w from "ws";\nimport { test } from "bun:test";\n'], ["b.ts", 'import x from "~/x";\nimport y from "@/y";\nimport z from "#z";\n'], ["c.ts", 'async function f() { return await import("pkg"); }\n']]);
-  same(features(second), `[["Bun's own modules"],["Path aliases"],["Namespace imports"]]`, "bun, aliases and dynamic imports");
+  same(features(second), `[["Bun's own modules"],[],["Namespace imports"]]`, "bun, aliases and dynamic imports");
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
   assert(rules.includes("bunModules"), rules.join(", "));
@@ -585,6 +593,32 @@ test("a plan names each feature's item and whether it is done", () => {
   }
   assert(thrown.includes("no '- [ ] N. **Title**' items"), `readPlan gives: ${thrown === "" ? "a plan" : thrown}`);
   done(readme);
+});
+
+test("a plan line's needs are read as item numbers, ranges spelled out", () => {
+  same(needsOf("- [ ] 9. **X** - y; needs 24, 29, 653 and a `CompileError`; also needs 754").join(" "), "24 29 653 754", "a list then another needs");
+  same(needsOf("- [ ] 9. **X** - needs 178a to 178c, 183 and 873 to 875").join(" "), "178a 178b 178c 183 873 874 875", "ranges");
+  same(needsOf("- [ ] 9. **X** - needs 161, since codegen; needs its own plan").join(" "), "161", "words after the numbers");
+});
+
+function waitShown(s: Ref<Step>): string {
+  const w: Ref<string[] | undefined> = s.waits;
+  return w === undefined ? s.feature : `${s.feature} waits ${w.join(",")}`;
+}
+
+test("a feature whose plan item needs an open item is ranked after what it needs", () => {
+  let units: Unit[] = [{ lines: 10, waits: new Set<string>(["Big"]), rules: [] }, { lines: 1, waits: new Set<string>(["Small"]), rules: [] }, { lines: 5, waits: new Set<string>(["Lone"]), rules: [] }];
+  let plan: Plan = new Map<string, PlanItem>();
+  plan.set("big", { item: "2", done: false, needs: ["1"] });
+  plan.set("small", { item: "1", done: false, needs: [] });
+  plan.set("lone", { item: "3", done: false, needs: ["4"] });
+  plan.set("elsewhere", { item: "4", done: false, needs: [] });
+  const made = stepsOf(units, 16, plan);
+  same(made.steps.map((s) => waitShown(s)).join(", "), "Small, Big, Lone waits 4", "the order");
+  plan.set("elsewhere", { item: "4", done: true, needs: [] });
+  same(stepsOf(units, 16, plan).steps.map((s) => s.feature).join(", "), "Lone, Small, Big", "a done prerequisite holds nothing back");
+  const r: Ranking = { repos: [], curve: { start: made.start, steps: made.steps, unread: [] } };
+  assert(formatRanking(r, true).includes("Lone  (plan item 3, needs 4 first)"), formatRanking(r, true));
 });
 
 test("fishc survey --rank prints and gives JSON, and refuses what it can't read", () => {
@@ -722,6 +756,35 @@ test("fishc survey --compare shows what changed since a saved report, and refuse
   done(dir);
 });
 
+test("fishc survey --compare old.json new.json compares two saved reports, surveying nothing", () => {
+  const dir = project([["app/a.ts", "var a = 1;\n"], ["old.json", ""], ["new.json", ""], ["bad.json", "{}"]]);
+  const app = join(dir, "app");
+  try {
+    writeFileSync(join(dir, "old.json"), cli(["survey", app, "--json"]).out);
+    writeFileSync(join(app, "a.ts"), "var a = 1;\nvar b = 2;\n");
+    writeFileSync(join(dir, "new.json"), cli(["survey", app, "--json"]).out);
+    // Only the saved reports are read, so the project changing again shows nowhere.
+    writeFileSync(join(app, "a.ts"), "");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const run = cli(["survey", "--compare", join(dir, "old.json"), join(dir, "new.json")]);
+  assert(run.code === 0, `exit code ${run.code}: ${run.err}`);
+  assert(run.out.includes("      +1  var: const or let (1 -> 2)"), run.out);
+  const back = cli(["survey", "--compare", join(dir, "new.json"), join(dir, "old.json"), "--json"]);
+  assert(back.code === 0 && back.out.includes("\"change\": -1"), `${back.code}: ${back.out}${back.err}`);
+  const expectations: [string[], string][] = [
+    [["survey", "--compare", join(dir, "old.json"), join(dir, "bad.json")], `the report '${join(dir, "bad.json")}' can't be compared: it isn't a 'fishc survey --json' report`],
+    [["survey", "--compare", join(dir, "bad.json"), join(dir, "new.json")], `the baseline '${join(dir, "bad.json")}' can't be compared`],
+    [["survey", join(dir, "new.json")], "is a file; give the directory"],
+  ];
+  for (const [args, said] of expectations) {
+    const err = cli(args.clone()).err;
+    assert(err.includes(said), `${args.join(" ")}: ${err}`);
+  }
+  done(dir);
+});
+
 function depsOf(dir: string): Dependencies {
   const d = dependencies(dir);
   if (d === undefined) {
@@ -741,7 +804,7 @@ function pkg(extra: string): string {
 
 test("dependencies are sorted into std, planned, native, pure and not installed", () => {
   const dir = project([
-    ["app/package.json", '{"dependencies":{"express":"^4","gyp":"1","flagged":"1","built":"1","prebuilt":"1","compiled":"1","plain":"1","@scope/plain":"1","hoisted":"1","missing":"1"},"devDependencies":{"vitest":"^1"}}'],
+    ["app/package.json", '{"dependencies":{"express":"^4","gyp":"1","flagged":"1","built":"1","prebuilt":"1","compiled":"1","plain":"1","@scope/plain":"1","hoisted":"1","missing":"1"},"devDependencies":{"chokidar":"^3"}}'],
     ["app/a.ts", "const x = 1;\n"],
     ["app/node_modules/express/package.json", pkg("")],
     ["app/node_modules/gyp/package.json", pkg("")], ["app/node_modules/gyp/binding.gyp", "{}"],
@@ -757,16 +820,16 @@ test("dependencies are sorted into std, planned, native, pure and not installed"
   const d = depsOf(app);
   list(sorted(d.list.map((x) => `${x.name}: ${x.group}`)), sorted([
     "express: std", "gyp: native", "flagged: native", "built: native", "prebuilt: native", "compiled: native",
-    "plain: pure", "@scope/plain: pure", "hoisted: pure", "missing: unknown", "vitest: planned",
+    "plain: pure", "@scope/plain: pure", "hoisted: pure", "missing: unknown", "chokidar: planned",
   ]), "the groups");
   same(countsOf(d), "std 1, planned 1, native 5, pure 3, unknown 1", "the counts");
-  let vitest = "none";
+  let watcher = "none";
   for (const x of d.list) {
-    if (x.name !== "vitest") continue;
+    if (x.name !== "chokidar") continue;
     const e: Ref<{ name: string; planned: boolean } | undefined> = x.equivalent;
-    vitest = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
+    watcher = `${x.dev} ${x.kind} ${e !== undefined ? `${e.name} ${e.planned}` : "none"}`;
   }
-  same(vitest, "true unknown Jest-style test API true", "vitest");
+  same(watcher, "true unknown File watching true", "chokidar");
   const r = survey(app);
   same(JSON.stringify(r.dependencies), JSON.stringify(d), "the report's dependencies");
   const text = formatReport(r);
@@ -793,6 +856,40 @@ test("a project without package.json has no dependency section, and a broken one
   const broken = project([["a.ts", "const x = 1;\n"], ["package.json", "[1, 2]"]]);
   assert(formatReport(survey(broken)).includes("package.json can't be read: it isn't an object"), formatReport(survey(broken)));
   done(broken);
+});
+
+test("a workspace root's dependencies take in each workspace's package.json from its globs", () => {
+  const dir = project([
+    ["package.json", '{"workspaces":["packages/*","./apps/*/","!packages/skipped"],"devDependencies":{"vitest":"^1"}}'],
+    ["packages/core/package.json", '{"name":"@m/core","dependencies":{"express":"^4","plain":"1"}}'],
+    ["packages/core/a.ts", "const x = 1;\n"],
+    ["packages/web/package.json", '{"name":"@m/web","dependencies":{"@m/core":"workspace:*","plain":"2","local":"1"},"devDependencies":{"vitest":"^1"}}'],
+    ["packages/web/node_modules/local/package.json", pkg("")],
+    ["packages/skipped/package.json", '{"dependencies":{"skipped-dep":"1"}}'],
+    ["packages/notes/readme.md", "no package here\n"],
+    ["apps/site/package.json", '{"name":"site","dependencies":{"@m/web":"1"},"devDependencies":{"tsx":"4"}}'],
+    ["apps/site/nested/package.json", '{"dependencies":{"too-deep":"1"}}'],
+    ["node_modules/plain/package.json", pkg("")],
+  ]);
+  const d = depsOf(dir);
+  list(described(d), sorted([
+    "express: std serve and Router false", "plain: pure undefined false", "local: pure undefined false",
+    "vitest: std describe, it and test blocks run by fishc test, with std:test's expect true", "tsx: unknown undefined true",
+  ]), "the dependencies");
+  same(`${d.workspaces ?? 0}`, "3", "the workspaces read");
+  assert(formatReport(survey(dir)).includes("dependencies (5, 2 dev, 3 workspaces)"), formatReport(survey(dir)));
+  done(dir);
+  const yarn = project([
+    ["package.json", '{"workspaces":{"packages":["libs/**"]}}'],
+    ["libs/a/b/package.json", '{"dependencies":{"deep":"1"}}'],
+    ["a.ts", "const x = 1;\n"],
+  ]);
+  list(described(depsOf(yarn)), ["deep: unknown undefined false"], "Yarn's workspaces object");
+  done(yarn);
+  const plain = project([["package.json", '{"workspaces":3,"dependencies":{"lodash":"1"}}'], ["a.ts", "const x = 1;\n"]]);
+  const p = depsOf(plain);
+  assert(p.workspaces === undefined && p.list.length === 1, `${p.list.length} dependencies`);
+  done(plain);
 });
 
 // Each dependency as its name, group, equivalent and whether it is a dev dependency.
@@ -852,6 +949,22 @@ test("better-sqlite3 and sqlite3 are replaced by std:sqlite", () => {
   done(dir);
 });
 
+test("lmdb and level are replaced by std:kv", () => {
+  const dir = project([["package.json", '{"dependencies":{"lmdb":"3","level":"8"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:kv's KvStore false", "std:kv's KvStore false"], "the equivalents");
+  done(dir);
+});
+
+test("minisearch and lunr are replaced by std:search", () => {
+  const dir = project([["package.json", '{"dependencies":{"minisearch":"7","lunr":"2"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 2, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["std:search's SearchIndex false", "std:search's SearchIndex false"], "the equivalents");
+  done(dir);
+});
+
 test("the AWS SDK's S3 packages are replaced by std:s3", () => {
   const dir = project([["package.json", '{"dependencies":{"@aws-sdk/client-s3":"3","@aws-sdk/s3-request-presigner":"3"}}'], ["a.ts", "const x = 1;\n"]]);
   const d = depsOf(dir);
@@ -865,6 +978,22 @@ test("kysely is replaced by std:query", () => {
   const d = depsOf(dir);
   same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
   list(equivalents(d), ["std:query's Kysely, compiling to SQL for std:postgres and std:sqlite false"], "the equivalents");
+  done(dir);
+});
+
+test("kysely-codegen is replaced by fishc db pull", () => {
+  const dir = project([["package.json", '{"dependencies":{"kysely-codegen":"0.17"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db pull, writing a DB type from a live Postgres or SQLite schema false"], "the equivalents");
+  done(dir);
+});
+
+test("drizzle-kit is replaced by fishc db diff", () => {
+  const dir = project([["package.json", '{"dependencies":{"drizzle-kit":"0.30"}}'], ["a.ts", "const x = 1;\n"]]);
+  const d = depsOf(dir);
+  same(countsOf(d), "std 1, planned 0, native 0, pure 0, unknown 0", "the counts");
+  list(equivalents(d), ["fishc db diff, writing SQL migrations from changed table types false"], "the equivalents");
   done(dir);
 });
 
@@ -1192,14 +1321,17 @@ test("crypto names std lacks still wait when randomBytes beside them ports", () 
   done(c);
 });
 
-test("a spread argument is a guided rewrite unless it spreads a name the file types as a tuple", () => {
+test("a spread argument is a guided rewrite unless it spreads a name the file types as a tuple or into a built-in that takes one", () => {
   countsAre([
     "function f(a: number, b: string) {}",
     "function g(t: readonly [number, string], xs: number[]) {",
     "  f(...t);",
     "  const u: [number, string] = [1, \"a\"];",
     "  f(...u);",
+    "  f(...xs);",
     "  Math.max(...xs);",
+    "  xs.push(...xs);",
+    "  console.log(...xs);",
     "}",
     "",
   ].join("\n"), ["spread: 1"]);
@@ -1293,4 +1425,126 @@ test("--fail-on-worse exits 1 when the grade, the score or a rejected construct 
   const alone = cli(["survey", dir, "--fail-on-worse"]);
   assert(alone.code === 2 && alone.err.includes("give the baseline with --compare"), alone.err);
   done(dir);
+});
+
+// A project whose functions compile, are refused, are refused through a callee, and need another file.
+function trialProject(): string {
+  return project([
+    ["a.ts", "import { helper } from \"./b\";\n\nexport function add(a: number, b: number): number {\n  return a + b;\n}\n\nfunction truthy(n: number): number {\n  if (n) return 1;\n  return 0;\n}\n\nfunction caller(n: number): number {\n  return truthy(n) + 1;\n}\n\nexport function usesHelper(): number {\n  return helper();\n}\n"],
+    ["b.ts", "export function helper(): number {\n  return 1;\n}\n"],
+  ]);
+}
+
+function triedAs(t: Ref<Trial>, name: string): Tried {
+  for (const f of t.tried) if (f.name === name) return f.clone();
+  assert(false, `no function ${name} in ${JSON.stringify(t)}`);
+  return { file: "", name: "", line: 0, lines: 0, result: "" };
+}
+
+test("a refusal leaves out the names it quotes, but keeps a name Fish can't find", () => {
+  same(refusalOf("E0301", "expected 'boolean', found 'f64'"), "E0301 expected '_', found '_'", "quoted names");
+  same(refusalOf("E0401", "cannot find name 'require'; did you mean 'request'?"), "E0401 cannot find 'require'", "a missing name");
+  same(refusalOf("E0401", "unknown function 'eval'"), "E0401 cannot find 'eval'", "a missing function");
+});
+
+test("fishc survey --try checks each function alone, through what it calls, leaving other files untried", () => {
+  const dir = trialProject();
+  const t = trial(dir);
+  same(`${t.files} ${t.unparsed} ${t.functions}`, "2 0 5", "files, unparsed and functions");
+  same(triedAs(t, "add").result, "compiles", "add");
+  same(triedAs(t, "helper").result, "compiles", "helper, in a file of its own");
+  const truthy = triedAs(t, "truthy");
+  same(truthy.result, "refused", "truthy");
+  const caller = triedAs(t, "caller");
+  same(caller.result, "refused", "caller");
+  same(JSON.stringify(caller.refusal), JSON.stringify(truthy.refusal), "caller waits on truthy's refusal");
+  same(JSON.stringify(caller.through), "\"truthy\"", "through truthy");
+  const uses = triedAs(t, "usesHelper");
+  same(`${uses.result}: ${uses.refusal ?? ""}`, "untried: imports another file of the project", "usesHelper");
+  same(`${t.compiled} ${t.refused} ${t.untried}`, "2 2 1", "the counts");
+  same(`${t.refusals.length} ${t.refusals[0]!.functions}`, "1 2", "one refusal blocks both");
+  const text = formatTrial(t);
+  assert(text.startsWith("fishc survey --try: 2 of 4 functions and classes tried compile (50%); 2 refused, 1 untried"), text);
+  assert(text.includes("blocks 2 functions") && text.includes("imports another file of the project: 1 function"), text);
+  const cliText = cli(["survey", dir, "--try"]);
+  same(cliText.out.trimEnd(), text, "the CLI's text");
+  const json = cli(["survey", dir, "--try", "--json"]).out;
+  try {
+    same(JSON.stringify(JSON.parse<Trial>(json)), JSON.stringify(t), "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse as a trial: ${e.message}\n${json}`);
+  }
+  const mixed = cli(["survey", dir, "--try", "--files"]);
+  assert(mixed.code === 2 && mixed.err.includes("--try prints as text or json"), mixed.err);
+  done(dir);
+});
+
+test("fishc survey --rank --try ranks the refusals by the functions they free", () => {
+  const dir = trialProject();
+  const r = ranked2([dir]);
+  same(`${r.repos[0]!.files} ${r.repos[0]!.lines}`, "2 13", "the files read and the lines of the functions tried");
+  same(`${r.curve.steps.length} ${r.curve.steps[0]!.gained.files}`, "1 2", "one refusal freeing two functions");
+  assert(r.curve.start.share === 46.1, `${r.curve.start.share}`);
+  const text = cli(["survey", "--rank", dir, "--try"]).out;
+  assert(text.includes("  1. E"), text);
+  done(dir);
+});
+
+function ranked2(dirs: Ref<string[]>): Ranking {
+  try {
+    return rank(dirs, undefined, undefined, true);
+  } catch (e) {
+    assert(false, `rank throws ${e.message}`);
+    return { repos: [], curve: { start: { files: 0, lines: 0, share: 0 }, steps: [], unread: [] } };
+  }
+}
+
+test("fishc survey --ownership suggests each parameter's mode from writes, mutating calls and stores", () => {
+  const dir = project([
+    ["a.ts", "export class Store {\n  items: Item[] = [];\n  count = 0;\n  constructor(private readonly name: string, private log: Log) {}\n  add(item: Item): void {\n    this.items.push(item);\n    this.count++;\n  }\n  size(): number {\n    return this.items.length;\n  }\n}\n\nexport function rename(user: User, name: string): void {\n  user.name = name;\n}\n\nexport function total(order: Order): number {\n  let sum = 0;\n  for (const line of order.lines) sum += line.price;\n  return sum;\n}\n\nexport function index(users: User[], byId: Map<string, User>, extra: User): void {\n  for (const u of users) byId.set(u.id, u);\n  users.push(extra);\n  const pair = { first: extra, second: extra };\n}\n"],
+  ]);
+  const s = sketch(dir);
+  const text = formatSketch(s);
+  list(text.split("\n"), [
+    "fishc survey --ownership: 6 functions; 7 parameters: 1 Ref, 3 Mut, 3 owned; 1 value stored twice",
+    "suggested from each body's writes, mutating calls and stores, apart from the grade; the checker decides",
+    "",
+    "a.ts:4 Store.constructor",
+    "    log: owned - kept as a field",
+    "",
+    "a.ts:5 Store.add",
+    "    this: Mut<this> - line 6 changes it in place",
+    "    item: owned - line 6 stores it",
+    "",
+    "a.ts:14 rename",
+    "    user: Mut - line 15 writes through it",
+    "",
+    "a.ts:18 total",
+    "    order: Ref - only read",
+    "",
+    "a.ts:24 index",
+    "    users: Mut - line 26 changes it in place",
+    "    byId: Mut - line 25 changes it in place",
+    "    extra: owned - line 26 stores it",
+    "    extra stored twice - line 27; one place needs a clone or a shared value",
+  ], "the sketch");
+  same(cli(["survey", dir, "--ownership"]).out.trimEnd(), text, "the CLI's text");
+  const json = cli(["survey", dir, "--ownership", "--json"]).out;
+  try {
+    same(JSON.stringify(JSON.parse<Sketch>(json)), JSON.stringify(s), "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse as a sketch: ${e.message}\n${json}`);
+  }
+  const graded = cli(["survey", dir]).out;
+  assert(!graded.includes("Mut"), graded);
+  const mixed = cli(["survey", dir, "--ownership", "--try"]);
+  assert(mixed.code === 2 && mixed.err.includes("--ownership sketches one project alone"), mixed.err);
+  done(dir);
+});
+
+test("route registrations on Hono, Express and Fastify apps are counted", () => {
+  countsAre(`import { Hono } from "hono";\nexport function make() {\n  const app = new Hono();\n  app.get("/", (c) => c.text("hi"));\n  app.post("/u", async (c) => c.json({}));\n  return app;\n}\n`, ["routes: 2"]);
+  countsAre(`import express from "express";\nfunction make() {\n  const r = express.Router();\n  r.delete("/x", (req, res) => res.end());\n  r.use(log);\n  return r;\n}\n`, ["routes: 1"]);
+  countsAre(`import Fastify from "fastify";\nfunction make() {\n  const f = Fastify({ logger: true });\n  f.get("/", async () => ({ ok: true }));\n}\n`, ["routes: 1"]);
+  countsAre(`function make(app: App) {\n  app.get("/", h);\n}\n`, []);
 });

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { listedFiles, type Reads } from "./reads.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
@@ -24,10 +24,16 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,
 // which std:query's `sql` templates are checked against.
 // `stylesheet`: the CSS file `[jsx] stylesheet` names, relative to the package, which JSX's
-// classes are checked against and `Html.stylesheet()` shakes.
+// classes are checked against and `Html.stylesheet()` shakes. `i18nSource`: the source locale's
+// messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
+// `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
 // `description`, `license` (an SPDX expression), `repository` and `authors` describe the package
 // to the registry; `fishc publish` needs the first two.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtWidth?: i64; sqlSchema?: string; stylesheet?: string; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtWidth?: i64; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; dir: string };
+// An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
+// if it has one standing for any text, and `targets` the paths inside the package it stands for,
+// tried in order, each taking that text in place of its own `*`.
+export type PathAlias = { pattern: string; targets: string[] };
 // A Rust crate the package's `declare module "rust:<crate>"` declarations call, in Cargo's terms.
 // `package` is the crate's name on crates.io when `name` is an alias for it, as Cargo renames one.
 export type RustDependency = {
@@ -64,37 +70,37 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "width"]], ["jsx", ["stylesheet"]], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "width"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
     if (name.startsWith("dependencies.") || name.startsWith("dev-dependencies.")) {
-      if (Array.isArray(found)) throw new CompileError("E0905", `a dependency is one table; write [${name}] once`, found[0]!.start, found[0]!.end);
+      if (Array.isArray(found)) throw catalogued("E0905", "manifest.dependencyTableTwice", [name], found[0]!.start, found[0]!.end);
       continue;
     }
     const keys = known.get(name);
-    const missing = `a manifest has no table [${name}]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]`;
-    if (Array.isArray(found)) throw new CompileError("E0905", missing, found[0]!.start, found[0]!.end);
-    if (keys === undefined) throw new CompileError("E0905", missing, found.start, found.end);
+    if (Array.isArray(found)) throw catalogued("E0905", "manifest.noTable", [name], found[0]!.start, found[0]!.end);
+    if (keys === undefined) throw catalogued("E0905", "manifest.noTable", [name], found.start, found.end);
     for (const { key } of found.keys.values()) {
-      if (name !== "dependencies" && name !== "dev-dependencies" && name !== "rust-dependencies" && !keys.includes(key.value)) {
-        throw new CompileError("E0905", name === "" ? `'${key.value}' belongs in a table, such as [package]` : `[${name}] has no key '${key.value}'; it has ${keys.join(", ")}`, key.start, key.end);
+      if (name !== "dependencies" && name !== "dev-dependencies" && name !== "rust-dependencies" && name !== "paths" && !keys.includes(key.value)) {
+        if (name === "") throw catalogued("E0905", "manifest.keyOutsideTable", [key.value], key.start, key.end);
+        throw catalogued("E0905", "manifest.noKey", [name, key.value, keys.join(", ")], key.start, key.end);
       }
     }
   }
   const pkg = tables.get("package");
-  if (pkg === undefined || Array.isArray(pkg)) throw new CompileError("E0905", `${MANIFEST} needs a [package] table with the package's name and version`, 0, 1);
+  if (pkg === undefined || Array.isArray(pkg)) throw catalogued("E0905", "manifest.needsPackage", [MANIFEST], 0, 1);
   const name = required(pkg, "name");
-  if (!validName(name.value)) throw new CompileError("E0905", NAME_RULE, name.start, name.end);
+  if (!validName(name.value)) throw catalogued("E0905", "manifest.nameRule", [], name.start, name.end);
   const version = required(pkg, "version");
   if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/.test(version.value)) {
-    throw new CompileError("E0905", "a version is MAJOR.MINOR.PATCH, as in \"0.1.0\", with an optional pre-release such as \"1.0.0-beta.1\"", version.start, version.end);
+    throw catalogued("E0905", "manifest.versionForm", [], version.start, version.end);
   }
-  if (parseVersion(version.value) === undefined) throw new CompileError("E0905", "a version's major, minor and patch are each at most 9007199254740991, as npm reads them", version.start, version.end);
+  if (parseVersion(version.value) === undefined) throw catalogued("E0905", "manifest.versionTooLarge", [], version.start, version.end);
   const entry = packageFile(pkg, "entry", "src/main.fsh");
   const lib = packageFile(pkg, "lib", "src/lib.fsh");
   const edition = textIn(pkg.keys, "edition", true);
-  if (edition !== undefined && edition.value !== "native" && edition.value !== "ts-compat" && edition.value !== "rc") throw new CompileError("E0905", `'${edition.value}' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, edition.start, edition.end);
+  if (edition !== undefined && edition.value !== "native" && edition.value !== "ts-compat" && edition.value !== "rc") throw catalogued("E0905", "manifest.edition", [edition.value], edition.start, edition.end);
   const chosen: Edition = edition !== undefined && edition.value === "ts-compat" ? "ts-compat" : edition !== undefined && edition.value === "rc" ? "rc" : "native";
   const dependencies = dependenciesIn(tables, "dependencies");
   const dev = tables.has("dev-dependencies") || [...tables.keys()].some((t) => t.startsWith("dev-dependencies.")) ? dependenciesIn(tables, "dev-dependencies") : undefined;
@@ -111,7 +117,7 @@ export function readManifest(src: string, dir: string): Manifest {
     for (const e of crates.keys.values()) {
       const d = rustDependency(e.key, e.value);
       const other = spelled.get(d.name.replace(/-/g, "_"));
-      if (other !== undefined) throw new CompileError("E0905", `'${d.name}' and '${other}' are the same crate in Rust, which reads '-' as '_'; list it once`, d.start, d.end);
+      if (other !== undefined) throw catalogued("E0905", "manifest.sameCrate", [d.name, other], d.start, d.end);
       spelled.set(d.name.replace(/-/g, "_"), d.name);
       all.push(d);
     }
@@ -123,7 +129,7 @@ export function readManifest(src: string, dir: string): Manifest {
     const url = index.keys.get("url");
     if (url !== undefined) {
       const written = url.value.value;
-      if (typeof written !== "string" || written.startsWith("-")) throw new CompileError("E0905", "the registry's url is a string naming its index, as in url = \"https://...\"", url.value.start, url.value.end);
+      if (typeof written !== "string" || written.startsWith("-")) throw catalogued("E0905", "manifest.registryUrl", [], url.value.start, url.value.end);
       registry = written;
     }
   }
@@ -141,6 +147,10 @@ export function readManifest(src: string, dir: string): Manifest {
   if (schema !== undefined) made.sqlSchema = schema;
   const stylesheet = packagePath(tables.get("jsx"), "stylesheet");
   if (stylesheet !== undefined) made.stylesheet = stylesheet;
+  const i18n = packagePath(tables.get("i18n"), "source");
+  if (i18n !== undefined) made.i18nSource = i18n;
+  const paths = pathAliases(tables.get("paths"));
+  if (paths !== undefined) made.paths = paths;
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
@@ -222,13 +232,12 @@ export function spdxExpression(text: string): boolean {
 function featureList(keys: Ref<Entries>): string[] | undefined {
   const found = keys.get("unstable");
   if (found === undefined) return undefined;
-  const form = `'unstable' is a list of the features the package uses unstable APIs of, as in unstable = ["fast-io"]`;
   const list = found.value.value;
-  if (!Array.isArray(list)) throw new CompileError("E0905", form, found.value.start, found.value.end);
+  if (!Array.isArray(list)) throw catalogued("E0905", "manifest.unstableForm", [], found.value.start, found.value.end);
   let out: string[] = [];
   for (const f of list) {
     const feature: Ref<TomlValue> = f.value;
-    if (typeof feature !== "string" || !/^[\w.-]+$/.test(feature)) throw new CompileError("E0905", form, f.start, f.end);
+    if (typeof feature !== "string" || !/^[\w.-]+$/.test(feature)) throw catalogued("E0905", "manifest.unstableForm", [], f.start, f.end);
     out.push(feature);
   }
   return out;
@@ -242,8 +251,73 @@ function packagePath(table: Ref<Table | Table[] | undefined>, key: string): stri
   const found = textIn(table.keys, key, true);
   if (found === undefined) return undefined;
   const path = found.value;
-  if (path === "" || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) throw new CompileError("E0905", `'${path}' isn't a file inside the package; name the ${key} relative to the directory holding fish.toml, with no '..'`, found.start, found.end);
+  if (path === "" || path.startsWith("/") || /^[A-Za-z]:/.test(path) || path.split("/").includes("..")) throw catalogued("E0905", "manifest.pathOutside", [path, key], found.start, found.end);
   return path;
+}
+
+// `[paths]`, as in `"@/*" = "src/*"` or `"@/*" = ["src/*", "generated/*"]`: each alias a bare
+// specifier with at most one `*`, standing for paths inside the package.
+/** @throws {CompileError} */
+function pathAliases(table: Ref<Table | Table[] | undefined>): PathAlias[] | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let out: PathAlias[] = [];
+  for (const e of table.keys.values()) {
+    const pattern = e.key.value;
+    const star = pattern.includes("*");
+    if (pattern.split("*").length > 2) throw catalogued("E0905", "manifest.aliasStars", [], e.key.start, e.key.end);
+    if (pattern === "" || /^(\.\.?(\/|$)|\/|node:|std:|rust:)/.test(pattern)) throw catalogued("E0905", "manifest.aliasReserved", [pattern], e.key.start, e.key.end);
+    const written: Ref<TomlValue> = e.value.value;
+    const listed: SpannedValue[] = typeof written === "string" ? [e.value.clone()] : Array.isArray(written) ? written.clone() : [];
+    if (listed.length === 0) throw catalogued("E0905", "manifest.aliasForm", [], e.value.start, e.value.end);
+    let targets: string[] = [];
+    for (const v of listed) {
+      const target: Ref<TomlValue> = v.value;
+      if (typeof target !== "string") throw catalogued("E0905", "manifest.aliasForm", [], v.start, v.end);
+      if (target === "" || target.startsWith("/") || /^[A-Za-z]:/.test(target) || target.split("/").includes("..")) throw catalogued("E0905", "manifest.aliasOutside", [target], v.start, v.end);
+      if (target.split("*").length > (star ? 2 : 1)) throw catalogued("E0905", star ? "manifest.aliasPathStars" : "manifest.aliasPathNoStar", [pattern], v.start, v.end);
+      targets.push(target);
+    }
+    out.push({ pattern, targets });
+  }
+  return out;
+}
+
+// The paths inside the package `specifier` stands for under the alias matching it most closely,
+// as TypeScript chooses: one without a `*` written exactly, else the one with the longest text
+// before its `*`. None when no alias matches.
+export function aliasTargets(aliases: Ref<PathAlias[]>, specifier: string): string[] | undefined {
+  let best: string[] | undefined = undefined;
+  let longest: i64 = -1;
+  let rest = "";
+  for (const a of aliases) {
+    const star = a.pattern.indexOf("*");
+    if (star < 0) {
+      if (a.pattern === specifier) return a.targets.clone();
+      continue;
+    }
+    const before = a.pattern.slice(0, star);
+    const after = a.pattern.slice(star + 1);
+    if (specifier.length < before.length + after.length || !specifier.startsWith(before) || !specifier.endsWith(after) || star <= longest) continue;
+    best = a.targets.clone();
+    longest = star;
+    rest = specifier.slice(before.length as i64, (specifier.length - after.length) as i64);
+  }
+  if (best === undefined) return undefined;
+  return best.map((t) => t.split("*").join(rest));
+}
+
+// The relative specifier from the file at `from` that `specifier` stands for under `aliases`, those
+// of the package at `dir`: the first of the alias's paths found, as a file or a directory, else its
+// first. None for a relative, `node:`, `std:` or `rust:` specifier, or one no alias matches.
+/** @throws {IoError} */
+export function aliasedSpecifier(dir: string, aliases: Ref<PathAlias[]>, from: string, specifier: string): string | undefined {
+  if (/^(\.\.?(\/|$)|node:|std:|rust:)/.test(specifier)) return undefined;
+  const targets = aliasTargets(aliases, specifier);
+  if (targets === undefined) return undefined;
+  const paths = targets.map((t) => join(dir, t));
+  const chosen = paths.find((p) => existsSync(p) || existsSync(`${p}.fsh`) || existsSync(p.replace(/\.(ts|js|mts|mjs)$/, ".fsh"))) ?? paths[0]!;
+  const rel = relative(resolve(dirname(from)), chosen);
+  return rel.startsWith("../") || rel === ".." ? rel : `./${rel}`;
 }
 
 // `reads = ["assets/*.txt", ...]` under [comptime], or `include` or `exclude` under [package]:
@@ -252,14 +326,13 @@ function packagePath(table: Ref<Table | Table[] | undefined>, key: string): stri
 function globList(keys: Ref<Entries>, key: string): string[] | undefined {
   const found = keys.get(key);
   if (found === undefined) return undefined;
-  const form = `'${key}' is a list of globs relative to the package, as in ${key} = ["assets/*.txt", "schemas/**/*.json"]`;
   const list = found.value.value;
-  if (!Array.isArray(list)) throw new CompileError("E0905", form, found.value.start, found.value.end);
+  if (!Array.isArray(list)) throw catalogued("E0905", "manifest.globForm", [key], found.value.start, found.value.end);
   let out: string[] = [];
   for (const g of list) {
     const glob: Ref<TomlValue> = g.value;
-    if (typeof glob !== "string") throw new CompileError("E0905", form, g.start, g.end);
-    if (glob === "" || glob.startsWith("/") || glob.split("/").includes("..")) throw new CompileError("E0905", `'${glob}' reaches outside the package; a glob is relative to the directory holding fish.toml, with no '..'`, g.start, g.end);
+    if (typeof glob !== "string") throw catalogued("E0905", "manifest.globForm", [key], g.start, g.end);
+    if (glob === "" || glob.startsWith("/") || glob.split("/").includes("..")) throw catalogued("E0905", "manifest.globOutside", [glob], g.start, g.end);
     out.push(glob);
   }
   return out;
@@ -297,16 +370,16 @@ export function dependenciesIn(tables: Ref<Map<string, Table | Table[]>>, table:
 /** @throws {CompileError} */
 function capabilityList(found: Ref<{ key: Spanned<string>; value: SpannedValue } | undefined>): Capability[] {
   if (found === undefined) return [];
-  const form = `'capabilities' is a list of ${CAPABILITIES.map((c) => `"${c}"`).join(", ")}, as in capabilities = ["net"]`;
+  const listed = CAPABILITIES.map((c) => `"${c}"`).join(", ");
   const list: Ref<TomlValue> = found.value.value;
-  if (!Array.isArray(list)) throw new CompileError("E0905", form, found.value.start, found.value.end);
+  if (!Array.isArray(list)) throw catalogued("E0905", "manifest.capabilityForm", [listed], found.value.start, found.value.end);
   let all: Capability[] = [];
   for (const v of list) {
     const written: Ref<TomlValue> = v.value;
-    if (typeof written !== "string") throw new CompileError("E0905", form, v.start, v.end);
+    if (typeof written !== "string") throw catalogued("E0905", "manifest.capabilityForm", [listed], v.start, v.end);
     const known = CAPABILITIES.find((c) => c === written);
-    if (known === undefined) throw new CompileError("E0905", `'${written}' isn't a capability; ${form}`, v.start, v.end);
-    if (all.includes(known)) throw new CompileError("E0905", `'${written}' is listed twice`, v.start, v.end);
+    if (known === undefined) throw catalogued("E0905", "manifest.notCapability", [written, listed], v.start, v.end);
+    if (all.includes(known)) throw catalogued("E0905", "manifest.listedTwice", [written], v.start, v.end);
     all.push(known);
   }
   return all;
@@ -319,14 +392,14 @@ function textIn(keys: Ref<Entries>, field: string, example: boolean): Spanned<st
   const found = keys.get(field);
   if (found === undefined) return undefined;
   const written = found.value.value;
-  if (typeof written !== "string") throw new CompileError("E0905", example ? `'${field}' is a string, as in ${field} = "..."` : `'${field}' is a string`, found.value.start, found.value.end);
+  if (typeof written !== "string") throw catalogued("E0905", example ? "manifest.stringExample" : "manifest.string", [field], found.value.start, found.value.end);
   return { value: written, start: found.value.start, end: found.value.end };
 }
 
 /** @throws {CompileError} */
 function required(pkg: Ref<Table>, field: string): Spanned<string> {
   const found = textIn(pkg.keys, field, true);
-  if (found === undefined) throw new CompileError("E0905", `[package] needs a '${field}'`, pkg.start, pkg.end);
+  if (found === undefined) throw catalogued("E0905", "manifest.needsField", [field], pkg.start, pkg.end);
   return found;
 }
 
@@ -335,8 +408,8 @@ function required(pkg: Ref<Table>, field: string): Spanned<string> {
 function packageFile(pkg: Ref<Table>, field: string, fallback: string): string {
   const found = textIn(pkg.keys, field, true);
   if (found === undefined) return fallback;
-  if (!found.value.endsWith(".fsh")) throw new CompileError("E0905", `the ${field} is a .fsh file, as in ${field} = "${fallback}"`, found.start, found.end);
-  if (isAbsolute(found.value) || normalize(found.value).split(sep)[0] === "..") throw new CompileError("E0905", `the ${field} is a file inside the package, as in ${field} = "${fallback}"`, found.start, found.end);
+  if (!found.value.endsWith(".fsh")) throw catalogued("E0905", "manifest.fieldFsh", [field, fallback], found.start, found.end);
+  if (isAbsolute(found.value) || normalize(found.value).split(sep)[0] === "..") throw catalogued("E0905", "manifest.fieldInside", [field, fallback], found.start, found.end);
   return found.value;
 }
 
@@ -346,17 +419,16 @@ function packageFile(pkg: Ref<Table>, field: string, fallback: string): string {
 /** @throws {CompileError} */
 function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): RustDependency {
   let made: RustDependency = { name: key.value, start: key.start, end: value.end };
-  if (!validCrate(key.value)) throw new CompileError("E0905", `'${key.value}' isn't a crate name; a crate's name is letters, digits, '_' and '-', starting with a letter or '_'`, key.start, key.end);
+  if (!validCrate(key.value)) throw catalogued("E0905", "manifest.crateName", [key.value], key.start, key.end);
   if (typeof value.value === "string") {
     made.version = value.value;
     return made;
   }
-  const form = "a Rust dependency is a version, as in \"1.2\", or a table as Cargo takes it, as in { version = \"1.2\", features = [\"derive\"] }, { path = \"../crate\" } or { git = \"https://...\", rev = \"<commit>\" }";
-  if (!(value.value instanceof Map)) throw new CompileError("E0905", form, value.start, value.end);
+  if (!(value.value instanceof Map)) throw catalogued("E0905", "manifest.rustForm", [], value.start, value.end);
   const entries: Ref<Entries> = value.value;
   const keys = ["version", "features", "default-features", "path", "git", "rev", "tag", "branch", "package"];
   for (const { key: k } of entries.values()) {
-    if (!keys.includes(k.value)) throw new CompileError("E0905", `a Rust dependency has no key '${k.value}'; it has ${keys.join(", ")}`, k.start, k.end);
+    if (!keys.includes(k.value)) throw catalogued("E0905", "manifest.rustNoKey", [k.value, keys.join(", ")], k.start, k.end);
   }
   const version = textIn(entries, "version", false);
   const path = textIn(entries, "path", false);
@@ -365,16 +437,15 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
   const tag = textIn(entries, "tag", false);
   const branch = textIn(entries, "branch", false);
   const renamed = textIn(entries, "package", false);
-  if (renamed !== undefined && !validCrate(renamed.value)) throw new CompileError("E0905", `'${renamed.value}' isn't a crate name; a crate's name is letters, digits, '_' and '-', starting with a letter or '_'`, renamed.start, renamed.end);
+  if (renamed !== undefined && !validCrate(renamed.value)) throw catalogued("E0905", "manifest.crateName", [renamed.value], renamed.start, renamed.end);
   let named: string[] | undefined = undefined;
   const features = entries.get("features");
   if (features !== undefined) {
     const list = features.value.value;
-    const wrong = "'features' is a list of strings, as in features = [\"derive\"]";
-    if (!Array.isArray(list)) throw new CompileError("E0905", wrong, features.value.start, features.value.end);
+    if (!Array.isArray(list)) throw catalogued("E0905", "manifest.featuresForm", [], features.value.start, features.value.end);
     let all: string[] = [];
     for (const f of list) {
-      if (typeof f.value !== "string") throw new CompileError("E0905", wrong, features.value.start, features.value.end);
+      if (typeof f.value !== "string") throw catalogued("E0905", "manifest.featuresForm", [], features.value.start, features.value.end);
       all.push(f.value);
     }
     named = all;
@@ -383,17 +454,17 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
   const defaults = entries.get("default-features");
   if (defaults !== undefined) {
     const written = defaults.value.value;
-    if (typeof written !== "boolean") throw new CompileError("E0905", "'default-features' is true or false", defaults.value.start, defaults.value.end);
+    if (typeof written !== "boolean") throw catalogued("E0905", "manifest.defaultFeatures", [], defaults.value.start, defaults.value.end);
     on = written;
   }
-  if (path !== undefined && git !== undefined) throw new CompileError("E0905", "a Rust dependency comes from a path or from git, not both", value.start, value.end);
-  if (version === undefined && path === undefined && git === undefined) throw new CompileError("E0905", form, value.start, value.end);
+  if (path !== undefined && git !== undefined) throw catalogued("E0905", "manifest.rustPathAndGit", [], value.start, value.end);
+  if (version === undefined && path === undefined && git === undefined) throw catalogued("E0905", "manifest.rustForm", [], value.start, value.end);
   let pins: { start: usize; end: usize }[] = [];
   if (rev !== undefined) pins.push({ start: rev.start, end: rev.end });
   if (tag !== undefined) pins.push({ start: tag.start, end: tag.end });
   if (branch !== undefined) pins.push({ start: branch.start, end: branch.end });
-  if (pins.length > 0 && git === undefined) throw new CompileError("E0905", "rev, tag and branch choose a git dependency's commit; this one isn't from git", pins[0]!.start, pins[0]!.end);
-  if (pins.length > 1) throw new CompileError("E0905", "a git dependency takes one of rev, tag and branch", pins[1]!.start, pins[1]!.end);
+  if (pins.length > 0 && git === undefined) throw catalogued("E0905", "manifest.rustPinNotGit", [], pins[0]!.start, pins[0]!.end);
+  if (pins.length > 1) throw catalogued("E0905", "manifest.rustPins", [], pins[1]!.start, pins[1]!.end);
   if (version !== undefined) made.version = version.value;
   if (named !== undefined) made.features = named;
   if (on !== undefined) made.defaultFeatures = on;
@@ -411,24 +482,23 @@ function rustDependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Ru
 // `{ workspace = true }`.
 /** @throws {CompileError} */
 function dependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Dependency {
-  if (!validName(key.value)) throw new CompileError("E0905", `'${key.value}' isn't a package name: ${NAME_RULE}`, key.start, key.end);
+  if (!validName(key.value)) throw catalogued("E0905", "manifest.notPackageName", [key.value], key.start, key.end);
   if (typeof value.value === "string") {
     const range = value.value;
-    if (parseRange(range) === undefined) throw new CompileError("E0905", `'${range}' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, value.start, value.end);
+    if (parseRange(range) === undefined) throw catalogued("E0905", "manifest.versionRange", [range], value.start, value.end);
     return { name: key.value, start: key.start, end: value.end, version: range };
   }
-  const form = "a dependency is a version range, as in \"^1.2.0\", or a table naming where it comes from, as in { path = \"../util\" } or { git = \"https://...\", rev = \"<commit>\" }";
-  if (!(value.value instanceof Map)) throw new CompileError("E0905", form, value.start, value.end);
+  if (!(value.value instanceof Map)) throw catalogued("E0905", "manifest.dependencyForm", [], value.start, value.end);
   const entries: Ref<Entries> = value.value;
   for (const { key: k } of entries.values()) {
-    if (!["version", "path", "git", "rev", "capabilities", "workspace"].includes(k.value)) throw new CompileError("E0905", `a dependency has no key '${k.value}'; it has version, path, or git and rev, workspace, and capabilities`, k.start, k.end);
+    if (!["version", "path", "git", "rev", "capabilities", "workspace"].includes(k.value)) throw catalogued("E0905", "manifest.dependencyNoKey", [k.value], k.start, k.end);
   }
   const capabilities = entries.has("capabilities") ? capabilityList(entries.get("capabilities")) : undefined;
   const shared = entries.get("workspace");
   if (shared !== undefined) {
-    if (shared.value.value !== true) throw new CompileError("E0905", "'workspace' is true, taking the dependency from the workspace's [workspace.dependencies]", shared.value.start, shared.value.end);
+    if (shared.value.value !== true) throw catalogued("E0905", "manifest.workspaceTrue", [], shared.value.start, shared.value.end);
     for (const { key: k } of entries.values()) {
-      if (k.value !== "workspace" && k.value !== "capabilities") throw new CompileError("E0905", `a dependency from the workspace takes where it comes from there; '${k.value}' doesn't go with workspace = true`, k.start, k.end);
+      if (k.value !== "workspace" && k.value !== "capabilities") throw catalogued("E0905", "manifest.workspaceOnly", [k.value], k.start, k.end);
     }
     return { name: key.value, start: key.start, end: value.end, capabilities, workspace: true };
   }
@@ -437,20 +507,20 @@ function dependency(key: Ref<Spanned<string>>, value: Ref<SpannedValue>): Depend
   const git = textIn(entries, "git", false);
   const rev = textIn(entries, "rev", false);
   const places = (version !== undefined ? 1 : 0) + (path !== undefined ? 1 : 0) + (git !== undefined ? 1 : 0);
-  if (places > 1) throw new CompileError("E0905", "a dependency comes from one place: the registry by version, a path, or git", value.start, value.end);
+  if (places > 1) throw catalogued("E0905", "manifest.onePlace", [], value.start, value.end);
   const name = key.value;
   const start = key.start;
   const end = value.end;
   if (version !== undefined) {
-    if (rev !== undefined) throw new CompileError("E0905", "rev pins a git dependency; a registry one is chosen by its version range", rev.start, rev.end);
-    if (parseRange(version.value) === undefined) throw new CompileError("E0905", `'${version.value}' isn't a version range; write one as package.json does, as in "^1.2.0" or ">=1.0.0 <2.0.0"`, version.start, version.end);
+    if (rev !== undefined) throw catalogued("E0905", "manifest.revRegistry", [], rev.start, rev.end);
+    if (parseRange(version.value) === undefined) throw catalogued("E0905", "manifest.versionRange", [version.value], version.start, version.end);
     return { name, start, end, capabilities, version: version.value };
   }
   if (path !== undefined) return { name, start, end, capabilities, path: path.value };
-  if (git === undefined) throw new CompileError("E0905", form, value.start, value.end);
-  if (git.value.startsWith("-")) throw new CompileError("E0905", "a git URL can't start with '-'", git.start, git.end);
-  if (rev === undefined) throw new CompileError("E0905", "a git dependency is pinned to a commit, as in rev = \"3f2a9c1\"; branches and tags move", value.start, value.end);
-  if (!/^[0-9a-f]{7,40}$/.test(rev.value)) throw new CompileError("E0905", "rev is a commit's hash, 7 to 40 lowercase hex digits; branches and tags move", rev.start, rev.end);
+  if (git === undefined) throw catalogued("E0905", "manifest.dependencyForm", [], value.start, value.end);
+  if (git.value.startsWith("-")) throw catalogued("E0905", "manifest.gitDash", [], git.start, git.end);
+  if (rev === undefined) throw catalogued("E0905", "manifest.gitPinned", [], value.start, value.end);
+  if (!/^[0-9a-f]{7,40}$/.test(rev.value)) throw catalogued("E0905", "manifest.revHash", [], rev.start, rev.end);
   return { name, start, end, capabilities, git: git.value, rev: rev.value };
 }
 
@@ -478,13 +548,13 @@ export function readsOf(entry: string): Reads | undefined {
 }
 
 // The reads of the package holding each of `paths`, in order: none for std's modules, a
-// playground's, and a file in no package or one whose package lists none. Each directory's package
+// playground's, the module a build script gives, and a file in no package or one whose package lists none. Each directory's package
 // is looked up once.
 export function readsFor(paths: Ref<string[]>): (Reads | undefined)[] {
   let byDir = new Map<string, Reads | undefined>();
   let out: (Reads | undefined)[] = [];
   for (const p of paths) {
-    if (p.startsWith("std:") || p.startsWith("memory:")) {
+    if (p.startsWith("std:") || p.startsWith("memory:") || p === "build:") {
       out.push(undefined);
       continue;
     }
@@ -512,15 +582,20 @@ export function readableFiles(all: Ref<(Reads | undefined)[]>): string[] {
 // absolute path, and its text when it can be read. Undefined when there is no manifest or it
 // names none.
 export function sqlSchemaOf(entry: string): { written: string; path: string; text?: string } | undefined {
-  return packageFileOf(entry, false);
+  return packageFileOf(entry, "sql");
 }
 
 // The same for the stylesheet the package names under `[jsx] stylesheet`.
 export function stylesheetOf(entry: string): { written: string; path: string; text?: string } | undefined {
-  return packageFileOf(entry, true);
+  return packageFileOf(entry, "css");
 }
 
-function packageFileOf(entry: string, stylesheet: boolean): { written: string; path: string; text?: string } | undefined {
+// The same for the source locale's messages the package names under `[i18n] source`.
+export function i18nSourceOf(entry: string): { written: string; path: string; text?: string } | undefined {
+  return packageFileOf(entry, "i18n");
+}
+
+function packageFileOf(entry: string, which: "sql" | "css" | "i18n"): { written: string; path: string; text?: string } | undefined {
   let written: string | undefined = undefined;
   let dir = "";
   try {
@@ -528,7 +603,7 @@ function packageFileOf(entry: string, stylesheet: boolean): { written: string; p
     if (manifest === undefined) return undefined;
     dir = dirname(manifest!);
     const m = readManifest(readFileSync(manifest!, "utf8"), dir);
-    written = stylesheet ? m.stylesheet : m.sqlSchema;
+    written = which === "css" ? m.stylesheet : which === "i18n" ? m.i18nSource : m.sqlSchema;
   } catch (_e) {
     return undefined;
   }
@@ -545,7 +620,7 @@ function packageFileOf(entry: string, stylesheet: boolean): { written: string; p
 /** @throws {CompileError} */
 export function packageTable(src: string): Table {
   const pkg = parseToml(src).get("package");
-  if (pkg === undefined || Array.isArray(pkg)) throw new CompileError("E0905", `${MANIFEST} needs a [package] table with the package's name and version`, 0, 1);
+  if (pkg === undefined || Array.isArray(pkg)) throw catalogued("E0905", "manifest.needsPackage", [MANIFEST], 0, 1);
   return pkg;
 }
 
@@ -557,11 +632,11 @@ export function spanOf(pkg: Ref<Table>, field: string): { start: usize; end: usi
 
 // An error about the manifest at `file`, at its `entry` or `lib` key or else its [package] table.
 /** @throws {CompileError | IoError} */
-export function fieldError(file: string, field: "entry" | "lib", message: string): CompileError {
+export function fieldError(file: string, field: "entry" | "lib", key: string, args: string[]): CompileError {
   const src = readFileSync(file, "utf8");
   const pkg = packageTable(src);
   const at = spanOf(pkg, field);
-  return inManifest(new CompileError("E0905", message, at.start, at.end), file, src);
+  return inManifest(catalogued("E0905", key, args, at.start, at.end), file, src);
 }
 
 // Has a compile error found in the manifest at `file` render against that file.
@@ -575,17 +650,30 @@ export function inManifest(e: CompileError, file: string, given?: string): Compi
   return e;
 }
 
-// A new package named `name` in `dir`: its manifest, and a greeting entry, or for a library a
-// `lib` with an example test, and a `.gitignore` where there are none, so a directory already
-// holding code keeps it.
+// What a template adds to a new package: its files, the manifest's tables between [package] and
+// [dependencies], and its `.gitignore`.
+export type PackageTemplate = { files: { path: string; text: string }[]; manifest: string; ignore: string };
+
+// A new package named `name` in `dir`: its manifest, and the template's files, or else a greeting
+// entry, or for a library a `lib` with an example test, and a `.gitignore`, each only where there
+// is none, so a directory already holding code keeps it.
 /** @throws {IoError} */
-export function createPackage(dir: string, name: string, lib = false): void {
+export function createPackage(dir: string, name: string, lib = false, template?: PackageTemplate): void {
   mkdirSync(join(dir, "src"), { recursive: true });
-  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n${lib ? `lib = "src/lib.fsh"\n` : ""}\n[dependencies]\n`);
+  const tables = template !== undefined ? template.manifest : "";
+  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n${lib ? `lib = "src/lib.fsh"\n` : ""}${tables}\n[dependencies]\n`);
+  if (template !== undefined) {
+    for (const f of template.files) {
+      const at = join(dir, f.path);
+      if (existsSync(at)) continue;
+      mkdirSync(dirname(at), { recursive: true });
+      writeFileSync(at, f.text);
+    }
+  }
   const entry = join(dir, "src", lib ? "lib.fsh" : "main.fsh");
   if (!existsSync(entry)) writeFileSync(entry, lib ? LIB_TEMPLATE : `function main() {\n  console.log("Hello from ${name}!");\n}\n`);
   const ignore = join(dir, ".gitignore");
-  if (!existsSync(ignore)) writeFileSync(ignore, "/target\n");
+  if (!existsSync(ignore)) writeFileSync(ignore, template !== undefined ? template.ignore : "/target\n");
 }
 
 const LIB_TEMPLATE = `export function add(a: i64, b: i64): i64 {

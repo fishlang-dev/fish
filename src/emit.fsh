@@ -256,7 +256,7 @@ export interface CodegenHost extends PrintHost {
   // An object's fields as JSON writes them, typed and marked optional as the object was written.
   objectJsonFields(object: ObjectType, as: Ref<Field[]>): JsonField[];
   // Read, a field keeps the refinements it was written with, so each is checked.
-  jsonFields(c: ClassType, read: boolean): JsonField[];
+  jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[];
   printedType(a: Ref<Expr>): Type;
   // An object's fields in the order its written type spells them, when that type has as many.
   spelledFields(written: Type, object: ObjectType): Field[];
@@ -531,10 +531,10 @@ export const BUILT_IN = /^std:/;
 
 // The callees a frame's site needn't be stored before, besides `@llvm.*` intrinsics: printing and
 // reference counts, none of which panics or calls back into Fish.
-export const QUIET = new Set<string>(["@printf", "@dprintf", "@fflush", "@fsh_rt_str_retain", "@fsh_rt_str_release"]);
+export const QUIET = new Set<string>(["@printf", "@dprintf", "@fflush", "@fsh_rt_str_retain", "@fsh_rt_str_release", "@fsh_rt_preempt"]);
 
 // The helper families made for one type, which `fishc demangle` names by that type.
-export const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "json", "json.read", "text", "insp", "sort.order"]);
+export const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "json", "json.read", "text", "insp", "sort.order", "hash", "key.hash"]);
 
 // A name inside LLVM's quotes. A generic class's instance is named by its type arguments, and a
 // test or member by its name, which may hold quotes, backslashes, control bytes, or non-ASCII
@@ -680,7 +680,9 @@ export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<I
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
-export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean };
+// `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
+// missing field reads as.
+export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean; skip?: boolean; fallback?: string };
 
 // A node standing for another as a key of a table, which reads only its id.
 
@@ -929,7 +931,7 @@ export const pointerSymbol = (symbol: string): string => `${symbol.slice(0, -1)}
 // `prior` is what the last build's codegen made, and `rechecked` the instances checked again since,
 // which `fishc watch` gives so a function nothing changed takes its last define; `keep` asks for
 // what this build made, for the next.
-export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap"; debug?: boolean; coverage?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
+export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap" | "trace"; debug?: boolean; coverage?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
 
 // The owner a generated symbol is made for, when that is a type.
 export const typeOwner = (t: Type): string => `type ${idOf(t)}`;

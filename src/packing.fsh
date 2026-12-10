@@ -1,4 +1,4 @@
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { BUILTIN, Counter, INTEGER_SIZES, isBytes, typeText } from "./binary.fsh";
 import type { ClassMember, TypeNode } from "./parser.fsh";
 
@@ -29,14 +29,14 @@ export function packedClass(name: string, members: Ref<ClassMember[]>, f: Ref<Pa
   for (const m of members) {
     if (m.kind === "constructor") {
       for (const p of m.params) {
-        if (p.modifiers.length > 0) throw new CompileError("E1104", `'derive(${f.derive})' reads the fields a class declares; declare this parameter property as a field`, p.start, p.end);
+        if (p.modifiers.length > 0) throw catalogued("E1104", "packing.parameterProperty", [f.derive], p.start, p.end);
       }
     }
     if (m.kind !== "field" || m.modifiers.includes("static")) continue;
     const field: string | undefined = typeof m.name === "string" ? m.name : undefined;
-    if (field === undefined) throw new CompileError("E1104", `'derive(${f.derive})' needs each field named as written, not computed`, m.start, m.end);
-    if (m.modifiers.includes("readonly")) throw new CompileError("E1104", `'derive(${f.derive})' sets each field as it decodes, so '${field}' can't be readonly`, m.start, m.end);
-    if (m.type === undefined) throw new CompileError("E1104", `'derive(${f.derive})' needs the type of '${field}' written, such as 'u32', to know its encoding`, m.start, m.end);
+    if (field === undefined) throw catalogued("E1104", "packing.computedField", [f.derive], m.start, m.end);
+    if (m.modifiers.includes("readonly")) throw catalogued("E1104", "packing.readonlyField", [f.derive, field], m.start, m.end);
+    if (m.type === undefined) throw catalogued("E1104", "packing.untypedField", [f.derive, field], m.start, m.end);
     const t: Ref<TypeNode> = m.type;
     count++;
     encode += `${f.prefix}WriteString(out, "${field}");\n${encoded(`this.${field}`, t, f, names)}\n`;
@@ -118,5 +118,5 @@ function decoded(t: Ref<TypeNode>, f: Ref<PackedFormat>, names: Mut<Counter>): {
 }
 
 function unsupportedType(t: Ref<TypeNode>, f: Ref<PackedFormat>): CompileError {
-  return new CompileError("E1104", `'derive(${f.derive})' writes numbers, booleans, strings, 'u8[]', arrays of those, and classes deriving ${f.derive}; give this field one of those types`, t.start, t.end);
+  return catalogued("E1104", "packing.fieldType", [f.derive], t.start, t.end);
 }

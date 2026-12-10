@@ -30,6 +30,9 @@
 //   // args: "<text>"   an argument the program runs with, a JSON string; one per argument, in order
 //   // env: NAME=value  a variable set in the program's environment, beside the runner's own
 //   // exit: <n>        the program must exit with <n>, in place of the 0, 101 or 1 the others imply
+//   // allocs: <n>      the program must make exactly <n> heap allocations from `main` on, as the
+//                       runtime counts them under FISH_ALLOCS=1, so an optimization removing some
+//                       has a test that fails when they come back
 //   // timeout: <s>     how many seconds the program may run before it is killed, a whole number
 //                       up to 120, in place of the 10, or 30 for an `http_` or `tcp_` program
 //   // os: <system>     run only on `linux` or `darwin` (several lines name several); elsewhere
@@ -110,6 +113,21 @@ function runsOn(src: string, os: string): boolean {
   return named.length === 0 || named.some((n) => n.trim() === os);
 }
 
+// Why a program's `// allocs:` can't be used, or "" when it can or it has none.
+function allocsProblem(src: string): string {
+  const given = directive(src, "allocs");
+  if (given.length === 0) return "";
+  if (given.length > 1) return "a program gives at most one '// allocs:'";
+  return /^(0|[1-9][0-9]*)$/.test(given[0]!.trim()) ? "" : `'// allocs:' takes a whole number, not '${given[0]!.trim()}'`;
+}
+
+// What the runtime says a FISH_ALLOCS=1 run allocated from `main` on, or -1 when it said nothing.
+function allocated(stderr: string): i64 {
+  const prefix = "fish: allocated ";
+  for (const line of stderr.split("\n")) if (line.startsWith(prefix)) return parseInt(line.slice(prefix.length as i64)) ?? -1;
+  return -1;
+}
+
 // Why a program's `// timeout:` can't be used, or "" when it can or it has none.
 function timeoutProblem(src: string): string {
   const given = directive(src, "timeout");
@@ -167,7 +185,8 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
     const stdin = input.length > 0 ? new TextEncoder().encode(joined) : null;
     // Every program is checked for leaks: the runtime reports what is still allocated at exit. It
     // runs where the runner does, so its paths to fixtures are relative to the repository.
-    const vars = directive(p.src, "env");
+    let vars = directive(p.src, "env");
+    if (directive(p.src, "allocs").length > 0) vars.push("FISH_ALLOCS=1");
     let cmd = runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe")), vars.clone());
     for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
     let env = environment("FISH_LEAKS");
@@ -196,7 +215,7 @@ function inOrder(text: string, parts: Ref<string[]>): boolean {
 }
 
 // A `mode: llvm` program only builds, so what it states about running has nothing to check.
-const RUN_DIRECTIVES = ["expect", "panic", "fails", "stderr", "stdin", "args", "env", "exit"];
+const RUN_DIRECTIVES = ["expect", "panic", "fails", "stderr", "stdin", "args", "env", "exit", "allocs"];
 
 function irVerdict(src: string, ir: string): string {
   for (const key of RUN_DIRECTIVES) if (directive(src, key).length > 0) return `'// ${key}:' states what running gives, but a 'mode: llvm' program isn't run`;
@@ -244,7 +263,12 @@ function verdict(p: Program, run: Outcome): string {
   const exit = directive(src, "exit");
   const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics.length > 0 ? 101 : failures.length > 0 ? 1 : 0;
   if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
-  return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+  if (run.exitCode !== want) return `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+  const allocs = directive(src, "allocs");
+  if (allocs.length === 0) return "";
+  const counted = allocated(run.stderr);
+  const stated = parseInt(allocs[0]!.trim()) ?? 0;
+  return counted === stated ? "" : counted < 0 ? `expected ${stated} allocation(s) from main, but the runtime reported none:\n${run.stderr}` : `expected ${stated} allocation(s) from main, got ${counted}`;
 }
 
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
@@ -287,6 +311,8 @@ async function failure(fishc: string, tmp: string, p: Program, wine: string): Pr
   if (timing !== "") return timing;
   const os = osProblem(p.src);
   if (os !== "") return os;
+  const allocs = allocsProblem(p.src);
+  if (allocs !== "") return allocs;
   const run = await outcome(fishc, tmp, p.clone(), wine);
   return verdict(p.clone(), run);
 }

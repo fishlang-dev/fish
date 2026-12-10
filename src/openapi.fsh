@@ -4,11 +4,13 @@
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
 import { basename, dirname, resolve } from "node:path";
 import type { LocalId } from "./arenas.fsh";
+import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";
 import type { Route, Tables } from "./compilation.fsh";
 import {
   copyField,
   isFloat,
+  jsonAttributes,
   literalText,
   tupleElements, tupleTail,
   type ClassType,
@@ -16,10 +18,17 @@ import {
   type Type,
   type Typing,
 } from "./typing.fsh";
+import { templated } from "./routeclient.fsh";
 import { loadManifest } from "./workspace.fsh";
 
-// A route the document leaves out, and why.
-export type LeftOut = { start: usize; end: usize; why: string };
+// A route the document leaves out, and why: the end of the key of the warning saying so, and its
+// arguments.
+export type LeftOut = { start: usize; end: usize; reason: string; args: string[] };
+
+// The warning that a route is left out of a generated client, or else of the OpenAPI document.
+export function leftOutWarning(l: Ref<LeftOut>, client: boolean): CompileError {
+  return catalogued("W0003", `openapi.leftOut${client ? "Client" : "Document"}${l.reason}`, [...l.args], l.start, l.end);
+}
 
 // The operations an OpenAPI path has, and those a route for every method stands for.
 const OPERATIONS = [
@@ -48,13 +57,23 @@ function literalJson(typing: Ref<Typing>, t: Type): string | undefined {
     : literalText(r.value);
 }
 
-// The fields of a class JSON writes, its base's among them.
+// The fields of a class JSON writes, its base's among them, under their `@json.rename` keys and
+// without those `@json.skip` leaves out; one with a `@json.default` may be left out.
 export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
   const r = typing.rec(c);
   let out: Field[] = [];
   if (r.base !== undefined)
     for (const f of classFields(typing, r.base!)) out.push(copyField(f));
-  for (const f of r.fields) out.push(copyField(f));
+  for (const f of r.fields) {
+    const a = jsonAttributes(r, f.name);
+    let field = copyField(f);
+    if (a !== undefined) {
+      if (a.skip === true) continue;
+      if (a.key !== undefined) field.name = a.key;
+      if (a.fallback !== undefined && field.optional === undefined) field.optional = "added";
+    }
+    out.push(field);
+  }
   return out;
 }
 
@@ -252,20 +271,6 @@ function prefixesOf(
   return mounted ? out : [""];
 }
 
-// A route's path as OpenAPI writes it, `:id` as `{id}`, and the parameters it names.
-function templated(path: string): { path: string; params: string[] } {
-  let params: string[] = [];
-  let segments: string[] = [];
-  for (const s of path.split("/")) {
-    if (s === "") continue;
-    if (s.startsWith(":")) {
-      params.push(s.slice(1));
-      segments.push(`{${s.slice(1)}}`);
-    } else segments.push(s);
-  }
-  return { path: `/${segments.join("/")}`, params };
-}
-
 // One route's operation: its path parameters, the body it reads and what it answers with.
 function operationOf(
   typing: Ref<Typing>,
@@ -350,17 +355,21 @@ export function operationsOf(tables: Ref<Tables>, channels = false): {
         : undefined;
     const why =
       route.path === undefined
-        ? "its path isn't written as a string"
+        ? "Path"
         : method === undefined
-          ? "its method isn't written as a string"
+          ? "Method"
           : route.router === undefined
-            ? "its router isn't held in a local variable"
+            ? "Router"
             : prefixes === undefined
-              ? "its router is mounted under a prefix that isn't written as a string, or in a router that isn't held in a local variable"
+              ? "Prefix"
               : method !== "ALL" && !OPERATIONS.includes(method.toLowerCase())
-                ? `OpenAPI has no operation for the method '${method}'`
+                ? "Operation"
                 : undefined;
-    if (why !== undefined) left.push({ start: r.start, end: r.end, why });
+    if (why !== undefined) {
+      let args: string[] = [];
+      if (why === "Operation") args.push(method!);
+      left.push({ start: r.start, end: r.end, reason: why, args });
+    }
     if (why !== undefined || method === undefined || prefixes === undefined)
       continue;
     const methods = method === "ALL" ? EVERY.slice() : [method.toLowerCase()];

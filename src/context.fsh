@@ -1,7 +1,7 @@
 import type { Declarations, Tables } from "./compilation.fsh";
 import { inheritedId, shownName, isLifetime } from "./classes.fsh";
 import type { Members } from "./interfaces.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { AssignOp, BinaryOp, Expr, Id, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
 import { bindings, literalOf, made, type PatternInfo, type PatternTest } from "./match.fsh";
 import { fields, interior } from "./resolve.fsh";
@@ -27,14 +27,17 @@ export type Elements = Extract<Expr, { kind: "array" }>["elements"];
 export const I64_MAX = (1n << 63n) - 1n;
 // The methods of std's Router that add a route for one path and one handler.
 export const ROUTE_METHODS = ["get", "post", "put", "patch", "delete", "all"];
-// What a route's handler says beyond a plain one: how many parameters it takes, the type it reads
-// the request's body as, what it gives when that isn't a Response, each as the handler wrote it
-// when it is an arrow, whether its call is awaited, and whether it says it throws.
-export type RouteHandler = { params: usize; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
-// Stands in for an argument's mismatch message until an error needs the real one.
-export const ARGUMENT_MISMATCH = "\u0000argument mismatch\u0000";
+// What a route's handler says beyond a plain one: what each of its parameters is given, the type it
+// reads the request's body as, what it gives when that isn't a Response, each as the handler wrote
+// it when it is an arrow, whether its call is awaited, and whether it says it throws.
+export type RouteHandler = { roles: HandlerRole[]; body?: TypeNode; reads?: Type; answer?: TypeNode; gives?: Type; awaits: boolean; throws: boolean };
+// What one parameter of a route's handler is given: the request, the router's state, the body read
+// as JSON, what a class implementing std's FromRequest makes of the request, or a field of the
+// state found by its type.
+export type HandlerRole = { kind: "req" } | { kind: "state" } | { kind: "body" } | { kind: "from"; name: string; awaits: boolean } | { kind: "field"; name: string; copies: boolean };
 // What `coerceAs` passes for the message it makes only when the value doesn't fit: this, then the
-// renames `coerceNow` made of the message's start, each "\u0001<from>\u0002<to>", then "\u0000".
+// renames `coerceNow` made of the type the message starts with, each "\u0001<from>\u0002<to>" with
+// both types shown, then "\u0000".
 export const MISMATCH = "\u0000mismatch";
 
 // `String.raw`'s text: the parts as written, each value between two, as a template; a literal
@@ -87,8 +90,8 @@ const MEMBER_GLOBALS = new Set(["console", "process", "JSON", "Number", "Promise
 export function missingMember(e: Ref<Expr>, err: CompileError): CompileError {
   if (e.kind !== "member" || e.object.kind !== "ident" || err.code !== "E0401" || err.start !== e.object.start || !MEMBER_GLOBALS.has(e.object.name)) return err;
   const object = e.object.name;
-  const has = object === "console" ? `; it has ${[...CONSOLE_PRINTS, ...CONSOLE_LABELS, "dir"].map((m) => `'${m}'`).join(", ")}` : "";
-  return new CompileError("E0502", `'${object}' has no member '${e.name}'${has}`, e.start, e.end);
+  if (object !== "console") return catalogued("E0502", "expr.globalNoMember", [object, e.name], e.start, e.end);
+  return catalogued("E0502", "expr.consoleNoMember", [e.name, [...CONSOLE_PRINTS, ...CONSOLE_LABELS, "dir"].map((m) => `'${m}'`).join(", ")], e.start, e.end);
 }
 
 export function isPrint(callee: Ref<Expr>): boolean {
@@ -431,10 +434,14 @@ export interface Context {
   embeddedIterated(this: Mut<this>, source: Ref<Expr>, held: Type): Expr | undefined;
   /** @throws {CompileError} */
   args(this: Mut<this>, list: Ref<Expr[]>, argTypes: Ref<Type[]>, target: InstanceId, at: Ref<Span>): void;
-  // `coerce` with the message `<lead>'<type>'<middle>'<to>'<tail>`, which is made only when the
-  // value doesn't fit: showing both types on every value checked was much of checking's time.
+  // `coerce` with the catalog's message `key`, its arguments the two types shown then `args`, made
+  // only when the value doesn't fit: showing both types on every value checked was much of
+  // checking's time.
   /** @throws {CompileError} */
-  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, lead: string, middle: string, tail: string): void;
+  coerceAs(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, key: string, args: string[]): void;
+  // `coerceAs`, naming `shown` as the type the value meets.
+  /** @throws {CompileError} */
+  coerceShown(this: Mut<this>, a: Ref<Expr>, type: Type, to: Type, shown: Type, key: string, args: string[]): void;
   /** @throws {CompileError} */
   value(this: Mut<this>, given: Ref<Expr>): Type;
   // An object literal with computed keys, as the same literal with each key's name written.
@@ -1049,8 +1056,8 @@ export function rawProp(prop: Ref<ObjectProp>): string[] | undefined {
 // A disposer is the drop's to run, once: a call written out would be a second run. An async
 // one, `awaited`, is the 'await using' declaration's to await.
 export function disposedByHand(at: Ref<Expr>, awaited: boolean): CompileError {
-  if (awaited) return new CompileError("E0710", "a '[Symbol.asyncDispose]' method is awaited where an 'await using' declaration's scope ends, so it can't be called by hand, which would dispose the value twice; declare the value with 'await using'", at.start, at.end);
-  return new CompileError("E0710", "a '[Symbol.dispose]' method runs when its value is dropped, so it can't be called by hand, which would dispose the value twice; let the value go out of scope, or move it to where it should end", at.start, at.end);
+  if (awaited) return catalogued("E0710", "expr.asyncDisposeByHand", [], at.start, at.end);
+  return catalogued("E0710", "expr.disposeByHand", [], at.start, at.end);
 }
 
 /** @throws {CompileError} */
@@ -1132,9 +1139,10 @@ export function identName(x: Ref<Expr>): string | undefined {
   return x.kind === "ident" ? x.name : undefined;
 }
 
-// Why a value can't be cloned, said of an array method `by` that gives clones of elements.
-export function cloneRefused(why: string, at: Ref<Span>, by: string | undefined): CompileError {
-  return new CompileError("E0213", by !== undefined ? `'${by}' gives clones of the array's elements, and ${why}` : why, at.start, at.end);
+// Why a value can't be cloned, the catalog's `key` with `args`; said of an array method `by` that
+// gives clones of elements, it is the key's `Elements` form, naming `by` first.
+export function cloneRefused(key: string, args: string[], at: Ref<Span>, by: string | undefined): CompileError {
+  return by !== undefined ? catalogued("E0213", `${key}Elements`, [by!, ...args], at.start, at.end) : catalogued("E0213", key, args, at.start, at.end);
 }
 
 // How many arguments a call or `new` is written with.
@@ -1171,7 +1179,7 @@ export function bangMark(e: Ref<Expr>): boolean | undefined {
   return e.kind === "nonNull" ? e.redundant : undefined;
 }
 
-// What an expression form the checker has no meaning for is called.
+// The message rejecting an expression form the checker has no meaning for, by its key.
 export function expressionForm(kind: string): string {
   switch (kind) {
     case "super":
@@ -1202,7 +1210,7 @@ export function expressionForm(kind: string): string {
       return EXPRESSION_FORMS.tagged;
   }
   // As reading a form with no name gives.
-  return "undefined";
+  return "unsupported.undefinedForm";
 }
 
 // The name a place written in JS has, as a message shows it.
@@ -1370,16 +1378,16 @@ export function arity(given: usize, params: Ref<Param[]>, at: Ref<Span>) {
   let required: usize = 0;
   for (const p of params) if (!p.optional && !p.rest) required++;
   if (params.length > 0 && params[params.length - 1]!.rest && given + 1 < params.length) {
-    if (given < required) throw new CompileError("E0501", `expected at least ${required} argument${required === 1 ? "" : "s"}, but got ${given}`, at.start, at.end);
+    if (given < required) throw catalogued("E0501", required === 1 ? "expr.atLeastOneArg" : "expr.atLeastArgs", [`${required}`, `${given}`], at.start, at.end);
   }
   if (given >= required && given <= params.length) return;
   const expected = required === params.length ? `${required}` : `${required}-${params.length}`;
-  throw new CompileError("E0501", `expected ${expected} argument${expected === "1" ? "" : "s"}, but got ${given}`, at.start, at.end);
+  throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${given}`], at.start, at.end);
 }
 
 // Why a string method can't take a 'RegExp' kept where its pattern isn't known.
 export function untypedMatches(what: string, at: Ref<Span>): CompileError {
-  return new CompileError("E0508", `${what} types its matches from the regex's pattern, which isn't known for a 'RegExp' kept here; call it where the regex is written, or pass the regex as a parameter`, at.start, at.end);
+  return catalogued("E0508", "expr.regexUnknown", [what], at.start, at.end);
 }
 
 export function tuplePartsNow(e: Ref<Expr>): (Expr | undefined)[] {
@@ -1418,8 +1426,8 @@ export function typedElement(typing: Ref<Typing>, element: Type): string {
 }
 
 /** @throws {CompileError} */
-export function bufferArity(e: Ref<Call>, least: usize, most: usize, usage: string): void {
-  if (e.args.length < least || e.args.length > most) throw new CompileError("E0504", usage, e.start, e.end);
+export function bufferArity(e: Ref<Call>, least: usize, most: usize, key: string, args: string[] = []): void {
+  if (e.args.length < least || e.args.length > most) throw catalogued("E0504", key, args, e.start, e.end);
 }
 
 // Literals, and unions of them, are written as their values.
@@ -1458,7 +1466,7 @@ export function numberLiteral(a: Ref<Expr>): bigint | f64 | undefined {
 
 // A property or method of an `unknown`, which has none until a check says what it holds.
 export function unnarrowed(e: Ref<Extract<Expr, { kind: "member" }>>): CompileError {
-  return new CompileError("E0502", `an 'unknown' could hold anything, so it has no property '${shownName(e.name)}' until it is narrowed; check what it holds first, with 'typeof', 'instanceof' or a type predicate`, e.start, e.end);
+  return catalogued("E0502", "expr.unknownProperty", [shownName(e.name)], e.start, e.end);
 }
 
 export function isDyn(typing: Ref<Typing>, t: Type): t is DynType {
@@ -1475,7 +1483,7 @@ export function isFutureOrHandle(typing: Ref<Typing>, t: Type): t is FutureType 
 }
 
 export function chainedNow(e: Ref<Expr>): boolean {
-  if (e.kind === "member") return e.optional || chainedNow(e.object);
+  if (e.kind === "member" || e.kind === "index") return e.optional || chainedNow(e.object);
   if (e.kind === "call") return chainedNow(e.callee);
   return false;
 }
@@ -1486,7 +1494,7 @@ export function isMapType(typing: Ref<Typing>, t: Type): t is MapType {
 
 // A dictionary isn't iterable, as a plain object isn't in JavaScript.
 export function notIterable(at: Ref<Span>): CompileError {
-  return new CompileError("E0119", "a dictionary can't be looped over or spread, as a plain object can't; use 'Object.keys', 'Object.values' or 'Object.entries'", at.start, at.end);
+  return catalogued("E0119", "expr.dictionaryLoop", [], at.start, at.end);
 }
 
 // Whether an object literal has a computed key, which `keyed` makes known.

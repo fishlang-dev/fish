@@ -1,7 +1,8 @@
-import { abstractIn, cloneSignature, inherited, shownName, isLifetime } from "./classes.fsh";
-import { CompileError } from "./diag.fsh";
+import { abstractIn, cloneSignature, inherited, instantiated, shownName } from "./classes.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, PatternProp, Span, Stmt } from "./parser.fsh";
+import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, PatternProp, Span, Stmt, TypeNode } from "./parser.fsh";
+import { JSON_VALUE_NAME } from "./std.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -12,7 +13,7 @@ import type { Facts } from "./narrow.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import { cloneExpr, clonePattern, idOfExpr, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
+import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, callNode, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, newNode, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
@@ -75,6 +76,48 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // A call of a function value or an interface's method taking `count` parameters, the last a
+  // rest parameter, packed as `packRest` packs a declared function's.
+  /** @throws {CompileError} */
+  packRestOf(this: Mut<this>, e: Ref<Call>, count: usize): Expr | undefined {
+    const packed = this.packRestAfter(e, e.args, count - 1);
+    const fixed = count - 1;
+    if (packed === undefined && !this.ctx.view().packed.has(e) && e.args.length < fixed) {
+      throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    return packed;
+  }
+
+  /** @throws {CompileError} */
+  packRestAfter(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, list: Ref<Expr[]>, fixed: usize): Expr | undefined {
+    if (this.ctx.view().packed.has(e)) return undefined;
+    this.refuseSpread(list.slice(0, fixed as i64));
+    if (list.length < fixed) return undefined;
+    let args: Expr[] = [];
+    let rest: Elements = [];
+    for (let i: usize = 0; i < list.length; i++) {
+      if (i < fixed) args.push(cloneExpr(list[i]!));
+      else rest.push(cloneExpr(list[i]!));
+    }
+    const at = fixed < list.length ? { start: list[fixed]!.start, end: list[list.length - 1]!.end } : { start: e.end - 1, end: e.end - 1 };
+    args.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: rest, ...at });
+    const made = e.kind === "call" ? this.ctx.tables().rewrites.replace(e, { ...callNode(e), args }) : this.ctx.tables().rewrites.replace(e, { ...newNode(e), args });
+    this.ctx.tables().packed.addId(made.id);
+    return made;
+  }
+
+  // A spread argument fills only a rest parameter, since an array's length isn't known while compiling.
+  /** @throws {CompileError} */
+  refuseSpread(this: Mut<this>, list: Ref<Expr[]>) {
+    const spread = list.find((a) => a.kind === "spread");
+    if (spread?.kind !== "spread") return;
+    // A tuple reached any other way than by a variable would be read again for each element.
+    const t = this.ctx.value(spread.value);
+    const held = this.heldBy(t)!;
+    if (this.typing().isTuple(held)) throw catalogued("E0408", "expr.spreadTupleVariable", [], spread.start, spread.end);
+    throw catalogued("E0408", "expr.spreadRestOnly", [], spread.start, spread.end);
+  }
+
   // What a value is, through a reference to it, lowered.
   heldBy(this: Mut<this>, t: Type | undefined): Type | undefined {
     if (t === undefined) return undefined;
@@ -93,6 +136,12 @@ export class Expecting<C extends Context> {
   inheritedOf(this: Mut<this>, t: ClassType, table: "methods" | "statics" | "getters" | "setters", name: string): Ref<Body> | undefined {
     const id = this.ctx.classOf(t);
     return this.inheritedIn(id, table, name);
+  }
+
+  // Whether a class's values order through a `compare` method, as '@derive(Ord)' writes.
+  /** @throws {CompileError} */
+  orders(this: Mut<this>, t: Type): boolean {
+    return isClassType(this.typing(), t) && this.inheritedOf(t as ClassType, "methods", "compare") !== undefined;
   }
 
   // Which of a call's arguments each lends to it.
@@ -133,7 +182,7 @@ export class Expecting<C extends Context> {
   // Refuses an operation outside \`unsafe\`.
   /** @throws {CompileError} */
   needsUnsafe(what: string, at: Ref<Span>, why = "the compiler can't check what a raw pointer points to") {
-    if (this.ctx.exprsState.unsafeDepth === 0) throw new CompileError("E1001", `${what} can only happen inside 'unsafe { }': ${why}, so you vouch for it there`, at.start, at.end);
+    if (this.ctx.exprsState.unsafeDepth === 0) throw catalogued("E1001", "expr.needsUnsafe", [what, why], at.start, at.end);
   }
 
   /** @throws {CompileError} */
@@ -199,7 +248,7 @@ export class Expecting<C extends Context> {
     this.ctx.types().set(e, to);
     if (e.kind === "unary") {
       if (e.op === "-" && isInteger(to) && !integerInfo(to).signed) {
-        throw new CompileError("E0110", `'${this.typing().show(to)}' is unsigned, so it can't be negative; use a signed type like 'i64'`, e.start, e.end);
+        throw catalogued("E0110", "expr.unsignedNegative", [this.typing().show(to)], e.start, e.end);
       }
       this.retype(e.operand, to, e.op === "-" && !negated);
       return;
@@ -214,7 +263,7 @@ export class Expecting<C extends Context> {
     const [min, max] = range(to);
     const value = negated ? -e.value : e.value;
     if (value < min || value > max) {
-      throw new CompileError("E0110", `'${negated ? "-" : ""}${e.value}' doesn't fit in '${this.typing().show(to)}', which holds ${min} to ${max}`, e.start, e.end);
+      throw catalogued("E0110", "expr.literalRange", [`${negated ? "-" : ""}${e.value}`, this.typing().show(to), `${min}`, `${max}`], e.start, e.end);
     }
     this.ctx.exprsState.fitted.add(e.id);
   }
@@ -523,7 +572,7 @@ export class Expecting<C extends Context> {
         elements.push(x === undefined ? undefined : cloneExpr(x));
         continue;
       }
-      if (x.value.kind !== "ident") throw new CompileError("E0408", "a fixed array or tuple spreads into a fixed array from a variable, since each element reads it again; name it first, as in 'const t = pair(); [...t]'", x.start, x.end);
+      if (x.value.kind !== "ident") throw catalogued("E0408", "expr.fixedSpreadVariable", [], x.start, x.end);
       const t = this.ctx.value(x.value);
       this.ctx.exprsState.once.add(x.value.id);
       const held = this.heldBy(t)!;
@@ -536,7 +585,7 @@ export class Expecting<C extends Context> {
         continue;
       }
       const tuple = this.typing().isTuple(held) ? this.typing().rec(held as ObjectType) : undefined;
-      if (tuple === undefined || tuple.rest !== undefined || tuple.required !== undefined) throw new CompileError("E0117", `a fixed array literal's length is known while compiling, so it spreads only a fixed array or a tuple of fixed length, not '${this.typing().show(t)}'`, x.value.start, x.value.end);
+      if (tuple === undefined || tuple.rest !== undefined || tuple.required !== undefined) throw catalogued("E0117", "expr.fixedSpreadLength", [this.typing().show(t)], x.value.start, x.value.end);
       const count = this.typing().elementsOf(held as ObjectType).length;
       for (let n: usize = 0; n < count; n++) elements.push(this.tupleElement(x.value, `${n}`, at));
     }
@@ -608,7 +657,7 @@ export class Expecting<C extends Context> {
       if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = recOf(this.typing(), type);
       if (r?.kind === "future" && this.ctx.tables().typing.leafOf.has(type as FutureType)) {
-        throw new CompileError("E0302", "this Promise does nothing until it's awaited, since Fish's promises are lazy; add 'await'", e.start, e.end);
+        throw catalogued("E0302", "expr.lazyPromise", [], e.start, e.end);
       }
     } else if (e.kind === "match") this.match(e, false);
     else if (e.kind === "pipe") this.pipe(e, false);
@@ -666,10 +715,10 @@ export class Expecting<C extends Context> {
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     const example = uncovered(tb.typing, tb.ids, rows, [subject], tb.arenas.instanceOf(checking).patterns);
-    if (example !== undefined) throw new CompileError("E0607", missing(this.ctx.tables().typing, example[0]!, subject), e.start, e.subject.end + 1);
+    if (example !== undefined) throw missing(this.ctx.tables().typing, example[0]!, subject, e.start, e.subject.end + 1);
     if (!wanted) return "void";
     // Arms that only throw give nothing, so some other arm has to.
-    if (given.length === 0) throw new CompileError("E0601", "no arm of this match gives a value; 'return' one from an arm", e.start, e.subject.end + 1);
+    if (given.length === 0) throw catalogued("E0601", "expr.matchNoValue", [], e.start, e.subject.end + 1);
     // Number literals in an arm take the number type another arm gives, as a conditional's do.
     let types: Type[] = [];
     for (const [, t] of given) types.push(t);
@@ -689,9 +738,9 @@ export class Expecting<C extends Context> {
     const type = same ? types[0]! : this.ctx.tables().typing.unionType([...types]);
     let closures = false;
     for (const t of types) if (typeof t !== "string" && this.typing().kindOf(t) === "closure") closures = true;
-    if (type !== types[0] && closures) throw unsupported("unions holding functions", e);
-    if (this.typing().holdsRef(type)) throw new CompileError("E0801", `a match can't give a reference it binds yet; ${this.typing().holdsHandle(type, true) ? "match on a value just made to move its parts out" : "give a copy with '.clone()', or a field of it"}`, e.start, e.subject.end + 1);
-    for (const [v, t] of given) if (t !== type) this.ctx.coerceAs(v, t, type, "this arm's ", " doesn't fit the match's ", "");
+    if (type !== types[0] && closures) throw unsupported("unsupported.unionsHoldingFunctions", e);
+    if (this.typing().holdsRef(type)) throw catalogued("E0801", this.typing().holdsHandle(type, true) ? "expr.matchReferenceHandle" : "expr.matchReference", [], e.start, e.subject.end + 1);
+    for (const [v, t] of given) if (t !== type) this.ctx.coerceAs(v, t, type, "expr.armMismatch", []);
     return type;
   }
 
@@ -705,7 +754,7 @@ export class Expecting<C extends Context> {
     const type = this.ctx.value(e.value);
     const hidden = this.steady(e.value) ? this.hides(e.body, e.value) : undefined;
     if (hidden?.kind === "ident") {
-      throw new CompileError("E0004", `this '${hidden.name}' hides the '${hidden.name}' the pipe reads for '%'; rename it`, hidden.start, hidden.end);
+      throw catalogued("E0004", "expr.pipeTopicHidden", [hidden.name], hidden.start, hidden.end);
     }
     // A getter run once per `%` would differ from JavaScript, which reads the value once; a field
     // of a type parameter's or an interface's value may be a getter in an instance, which shares
@@ -726,7 +775,7 @@ export class Expecting<C extends Context> {
           return "void";
         }
         const given = this.ctx.value(body);
-        if (this.typing().holdsRef(given)) throw new CompileError("E0801", "a pipe over a value can't give a reference yet, since the value is dropped once the pipe ends; give a copy with '.clone()'", e.start, e.end);
+        if (this.typing().holdsRef(given)) throw catalogued("E0801", "expr.pipeReference", [], e.start, e.end);
         return given;
       } finally {
         this.ctx.leaveArm();
@@ -851,7 +900,7 @@ export class Expecting<C extends Context> {
   private topics(this: Mut<this>, body: Ref<Expr>, place: Ref<Expr> | undefined): void {
     const events = topicEvents(body, this.ctx.tables().rewrites);
     for (const event of events) {
-      if (event.assigned) throw new CompileError("E0004", "'%' can't be assigned; it stands for the pipe's value, so assign to what you piped instead", event.node.start, event.node.end);
+      if (event.assigned) throw catalogued("E0004", "expr.pipeTopicAssign", [], event.node.start, event.node.end);
       if (event.walk) this.topics(event.node, place);
       else if (place === undefined) {
         const tb = this.ctx.tables();
@@ -905,7 +954,7 @@ export class Expecting<C extends Context> {
   }
 
   private neverMatches(this: Mut<this>, p: Ref<Pattern>, type: Type): CompileError {
-    return new CompileError("E0607", `this pattern can never match a '${this.typing().show(type)}'`, p.start, p.end);
+    return catalogued("E0607", "expr.patternNeverMatches", [this.typing().show(type)], p.start, p.end);
   }
 
   // Checks a pattern against the type of the value it meets, declaring what it binds and
@@ -931,7 +980,7 @@ export class Expecting<C extends Context> {
           if (r?.kind === "literal" && r.owner?.member === p.name) named.push(m as LiteralType);
         }
         if (named.length > 1) {
-          throw new CompileError("E0607", `'${p.name}' is a member of ${named.map((m) => `'${this.typing().rec(m).owner!.enum}'`).join(" and ")}; name which, as '${this.typing().rec(named[0]!).owner!.enum}.${p.name}'`, p.start, p.end);
+          throw catalogued("E0607", "expr.memberOfSeveral", [p.name, named.map((m) => `'${this.typing().rec(m).owner!.enum}'`).join(" and "), this.typing().rec(named[0]!).owner!.enum], p.start, p.end);
         }
         if (named.length > 0) {
           const value = this.typing().rec(named[0]!).value;
@@ -960,10 +1009,10 @@ export class Expecting<C extends Context> {
         // A number takes the matched type's number type, as a literal operand does.
         const numeric = members.find(isNumeric);
         if (isNumeric(t) && members.filter(isNumeric).length > 1) {
-          throw new CompileError("E0607", `a number can't be matched against '${this.typing().show(type)}', which holds several number types; convert the value with 'as' first`, p.start, p.end);
+          throw catalogued("E0607", "expr.matchNumberUnion", [this.typing().show(type)], p.start, p.end);
         }
         if (isNumeric(t) && (numeric !== undefined) && t !== numeric) {
-          this.ctx.coerceAs(p.value, t, numeric, "", " can't match a ", "");
+          this.ctx.coerceAs(p.value, t, numeric, "expr.cantMatch", []);
           t = numeric;
         }
         if (!comparable(this.ctx.tables().typing, type, t)) throw this.neverMatches(p, type);
@@ -973,16 +1022,16 @@ export class Expecting<C extends Context> {
       case "range": {
         const text = p.low.kind === "string";
         if (!text && members.filter(isInteger).length > 1) {
-          throw new CompileError("E0607", `a range can't be matched against '${this.ctx.typing().show(type)}', which holds several number types; convert the value with 'as' first`, p.start, p.end);
+          throw catalogued("E0607", "expr.matchRangeUnion", [this.ctx.typing().show(type)], p.start, p.end);
         }
         const member = text ? members.find((m) => m === "string") : members.find(isInteger);
         if (member === undefined) throw this.neverMatches(p, type);
         const low = this.rangeEnd(p.low, text);
         const high = this.rangeEnd(p.high, text);
-        if (low > high) throw new CompileError("E0607", "this range matches nothing, since its start is above its end", p.start, p.end);
+        if (low > high) throw catalogued("E0607", "expr.rangeEmpty", [], p.start, p.end);
         if (!text) {
           const [least, most] = range(member as Integer);
-          if (low < least || high > most) throw new CompileError("E0607", `this range reaches past what a '${this.ctx.typing().show(member)}' holds, ${least}..=${most}`, p.start, p.end);
+          if (low < least || high > most) throw catalogued("E0607", "expr.rangePast", [this.ctx.typing().show(member), `${least}`, `${most}`], p.start, p.end);
         }
         { this.recordPattern(p, type, { kind: "range", member, low, high }); return; }
       }
@@ -991,7 +1040,7 @@ export class Expecting<C extends Context> {
       case "template": {
         if (!members.includes("string")) throw this.neverMatches(p, type);
         for (let k: usize = 1; k + 1 < p.quasis.length; k++) {
-          if (p.quasis[k] === "") throw new CompileError("E0607", "two holes in a template pattern need text between them, to know where one ends", p.start, p.end);
+          if (p.quasis[k] === "") throw catalogued("E0607", "expr.templatePatternHoles", [], p.start, p.end);
         }
         let holes: Pattern[] = [];
         for (const hole of p.holes) {
@@ -1017,7 +1066,7 @@ export class Expecting<C extends Context> {
       case "at": {
         this.pattern(p.pattern, type, borrowing, noMove);
         if (bindings(p.pattern).length > 0 && !borrowing && !this.ctx.typing().isCopy(type)) {
-          throw new CompileError("E0607", `'${this.ctx.typing().show(type)}' isn't Copy, so it can't be bound by '@' and by names inside the pattern both; match a reference to it, or bind only one`, p.start, p.end);
+          throw catalogued("E0607", "expr.atBindingNotCopy", [this.ctx.typing().show(type)], p.start, p.end);
         }
         this.pattern(p.target, type, borrowing, noMove);
         { this.recordPattern(p, type, { kind: "at", target: clonePattern(p.target), pattern: clonePattern(p.pattern) }); return; }
@@ -1039,17 +1088,17 @@ export class Expecting<C extends Context> {
           // `Circle({ radius })` is an object pattern that tests for one class of the union.
           const count: usize = p.args !== undefined ? p.args.length : 0;
           if (count === 0 || (count === 1 && p.args![0]!.kind === "wildcard")) { this.recordPattern(p, type, { kind: "object", shapes: [named], fields: [] }); return; }
-          const shape = `a class pattern takes the fields it tests as one object pattern, as in '${p.name}({ x })'`;
-          if (count > 1) throw new CompileError("E0607", shape, p.start, p.end);
+          if (count > 1) throw catalogued("E0607", "expr.classPatternShape", [p.name], p.start, p.end);
           const inner: Ref<Pattern> = p.args![0]!;
-          if (inner.kind !== "object") throw new CompileError("E0607", shape, p.start, p.end);
+          if (inner.kind !== "object") throw catalogued("E0607", "expr.classPatternShape", [p.name], p.start, p.end);
           const test = this.objectTest(inner, [named], type, borrowing, noMove);
           { this.recordPattern(p, type, test); return; }
         }
         if (v === undefined) throw this.neverMatches(p, type);
         const count: usize = p.args !== undefined ? p.args.length : 0;
         if (count !== this.typing().rec(v).fields.length) {
-          throw new CompileError("E0607", `'${this.typing().rec(v).name}' holds ${this.typing().rec(v).fields.length} value${this.typing().rec(v).fields.length === 1 ? "" : "s"}, so its pattern takes ${this.typing().rec(v).fields.length}`, p.start, p.end);
+          const held = this.typing().rec(v).fields.length;
+          throw catalogued("E0607", held === 1 ? "expr.variantPatternOneValue" : "expr.variantPatternValues", [this.typing().rec(v).name, `${held}`], p.start, p.end);
         }
         let args: Pattern[] = [];
         if (p.args !== undefined) {
@@ -1067,14 +1116,14 @@ export class Expecting<C extends Context> {
         { this.recordPattern(p, type, test); return; }
       }
       case "array": {
-        if (p.rest !== undefined) throw unsupported("rest patterns", p.rest);
+        if (p.rest !== undefined) throw unsupported("unsupported.restPatterns", p.rest);
         let tuple = false;
         for (const t of members) if (this.typing().isTuple(t)) tuple = true;
         if (tuple) {
           const test = this.tupleTest(p, members, type, borrowing, noMove);
           { this.recordPattern(p, type, test); return; }
         }
-        for (const x of p.elements) if (x === undefined) throw unsupported("holes in array patterns", p);
+        for (const x of p.elements) if (x === undefined) throw unsupported("unsupported.holesInArrayPatterns", p);
         let array: ArrayType | undefined = undefined;
         for (const m of members) if (array === undefined && isArray(this.typing(), m)) array = m as ArrayType;
         if (array === undefined || members.length > 1) throw this.neverMatches(p, type);
@@ -1098,8 +1147,8 @@ export class Expecting<C extends Context> {
             this.pattern(alt, type, borrowing, noMove);
             const own = this.boundNames(alt);
             const lacking = names.find((n) => !own.includes(n));
-            if (lacking !== undefined) throw new CompileError("E0607", `this alternative doesn't bind '${lacking}', which the first does; every alternative of a pattern binds the same names`, alt.start, alt.end);
-            if (own.length !== names.length) throw new CompileError("E0607", "this alternative binds a name more than once; every alternative of a pattern binds the same names, once each", alt.start, alt.end);
+            if (lacking !== undefined) throw catalogued("E0607", "expr.alternativeLacks", [lacking], alt.start, alt.end);
+            if (own.length !== names.length) throw catalogued("E0607", "expr.alternativeTwice", [], alt.start, alt.end);
           }
         } finally {
           this.aliasing--;
@@ -1109,7 +1158,7 @@ export class Expecting<C extends Context> {
         { this.recordPattern(p, type, { kind: "or", alternatives }); return; }
       }
       default:
-        throw unsupported(`${p.kind} patterns`, p);
+        throw unsupported("unsupported.patternsOfKind", p, [p.kind]);
     }
   }
 
@@ -1126,8 +1175,7 @@ export class Expecting<C extends Context> {
     if (text && e.kind === "string" && [...e.value].length === 1) return BigInt(e.value.codePointAt(0)!);
     if (!text && e.kind === "int") return e.value;
     if (!text && e.kind === "unary" && e.op === "-" && e.operand.kind === "int") return -e.operand.value;
-    const wanted = text ? "a string of one character, as in 'a'..='z'" : "an integer, as in 0..=9";
-    throw new CompileError("E0607", `each end of this range must be ${wanted}`, e.start, e.end);
+    throw catalogued("E0607", text ? "expr.rangeEndCharacter" : "expr.rangeEndInteger", [], e.start, e.end);
   }
 
   // `[0, y]` over tuples: an object test of fields `0`, `1`, ... over the tuples of exactly that
@@ -1161,7 +1209,7 @@ export class Expecting<C extends Context> {
   private objectTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "object" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
     let keys: string[] = [];
     for (const prop of p.props) {
-      if (typeof prop.key !== "string") throw unsupported("computed keys in patterns", prop);
+      if (typeof prop.key !== "string") throw unsupported("unsupported.computedKeysInPatterns", prop);
       keys.push(prop.key);
     }
     // A member is ruled out by a field it lacks, or by a literal field the pattern's literal
@@ -1186,8 +1234,8 @@ export class Expecting<C extends Context> {
     if (p.rest === undefined) return { kind: "object", shapes, fields };
     // `...name` binds an object of the fields the pattern doesn't name, which only one shape has.
     const named: Ref<Pattern> = p.rest!;
-    if (named.kind !== "ident") throw unsupported("rest patterns other than a name", named);
-    if (shapes.length > 1) throw new CompileError("E0607", "'...' takes the other fields of one shape, and this pattern can match several; add a literal field that picks one, as in '{ kind: \"a\", ...rest }'", named.start, named.end);
+    if (named.kind !== "ident") throw unsupported("unsupported.restPatternsOtherThanName", named);
+    if (shapes.length > 1) throw catalogued("E0607", "expr.restOneShape", [], named.start, named.end);
     const restType = this.restOf(shapes[0]!, keys, named);
     this.pattern(named, restType, borrowing, cantMove);
     return { kind: "object", shapes, fields, rest: [clonePattern(named), restType] };
@@ -1197,7 +1245,7 @@ export class Expecting<C extends Context> {
   /** @throws {CompileError} */
   private restOf(this: Mut<this>, shape: Type, keys: Ref<string[]>, at: Ref<Pattern>): Type {
     const r = recOf(this.typing(), shape);
-    if (r?.kind !== "object" && r?.kind !== "class") throw unsupported("rest patterns over a type parameter's or a recursive type's fields", at);
+    if (r?.kind !== "object" && r?.kind !== "class") throw unsupported("unsupported.restPatternsOverParamFields", at);
     const all = r.kind === "class" ? this.typing().allFields(shape as ClassType) : r.fields.slice();
     let fields: Field[] = [];
     for (const f of all) if (!keys.includes(f.name) && (f.access ?? "public") === "public") fields.push({ name: f.name, type: f.type });
@@ -1247,22 +1295,21 @@ export class Expecting<C extends Context> {
   /** @throws {CompileError} */
   untag(this: Mut<this>, e: Ref<Extract<Expr, { kind: "tagged" }>>): Expr {
     if (e.tag.kind === "member" && e.tag.name === "raw" && this.isString(e.tag.object)) {
-      if (e.typeArgs.length > 0) throw new CompileError("E0106", "'String.raw' takes no type arguments", e.start, e.end);
-      if (e.template.kind !== "template") throw new CompileError("E1107", "a tag is followed by a template literal", e.template.start, e.template.end);
+      if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.stringRawTypeArgs", [], e.start, e.end);
+      if (e.template.kind !== "template") throw catalogued("E1107", "expr.tagTemplate", [], e.template.start, e.template.end);
       const tables = this.ctx.tables();
       return tables.rewrites.replace(e, rawTemplate(e.template.raw, e.template.exprs, { start: e.start, end: e.end }));
     }
     const unbound = e.tag.kind === "ident" && this.ctx.lookup(e.tag.name, undefined) === undefined;
     const named = unbound && e.tag.kind === "ident" ? this.bodyNamed(e.tag.name) : undefined;
     const target = named === undefined ? undefined : cloneSignature(named);
-    if (unbound && e.tag.kind === "ident" && target === undefined) throw new CompileError("E0401", `unknown function '${e.tag.name}'${didYouMean(e.tag.name, this.ctx.names(e.tag.start))}`, e.tag.start, e.tag.end);
-    if (target === undefined || e.tag.kind !== "ident") throw new CompileError("E1107", "a tag has to be the name of a top-level function; methods, closures and other values as tags aren't supported yet", e.tag.start, e.tag.end);
-    const shape = `'strings: TemplateStringsArray, ...values: T[]'`;
+    if (unbound && e.tag.kind === "ident" && target === undefined) throw catalogued("E0401", "expr.unknownFunction", [e.tag.name, didYouMean(e.tag.name, this.ctx.names(e.tag.start))], e.tag.start, e.tag.end);
+    if (target === undefined || e.tag.kind !== "ident") throw catalogued("E1107", "expr.tagFunction", [], e.tag.start, e.tag.end);
     if (!tagStrings(target.params[0])) {
-      throw new CompileError("E1107", `'${e.tag.name}' can't be a tag: its first parameter has to be the template's strings, 'strings: TemplateStringsArray', or 'comptime strings: TemplateStringsArray' to read them while compiling`, e.tag.start, e.tag.end);
+      throw catalogued("E1107", "expr.tagStrings", [e.tag.name], e.tag.start, e.tag.end);
     }
-    if (target.params.length !== 2 || !target.params[1]!.rest) throw new CompileError("E1107", `'${e.tag.name}' can't be a tag: a tag takes ${shape}`, e.tag.start, e.tag.end);
-    if (e.template.kind !== "template") throw new CompileError("E1107", "a tag is followed by a template literal", e.template.start, e.template.end);
+    if (target.params.length !== 2 || !target.params[1]!.rest) throw catalogued("E1107", "expr.tagShape", [e.tag.name], e.tag.start, e.tag.end);
+    if (e.template.kind !== "template") throw catalogued("E1107", "expr.tagTemplate", [], e.template.start, e.template.end);
     const at = { start: e.template.start, end: e.template.end };
     const stringsId = nextId(this.ctx.tables().ids);
     let texts: Elements = [];
@@ -1287,7 +1334,7 @@ export class Expecting<C extends Context> {
   // infers the generic function's types from them.
   /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
-    if (e.kind === "arrow" && e.typeParams.some((p) => !isLifetime(p))) {
+    if (e.kind === "arrow" && instantiated(e)) {
       const lifted = this.ctx.liftArrow(e);
       return this.identArrow(lifted) ?? lifted;
     }
@@ -1337,7 +1384,7 @@ export class Expecting<C extends Context> {
     for (let k: usize = 0; k < f.params.length; k++) if (oddAt < 0 && (this.ctx.view().defaulted.has(f.params[k]!) || f.params[k]!.comptime || f.params[k]!.rest)) oddAt = k as i64;
     if (oddAt >= 0) {
       const odd: Ref<Param> = f.params[oddAt as usize]!;
-      throw unsupported(odd.comptime ? "generic functions with comptime parameters used as values" : odd.rest ? "generic functions with rest parameters used as values" : "generic functions with defaulted parameters used as values", e);
+      throw unsupported(odd.comptime ? "unsupported.genericFunctionsWithComptimeParametersAsValues" : odd.rest ? "unsupported.genericFunctionsWithRestParametersAsValues" : "unsupported.genericFunctionsWithDefaultsAsValues", e);
     }
   }
 
@@ -1374,7 +1421,7 @@ export class Expecting<C extends Context> {
         entries.push({ id: nextId(this.ctx.tables().ids), kind: "spread", value: this.dictSpread(p.value), start: p.start, end: p.end });
         continue;
       }
-      if (p.kind !== "property" && p.kind !== "shorthand") throw unsupported("methods and accessors in a dictionary", p);
+      if (p.kind !== "property" && p.kind !== "shorthand") throw unsupported("unsupported.methodsAndAccessorsInDictionary", p);
       const key: Expr = p.kind === "property" ? this.dictPropKey(p.key, { start: p.start, end: p.end }) : { id: nextId(this.ctx.tables().ids), kind: "string", value: propName(p), start: p.start, end: p.end };
       const value: Expr = p.kind === "property" ? cloneExpr(p.value) : { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end };
       entries.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: [key, value], start: p.start, end: p.end });
@@ -1391,7 +1438,7 @@ export class Expecting<C extends Context> {
     if (from.kind === "ident") this.ctx.exprsState.objects.add(from.id);
     const t = this.ctx.value(from);
     this.ctx.exprsState.once.add(from.id);
-    if (this.dictOf(t) === undefined) throw new CompileError("E0119", `only a dictionary spreads into a dictionary, not '${this.typing().show(t)}'`, from.start, from.end);
+    if (this.dictOf(t) === undefined) throw catalogued("E0119", "expr.dictionarySpread", [this.typing().show(t)], from.start, from.end);
     return this.dictMethod(from, "entries", [], { start: from.start, end: from.end });
   }
 
@@ -1421,10 +1468,10 @@ export class Expecting<C extends Context> {
   /** @throws {CompileError} */
   awaited(this: Mut<this>, e: Ref<Extract<Expr, { kind: "unary" }>>): Type {
     const locked = this.ctx.st.locked;
-    if (locked !== undefined && this.ctx.st.counting) throw new CompileError("E0304", `an Rc's '${locked}' callback can't 'await': the value stays marked as ${locked === "read" ? "read" : "changed"} until the callback returns, and code running meanwhile would find it so; finish the ${locked}, then await`, e.start, e.end);
-    if (locked !== undefined && locked !== "") throw new CompileError("E0304", `'${locked}' holds its lock while the callback runs, so the callback can't 'await': every task needing the lock would wait too; finish the ${locked}, then await`, e.start, e.end);
-    if (!this.ctx.st.async || this.ctx.st.syncMain) throw new CompileError("E0301", "'await' can only be used inside an 'async' function", e.start, e.end);
-    if (!this.ctx.st.awaitable.has(e)) throw new CompileError("E0801", "'await' isn't supported here yet: past a '&&', '||', '??', '?:' or '?.', in a loop's condition or a match, or after a call or an assignment in the same statement; give its value a name first, as in 'const x = await ...;'", e.start, e.end);
+    if (locked !== undefined && this.ctx.st.counting) throw catalogued("E0304", locked === "read" ? "expr.rcAwaitRead" : "expr.rcAwaitChanged", [locked], e.start, e.end);
+    if (locked !== undefined && locked !== "") throw catalogued("E0304", "expr.lockAwait", [locked], e.start, e.end);
+    if (!this.ctx.st.async || this.ctx.st.syncMain) throw catalogued("E0301", "expr.awaitOutsideAsync", [], e.start, e.end);
+    if (!this.ctx.st.awaitable.has(e)) throw catalogued("E0801", "expr.awaitHere", [], e.start, e.end);
     this.ctx.tables().awaitedNow.addId(e.operand.id);
     let t = this.ctx.value(e.operand);
     if (isClassType(this.typing(), t) && this.cls(t).methods.has("__awaited")) {
@@ -1434,17 +1481,25 @@ export class Expecting<C extends Context> {
     // Through a bound: in an instance, the concrete method's own future; in the definition, what
     // the bound's `Promise<T>` gives.
     const p = recOf(this.typing(), t);
-    if (p !== undefined && p.kind === "param" && p.concrete !== undefined) t = p.concrete;
+    // In an instance, what the bound's `Promise<T>` gives, as the definition saw it.
+    let element: Type | undefined = undefined;
+    if (p !== undefined && p.kind === "param" && p.concrete !== undefined) {
+      if (p.bound !== undefined && kindOf(this.typing(), p.bound) === "interface") element = this.typing().promiseElement(p.bound);
+      t = p.concrete;
+    }
     const r = recOf(this.typing(), t);
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
     if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) return described;
-    if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("awaits of 'Promise<T>' parameters", e.operand);
+    if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("unsupported.awaitsPromiseTParameters", e.operand);
     if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) return this.typing().promiseElement(r.of)!;
-    if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw new CompileError("E0305", `'await' needs a Promise, like an async function's call, not '${this.typing().show(t)}'`, e.operand.start, e.operand.end);
+    if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw catalogued("E0305", "expr.awaitPromise", [this.typing().show(t)], e.operand.start, e.operand.end);
     const gives = r.gives;
     const throws = r.throws;
     if (throws !== undefined) this.ctx.raise(e, throws, "this Promise");
+    // It is that T when T stands for exactly what the future gives, so a type written over T, as
+    // `T | null`, takes it as it takes T.
+    if (element !== undefined && this.ctx.tables().typing.lower(element) === gives) return element;
     return gives;
   }
 
@@ -1539,8 +1594,7 @@ export class Expecting<C extends Context> {
       this.ctx.exprsState.once.add(key.id);
       return { id: nextId(this.ctx.tables().ids), kind: "string", value: literalKey(r.value), start: key.start, end: key.end };
     }
-    const message = `a dictionary's keys are strings, not '${this.typing().show(t)}'`;
-    this.ctx.coerce(key, t, "string", message);
+    this.ctx.coerceAs(key, t, "string", "expr.dictionaryKey", []);
     this.ctx.exprsState.once.add(key.id);
     return cloneExpr(key);
   }
@@ -1557,7 +1611,7 @@ export class Expecting<C extends Context> {
       const above = baseId === undefined ? undefined : this.staticOf(baseId, e.name);
       const hidden = above !== undefined && above.getter !== undefined;
       const shown = this.typing().rec(declaring).name;
-      throw new CompileError("E0208", hidden ? `'${shown}' declares only a setter for '${e.name}', which hides the getter of its base; declare a getter in '${shown}' too` : `property '${e.name}' has a setter but no getter`, e.start, e.end);
+      throw hidden ? catalogued("E0208", "expr.setterHidesGetter", [shown, e.name], e.start, e.end) : catalogued("E0208", "expr.setterNoGetter", [e.name], e.start, e.end);
     }
     const access = this.ctx.view().arenas.bodyOf(found.getter).access;
     this.visible(access, declaring, e.name, e);
@@ -1582,7 +1636,7 @@ export class Expecting<C extends Context> {
     this.ctx.exprsState.once.add(place.object.id);
     const r = recOf(this.typing(), t);
     if (r?.kind !== "block" || r.which !== "AbortSignal") return false;
-    if (e.op !== "=") throw new CompileError("E0801", "'onabort' can only be set, as in 'signal.onabort = () => cleanup()'", e.start, e.end);
+    if (e.op !== "=") throw catalogued("E0801", "expr.onabortSet", [], e.start, e.end);
     const at = { start: e.start, end: e.end };
     const call: Call = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(place.object), name: ONABORT, optional: false, start: at.start, end: at.end }, args: [cloneExpr(e.value)], typeArgs: [], optional: false, start: at.start, end: at.end };
     this.become(e, call);
@@ -1601,12 +1655,12 @@ export class Expecting<C extends Context> {
   private staticWriteTo(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" | "update" }>>, target: Ref<Expr>): boolean {
     const found = this.staticProperty(target);
     if (found === undefined || target.kind !== "member") return false;
-    if (found.setter === undefined) throw new CompileError("E0208", `cannot assign to '${target.name}' because it is a read-only property`, target.start, target.end);
+    if (found.setter === undefined) throw catalogued("E0208", "expr.readOnlyProperty", [target.name], target.start, target.end);
     const access = this.ctx.view().arenas.bodyOf(found.setter).access;
     const declaring = this.ctx.view().arenas.classOf(found.declaring).type;
     this.visible(access, declaring, target.name, target);
     const op: BinaryOp | "=" | undefined = e.kind === "update" ? (e.op === "++" ? "+" : "-") : assignedWith(e.op);
-    if (op === undefined) throw new CompileError("E0801", `operator '${e.op}' is not supported yet`, e.start, e.end);
+    if (op === undefined) throw catalogued("E0801", "expr.operatorUnsupported", [e.op], e.start, e.end);
     const right: Expr = e.kind === "update" ? { id: nextId(this.ctx.tables().ids), kind: "int", value: 1n, start: e.start, end: e.end } : cloneExpr(e.value);
     let given: Expr;
     if (op !== "=") {
@@ -1626,10 +1680,9 @@ export class Expecting<C extends Context> {
     // Only delegation reads the embedded collection, from wherever the class is used, and only an
     // 'await using' declaration's scope writes the liveness marker.
     if (name === EMBEDDED || name === LIVE || this.accessible(access, declaring, name)) return;
-    const message = name.startsWith("#")
-      ? `property '${shownName(name)}' is not accessible outside class '${this.typing().rec(declaring).name}' because it has a private identifier`
-      : `property '${name}' is ${access!} and only accessible within class '${this.typing().rec(declaring).name}'${access === "protected" ? " and its subclasses" : ""}`;
-    throw new CompileError("E0709", message, at.start, at.end);
+    const shown = this.typing().rec(declaring).name;
+    if (name.startsWith("#")) throw catalogued("E0709", "expr.privateName", [shownName(name), shown], at.start, at.end);
+    throw catalogued("E0709", access === "protected" ? "expr.protectedMember" : "expr.privateMember", [name, shown], at.start, at.end);
   }
 
   // Access is by declaration, as in TypeScript, so any two instances of one generic class share it.
@@ -1661,5 +1714,32 @@ export class Expecting<C extends Context> {
   lends(this: Mut<this>, a: Ref<Expr>): boolean {
     const arg9271_1 = this.ctx.held().coercions.get(a) ?? this.ctx.held().types.get(a)!;
     return this.typing().holdsRef(arg9271_1);
+  }
+
+  // Whether `t` is the dynamic `Json` value, or a reference to one: its union, or a union holding
+  // it, as a Map's `get` gives `Json | null`.
+  /** @throws {CompileError} */
+  jsonValue(this: Mut<this>, t: Type): boolean {
+    if (!this.ctx.decls().aliases.has(JSON_VALUE_NAME)) return false;
+    const r = recOf(this.typing(), t);
+    const held = r !== undefined && r.kind === "ref" ? r.to : t;
+    const named: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: 0, end: 0 };
+    const json = this.ctx.resolveType(named);
+    const want = this.unionParts(json);
+    const got = this.unionParts(held);
+    return got.length === want.length && got.every((m) => want.includes(m));
+  }
+
+  // A union's members, a member standing for a union taken apart too.
+  private unionParts(this: Mut<this>, t: Type): Type[] {
+    const r = recOf(this.typing(), this.typing().unfold(t));
+    if (r === undefined || r.kind !== "union") return [t];
+    let parts: Type[] = [];
+    for (const m of r.members) {
+      const inner = recOf(this.typing(), this.typing().unfold(m));
+      const members = inner !== undefined && inner.kind === "union" ? inner.members : [m];
+      for (const x of members) if (!parts.includes(x)) parts.push(x);
+    }
+    return parts;
   }
 }

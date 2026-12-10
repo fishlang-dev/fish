@@ -1,0 +1,212 @@
+// What scripts/comptimefuzz.fsh compares: a random well-typed program per seed, and the verdict on
+// how it ended in the comptime interpreter and as a binary.
+//
+// A program is helpers `f0`, `f1`, ... over i64, each calling only the helpers before it, and a
+// `run(): string` that builds its output in `out` from i64 arithmetic, comparisons, `if`, counted
+// `for` loops and an `i64[]` it pushes to and indexes. Every loop is counted and nothing recurses,
+// so every program ends; overflow, division by zero and indexing out of bounds make some of them
+// panic, which both sides must agree on.
+
+const BIG = ["9223372036854775807", "(-9223372036854775807)", "4611686018427387904", "3037000500"];
+const OPS = ["+", "-", "*", "/", "%", "+", "-"];
+const COMPARE = ["<", "<=", ">", ">=", "===", "!=="];
+
+export class Writer {
+  state: i64;
+  fresh: i64 = 0;
+  helpers: i64 = 0;
+  inRun: boolean = false;
+  // The i64 names in sight, innermost last; a loop's counter and a helper's parameters are read
+  // but never assigned.
+  names: string[] = [];
+  assignable: boolean[] = [];
+
+  constructor(seed: i64) {
+    this.state = seed % 2147483648;
+  }
+
+  // A number from 0 to n - 1, from a 31-bit linear congruential sequence that can't overflow.
+  roll(this: Mut<this>, n: i64): i64 {
+    this.state = (this.state * 1103515245 + 12345) % 2147483648;
+    return (this.state / 256) % n;
+  }
+
+  name(this: Mut<this>, prefix: string): string {
+    this.fresh++;
+    return `${prefix}${this.fresh}`;
+  }
+
+  literal(this: Mut<this>): string {
+    const n = this.roll(41) - 20;
+    return n < 0 ? `(${n})` : `${n}`;
+  }
+
+  index(this: Mut<this>, depth: i64): string {
+    if (this.roll(16) !== 0) return `${this.roll(2)}`;
+    return `((${this.int(depth - 1)} % 6) as usize)`;
+  }
+
+  int(this: Mut<this>, depth: i64): string {
+    const k = depth <= 0 ? this.roll(4) : this.roll(11);
+    if (k === 1 && this.names.length > 0) return this.names[this.roll(this.names.length as i64) as usize]!;
+    if (k === 2 && this.roll(6) === 0) return BIG[this.roll(BIG.length as i64) as usize]!;
+    if (k === 3 && this.inRun) return `xs[${this.index(depth)}]`;
+    if (k >= 4 && k <= 6) {
+      const a = this.int(depth - 1);
+      const op = OPS[this.roll(OPS.length as i64) as usize]!;
+      return `(${a} ${op} ${this.int(depth - 1)})`;
+    }
+    if (k === 7) return `(-${this.int(depth - 1)})`;
+    if (k === 8) {
+      const c = this.bool(depth - 1);
+      const a = this.int(depth - 1);
+      return `(${c} ? ${a} : ${this.int(depth - 1)})`;
+    }
+    if (k === 9 && this.helpers > 0) {
+      const f = this.roll(this.helpers);
+      const a = this.int(depth - 1);
+      return `f${f}(${a}, ${this.int(depth - 1)})`;
+    }
+    if (k === 10 && this.inRun) return "(xs.length as i64)";
+    return this.literal();
+  }
+
+  bool(this: Mut<this>, depth: i64): string {
+    const k = depth <= 0 ? this.roll(2) : this.roll(6);
+    if (k === 0) return this.roll(2) === 0 ? "true" : "false";
+    if (k === 3 || k === 4) {
+      const a = this.bool(depth - 1);
+      return `(${a} ${k === 3 ? "&&" : "||"} ${this.bool(depth - 1)})`;
+    }
+    if (k === 5) return `(!${this.bool(depth - 1)})`;
+    const a = this.int(depth);
+    const op = COMPARE[this.roll(COMPARE.length as i64) as usize]!;
+    return `(${a} ${op} ${this.int(depth)})`;
+  }
+
+  // `count` statements at `indent`, inside `loops` counted loops.
+  block(this: Mut<this>, indent: string, count: i64, loops: i64): string {
+    const mark = this.names.length;
+    let out = "";
+    for (let i = 0; i < count; i++) out += this.statement(indent, loops);
+    while (this.names.length > mark) {
+      this.names.pop();
+      this.assignable.pop();
+    }
+    return out;
+  }
+
+  statement(this: Mut<this>, indent: string, loops: i64): string {
+    const k = this.roll(this.inRun ? 10 : 6);
+    let targets: string[] = [];
+    for (let i = 0; i < this.names.length; i++) if (this.assignable[i]!) targets.push(this.names[i]!);
+    if (k === 1 && targets.length > 0) {
+      const v = targets[this.roll(targets.length as i64) as usize]!;
+      const op = ["=", "+=", "-=", "=", "+=", "*="][this.roll(6) as usize]!;
+      return `${indent}${v} ${op} ${this.int(2)};\n`;
+    }
+    if (k === 2) {
+      const c = this.bool(2);
+      const n = 1 + this.roll(3);
+      const then = this.block(indent + "  ", n, loops);
+      if (this.roll(2) === 0) return `${indent}if (${c}) {\n${then}${indent}}\n`;
+      const m = 1 + this.roll(3);
+      const otherwise = this.block(indent + "  ", m, loops);
+      return `${indent}if (${c}) {\n${then}${indent}} else {\n${otherwise}${indent}}\n`;
+    }
+    if (k === 3 && loops < 2) {
+      const i = this.name("i");
+      const n = 2 + this.roll(5);
+      this.names.push(i);
+      this.assignable.push(false);
+      const size = 1 + this.roll(3);
+      const body = this.block(indent + "  ", size, loops + 1);
+      this.names.pop();
+      this.assignable.pop();
+      return `${indent}for (let ${i} = 0; ${i} < ${n}; ${i}++) {\n${body}${indent}}\n`;
+    }
+    if (k === 6) return `${indent}xs.push(${this.int(2)});\n`;
+    if (k === 7) {
+      const at = this.index(2);
+      return `${indent}xs[${at}] = ${this.int(2)};\n`;
+    }
+    if (k >= 8) {
+      const a = this.int(3);
+      return `${indent}out += \`\${${a}} \${${this.bool(2)}}\\n\`;\n`;
+    }
+    const v = this.name("v");
+    const init = this.int(2);
+    this.names.push(v);
+    this.assignable.push(true);
+    return `${indent}let ${v} = ${init};\n`;
+  }
+
+  helper(this: Mut<this>): string {
+    this.names = ["a", "b"];
+    this.assignable = [false, false];
+    const size = 1 + this.roll(4);
+    const body = this.block("  ", size, 0);
+    const ret = this.int(3);
+    const text = `function f${this.helpers}(a: i64, b: i64): i64 {\n${body}  return ${ret};\n}\n`;
+    this.helpers++;
+    return text;
+  }
+
+  run(this: Mut<this>): string {
+    this.names = [];
+    this.assignable = [];
+    this.inRun = true;
+    const first = this.literal();
+    const size = 4 + this.roll(8);
+    const body = this.block("  ", size, 0);
+    this.inRun = false;
+    return `function run(): string {\n  let out = "";\n  let xs: i64[] = [${first}, ${this.literal()}];\n${body}  out += \`\${xs.length}\\n\`;\n  return out;\n}\n`;
+  }
+}
+
+// The program for `seed`, with its `main` printing `run()` computed at run time, or with
+// `comptime` in the comptime interpreter while compiling.
+export function program(seed: i64, comptime: boolean): string {
+  let g = new Writer(seed);
+  let out = `// seed: ${seed}\n`;
+  const helpers = g.roll(4);
+  for (let i = 0; i < helpers; i++) out += g.helper();
+  out += g.run();
+  return out + `function main() { console.log(${comptime ? "comptime " : ""}run()); }\n`;
+}
+
+// How one side ended: `ok` with what it printed, `panic` with the reason, `limit` when the
+// interpreter stopped at its step or depth limit, or `broken` with what went wrong otherwise.
+export type Ending = { kind: string; text: string };
+
+function lineAfter(text: string, marker: string): string {
+  const at = text.indexOf(marker);
+  if (at < 0) return "";
+  const rest = text.slice(at + (marker.length as i64));
+  const end = rest.indexOf("\n");
+  return (end < 0 ? rest : rest.slice(0, end)).trim();
+}
+
+// A native run: exit 101 and the line after `panicked at <file>:<line>:<col>:` is a panic.
+export function nativeEnding(code: i64, stdout: string, stderr: string): Ending {
+  if (code === 0) return { kind: "ok", text: stdout };
+  if (code === 101 && stderr.includes("panicked at ")) {
+    const at = stderr.indexOf("panicked at ");
+    return { kind: "panic", text: lineAfter(stderr.slice(at), "\n") };
+  }
+  return { kind: "broken", text: `exit ${code}: ${stderr.trim()}` };
+}
+
+// A comptime build that failed: a panic while compiling is the build's error naming it.
+export function comptimeFailure(stderr: string): Ending {
+  const reason = lineAfter(stderr, "this comptime code panicked: ");
+  if (reason !== "") return { kind: "panic", text: reason };
+  if (stderr.includes("this comptime code took more than") || stderr.includes("this comptime code nests calls more than")) return { kind: "limit", text: "" };
+  return { kind: "broken", text: stderr.trim() };
+}
+
+// What differs between the two endings, or "" when they agree.
+export function difference(native: Ref<Ending>, comptime: Ref<Ending>): string {
+  if (native.kind === comptime.kind && native.text === comptime.text) return "";
+  return `native ${native.kind}: ${native.text.trim()}\ncomptime ${comptime.kind}: ${comptime.text.trim()}`;
+}

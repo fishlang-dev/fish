@@ -34,7 +34,9 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `looked`: every source file loading read or looked for, as an absolute path, missing ones included.
 // `published`: the program-wide names of the functions a Fish package's lib exports to other
 // packages, whose signatures stay as written.
-// `editionWarnings`: what lowering files in the reference-counted edition warned about.
+// `editionWarnings`: what was found before checking, to report with the check's warnings: what
+// lowering files in the reference-counted edition warned about, the locale files std:i18n is made
+// from, and what the project's lints found.
 // `importWarnings`: the imports linking found unused.
 // `reads`: the files the entry's package lets comptime read.
 // `readsAt`: the reads of the package holding each of the program's files, by the file's base, in
@@ -91,7 +93,23 @@ export type Session = {
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
+  // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
+  // loading can't import that, since running a script loads and checks a program of its own.
+  buildScripts?: BuildScripts;
 };
+
+// What running a build script gave: the source it returned, or the error saying why it gave none,
+// with every file loading it read or looked for either way, which a rebuild depends on.
+export type BuildScriptRun = { text?: string; error?: CompileError; looked: string[] };
+// What a build script's own session takes from the build importing `build:`.
+export type ScriptSettings = { locked: boolean; offline?: boolean; build?: BuildInfo; comptimeSteps?: i64; comptimeDepth?: i64 };
+export type BuildScripts = (from: ScriptSettings, script: string, at: Span) => BuildScriptRun;
+
+// The settings a build script run for `session` takes.
+export function scriptSettings(session: Ref<Session>): ScriptSettings {
+  const build = session.build === undefined ? undefined : buildFor(session.build, undefined, session.build!.release);
+  return { locked: session.locking.locked, offline: session.locking.offline, build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth };
+}
 
 // Where ownership may cost without buying anything, by where each site starts: `clones`, a
 // `.clone()` of a whole variable whose copy is moved or lent shared, and `loops`, one a `for...of`
@@ -173,10 +191,14 @@ export function macroCompilation(c: Ref<Compilation>): Compilation {
 // under `path`. `method` is in upper case, `ALL` for every method; `router` and `child` are the
 // locals holding the routers; `body` and `response` are what a handler that says its types reads
 // the request's body as and answers with. What a call doesn't write as a string, or holds in
-// something other than a local, is left out.
+// something other than a local, is left out. A `versioned` mount is an API version, `path` its name.
 // A `channel` route is a typed WebSocket protocol: `body` is what the client sends, `response` what
 // the server does, and `version` its version as written.
-export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; channel?: boolean; version?: string };
+export type Route = { mount: boolean; method?: string; path?: string; router?: LocalId; child?: LocalId; body?: Type; response?: Type; channel?: boolean; version?: string; versioned?: true };
+// A route a router declared in a body serves, in the order it is tried: its method in upper case,
+// `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
+// the call adding it and the router's name.
+export type RouteRow = { router: string; method: string; path: string; start: usize; end: usize };
 
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every
@@ -294,6 +316,9 @@ export type Tables = {
   unionArms: Map<usize, Type>;
   // By match id, the T a method call on a union of classes proves, its members' `this is T`.
   thisPredicates: Map<usize, Type>;
+  // The `update` calls a statement changing `m.get(k)!` in place became; a missing key panics, as
+  // the `!` would.
+  entryUpdates: NodeSet<Expr>;
   // `new Array(n).fill(x)` calls, rewritten into calls of the prelude's `array filled`.
   fills: NodeSet<Expr>;
   filling: NodeSet<Expr>;
@@ -313,6 +338,10 @@ export type Tables = {
   // `String.fromCharCode(...)` and `String.fromCodePoint(...)`, by their call, their arguments
   // gathered into one array.
   stringBuilds: NodeMap<Expr, "units" | "points">;
+  // The array literals a spread into a built-in became: `push`'s, `unshift`'s, `Math.max`'s and
+  // `Math.min`'s arguments gathered into one, and each spread a print is given. Their elements
+  // are passed one by one.
+  spreadArgs: NodeSet<Expr>;
   // The parameters of the closures declared functions named as values became: the function as
   // written, its parameters' names, and which of them take values a caller would have to clone.
   namedParams: NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>;
@@ -321,6 +350,10 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // The arrows standing for a class named as a value, each constructing it, and the calls `new`
+  // makes of such a value, the only calls it takes.
+  constructArrows: NodeSet<Expr>;
+  constructCalls: NodeSet<Expr>;
   // The arrows written as the callback of an array's `map` or `reduce`, which may give references.
   elementArrows: NodeSet<Expr>;
   // The `fill length` checks that panic on a negative length.
@@ -376,6 +409,9 @@ export type Tables = {
   // The calls that add a route to one of std's routers or mount one router in another, which
   // nothing in codegen reads.
   routes: NodeMap<Expr, Route>;
+  // The routes added with a string method and path straight in the body declaring their router,
+  // of each router mounted in no other, as `fishc routes` lists them.
+  routeTable: RouteRow[];
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
@@ -390,6 +426,9 @@ export type Tables = {
   parses: NodeMap<Expr, "parseInt" | "parseFloat" | "Number">;
   // Calls of the global `assert`, which panics where it is called, each with its condition as written.
   asserts: NodeMap<Expr, string>;
+  // In a debug build, each `dbg(x)`'s place: a call giving the header written before x's value,
+  // keyed to x as written. Codegen puts the place in front, as it does a panic's.
+  dbgTexts: NodeMap<Expr, string>;
   // Calls of the global `panic`, `todo` and `unreachable`, each with what its panic says before
   // any message: nothing for `panic`.
   panics: NodeMap<Expr, string>;
@@ -606,6 +645,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     dictCalls: new NodeSet<Expr>(),
     unionArms: new Map<usize, Type>(),
     thisPredicates: new Map<usize, Type>(),
+    entryUpdates: new NodeSet<Expr>(),
     fills: new NodeSet<Expr>(),
     filling: new NodeSet<Expr>(),
     packed: new NodeSet<Expr>(),
@@ -615,9 +655,12 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     fixedFroms: new NodeSet<Expr>(),
     simdCalls: new NodeMap<Expr, string>(),
     stringBuilds: new NodeMap<Expr, "units" | "points">(),
+    spreadArgs: new NodeSet<Expr>(),
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    constructArrows: new NodeSet<Expr>(),
+    constructCalls: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),
     fileCalls: new NodeSet<Expr>(),
@@ -644,12 +687,14 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     shadows: [],
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
+    routeTable: [],
     printed: new NodeSet<Expr>(),
     jsonArgs: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
     parses: new NodeMap<Expr, "parseInt" | "parseFloat" | "Number">(),
     asserts: new NodeMap<Expr, string>(),
+    dbgTexts: new NodeMap<Expr, string>(),
     panics: new NodeMap<Expr, string>(),
     memCalls: new NodeMap<Expr, "take" | "replace" | "swap">(),
     bitCalls: new NodeMap<Expr, string>(),
@@ -1043,8 +1088,10 @@ export type Quote = { tree: QuoteTree; category: Category; holes: Expr[]; asExpr
 // wherever its expansion lands; the spellings that pin them, `name-fsh<file>`, which the linker
 // gives the declaration the name means in that file; and the names of the program's enum
 // members, which a bare name in a quoted match means rather than binds. A fresh name is a name
-// with the expansion's `suffix`, noted in `made` for the compilation's made-up names.
-export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string> };
+// with the expansion's `suffix`, noted in `made` for the compilation's made-up names. Each name
+// the decorated declaration's file declares or imports has the declaration it refers to in
+// `declarations`, for std:comptime's `declarationOf`.
+export type Hygiene = { declared: Map<string, string>; namesIn: Map<usize, Set<string>>; pins: Set<string>; members: Set<string>; suffix: string; made: Set<string>; declarations: Map<string, Stmt> };
 
 // The names left free in a quote, each with the spelling it was given there, for a quote it is
 // spliced into to bind.

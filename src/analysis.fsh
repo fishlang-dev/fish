@@ -3,7 +3,7 @@ import { checkCapabilities } from "./capabilities.fsh";
 import { check, type Checked } from "./check.fsh";
 import { newCompilation, stageEnd, stageStart, type Compilation, type Session } from "./compilation.fsh";
 import { CompileError, copyNames, named, type Names, type Source } from "./diag.fsh";
-import { expandMacros } from "./macros.fsh";
+import { expandMacros, runLints } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { flatten, load, type Loaded } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
@@ -51,6 +51,13 @@ export function expanded(compilation: Mut<Compilation>, loaded: Mut<Loaded>, lib
   stripFuzz(loaded);
   stripBenches(loaded);
   expandMacros(compilation, loaded, library, (round, macros) => check(round, macros, false, true));
+  let linted = runLints(compilation, loaded, library, (round, lints) => check(round, lints, false, true));
+  if (linted.length > 0) {
+    let all: CompileError[] = compilation.editionWarnings !== undefined ? compilation.editionWarnings!.map((w) => w.clone()) : [];
+    linted.reverse();
+    while (linted.length > 0) all.push(linted.pop()!);
+    compilation.editionWarnings = all;
+  }
   // After macros, so what a dependency's own macros write is held to its capabilities too.
   checkCapabilities(loaded);
   stageEnd(compilation.session, "macros", started);

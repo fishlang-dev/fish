@@ -5,14 +5,15 @@ import { dirname, join, relative } from "node:path";
 import type { Reporter } from "./coverage.fsh";
 import { testReport, type ReportFormat, type TestRecord, type TestStatus } from "./testreport.fsh";
 import type { Compilation } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Target, TestImage } from "./target.fsh";
+import { aliasedSpecifier, type PathAlias } from "./manifest.fsh";
 import { examplesIn, exampleTest, type Example } from "./docs.fsh";
 import { resolveSpecifier, shiftError, specifierOf, type Loaded, type Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
-import { nextId, renumberExpr, respanFunc, shiftSpansStmts, type Ids } from "./nodes.fsh";
-import { cloneExpr, clonePattern, cloneTypeNode } from "./rebuild.fsh";
-import { parse, parseWithComments, type Expr, type Func, type ObjectProp, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
+import { nextId, renumberExpr, respanFunc, Rewrites, shiftSpansStmts, type Ids } from "./nodes.fsh";
+import { cloneExpr, clonePattern, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
+import { parse, parseWithComments, type Expr, type Func, type Param, type PropertyName, type Span, type Stmt, type TypeNode } from "./parser.fsh";
 
 // Top-level `test("name", () => { ... })` blocks, `test.each(cases)("name", (a, b) => { ... })`
 // ones run once per case, and `property("name", (x: T, ...) => { ... })` ones run over inputs
@@ -25,33 +26,28 @@ type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 // `index` is the test's place in the harness's numbering; `module` is the file declaring it, by
 // its name and its path.
 // A test's `timeout` is the limit its options gave it, in milliseconds, or undefined for the run's.
+// `leaks` is whether its end is checked for live allocations, running tasks and open files, which
+// its options turn off with `leaks: false`.
 // A doc example's `expect` holds the stdout lines it must print, when it names any.
 // `mark` is `skip` for a `test.skip`, or a test its file's `test.only` leaves out, and `todo` for a
 // `test.todo`: such a test is reported, never run.
-export type Test = { name: string; module: { file: string; path: string }; index: usize; async: boolean; timeout: usize | undefined; expect?: string[]; mark?: string };
-
-const SHAPE = `a test is written as 'test("name", () => { ... })' at the top level of a file, its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
+export type Test = { name: string; module: { file: string; path: string }; index: usize; async: boolean; timeout: usize | undefined; leaks: boolean; expect?: string[]; mark?: string };
 
 // A top-level statement's test: its name, where the name is, whether its body is async, and the
 // limit its options give it.
 // `names` holds every test the statement declares: one, or one per case of a `test.each`. `mark` is
 // `skip`, `only` or `todo` for `test.skip`, `test.only` and `test.todo`.
-type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; property: boolean; each: boolean; mark?: string };
+type Found = { name: string; names: string[]; start: usize; end: usize; async: boolean; timeout: usize | undefined; leaks: boolean; property: boolean; each: boolean; mark?: string };
 
 const TODO_SHAPE = `a test still to write is 'test.todo("name")', its name a string literal and nothing else`;
 
 const MARKS = ["skip", "only", "todo"];
 
-const EACH_SHAPE = `a parameterized test is written as 'test.each([...cases])("name", (a, b) => { ... })' at the top level of a file, its cases an array literal and its name a string literal, with '{ timeout: <ms> }' after the body for a limit of its own`;
-
-const PROPERTY_SHAPE = `a property is written as 'property("name", (x: T, ...) => { ... })' at the top level of a file, its name a string literal and each parameter a name with its type written, with '{ timeout: <ms> }' after the body for a limit of its own`;
-
 const HOOKS = ["beforeAll", "beforeEach", "afterEach", "afterAll"];
 
-const HOOK_SHAPE = `a hook is written as 'beforeEach(() => { ... })' at the top level of a test file, its one argument an arrow or a function taking nothing; 'beforeAll', 'afterEach' and 'afterAll' are written the same way`;
-
-// A file's hook: which of `HOOKS` it is, the function it is lifted into, and whether it is async.
-type Hook = { kind: string; symbol: string; async: boolean };
+// A file's hook: which of `HOOKS` it is, the function it is lifted into, whether it is async, and
+// the group it sits in, as `ungroup` gives it.
+type Hook = { kind: string; symbol: string; async: boolean; group: string };
 
 // Which hook a top-level statement is, and whether its body is async, or undefined when it isn't a
 // call of one.
@@ -59,7 +55,7 @@ type Hook = { kind: string; symbol: string; async: boolean };
 export function hookOf(s: Ref<Stmt>): { kind: string; async: boolean } | undefined {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || !HOOKS.includes(s.expr.callee.name)) return undefined;
   const args: Ref<Expr[]> = s.expr.args;
-  if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional || !bare(args[0]!)) throw new CompileError("E1106", HOOK_SHAPE, s.expr.start, s.expr.end);
+  if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional || !bare(args[0]!)) throw catalogued("E1106", "tests.hookShape", [], s.expr.start, s.expr.end);
   const body: Ref<Expr> = args[0]!;
   return { kind: s.expr.callee.name, async: body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false };
 }
@@ -67,27 +63,28 @@ export function hookOf(s: Ref<Stmt>): { kind: string; async: boolean } | undefin
 // The test a top-level statement is, or undefined when it isn't a `test(...)` call.
 /** @throws {CompileError} */
 export function testOf(s: Ref<Stmt>): Found | undefined {
-  if (s.kind === "expr" && s.expr.kind === "call" && s.expr.callee.kind === "call" && s.expr.callee.callee.kind === "member" && s.expr.callee.callee.name === "each" && s.expr.callee.callee.object.kind === "ident" && s.expr.callee.callee.object.name === "test") return eachOf(s);
+  // `it` is Jest's other name for `test`.
+  if (s.kind === "expr" && s.expr.kind === "call" && s.expr.callee.kind === "call" && s.expr.callee.callee.kind === "member" && s.expr.callee.callee.name === "each" && s.expr.callee.callee.object.kind === "ident" && (s.expr.callee.callee.object.name === "test" || s.expr.callee.callee.object.name === "it")) return eachOf(s);
   if (s.kind !== "expr" || s.expr.kind !== "call") return undefined;
   const callee: Ref<Expr> = s.expr.callee;
-  const marked = callee.kind === "member" && !callee.optional && callee.object.kind === "ident" && callee.object.name === "test" && MARKS.includes(callee.name);
-  if (!marked && (callee.kind !== "ident" || (callee.name !== "test" && callee.name !== "property"))) return undefined;
+  const marked = callee.kind === "member" && !callee.optional && callee.object.kind === "ident" && (callee.object.name === "test" || callee.object.name === "it") && MARKS.includes(callee.name);
+  if (!marked && (callee.kind !== "ident" || (callee.name !== "test" && callee.name !== "it" && callee.name !== "property"))) return undefined;
   const mark = callee.kind === "member" ? callee.name : undefined;
   const property = callee.kind === "ident" && callee.name === "property";
   const args: Ref<Expr[]> = s.expr.args;
   if (mark === "todo") return todoOf(s);
   const shaped = (args.length === 2 || args.length === 3) && s.expr.typeArgs.length === 0 && !s.expr.optional && args[0]!.kind === "string" && (property ? typedParams(args[1]!) : bare(args[1]!));
-  if (!shaped) throw new CompileError("E1106", property ? PROPERTY_SHAPE : SHAPE, s.expr.start, s.expr.end);
-  let timeout: usize | undefined = undefined;
-  if (args.length === 3) timeout = timeoutOf(args[2]!);
+  if (!shaped) throw catalogued("E1106", property ? "tests.propertyShape" : "tests.shape", [], s.expr.start, s.expr.end);
+  let options: Options = { timeout: undefined, leaks: true };
+  if (args.length === 3) options = optionsOf(args[2]!);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
   if (name.kind !== "string") return undefined;
   // `--list` and the report give each test one line.
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
   // A property's harness awaits each run, which goes as a task of its own.
   const async = property || (body.kind === "arrow" ? body.async : body.kind === "function" ? body.async : false);
-  return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout, property, each: false, mark };
+  return { name: name.value, names: [name.value], start: name.start, end: name.end, async, timeout: options.timeout, leaks: options.leaks, property, each: false, mark };
 }
 
 // A `test.todo("name")` statement's test, which has no body to run.
@@ -98,8 +95,8 @@ function todoOf(s: Ref<Stmt>): Found | undefined {
   if (args.length !== 1 || s.expr.typeArgs.length > 0 || s.expr.optional) throw new CompileError("E1106", TODO_SHAPE, s.expr.start, s.expr.end);
   const name: Ref<Expr> = args[0]!;
   if (name.kind !== "string") throw new CompileError("E1106", TODO_SHAPE, s.expr.start, s.expr.end);
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
-  return { name: name.value, names: [name.value], start: name.start, end: name.end, async: false, timeout: undefined, property: false, each: false, mark: "todo" };
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
+  return { name: name.value, names: [name.value], start: name.start, end: name.end, async: false, timeout: undefined, leaks: false, property: false, each: false, mark: "todo" };
 }
 
 // A `test.each(cases)(name, body)` statement's tests, one per case, each named by formatting the
@@ -108,7 +105,7 @@ function todoOf(s: Ref<Stmt>): Found | undefined {
 /** @throws {CompileError} */
 function eachOf(s: Ref<Stmt>): Found | undefined {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "call") return undefined;
-  const refused = new CompileError("E1106", EACH_SHAPE, s.expr.start, s.expr.end);
+  const refused = catalogued("E1106", "tests.eachShape", [], s.expr.start, s.expr.end);
   const inner: Ref<Expr> = s.expr.callee;
   if (inner.kind !== "call" || inner.args.length !== 1 || inner.typeArgs.length > 0 || inner.optional || s.expr.typeArgs.length > 0 || s.expr.optional) throw refused;
   const args: Ref<Expr[]> = s.expr.args;
@@ -120,29 +117,29 @@ function eachOf(s: Ref<Stmt>): Found | undefined {
   if (body.kind !== "arrow" && body.kind !== "function") throw refused;
   if (body.kind === "function" && body.generator) throw refused;
   if (body.typeParams.length > 0) throw refused;
-  for (const p of body.params) if (p.rest) throw new CompileError("E1106", "a parameterized test's parameter can't be a rest parameter; name each value its cases give", p.start, p.end);
-  let timeout: usize | undefined = undefined;
-  if (args.length === 3) timeout = timeoutOf(args[2]!);
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a test's name is one line, so it can't hold a line break", name.start, name.end);
+  for (const p of body.params) if (p.rest) throw catalogued("E1106", "tests.restParameter", [], p.start, p.end);
+  let options: Options = { timeout: undefined, leaks: true };
+  if (args.length === 3) options = optionsOf(args[2]!);
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.nameLine", [], name.start, name.end);
   let names: string[] = [];
   for (let k: usize = 0; k < table.elements.length; k++) {
     const row: Ref<Expr | undefined> = table.elements[k];
-    if (row === undefined) throw new CompileError("E1106", "each case of a parameterized test is written out in its table, with no holes", table.start, table.end);
-    if (row.kind === "spread") throw new CompileError("E1106", "each case of a parameterized test is written out in its table, not spread into it", row.start, row.end);
+    if (row === undefined) throw catalogued("E1106", "tests.caseHoles", [], table.start, table.end);
+    if (row.kind === "spread") throw catalogued("E1106", "tests.caseSpread", [], row.start, row.end);
     let given: usize = 1;
     if (row.kind === "array") {
-      for (const e of row.elements) if (e === undefined || e.kind === "spread") throw new CompileError("E1106", "a case's values are written out, with no holes or spreads", row.start, row.end);
+      for (const e of row.elements) if (e === undefined || e.kind === "spread") throw catalogued("E1106", "tests.caseValuesWritten", [], row.start, row.end);
       given = row.elements.length;
     }
     for (let i: usize = given; i < body.params.length; i++) {
-      if (body.params[i]!.default === undefined) throw new CompileError("E1106", `this case gives ${given} value${given === 1 ? "" : "s"} but the test takes ${body.params.length}; give each parameter a value, or a default`, row.start, row.end);
+      if (body.params[i]!.default === undefined) throw given === 1 ? catalogued("E1106", "tests.caseValue", [`${body.params.length}`], row.start, row.end) : catalogued("E1106", "tests.caseValues", [`${given}`, `${body.params.length}`], row.start, row.end);
     }
     const named = caseName(name.value, row, k);
-    if (named === undefined) throw new CompileError("E1106", "a parameterized test's name can show only literal values, such as numbers, strings, and arrays and objects of them; '%#' shows the case's index", row.start, row.end);
-    if (names.includes(named!)) throw new CompileError("E1106", `two cases of this test are both named '${named!}'; put a placeholder such as '%s' or '%#' in the name so each case has a name of its own`, name.start, name.end);
+    if (named === undefined) throw catalogued("E1106", "tests.literalNames", [], row.start, row.end);
+    if (names.includes(named!)) throw catalogued("E1106", "tests.sameCaseName", [named!], name.start, name.end);
     names.push(named!);
   }
-  return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout, property: false, each: true };
+  return { name: names[0]!, names, start: name.start, end: name.end, async: body.async, timeout: options.timeout, leaks: options.leaks, property: false, each: true };
 }
 
 // A case's test name: `%s %d %i %f %j %o %O %p` show the case's values in order, `%#` its index,
@@ -259,17 +256,32 @@ function typedParams(e: Ref<Expr>): boolean {
   return true;
 }
 
-// The limit a test's options give it: `{ timeout: <ms> }`, an integer literal, read while
-// compiling so the harness knows every test's limit before running any.
+type Options = { timeout: usize | undefined; leaks: boolean };
+
+// What a test's options give it, read while compiling so the harness knows every test's limit and
+// checks before running any: `timeout: <ms>`, an integer literal, and `leaks: false`, marking a test
+// whose end may leave allocations live, tasks running or files open.
 /** @throws {CompileError} */
-function timeoutOf(options: Ref<Expr>): usize {
-  const refused = new CompileError("E1106", "a test's options are '{ timeout: <ms> }', its limit in milliseconds as a whole number above 0", options.start, options.end);
-  if (options.kind !== "object" || options.props.length !== 1) throw refused;
-  const p: Ref<ObjectProp> = options.props[0]!;
-  if (p.kind !== "property" || p.key !== "timeout") throw refused;
-  const value: Ref<Expr> = p.value;
-  if (value.kind !== "int" || value.value <= 0n || value.value > 86_400_000n) throw refused;
-  return (Number(String(value.value)) ?? 0) as usize;
+function optionsOf(options: Ref<Expr>): Options {
+  const refused = catalogued("E1106", "tests.options", [], options.start, options.end);
+  if (options.kind !== "object" || options.props.length === 0) throw refused;
+  let made: Options = { timeout: undefined, leaks: true };
+  let seen: string[] = [];
+  for (const p of options.props) {
+    if (p.kind !== "property") throw refused;
+    const key = p.key === "timeout" ? "timeout" : p.key === "leaks" ? "leaks" : "";
+    if (key === "" || seen.includes(key)) throw refused;
+    seen.push(key);
+    const value: Ref<Expr> = p.value;
+    if (key === "timeout") {
+      if (value.kind !== "int" || value.value <= 0n || value.value > 86_400_000n) throw refused;
+      made.timeout = (Number(String(value.value)) ?? 0) as usize;
+    } else {
+      if (value.kind !== "bool") throw refused;
+      made.leaks = value.value;
+    }
+  }
+  return made;
 }
 
 // Whether `e` is an arrow or a function that isn't a generator, taking no parameters.
@@ -279,6 +291,93 @@ function bare(e: Ref<Expr>): boolean {
   return false;
 }
 
+// Whether a statement is a `describe(...)` group, refused when it is malformed or holds anything
+// but tests, hooks and other groups. Its body runs while the tests are collected, so it has no
+// statements of its own.
+/** @throws {CompileError} */
+export function groupOf(s: Ref<Stmt>): boolean {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "describe") return false;
+  const args: Ref<Expr[]> = s.expr.args;
+  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string" || !bare(args[1]!)) throw catalogued("E1106", "tests.groupShape", [], s.expr.start, s.expr.end);
+  const name: Ref<Expr> = args[0]!;
+  if (name.kind === "string" && /[\n\r]/.test(name.value)) throw catalogued("E1106", "tests.groupNameLine", [], name.start, name.end);
+  const body: Ref<Expr> = args[1]!;
+  if (body.kind === "function") {
+    if (body.async) throw catalogued("E1106", "tests.groupShape", [], s.expr.start, s.expr.end);
+    groupMembers(body.body);
+  } else if (body.kind === "arrow") {
+    if (body.async || !Array.isArray(body.body)) throw catalogued("E1106", "tests.groupShape", [], s.expr.start, s.expr.end);
+    groupMembers(body.body);
+  }
+  return true;
+}
+
+/** @throws {CompileError} */
+function groupMembers(statements: Ref<Stmt[]>): void {
+  for (const t of statements) {
+    if (!groupOf(t) && testOf(t) === undefined && hookOf(t) === undefined) throw catalogued("E1106", "tests.groupHolds", [], t.start, t.end);
+  }
+}
+
+// Puts the tests and hooks of each group in a file's statements in its place, each test's name led
+// by its groups' names, as Jest's full names are. Gives the group each statement then sits in: ""
+// at the top level, and inside groups the place of each in the file, as `0/2/`, so a group's hooks
+// reach the statements whose group starts with its own.
+/** @throws {CompileError | Error} */
+export function ungroup(ids: Mut<Ids>, statements: Mut<Stmt[]>): string[] {
+  // Every statement is looked at before any moves, so a refusal leaves the file as it was.
+  let grouped = false;
+  for (const s of statements) {
+    if (groupOf(s)) grouped = true;
+    else if (testOf(s) === undefined) hookOf(s);
+  }
+  let groups: string[] = [];
+  if (!grouped) {
+    for (const _s of statements) groups.push("");
+    return groups;
+  }
+  let pending: Stmt[] = [];
+  while (statements.length > 0) pending.push(statements.pop()!);
+  let n: Counted = { next: 0 };
+  let rewrites = new Rewrites();
+  while (pending.length > 0) placed(ids, rewrites, pending.pop()!, "", "", statements, groups, n);
+  rebuiltStmts(statements, rewrites);
+  return groups;
+}
+
+type Counted = { next: usize };
+
+/** @throws {Error} */
+function placed(ids: Mut<Ids>, rewrites: Mut<Rewrites>, s: Stmt, prefix: string, group: string, out: Mut<Stmt[]>, groups: Mut<string[]>, n: Mut<Counted>): void {
+  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "describe") {
+    if (prefix !== "") named(rewrites, s, prefix);
+    out.push(s);
+    groups.push(group);
+    return;
+  }
+  let call = s.expr;
+  const body = call.args.pop();
+  const name = call.args.pop();
+  if (body === undefined || name === undefined || name.kind !== "string") throw new Error("internal error: a group is no longer a call of 'describe'");
+  const inner = `${group}${n.next}/`;
+  n.next++;
+  if (body.kind === "arrow" || body.kind === "function") {
+    let members = bodyStatements(ids, body);
+    members.reverse();
+    while (members.length > 0) placed(ids, rewrites, members.pop()!, `${prefix}${name.value} `, inner, out, groups, n);
+  }
+}
+
+// A test's statement inside groups given its name led by `prefix`, their names, as a replacement
+// for the name's string.
+function named(rewrites: Mut<Rewrites>, t: Ref<Stmt>, prefix: string): void {
+  if (t.kind !== "expr" || t.expr.kind !== "call") return;
+  // A parameterized test's name is a template, where a percent sign is written twice.
+  const shown = t.expr.callee.kind === "call" ? prefix.replaceAll("%", "%%") : prefix;
+  const first: Ref<Expr | undefined> = t.expr.args[0];
+  if (first !== undefined && first.kind === "string") rewrites.replace(first, { id: first.id, kind: "string", value: `${shown}${first.value}`, start: first.start, end: first.end });
+}
+
 // The names of the tests the file at `path` declares, from its parse alone, so a run can build only
 // the files it needs; undefined when it can't be read, doesn't parse or holds a malformed test,
 // which its build reports.
@@ -286,7 +385,9 @@ export function testNamesIn(path: string): string[] | undefined {
   let ids: Ids = { last: 0 };
   let names: string[] = [];
   try {
-    for (const s of parse(readFileSync(path, "utf8"), ids)) {
+    let statements = parse(readFileSync(path, "utf8"), ids);
+    ungroup(ids, statements);
+    for (const s of statements) {
       const found = testOf(s);
       if (found !== undefined) for (const name of found.names) names.push(name);
     }
@@ -311,9 +412,10 @@ export function testsListedIn(src: string, file: string, docs: boolean): string[
   return names;
 }
 
-// The files `path` imports or re-exports from by a relative path, as real paths: none when it can't
-// be read or doesn't parse, and none for an import that names no file.
-export function importsIn(path: string): string[] {
+// The files `path` imports or re-exports from by a relative path, or through `aliases`, the
+// `[paths]` of the package at `dir`, as real paths: none when it can't be read or doesn't parse, and
+// none for an import that names no file.
+export function importsIn(path: string, dir: string = "", aliases: PathAlias[] = []): string[] {
   let ids: Ids = { last: 0 };
   let statements: Stmt[] = [];
   try {
@@ -323,12 +425,17 @@ export function importsIn(path: string): string[] {
   }
   let found: string[] = [];
   for (const s of statements) {
-    const specifier = specifierOf(s);
-    if (specifier === undefined || !/^\.\.?(\/|$)/.test(specifier)) continue;
+    const written = specifierOf(s);
+    if (written === undefined) continue;
+    let specifier: string | undefined = written;
+    try {
+      if (!/^\.\.?(\/|$)/.test(written)) specifier = aliasedSpecifier(dir, aliases, path, written);
+    } catch (_e) {}
+    if (specifier === undefined) continue;
     let looked: string[] = [];
     let file: string | undefined = undefined;
     try {
-      file = realpathSync(resolveSpecifier(path, specifier, { start: s.start, end: s.end }, looked));
+      file = realpathSync(resolveSpecifier(path, specifier!, { start: s.start, end: s.end }, looked));
     } catch (_e) {}
     if (file !== undefined) found.push(file);
   }
@@ -336,9 +443,9 @@ export function importsIn(path: string): string[] {
 }
 
 // Each of `roots` with the files it depends on: itself and every file it imports, directly or
-// through others, as real paths.
+// through others, as real paths, `aliases` being the `[paths]` of the package at `dir`.
 /** @throws {IoError} */
-export function dependencies(roots: Ref<string[]>): Map<string, Set<string>> {
+export function dependencies(roots: Ref<string[]>, dir: string = "", aliases: PathAlias[] = []): Map<string, Set<string>> {
   let imports = new Map<string, string[]>();
   let closures = new Map<string, Set<string>>();
   for (const root of roots) {
@@ -348,7 +455,7 @@ export function dependencies(roots: Ref<string[]>): Map<string, Set<string>> {
       const f = pending.pop()!;
       if (seen.has(f)) continue;
       seen.add(f);
-      if (!imports.has(f)) imports.set(f, importsIn(f));
+      if (!imports.has(f)) imports.set(f, importsIn(f, dir, aliases.clone()));
       const next = imports.get(f)!;
       for (const g of next) if (!seen.has(g)) pending.push(g);
     }
@@ -364,7 +471,7 @@ export function stripTests(loaded: Mut<Loaded>) {
     const m: Mut<Module> = loaded.modules[at]!;
     // Every statement is looked at before any moves, so a refusal leaves the file as it was.
     let tests: boolean[] = [];
-    for (const s of m.statements) tests.push(testOf(s) !== undefined || hookOf(s) !== undefined);
+    for (const s of m.statements) tests.push(groupOf(s) || testOf(s) !== undefined || hookOf(s) !== undefined);
     if (!tests.includes(true)) continue;
     let kept: Stmt[] = [];
     m.statements.reverse();
@@ -396,6 +503,7 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     const at = modules.findIndex((m) => m.path === path);
     if (at < 0) continue;
     const module: Mut<Module> = modules[at as usize]!;
+    const groups = ungroup(compilation.ids, module.statements);
     // Each file's tests are named before any statement moves, so a refusal leaves the file as it was.
     // A statement that isn't a test has no symbols; a `test.each` has one per case.
     let symbols: string[][] = [];
@@ -406,8 +514,13 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
     // A statement's hook function, or "" when it isn't a hook.
     let hookSymbols: string[] = [];
     let hooks: Hook[] = [];
+    // The group of each of the file's tests, in order.
+    let testGroups: string[] = [];
     const first = tests.length;
+    let g: usize = 0;
     for (const s of module.statements) {
+      const group = groups[g]!;
+      g++;
       const found = testOf(s);
       const hook = found === undefined ? hookOf(s) : undefined;
       let made: string[] = [];
@@ -418,14 +531,15 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       if (hook !== undefined) {
         const symbol = `hook ${hook.kind} ${hooks.length}`;
         compilation.names.madeUp.set(symbol, `the '${hook.kind}' hook`);
-        hooks.push({ kind: hook.kind, symbol, async: hook.async });
+        hooks.push({ kind: hook.kind, symbol, async: hook.async, group });
         hookSymbols.push(symbol);
       } else hookSymbols.push("");
       if (found !== undefined) {
         for (const name of found.names) {
           const twin = tests.find((t) => t.name === name);
-          if (twin !== undefined) throw new CompileError("E1106", `there is already a test named '${name}' in '${twin.module.file}'; give each test a name of its own`, found.start, found.end);
-          tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout, mark: found.mark });
+          if (twin !== undefined) throw catalogued("E1106", "tests.sameName", [name, twin.module.file], found.start, found.end);
+          tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: found.async, timeout: found.timeout, leaks: found.leaks, mark: found.mark });
+          testGroups.push(group);
           const symbol = testSymbol(name);
           compilation.names.madeUp.set(symbol, `the test '${name}'`);
           compilation.names.madeUp.set(`${symbol} body`, `the test '${name}'`);
@@ -434,7 +548,10 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       }
       symbols.push(made);
     }
-    if (hooks.some((h) => h.async)) for (let k = first; k < tests.length; k++) tests[k]!.async = true;
+    for (let k = first; k < tests.length; k++) {
+      const tested = testGroups[k - first]!;
+      for (const h of hooks) if (h.async && tested.startsWith(h.group)) tests[k]!.async = true;
+    }
     // As Jest and Vitest focus, a file with a `test.only` runs only those; its other tests are skipped.
     let focused = false;
     for (let k = first; k < tests.length; k++) if (tests[k]!.mark === "only") focused = true;
@@ -454,9 +571,13 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
       const hookSymbol = hookSymbols[i]!;
       const innerAsync = asyncs[i]!;
       const todo = todos[i]!;
+      const group = groups[i]!;
       i++;
       const span: Span = { start: s.start, end: s.end };
-      const inner: string[] = hooks.length === 0 ? made.clone() : made.map((m) => `${m} body`);
+      // The hooks of the test's own group and of each group around it.
+      let scoped: Hook[] = [];
+      for (const h of hooks) if (group.startsWith(h.group)) scoped.push({ kind: h.kind, symbol: h.symbol, async: h.async, group: h.group });
+      const inner: string[] = scoped.length === 0 ? made.clone() : made.map((m) => `${m} body`);
       if (hookSymbol !== "") statements.push(liftedTest(compilation.ids, hookSymbol, s));
       else if (made.length === 0) statements.push(s);
       else if (todo) statements.push(liftedBody(compilation.ids, inner[0]!, false, [], span));
@@ -469,13 +590,13 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
         let lifted = liftedProperty(compilation.ids, inner[0]!, s, { k: at as usize, n: 0, src: module.src, base: module.base, aliases: aliases.clone(), out: [], seen: new Set<string>() });
         while (lifted.length > 0) statements.push(lifted.shift()!);
       } else statements.push(liftedTest(compilation.ids, inner[0]!, s));
-      if (hooks.length > 0) for (let k: usize = 0; k < made.length; k++) statements.push(hookedTest(compilation.ids, made[k]!, inner[k]!, innerAsync, hooks, span));
+      if (scoped.length > 0) for (let k: usize = 0; k < made.length; k++) statements.push(hookedTest(compilation.ids, made[k]!, inner[k]!, innerAsync, scoped, span));
     }
     if (docs) {
       const comments = parseWithComments(module.src, compilation.ids).comments;
       for (const e of examplesIn(module.src, comments)) {
         const name = `doc example at ${module.file}:${e.line}`;
-        tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: e.async, timeout: undefined, expect: e.expect.length > 0 ? e.expect.clone() : undefined });
+        tests.push({ name, module: { file: module.file, path: module.path }, index: tests.length, async: e.async, timeout: undefined, leaks: true, expect: e.expect.length > 0 ? e.expect.clone() : undefined });
         const symbol = testSymbol(name);
         compilation.names.madeUp.set(symbol, `the ${name}`);
         const example = exampleStatement(compilation.ids, e, module.base);
@@ -487,9 +608,10 @@ export function liftTests(compilation: Mut<Compilation>, modules: Mut<Module[]>,
   return tests;
 }
 
-// The function `symbol` running the test lifted as `inner` between its file's hooks: each `beforeAll`
-// then each `beforeEach`, in declaration order, then the test, then each `afterEach` and each
-// `afterAll`. As jest-circus runs them, a before hook that throws skips the rest and the test, every
+// The function `symbol` running the test lifted as `inner` between its hooks: each `beforeAll` then
+// each `beforeEach`, then the test, then each `afterEach` and each `afterAll`. Before hooks run from
+// the outermost group in, after hooks from the innermost out, each group's in declaration order.
+// As jest-circus runs them, a before hook that throws skips the rest and the test, every
 // after hook runs whatever threw before it, and the first error is thrown again. `await` can't sit
 // in a `try` with a `finally`, so each step catches into `failed` instead.
 /** @throws {CompileError | Error} */
@@ -500,14 +622,20 @@ function hookedTest(ids: Mut<Ids>, symbol: string, inner: string, innerAsync: bo
   const call = (name: string, awaited: boolean): string => `${awaited ? "await " : ""}${name}();`;
   let before: string[] = [];
   let after: string[] = [];
+  let deepest: usize = 0;
+  for (const h of hooks) if (depthOf(h.group) > deepest) deepest = depthOf(h.group);
   for (const kind of HOOKS) {
-    for (let k: usize = 0; k < hooks.length; k++) {
-      const h: Ref<Hook> = hooks[k]!;
-      if (h.kind !== kind) continue;
-      names.set(`__hook${k}`, h.symbol);
-      const line = call(`__hook${k}`, h.async);
-      if (kind.startsWith("before")) before.push(`    ${line}\n`);
-      else after.push(`  try {\n    ${line}\n  } catch (e) {\n    if (failed === undefined) failed = e;\n  }\n`);
+    const outward = !kind.startsWith("before");
+    for (let d: usize = 0; d <= deepest; d++) {
+      const depth = outward ? deepest - d : d;
+      for (let k: usize = 0; k < hooks.length; k++) {
+        const h: Ref<Hook> = hooks[k]!;
+        if (h.kind !== kind || depthOf(h.group) !== depth) continue;
+        names.set(`__hook${k}`, h.symbol);
+        const line = call(`__hook${k}`, h.async);
+        if (!outward) before.push(`    ${line}\n`);
+        else after.push(`  try {\n    ${line}\n  } catch (e) {\n    if (failed === undefined) failed = e;\n  }\n`);
+      }
     }
   }
   const text = `${async ? "async " : ""}function __test(): ${async ? "Promise<void>" : "void"} throws Error {
@@ -525,6 +653,11 @@ ${after.join("")}  if (failed !== undefined) throw failed!;
   const made = parsed.shift();
   if (made === undefined || made.kind !== "function") throw new Error("internal error: a hooked test's function didn't parse as one");
   return { ...respanFunc(made, at), name: symbol };
+}
+
+// How many groups a group, as `ungroup` gives it, sits in.
+function depthOf(group: string): usize {
+  return group.split("/").length - 1;
 }
 
 // A doc example's `test(...)` statement, its code at its offsets in the file at `base`.
@@ -644,8 +777,8 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
   const shrink = `__propShrink${g.k}_${g.n}`;
   g.n++;
   const written = g.src.slice((t.start - g.base) as i64, (t.end - g.base) as i64);
-  const refused = (what: string) => new CompileError("E1106", `a property's parameter can't be ${what} yet; properties take numbers, booleans, strings, arrays, tuples, object types, unions of those and of literals, and aliases naming them`, t.start, t.end);
-  if (depth > 8) throw refused("a type nested this deeply");
+  const refused = (key: string, args: string[]) => catalogued("E1106", `tests.${key}`, args, t.start, t.end);
+  if (depth > 8) throw refused("propertyNested", []);
   let gen = "";
   let shr = "return [];";
   // A number or a boolean is shrunk from a copy, anything else from a borrow.
@@ -675,7 +808,7 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
     let shrinks: string[] = [];
     let i: usize = 0;
     for (const e of t.elements) {
-      if (e.optional || e.rest) throw refused("a tuple with optional or rest elements");
+      if (e.optional || e.rest) throw refused("propertyTuple", []);
       const [eg, es] = generator(g, e.type, depth + 1);
       parts.push(`${eg}(r, size)`);
       shrinks.push(`  for (const x of ${es}(v[${i}])) {\n    let c = v.clone();\n    c[${i}] = x.clone();\n    out.push(c);\n  }`);
@@ -687,7 +820,7 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
     let parts: string[] = [];
     let shrinks: string[] = [];
     for (const m of t.members) {
-      if (m.kind !== "property" || m.type === undefined || m.optional || typeof m.name !== "string") throw refused("an object type with methods, optional or computed members");
+      if (m.kind !== "property" || m.type === undefined || m.optional || typeof m.name !== "string") throw refused("propertyObject", []);
       const [eg, es] = generator(g, m.type!, depth + 1);
       parts.push(`${m.name}: ${eg}(r, size)`);
       shrinks.push(`  for (const x of ${es}(v.${m.name})) {\n    let c = v.clone();\n    c.${m.name} = x.clone();\n    out.push(c);\n  }`);
@@ -709,14 +842,14 @@ function generator(g: Mut<Generating>, t: Ref<TypeNode>, depth: usize): [string,
     gen = `const k = __propPick(r, ${t.types.length});\n${arms.join("\n")}`;
     shr = nullable ? `let out: (${written})[] = [];\n  if (v !== null) out.push(null);\n  return out;` : `let out: (${written})[] = [];\n  return out;`;
   } else if (t.kind === "ref" && t.args.length === 0 && g.aliases.has(t.name)) {
-    if (g.seen.has(t.name)) throw refused(`the recursive type '${t.name}'`);
+    if (g.seen.has(t.name)) throw refused("propertyRecursive", [t.name]);
     g.seen.add(t.name);
     const aliased = g.aliases.get(t.name)!;
     const [eg, es] = generator(g, aliased, depth + 1);
     g.seen.delete(t.name);
     gen = `return ${eg}(r, size);`;
     shr = `return ${es}(v);`;
-  } else throw refused(`a '${written}'`);
+  } else throw refused("propertyType", [written]);
   g.out.push(`function ${name}(r: Mut<PropRandom>, size: i64): ${written} {\n  ${gen}\n}\n`);
   g.out.push(`function ${shrink}(v: ${copied ? written : `Ref<${written}>`}): (${written})[] {\n  ${shr}\n}\n`);
   return [name, shrink];
@@ -873,10 +1006,10 @@ export const LIMIT: usize = 10_000;
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
 // a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
-// stored as it received it rather than compared. `target`, from `--target`, is what the tests are built for, and
+// stored as it received it rather than compared. With `quiet` nothing is printed, as for a mutant's run. `target`, from `--target`, is what the tests are built for, and
 // `image` the Docker image they run in when this machine can't run them itself. `reporter`, from
 // `--reporter`, writes the run as one JUnit or JSON document on stdout in place of its lines and counts.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; target?: Target; image?: TestImage; reporter?: ReportFormat };
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; target?: Target; image?: TestImage; quiet?: boolean; reporter?: ReportFormat };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -928,6 +1061,9 @@ function started(running: Mut<Set<i32>>, binary: string, test: Ref<Test>, cwd: s
   if (propSeed !== undefined) own["FISH_PROP_SEED"] = String(propSeed!);
   // Clang's profile runtime writes the counts where this says, `%p` its process id.
   if (counted) own["LLVM_PROFILE_FILE"] = join(profilesOf(binary), "%p.profraw");
+  // The runtime reports what the test left behind at its end, and takes this out of its own
+  // environment so a program the test runs isn't checked as the test is.
+  if (test.leaks) own["FISH_LEAK_CHECK"] = "1";
   for (const [k, v] of Object.entries(own)) env[k] = v;
   const limit = test.timeout ?? timeout;
   const command = image === undefined ? [binary, String(test.index)] : inContainer(image!, binary, cwd, own, limit, String(test.index));
@@ -1020,6 +1156,17 @@ function skippedWith(stdout: string, text: string): Outcome {
   let why = "";
   for (const line of lines) if (line.startsWith("skip: ")) why = line.slice(6);
   return { passed: true, output: text, skip: why };
+}
+
+// Whether a test's stderr holds the runtime's report of what it left behind at its end: live
+// allocations, tasks still running, or files still open.
+function leftBehind(stderr: string): boolean {
+  return stderr.split("\n").some((l) => l.startsWith("fish: leaked ") || l.startsWith("fish: left "));
+}
+
+// A test that passed but left something behind fails, saying how to mark one that may.
+function leaked(o: Outcome): Outcome {
+  return { passed: false, output: `${o.output}this test left the above behind at its end; free it, or give the test '{ leaks: false }' when that is expected\n` };
 }
 
 // A test fails when it exits with anything but 0 or runs past the limit.
@@ -1129,7 +1276,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
         for (let k = shown; k < shown + per; k++) ms += took[k] ?? 0;
         const status: TestStatus = why !== undefined ? "skipped" : fails === 0 ? "passed" : fails === per ? "failed" : "flaky";
         records.push({ file: test.module.file, name: test.name, status, ms, output: fails > 0 ? first : undefined, reason: why ?? (status === "flaky" ? `failed ${fails} of ${per} runs` : undefined) });
-      } else process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
+      } else if (options.quiet !== true) process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
       shown += per;
     }
     while (shown < cases.length && per === 1) {
@@ -1155,7 +1302,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const output = !o.passed ? o.output : !options.showOutput || o.output === "" ? "" : o.output.endsWith("\n") ? o.output : `${o.output}\n`;
       const status: TestStatus = why !== undefined ? "skipped" : o.passed ? "passed" : "failed";
       if (reporting) records.push({ file: test.module.file, name: test.name, status, ms, seed: c.seed, output: o.passed ? undefined : o.output, reason: why });
-      else process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`);
+      else if (options.quiet !== true) process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined && why !== "" ? `: ${why}` : ""}\n${output}`);
       shown++;
     }
     if (shown === cases.length) break;
@@ -1186,8 +1333,9 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     times.set(path, (times.get(path) ?? 0) + spent);
     const both = await exited.output;
     const signal = exited.child.signalCode;
-    const o = event.code === SKIPPED && !exited.late ? skippedWith(both[0], both[0] + both[1]) : outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
     const ran: Ref<Test> = tests[cases[event.at]!.testAt]!;
+    let o = event.code === SKIPPED && !exited.late ? skippedWith(both[0], both[0] + both[1]) : outcome(both[0] + both[1], event.code, exited.late, signal === null ? null : `${signal}`, exited.limit);
+    if (o.passed && o.skip === undefined && ran.leaks && leftBehind(both[1])) o = leaked(o);
     done[event.at] = o.passed && o.skip === undefined && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
   const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";
@@ -1195,6 +1343,6 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   for (const c of cases) if (tests[c.testAt]!.mark !== undefined) marks++;
   const reported = (cases.length - marks) / per + marks;
   if (reporting) process.stdout.write(testReport(options.reporter!, records, performance.now() - begun));
-  else console.log(`${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${total}`);
+  else if (options.quiet !== true) console.log(`${reported - failed - skipped - flaky - todo} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${todo > 0 ? `, ${todo} todo` : ""}${total}`);
   return failed > 0 || flaky > 0 || (options.failOnSkip && ownSkips > 0) ? 1 : 0;
 }

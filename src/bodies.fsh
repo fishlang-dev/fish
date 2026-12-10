@@ -1,6 +1,6 @@
 import { separatePrivateNames } from "./classes.fsh";
 import { type Tables } from "./compilation.fsh";
-import { CompileError, named } from "./diag.fsh";
+import { catalogued, CompileError, named } from "./diag.fsh";
 import { stdFor } from "./std.fsh";
 import type { Declarator, Expr, Func as Declared, Param, Pattern, PatternProp, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { nextId, NodeMap, NodeSet, Rewrites, walk, walkWhile, type Ids, holdsNode } from "./nodes.fsh";
@@ -14,6 +14,7 @@ import { unsupported } from "./unsupported.fsh";
 import { hoistLocals, lowerClassExpressions, lowerObjectMethods } from "./locals.fsh";
 import { localKeys, lowerKeys, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
+import { lowerRouterClients, routeTables } from "./routeclient.fsh";
 import { type BodyId, type InstanceId, type LocalId, type Body, type Instance, type Local, type Raise } from "./arenas.fsh";
 import { ContextState, ExpressionsState, type Context } from "./context.fsh";
 
@@ -450,7 +451,7 @@ export const isUsing = (keyword: string): boolean => keyword === "using" || keyw
 // A loop's head ends with each pass and never with a block the program wrote, so a `using`
 // there has no scope to be disposed at the end of.
 export function usingInHead(s: Ref<Extract<Stmt, { kind: "let" }>>): CompileError {
-  return new CompileError("E0411", `'${s.keyword}' can't be declared in a 'for' head; declare it in the loop's body, where it is disposed at the end of each pass`, s.start, s.start + s.keyword.length);
+  return catalogued("E0411", "bodies.usingInForHead", [s.keyword], s.start, s.start + s.keyword.length);
 }
 
 // A pattern of names, holes and renames only, which a loop takes apart part by part.
@@ -464,7 +465,7 @@ export function namesOnly(p: Ref<Extract<Pattern, { kind: "array" | "object" }>>
 /** @throws {CompileError} */
 export function loopLet(left: Ref<Stmt | Pattern>): Ref<Extract<Stmt, { kind: "let" }>> {
   if (left.kind === "let") return left;
-  throw unsupported("loops whose left side isn't a declaration here", left);
+  throw unsupported("unsupported.loopsWhoseLeftSideIsntDeclaration", left);
 }
 
 // Array and object nodes from their parts, typed where they are made.
@@ -691,18 +692,18 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
     if (n.of !== "expr" || n.node.kind !== "function") return;
     try {
       const e = n.node;
-      if (e.generator) throw unsupported("generator function expressions", e);
-      if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("'this' parameters", e.params[0]!);
+      if (e.generator) throw unsupported("unsupported.generatorFunctionExpressions", e);
+      if (e.params.length > 0 && e.params[0]!.pattern.kind === "ident" && (e.params[0]!.pattern as Extract<Pattern, { kind: "ident" }>).name === "this") throw unsupported("unsupported.thisParameters", e.params[0]!);
       const own = ownThis(e.body);
       // TypeScript's noImplicitThis refuses it too; as an arrow it would read the `this` around it.
-      if (own !== undefined) throw new CompileError("E0708", "a function expression has a 'this' of its own, which Fish doesn't give it; use an arrow to read the 'this' around it, or pass what it needs as a parameter", own.start, own.end);
+      if (own !== undefined) throw catalogued("E0708", "bodies.functionExpressionThis", [], own.start, own.end);
       const name = e.name;
       const holder = held.get(e.id);
       const recursive = name !== undefined && freeNames(e.params, e.body).has(name);
-      if (recursive && holder === undefined) throw unsupported("named function expressions calling themselves anywhere but a const's value", e);
+      if (recursive && holder === undefined) throw unsupported("unsupported.namedFunctionExpressionsCallingThemselvesAnywhere", e);
       if (recursive) {
         const declared = declaredIn(e);
-        if (declared.has(name!) || declared.has(holder!)) throw unsupported("named function expressions whose body declares their own or their const's name", e);
+        if (declared.has(name!) || declared.has(holder!)) throw unsupported("unsupported.namedFunctionExpressionsWhoseBodyDeclares", e);
         walk({ of: "stmts", node: e.body }, (m) => {
           if (m.of === "expr" && m.node.kind === "ident" && m.node.name === name) rewrites.replace(m.node, { ...m.node, name: holder! });
         });
@@ -788,24 +789,26 @@ export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): S
   lowerClassExpressions(written);
   // A macro applies only to a top-level declaration; the top-level ones are expanded already.
   // The first decorator found where no macro reaches, with why.
-  let misplaced: { start: usize; end: usize; message: string }[] = [];
+  let misplaced: { start: usize; end: usize; key: string }[] = [];
   walk({ of: "stmts", node: written }, (n) => {
     if (misplaced.length > 0) return;
     if (n.of === "stmt") {
       const s = n.node;
       if ((s.kind === "function" || s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")) {
         const at = firstSpan(s.decorators);
-        if (at !== undefined) misplaced.push({ start: at.start, end: at.end, message: "a macro applies to a top-level declaration" });
+        if (at !== undefined) misplaced.push({ start: at.start, end: at.end, key: "bodies.macroTopLevel" });
       }
     } else if (n.of === "classMember") {
       const m = n.node;
       // A member's decorator a top-level class's expansion didn't reach is on a class no macro runs on.
-      if (m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0) misplaced.push({ start: m.decorators[0]!.start, end: m.decorators[0]!.end, message: "a macro on a member applies in a top-level class" });
+      if (m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0) misplaced.push({ start: m.decorators[0]!.start, end: m.decorators[0]!.end, key: "bodies.macroMemberTopLevel" });
     }
   });
-  if (misplaced.length > 0) throw new CompileError("E1103", misplaced[0]!.message, misplaced[0]!.start, misplaced[0]!.end);
+  if (misplaced.length > 0) throw catalogued("E1103", misplaced[0]!.key, [], misplaced[0]!.start, misplaced[0]!.end);
   written = lowerOverloads(tables.ids, written);
   localKeys(written);
+  tables.routeTable = routeTables(written);
+  written = lowerRouterClients(tables.ids, written);
   written = lowerObjectMethods(tables.ids, written);
   const hoisted = hoistLocals(tables, written).hoisted;
   written = [...written, ...hoisted];

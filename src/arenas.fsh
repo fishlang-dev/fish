@@ -232,6 +232,9 @@ export type Instance = {
   caught: NodeMap<Stmt, Type>;
   // Each place whose value is handed over rather than copied, which leaves it empty, by node id.
   consumes: Set<usize>;
+  // The loops of an async function whose back-edges may stop for other tasks to run, by node id:
+  // those where nothing is lent, set by its move check.
+  preempts?: Set<usize>;
   // Whether the body stores a value holding references into `this`, set by its move check; a
   // call of a method that doesn't can't keep what it lends, so its arguments may be anything.
   keeps?: boolean;
@@ -316,6 +319,8 @@ export type Body = Span & Id & {
   variadic?: true;
   // Whether `@blocking` marks it, so an async function calling it warns.
   blocking?: true;
+  // Whether `@noPanic` marks it, so its body is proven not to panic and other such bodies may call it.
+  noPanic?: true;
   // The LLVM attributes its `@inline` and `@cold` marks ask for.
   hints?: string[];
   // Whether `@probe` marks it: a C-less declaration whose calls fire a USDT tracepoint.

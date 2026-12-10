@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, st
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { explainRule, LINT_RULES } from "../../src/lintrules.fsh";
+import { message } from "../../src/messages.fsh";
 import { REJECTS } from "../../src/migrate.fsh";
 import { RULES } from "../../src/suppress.fsh";
 import { fishc, ran, read, same, text, type Ran } from "./support.fsh";
@@ -45,7 +46,7 @@ function dir(top: string, name: string, files: Ref<[string, string][]>): string 
 }
 
 function reject(rule: string): string {
-  return REJECTS[rule]!;
+  return message(`migrate.reject${rule}`, []);
 }
 
 function guidedG7(): string {
@@ -597,4 +598,23 @@ test("every rule has an explanation with an example", () => {
     assert(explainRule(r.id) !== undefined, `${r.id} has no explanation`);
   }
   same(LINT_RULES.map((r) => r.id).join(" "), RULES.join(" "), "the suppressible rule ids are the catalog's");
+});
+
+test("a TS-compat file reads the tsconfig.json over it: aliases, expected '!' and untyped parameters", () => {
+  const top = fresh();
+  const main = 'import { db } from "@/db";\ntype Scores = { [name: string]: number };\nexport function score(k: string, scale): number {\n  let s: Scores = {};\n  return s[k];\n}\n';
+  const at = dir(top, "configured", [["tsconfig.json", '{\n  // not strict\n  "compilerOptions": { "paths": { "@/*": ["./src/*"] }, },\n}\n'], ["src/db.ts", "export const db = 1;\n"], ["src/main.ts", main]]);
+  const run = lint(at, ["src/main.ts"]);
+  assert(run.code === 1, `exit code ${run.code}`);
+  assert(run.out.includes("src/main.ts:1:20: auto A12: '@/db' becomes './db', the path it names through 'tsconfig.json', which Fish doesn't read"), `stdout: ${run.out}`);
+  assert(run.out.includes("src/main.ts:3:34: guided G13: this parameter has no type, and with 'noImplicitAny' off in 'tsconfig.json' TypeScript gives it 'any'"), `stdout: ${run.out}`);
+  assert(run.out.includes("src/main.ts:5:10: auto A11: 's[k]' becomes 's[k]!'"), `stdout: ${run.out}`);
+  const fixing = lint(at, ["src/main.ts", "--fix", "--rule", "A11", "--rule", "A12"]);
+  assert(fixing.out.startsWith("fixed 2 in src/main.ts\n"), `stdout: ${fixing.out}`);
+  same(read(join(at, "src/main.ts")), main.replace('"@/db"', '"./db"').replace("s[k];", "s[k]!;"), "the fixed file");
+  // Without a tsconfig.json, none of them is reported.
+  const bare = dir(top, "bare", [["src/main.ts", main]]);
+  const plain = lint(bare, ["src/main.ts"]);
+  assert(!plain.out.includes("A11") && !plain.out.includes("A12") && !plain.out.includes("G13"), `stdout: ${plain.out}`);
+  done(top);
 });

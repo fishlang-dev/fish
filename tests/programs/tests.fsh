@@ -151,6 +151,51 @@ function main() {
   using db = fixture();
   db.query(1);
 }
+// case: groups_left_out
+// expect: 3
+describe("math", () => {
+  beforeEach(() => {
+    const n: i64 = "never built";
+  });
+  it("adds", () => {
+    missing();
+  });
+  describe("deep", () => {
+    test("nests", () => {
+      const s: string = 1;
+    });
+    it.each([[1], [2]])("case %i", (n: i64) => {
+      missing(n);
+    });
+  });
+});
+it("stands alone", () => {
+  missing();
+});
+function main() {
+  console.log(1 + 2);
+}
+// case: group_without_a_name
+// error: group_without_a_name.fsh:2:1: error[E1106]: a group is written as 'describe("name", () => { ... })' at the top level of a test file or inside another group
+describe(() => {});
+function main() {}
+// case: group_async
+// error: a group is written as 'describe("name", () => { ... })'
+describe("later", async () => {});
+function main() {}
+// case: group_holding_a_statement
+// error: group_holding_a_statement.fsh:3:3: error[E1106]: a group holds only tests, hooks and other groups; set up what its tests share in a 'beforeEach' hook
+describe("math", () => {
+  const n: i64 = 1;
+  it("adds", () => {});
+});
+function main() {}
+// case: group_holding_a_malformed_test
+// error: a test is written as
+describe("math", () => {
+  it("adds", 2);
+});
+function main() {}
 // case: test_as_a_local_name
 // expect: 4
 function main() {

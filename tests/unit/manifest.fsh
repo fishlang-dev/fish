@@ -4,7 +4,7 @@
 // dependency is compared without its span, its `start` and `end` stripped.
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { TomlDatetime, TomlFloat } from "../../src/toml.fsh";
-import { parseToml, readManifest, spdxExpression, type Dependency, type Manifest, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
+import { aliasTargets, parseToml, readManifest, spdxExpression, type Dependency, type Manifest, type PathAlias, type RustDependency, type SpannedValue, type Table, type TomlValue } from "../../src/manifest.fsh";
 
 // The first line of the error a manifest gives, as the CLI prints it.
 function refused(src: string): string {
@@ -140,7 +140,7 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, description, license, repository, authors", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
 });
@@ -169,7 +169,7 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
   is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [workspace] and [workspace.dependencies]", "an array of packages");
+  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
@@ -361,4 +361,36 @@ test("[fmt] width is a whole number of columns, at least 1", () => {
   is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");
   is(refused(head + "width = 80.5\n"), `fish.toml:5:9: ${form}`, "a float");
   is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width", "a misspelled key");
+});
+
+// The paths an alias gives `specifier`, space-separated, or "" when none matches.
+function targets(aliases: Ref<PathAlias[]>, specifier: string): string {
+  const found = aliasTargets(aliases, specifier);
+  return found === undefined ? "" : found.join(" ");
+}
+
+test("[paths] lists import aliases as tsconfig's paths, and a specifier takes the one matching it most closely", () => {
+  const m = manifest(`[package]\nname = "a"\nversion = "1.0.0"\n[paths]\n"@/*" = "src/*"\n"@/lib/*" = ["gen/*", "src/lib/*"]\n"@/lib/db" = "src/db.fsh"\n"~/*.css" = "styles/*.css"\n`);
+  const noAliases: PathAlias[] = [];
+  const aliases = m.paths ?? noAliases;
+  is(`${aliases.length}`, "4", "every alias");
+  is(targets(aliases, "@/util/x"), "src/util/x", "a star alias");
+  is(targets(aliases, "@/lib/pg"), "gen/pg src/lib/pg", "the longest prefix, its paths in order");
+  is(targets(aliases, "@/lib/db"), "src/db.fsh", "an exact alias over a star one");
+  is(targets(aliases, "~/site.css"), "styles/site.css", "a star with text after it");
+  is(`${aliasTargets(aliases, "~/site.js") === undefined} ${aliasTargets(aliases, "lodash") === undefined}`, "true true", "no alias matches");
+  is(`${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).paths === undefined}`, "true", "no [paths]");
+});
+
+test("an alias that isn't a bare specifier with one '*', or a path that leaves the package, is refused where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[paths]\n`;
+  is(refused(`${head}"@/*/*" = "src/*"\n`), `fish.toml:5:1: error[E0905]: an alias has at most one '*', standing for the rest of the specifier, as in "@/*" = "src/*"`, "two stars");
+  is(refused(`${head}"./x" = "src/x"\n`), "fish.toml:5:1: error[E0905]: './x' can't be an alias: relative paths and 'node:', 'std:' and 'rust:' names always mean what they say", "a relative alias");
+  has(refused(`${head}"std:fs" = "src/fs"\n`), "can't be an alias", "a std alias");
+  is(refused(`${head}"@/*" = "../src/*"\n`), "fish.toml:5:9: error[E0905]: '../src/*' isn't inside the package; name an alias's path relative to the directory holding fish.toml, with no '..'", "a path out of the package");
+  has(refused(`${head}"@/*" = "/src/*"\n`), "isn't inside the package", "an absolute path");
+  is(refused(`${head}"@/*" = 1\n`), `fish.toml:5:9: error[E0905]: an alias names a path inside the package, or a list of them tried in order, as in "@/*" = "src/*"`, "a number");
+  has(refused(`${head}"@/*" = []\n`), "an alias names a path", "an empty list");
+  is(refused(`${head}"db" = "src/*.fsh"\n`), "fish.toml:5:8: error[E0905]: 'db' has no '*', so its path has none either", "a star in an exact alias's path");
+  has(refused(`${head}"@/*" = "src/*/*"\n`), "a path has at most one '*'", "two stars in a path");
 });

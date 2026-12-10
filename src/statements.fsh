@@ -45,6 +45,29 @@ export class Statements<H extends CodegenHost> {
     return this.host.resuming !== undefined ? `%loop${this.host.cur().frame!.loops.get(s)! + i}` : this.host.alloca(type);
   }
 
+  // Where a loop comes round in an async function, the task may stop for others to run, as at
+  // an `await`, and go on from here at a later poll: the move check marked the loops where
+  // nothing lent would be held over the stop.
+  preempt(this: Mut<this>, s: Ref<Stmt>): void {
+    const preempts = this.host.cur().preempts;
+    if (this.host.resuming === undefined || preempts === undefined || !preempts.has(s.id)) return;
+    const [asked, stop] = [this.host.temp(), this.host.temp()];
+    const [stopping, going] = [this.host.label(), this.host.label()];
+    this.host.emit(`${asked} = call i32 @fsh_rt_preempt()`);
+    this.host.emit(`${stop} = icmp ne i32 ${asked}, 0`);
+    this.host.emit(`br i1 ${stop}, label %${stopping}, label %${going}`);
+    this.host.startBlock(stopping);
+    this.host.resumeAt(going);
+    const resumed = this.host.resuming!.resumes.length;
+    this.host.emit("call void @fsh_rt_wake(ptr %cx)");
+    this.host.emit(`store i32 ${resumed}, ptr %state`);
+    const resultType = this.futures().resultType(this.host.current);
+    const poll = this.futures().pollOf(this.host.current);
+    const pending = this.futures().polled(poll, 0);
+    this.host.emit(`ret ${resultType} ${pending}`);
+    this.host.startBlock(going);
+  }
+
   // `for...of` over a fixed array: each element where it lives, as an array's loop gives them;
   // a temporary is held in a slot of the loop's own.
   fixedLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, type: FixedType) {
@@ -507,6 +530,48 @@ export class Statements<H extends CodegenHost> {
     return result;
   }
 
+  // In a generator's drop: one stopped at a `yield` inside a `try` with a `finally` resumes there
+  // to leave, as `return()` makes it, running its `finally` blocks, and what that gives is
+  // dropped. Gives the frame `%v` as that left it, for the drop to free what it still holds.
+  closeDropped(this: Mut<this>, generator: GeneratorType): string {
+    const g = this.host.tables.typing.rec(generator);
+    const t = this.host.llvm(generator);
+    const slot = this.host.alloca(t);
+    this.host.emit(`store ${t} %v, ptr ${slot}`);
+    const [state, was, suspended, closing, result, left] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [close, after] = [this.host.label(), this.host.label()];
+    this.host.emit(`${state} = getelementptr ${t}, ptr ${slot}, i32 0, i32 0`);
+    this.host.emit(`${was} = load i32, ptr ${state}`);
+    this.host.emit(`${suspended} = icmp sgt i32 ${was}, 0`);
+    this.host.emit(`br i1 ${suspended}, label %${close}, label %${after}`);
+    this.host.startBlock(close);
+    this.host.emit(`${closing} = or i32 ${was}, ${CLOSING}`);
+    this.host.emit(`store i32 ${closing}, ptr ${state}`);
+    const target = this.host.generatorOf.get(generator)!;
+    const given = g.sends !== undefined ? `, ${this.host.llvm(g.sends)} zeroinitializer, i1 false` : "";
+    const [resultType, symbol] = [this.host.resultType(target), this.host.symbol(target)];
+    this.host.emit(`${result} = call ${resultType} ${symbol}(ptr ${slot}${given})`);
+    const next = this.host.tables.typing.nextResult(g.yields, g.returns);
+    if (g.throws === undefined) this.host.dispose(result, next);
+    else {
+      // A `finally` that throws leaves the error where the answer would be.
+      const [failed, gave, bit, answer, error] = [this.host.label(), this.host.label(), this.host.temp(), this.host.temp(), this.host.temp()];
+      this.host.emit(`${bit} = extractvalue ${resultType} ${result}, 0`);
+      this.host.emit(`br i1 ${bit}, label %${failed}, label %${gave}`);
+      this.host.startBlock(gave);
+      this.host.emit(`${answer} = extractvalue ${resultType} ${result}, 1`);
+      this.host.dispose(answer, next);
+      this.host.emit(`br label %${after}`);
+      this.host.startBlock(failed);
+      this.host.emit(`${error} = extractvalue ${resultType} ${result}, 2`);
+      this.host.dispose(error, g.throws);
+    }
+    this.host.emit(`br label %${after}`);
+    this.host.startBlock(after);
+    this.host.emit(`${left} = load ${t}, ptr ${slot}`);
+    return left;
+  }
+
   // `g.throw(e)`: a generator suspended at a `yield` resumes there with `e` raised, and gives
   // what it does next; one not started or finished is finished, and `e` comes straight back out.
   throwGenerator(this: Mut<this>, generator: GeneratorType, at: string, raising: Ref<Expr>, error: string): string {
@@ -602,6 +667,12 @@ export class Statements<H extends CodegenHost> {
       case "unsafe":
         this.transfers().scoped(s.body);
         return;
+      // A trap a debugger stops at and can continue past; a release build leaves it out.
+      case "debugger":
+        if (this.host.release) return;
+        this.host.intrinsics.add("declare void @llvm.debugtrap()");
+        this.host.emit("call void @llvm.debugtrap()");
+        return;
       // A comptime block runs while compiling and leaves nothing to run.
       case "comptime":
         const part = this.host.current;
@@ -641,6 +712,7 @@ export class Statements<H extends CodegenHost> {
         const end = this.host.label();
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const cond = this.host.value(s.cond, false);
         this.transfers().settle();
         this.numbers().branchOn(s.cond, cond, loop, end);
@@ -660,6 +732,7 @@ export class Statements<H extends CodegenHost> {
         const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const cond = s.test !== undefined ? this.host.value(s.test, false) : undefined;
         this.transfers().settle();
         if (s.test !== undefined && cond !== undefined && cond !== "") this.numbers().branchOn(s.test, cond, loop, end);
@@ -738,6 +811,7 @@ export class Statements<H extends CodegenHost> {
         const [test, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const [i, more, array, length, data] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
         this.host.emit(`${i} = load i64, ptr ${counter}`);
         this.host.emit(`${array} = load ${ARRAY}, ptr ${held}`);
@@ -791,6 +865,7 @@ export class Statements<H extends CodegenHost> {
         this.transfers().scoped(s.body);
         this.host.emit(`br label %${test}`);
         this.host.startBlock(test);
+        this.preempt(s);
         const cond = this.host.value(s.cond, false);
         this.transfers().settle();
         this.numbers().branchOn(s.cond, cond, loop, end);
@@ -1731,6 +1806,7 @@ export class Statements<H extends CodegenHost> {
   copied(this: Mut<this>, v: string, type: Type): string {
     const r = this.host.recOf(type);
     if (r?.kind === "interior" && !isLock(r)) return this.copied(v, r.of);
+    if (r?.kind === "pattern") return this.copied(v, "string");
     if (!this.host.needsDrop(type)) return v;
     if (this.host.moveOnly(type)) assert(false, `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`);
     if (type === "string") {
@@ -1758,6 +1834,10 @@ export class Statements<H extends CodegenHost> {
     const r = this.host.recOf(type);
     if (r?.kind === "interior" && !isLock(r)) {
       this.dispose(v, r.of);
+      return;
+    }
+    if (r?.kind === "pattern") {
+      this.dispose(v, "string");
       return;
     }
     if (!this.host.needsDrop(type)) return;

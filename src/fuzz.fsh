@@ -1,6 +1,6 @@
 import { relative } from "node:path";
 import type { Compilation } from "./compilation.fsh";
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Loaded, Module } from "./modules.fsh";
 import { renameIn } from "./scoping.fsh";
 import { nextId, respanFunc, type Ids } from "./nodes.fsh";
@@ -14,8 +14,6 @@ type Body = Extract<Expr, { kind: "arrow" | "function" }>;
 
 // `throws` is whether the target declares what it throws: that throw is how it rejects an input.
 export type FuzzTarget = { name: string; module: { file: string; path: string }; index: usize; throws: boolean };
-
-const SHAPE = `a fuzz target is written as 'fuzz("name", (data) => { ... })' at the top level of a file, its name a string literal and its body taking one 'u8[]' parameter`;
 
 type Found = { name: string; start: usize; end: usize; throws: boolean };
 
@@ -35,18 +33,18 @@ function isBytesType(t: Ref<TypeNode>): boolean {
 export function fuzzOf(s: Ref<Stmt>): Found | undefined {
   if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "fuzz") return undefined;
   const args: Ref<Expr[]> = s.expr.args;
-  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string") throw new CompileError("E1106", SHAPE, s.expr.start, s.expr.end);
+  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string") throw catalogued("E1106", "fuzz.shape", [], s.expr.start, s.expr.end);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
   if (name.kind !== "string") return undefined;
-  if (body.kind !== "arrow" && body.kind !== "function") throw new CompileError("E1106", SHAPE, s.expr.start, s.expr.end);
-  if (body.async) throw new CompileError("E1106", "a fuzz target can't be async; libFuzzer runs each input synchronously", body.start, body.end);
-  if (body.kind === "function" && body.generator) throw new CompileError("E1106", SHAPE, body.start, body.end);
-  if (body.typeParams.length > 0 || body.params.length !== 1) throw new CompileError("E1106", SHAPE, body.start, body.end);
+  if (body.kind !== "arrow" && body.kind !== "function") throw catalogued("E1106", "fuzz.shape", [], s.expr.start, s.expr.end);
+  if (body.async) throw catalogued("E1106", "fuzz.async", [], body.start, body.end);
+  if (body.kind === "function" && body.generator) throw catalogued("E1106", "fuzz.shape", [], body.start, body.end);
+  if (body.typeParams.length > 0 || body.params.length !== 1) throw catalogued("E1106", "fuzz.shape", [], body.start, body.end);
   const param: Ref<Param> = body.params[0]!;
-  if (param.pattern.kind !== "ident" || param.rest || param.optional || param.default !== undefined || param.comptime) throw new CompileError("E1106", SHAPE, param.start, param.end);
-  if (param.type !== undefined && !isBytesType(param.type!)) throw new CompileError("E1106", "a fuzz target's parameter must be 'u8[]', 'Uint8Array', or a 'Ref' to one", param.start, param.end);
-  if (/[\n\r]/.test(name.value)) throw new CompileError("E1106", "a fuzz target's name is one line, so it can't hold a line break", name.start, name.end);
+  if (param.pattern.kind !== "ident" || param.rest || param.optional || param.default !== undefined || param.comptime) throw catalogued("E1106", "fuzz.shape", [], param.start, param.end);
+  if (param.type !== undefined && !isBytesType(param.type!)) throw catalogued("E1106", "fuzz.parameter", [], param.start, param.end);
+  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "fuzz.nameLine", [], name.start, name.end);
   return { name: name.value, start: name.start, end: name.end, throws: body.kind === "arrow" && body.throws !== undefined };
 }
 
@@ -93,7 +91,7 @@ export function liftFuzz(compilation: Mut<Compilation>, modules: Mut<Module[]>, 
       }
       const name = found.name;
       const twin = targets.find((t) => t.name === name);
-      if (twin !== undefined) throw new CompileError("E1106", `there is already a fuzz target named '${name}' in '${twin.module.file}'; give each fuzz target a name of its own`, found.start, found.end);
+      if (twin !== undefined) throw catalogued("E1106", "fuzz.sameName", [name, twin.module.file], found.start, found.end);
       targets.push({ name, module: { file: module.file, path: module.path }, index: targets.length, throws: found.throws });
       const symbol = fuzzSymbol(name);
       compilation.names.madeUp.set(symbol, `the fuzz target '${name}'`);

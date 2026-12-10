@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { runBuildScript } from "./buildscript.fsh";
 import { newSession, type Session } from "./compilation.fsh";
 import { scalarUses } from "./layout.fsh";
 import { joinBuilds } from "./objectcache.fsh";
@@ -77,7 +78,14 @@ export function buildSession(session: Session & { clang?: string; clangCc?: stri
 
 // The session the CLI, the language server and the tests compile with. Each parses std itself.
 export function cachedSession(): BuildSession {
-  return buildSession(newSession());
+  return buildSession(scriptedSession());
+}
+
+// A fresh session that runs a package's build script for `build:`, as the CLI's all do.
+export function scriptedSession(): Session {
+  let session = newSession();
+  session.buildScripts = runBuildScript;
+  return session;
 }
 
 // `clang --version`, which names the target as well as the compiler, run once a session per `cc`.

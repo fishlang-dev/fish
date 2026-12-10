@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { waitOf } from "./deps.fsh";
 import { featureOf, featuresOf, scanFiles, type FileScan } from "./survey.fsh";
+import { trial, type Tried } from "./trial.fsh";
 
 // `fishc survey --rank`: which Fish features to build first. A file is portable once every
 // feature it waits on exists, the features replacing the npm packages it imports included; the curve picks, one at a time, the feature that makes the most
@@ -9,6 +10,9 @@ import { featureOf, featuresOf, scanFiles, type FileScan } from "./survey.fsh";
 export type Share = { files: usize; lines: usize; share: f64 };
 export type Step = {
   feature: string; rules: string[]; plan?: { item: string; done: boolean } | null;
+  // Plan items the feature's item needs that are neither done nor ranked before it: only set when
+  // every feature left waited on something, so one had to go first anyway.
+  waits?: string[];
   files: usize; lines: usize; gained: { files: usize; lines: usize }; portable: Share;
 };
 // A file that can't be read stays out of the steps, since what else it waits on is unknown, but
@@ -18,12 +22,35 @@ export type Repo = { dir: string; files: usize; lines: usize; unread: { files: u
 export type Ranking = { repos: Repo[]; curve: Curve; self?: { dir: string; curve: Curve } };
 
 export type Unit = { lines: usize; waits: Set<string>; rules: [string, string][] };
-export type Plan = Map<string, { item: string; done: boolean }>;
+// `needs` holds the item numbers a plan line names after "needs", ranges spelled out.
+export type PlanItem = { item: string; done: boolean; needs: string[] };
+export type Plan = Map<string, PlanItem>;
 
+// With `tried`, each function and class Fish's checker was tried on is a unit waiting on the
+// refusal that stopped it, and an untried one is left out.
 /** @throws {Error | IoError} */
-export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: string[] = []): Ranking {
+export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: string[] = [], tried: boolean = false): Ranking {
   let repos: Repo[] = [];
   let all: FileScan[] = [];
+  if (tried) {
+    let units: Unit[] = [];
+    let total: usize = 0;
+    for (const dir of dirs) {
+      const t = trial(dir);
+      let lines: usize = 0;
+      for (const f of t.tried) {
+        if (f.result === "untried") continue;
+        lines += f.lines;
+        units.push(triedUnit(f));
+      }
+      total += lines;
+      repos.push({ dir, files: t.files - t.unparsed, lines, unread: { files: t.unparsed, lines: 0 } });
+    }
+    const { start, steps } = stepsOf(units, total, plan);
+    let ranking: Ranking = { repos, curve: { start, steps, unread: [] } };
+    if (self !== undefined) ranking.self = { dir: self, curve: curveOf(scanFiles(self, true), plan) };
+    return ranking;
+  }
   for (const dir of dirs) {
     let scans = scanFiles(dir, false, exclude.clone());
     let read: { files: usize; lines: usize } = { files: 0, lines: 0 };
@@ -43,6 +70,17 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: s
   let ranking: Ranking = { repos, curve: curveOf(all, plan) };
   if (self !== undefined) ranking.self = { dir: self, curve: curveOf(scanFiles(self, true), plan) };
   return ranking;
+}
+
+function triedUnit(f: Ref<Tried>): Unit {
+  let waits = new Set<string>();
+  let rules: [string, string][] = [];
+  const refusal = f.refusal;
+  if (refusal !== undefined) {
+    waits.add(refusal);
+    rules.push([refusal.split(" ")[0]!, refusal]);
+  }
+  return { lines: f.lines, waits, rules };
 }
 
 function unit(f: Ref<FileScan>): Unit {
@@ -120,6 +158,21 @@ function share(files: usize, lines: usize, total: usize): Share {
   return { files, lines, share: total === 0 ? 0 : Math.floor(((lines * 1000) as f64) / (total as f64)) / 10 };
 }
 
+// Each item number in the plan, ticked or not.
+function doneByItem(plan: Ref<Plan>): Map<string, boolean> {
+  let out = new Map<string, boolean>();
+  for (const [, p] of plan) out.set(p.item, p.done);
+  return out;
+}
+
+// The items `w`'s plan item needs that are still open: known to the plan, not done, not ranked yet.
+function unmet(w: string, plan: Ref<Plan | undefined>, open: Ref<Map<string, boolean>>): string[] {
+  if (plan === undefined) return [];
+  const p = plan.get(w.toLowerCase());
+  if (p === undefined) return [];
+  return p.needs.filter((n) => n !== p.item && open.get(n) === false);
+}
+
 // The steps over files already read, each a unit of lines waiting on features; `total` counts
 // every line surveyed, unread ones too.
 export function stepsOf(units: Ref<Unit[]>, total: usize, plan: Ref<Plan | undefined>): { start: Share; steps: Step[] } {
@@ -131,15 +184,18 @@ export function stepsOf(units: Ref<Unit[]>, total: usize, plan: Ref<Plan | undef
   let portable = { files: units.length - open.length, lines: sum(units, every) - sum(units, open) };
   const start = share(portable.files, portable.lines, total);
   let steps: Step[] = [];
+  // Item numbers to whether they are done; a ranked feature's item counts as done from then on.
+  let items = plan !== undefined ? doneByItem(plan) : new Map<string, boolean>();
   while (open.length > 0) {
     let remaining = new Set<string>();
     for (const i of open) for (const w of needs(units[i]!, picked)) remaining.add(w);
-    // Ties, and steps that free nothing yet, go to the feature carrying most of what still
-    // waits.
-    let scored: { w: string; gain: usize; weight: f64 }[] = [];
-    for (const w of remaining) scored.push({ w, gain: sum(units, freed(units, open, picked, w)), weight: carried(units, open, picked, w) });
-    scored.sort((a, b) => (a.gain !== b.gain ? (b.gain as i64) - (a.gain as i64) : a.weight !== b.weight ? (b.weight > a.weight ? 1 : -1) : a.w < b.w ? -1 : 1));
+    // A feature whose plan item needs an open one waits behind every feature that doesn't. Ties,
+    // and steps that free nothing yet, go to the feature carrying most of what still waits.
+    let scored: { w: string; waits: boolean; gain: usize; weight: f64 }[] = [];
+    for (const w of remaining) scored.push({ w, waits: unmet(w, plan, items).length > 0, gain: sum(units, freed(units, open, picked, w)), weight: carried(units, open, picked, w) });
+    scored.sort((a, b) => (a.waits !== b.waits ? (a.waits ? 1 : -1) : a.gain !== b.gain ? (b.gain as i64) - (a.gain as i64) : a.weight !== b.weight ? (b.weight > a.weight ? 1 : -1) : a.w < b.w ? -1 : 1));
     const best = scored[0]!.w;
+    const waits = unmet(best, plan, items);
     let users: usize[] = [];
     for (const i of open) if (units[i]!.waits.has(best)) users.push(i);
     const gained = freed(units, open, picked, best);
@@ -152,27 +208,69 @@ export function stepsOf(units: Ref<Unit[]>, total: usize, plan: Ref<Plan | undef
     sorted.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const gainedShare = { files: gained.length, lines: sum(units, gained) };
     const after = share(portable.files, portable.lines, total);
+    let step: Step = { feature: best, rules: sorted, files: users.length, lines: sum(units, users), gained: gainedShare, portable: after };
     if (plan !== undefined) {
-      const item = plan.get(best.toLowerCase());
-      steps.push({ feature: best, rules: sorted, plan: item !== undefined ? item : null, files: users.length, lines: sum(units, users), gained: gainedShare, portable: after });
-    } else steps.push({ feature: best, rules: sorted, files: users.length, lines: sum(units, users), gained: gainedShare, portable: after });
+      const p = plan.get(best.toLowerCase());
+      if (p !== undefined) {
+        step.plan = { item: p.item, done: p.done };
+        items.set(p.item, true);
+      } else step.plan = null;
+    }
+    if (waits.length > 0) step.waits = waits;
+    steps.push(step);
   }
   return { start, steps };
 }
 
 const PLAN_ITEM = /^\s*- \[([ xX])\]\s+(\w+)\.\s+\*\*(.+?)\*\*/;
+const NEEDS = /\bneeds (\d+[a-z]?\d*(?:(?:, and |, | and | to )\d+[a-z]?\d*)*)/g;
+
+// `a to b` as every item between: numbers, or one number's lettered sub-items. Anything else is
+// just its two ends.
+function between(a: string, b: string): string[] {
+  const x = /^(\d+)([a-z]?)$/.exec(a);
+  const y = /^(\d+)([a-z]?)$/.exec(b);
+  let out: string[] = [];
+  if (x !== null && y !== null && x[2] === "" && y[2] === "") {
+    const from = parseInt(x[1]!) ?? 0;
+    const to = parseInt(y[1]!) ?? 0;
+    if (from <= to && to - from <= 1000) {
+      for (let n = from; n <= to; n++) out.push(`${n}`);
+      return out;
+    }
+  }
+  if (x !== null && y !== null && x[2] !== "" && y[2] !== "" && x[1] === y[1] && x[2]! <= y[2]!) {
+    for (let c = x[2]!.charCodeAt(0); c <= y[2]!.charCodeAt(0); c++) out.push(`${x[1]!}${String.fromCharCode(c)}`);
+    return out;
+  }
+  return [a, b];
+}
+
+// The item numbers a plan line says it needs: `needs 24, 29 and 44`, `needs 12c to 12e`.
+export function needsOf(line: string): string[] {
+  let out: string[] = [];
+  for (const m of line.matchAll(NEEDS)) {
+    const parts = m[1]!.split(/, and |, | and /);
+    for (const part of parts) {
+      const ends = part.split(" to ");
+      const named = ends.length === 2 ? between(ends[0]!, ends[1]!) : ends;
+      for (const n of named) if (!out.includes(n)) out.push(n);
+    }
+  }
+  return out;
+}
 
 // The plan's items by title, ignoring case and backticks: each `- [ ] N. **Title**` line, ticked
-// or not, the first of any titles written twice.
+// or not, the first of any titles written twice, with the items its line needs.
 /** @throws {Error | IoError} */
 export function readPlan(path: string): Plan {
-  let plan: Plan = new Map<string, { item: string; done: boolean }>();
+  let plan: Plan = new Map<string, PlanItem>();
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   for (const line of lines) {
     const m = PLAN_ITEM.exec(line);
     if (m === null) continue;
     const title = m[3]!.replaceAll("`", "").toLowerCase();
-    if (!plan.has(title)) plan.set(title, { item: m[2]!, done: m[1] !== " " });
+    if (!plan.has(title)) plan.set(title, { item: m[2]!, done: m[1] !== " ", needs: needsOf(line) });
   }
   if (plan.size === 0) throw new Error("it has no '- [ ] N. **Title**' items");
   return plan;
@@ -213,7 +311,9 @@ function planText(s: Ref<Step>, planned: boolean): string {
   if (!planned) return "";
   const plan: Ref<{ item: string; done: boolean } | null | undefined> = s.plan;
   if (plan === null) return "  (not in the plan)";
-  return `  (plan item ${plan!.item}${plan!.done ? ", done" : ""})`;
+  const waits: Ref<string[] | undefined> = s.waits;
+  const first = waits !== undefined ? `, needs ${waits.join(", ")} first` : "";
+  return `  (plan item ${plan!.item}${plan!.done ? ", done" : ""}${first})`;
 }
 
 function formatCurve(c: Ref<Curve>, planned: boolean): string[] {

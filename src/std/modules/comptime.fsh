@@ -32,3 +32,10 @@ export function variantsOf<E>(): string[] {
   assert(false, "variantsOf runs only while compiling: call it in a comptime block or expression, or a top-level const");
   return [];
 }
+
+// In a macro, the declaration a name refers to in the file of the declaration the macro is
+// applied to, through that file's imports, or null for a name it neither declares nor imports.
+export function declarationOf(name: string): AstStmt | null {
+  assert(false, "declarationOf runs only while a macro runs: call it in a macro function, or code a macro calls");
+  return null;
+}

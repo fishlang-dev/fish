@@ -47,7 +47,8 @@ const TYPES: [string, string][] = [
   ["readonly i64", "'readonly' types"],
   ["unique symbol", "'unique' types"],
   ["typeof x.y", "'typeof' types other than of a variable, a top-level function or const"],
-  ["new () => i64", "constructor types"],
+  ["abstract new () => i64", "abstract constructor types"],
+  ["new <T>() => T", "generic constructor types"],
   ["import('m').A", "import types"],
 ];
 
@@ -233,7 +234,6 @@ test("(1, 2)", () => {
 
 // Statements that parse but have no meaning yet, inside main().
 const STATEMENTS: [string, string][] = [
-  ["debugger", "'debugger' statements"],
   ["namespace N {}", "namespaces"],
   ["declare const x: i64", "ambient declarations"],
 ];

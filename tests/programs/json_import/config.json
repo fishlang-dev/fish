@@ -1,0 +1,11 @@
+{
+  "name": "demo",
+  "port": 8080,
+  "debug": true,
+  "ratio": 0.5,
+  "owner": null,
+  "servers": [
+    { "host": "a.example", "weight": 1 },
+    { "host": "b.example", "weight": 2 }
+  ]
+}

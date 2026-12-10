@@ -4,20 +4,26 @@
 // and the result back. The conversions follow the signatures as written in the file, so a type
 // crossing to JavaScript is named there: a primitive, or a `type` alias or field-only interface
 // the file declares.
-import { CompileError } from "./diag.fsh";
+import { catalogued, CompileError } from "./diag.fsh";
 import type { Ids } from "./nodes.fsh";
 import { parse, type Func, type Stmt, type TypeMember, type TypeNode } from "./parser.fsh";
 
-// A value as it crosses to JavaScript. An `option` is empty as `null` or as `undefined`, as written.
+// A value as it crosses to JavaScript or Python. An `option` is empty as `null` or as `undefined`, as written.
+// An object type keeps the name of the alias or interface it was written as, if any.
 type NumberShape = { kind: "number"; name: string };
 type PlainShape = { kind: "bigint" | "boolean" | "string" | "bytes" | "void" };
 type ArrayShape = { kind: "array"; of: Shape };
-type FieldShape = { name: string; optional: boolean; shape: Shape };
-type ObjectShape = { kind: "object"; fields: FieldShape[] };
+export type FieldShape = { name: string; optional: boolean; shape: Shape };
+type ObjectShape = { kind: "object"; fields: FieldShape[]; name?: string };
 type OptionShape = { kind: "option"; of: Shape; empty: "null" | "undefined" };
-type Shape = NumberShape | PlainShape | ArrayShape | ObjectShape | OptionShape;
+export type Shape = NumberShape | PlainShape | ArrayShape | ObjectShape | OptionShape;
 
-type Export = { name: string; params: { name: string; shape: Shape }[]; returns: Shape; async: boolean; throws: boolean };
+export type Export = { name: string; params: { name: string; shape: Shape }[]; returns: Shape; async: boolean; throws: boolean };
+
+// What a file's exports cross into, as the suffix of its refusals' keys, and whether it awaits an
+// async export.
+export type Host = { key: "Js" | "Python"; async: boolean };
+const JAVASCRIPT: Host = { key: "Js", async: true };
 
 // What the build writes: the generated entry, the C glue N-API loads, and the declarations.
 export type Addon = { fish: string; glue: string; dts: string };
@@ -41,37 +47,37 @@ function declared(program: Ref<Stmt[]>): Named {
   return named;
 }
 
-const CROSSING = "an addon passes numbers, bigint, boolean, string, u8[], arrays, object types and their Options";
-
-function refused(what: string, why: string, at: Ref<TypeNode>): CompileError {
-  return new CompileError("E1003", `an addon can't pass ${what} to JavaScript; ${why}`, at.start, at.end);
+// The host's own message under `addon.<name><host key>`.
+function refused(name: string, args: string[], start: usize, end: usize, host: Ref<Host>): CompileError {
+  return catalogued("E1003", `addon.${name}${host.key}`, args, start, end);
 }
 
 // The shape of a written type, following the file's own aliases and interfaces. `within` names
-// those being followed, since a type that holds itself has no end as a JavaScript value.
+// those being followed, since a type that holds itself has no end as a value. `alias` names an
+// object type written as an alias's whole type.
 /** @throws {CompileError} */
-function shapeOf(t: Ref<TypeNode>, named: Ref<Named>, within: Ref<string[]>): Shape {
+function shapeOf(t: Ref<TypeNode>, named: Ref<Named>, within: Ref<string[]>, host: Ref<Host>, alias?: string): Shape {
   if (t.kind === "ref" && t.args.length === 0) {
     if (NUMBERS.includes(t.name)) return { kind: "number", name: t.name };
     if (t.name === "bigint") return { kind: "bigint" };
     if (t.name === "boolean") return { kind: "boolean" };
     if (t.name === "string") return { kind: "string" };
     if (t.name === "void") return { kind: "void" };
-    if (t.name === "i128" || t.name === "u128") throw refused(`an '${t.name}'`, "pass it as a bigint", t);
+    if (t.name === "i128" || t.name === "u128") throw refused("wideInteger", [t.name], t.start, t.end, host);
     const d = named.get(t.name);
-    if (d === undefined) throw refused(`'${t.name}'`, `it isn't a type this file declares; declare it here with 'type ${t.name} = ...'`, t);
-    if (within.includes(t.name)) throw refused(`'${t.name}'`, "it holds itself, which a JavaScript value can't", t);
+    if (d === undefined) throw refused("undeclared", [t.name], t.start, t.end, host);
+    if (within.includes(t.name)) throw refused("holdsItself", [t.name], t.start, t.end, host);
     const inner = [...within, t.name];
-    if ("kind" in d && d.kind === "interface") return interfaceShape(d, named, inner, t);
-    return shapeOf(d as TypeNode, named, inner);
+    if ("kind" in d && d.kind === "interface") return interfaceShape(d, named, inner, t, host);
+    return shapeOf(d as TypeNode, named, inner, host, t.name);
   }
-  if (t.kind === "ref" && t.name === "Option" && t.args.length === 1) return { kind: "option", of: shapeOf(t.args[0]!, named, within), empty: "null" };
+  if (t.kind === "ref" && t.name === "Option" && t.args.length === 1) return { kind: "option", of: shapeOf(t.args[0]!, named, within, host), empty: "null" };
   if (t.kind === "array") {
     const element: Ref<TypeNode> = t.element;
     if (element.kind === "ref" && element.name === "u8" && element.args.length === 0) return { kind: "bytes" };
-    return { kind: "array", of: shapeOf(element, named, within) };
+    return { kind: "array", of: shapeOf(element, named, within, host) };
   }
-  if (t.kind === "object") return membersShape(t.members, named, within);
+  if (t.kind === "object") return membersShape(t.members, named, within, host, alias);
   if (t.kind === "union") {
     let rest: TypeNode[] = [];
     let empty: "null" | "undefined" | undefined = undefined;
@@ -80,36 +86,37 @@ function shapeOf(t: Ref<TypeNode>, named: Ref<Named>, within: Ref<string[]>): Sh
       else if (m.kind === "literal" && m.value.kind === "null") empty = "null";
       else rest.push(m.clone());
     }
-    if (empty !== undefined && rest.length === 1) return { kind: "option", of: shapeOf(rest[0]!, named, within), empty: empty! };
-    throw refused("this union", "only 'T | null' and 'T | undefined' cross", t);
+    if (empty !== undefined && rest.length === 1) return { kind: "option", of: shapeOf(rest[0]!, named, within, host), empty: empty! };
+    throw refused("union", [], t.start, t.end, host);
   }
-  if (t.kind === "tuple") throw refused("a tuple", "use an object type", t);
-  if (t.kind === "literal") throw refused("a literal type", "use its base type", t);
-  if (t.kind === "function") throw refused("a function", CROSSING, t);
-  throw refused(t.kind === "ref" ? `'${t.name}'` : "this type", CROSSING, t);
+  if (t.kind === "tuple") throw refused("tuple", [], t.start, t.end, host);
+  if (t.kind === "literal") throw refused("literal", [], t.start, t.end, host);
+  if (t.kind === "function") throw refused("function", [], t.start, t.end, host);
+  if (t.kind === "ref") throw refused("cantPass", [t.name], t.start, t.end, host);
+  throw refused("cantPassType", [], t.start, t.end, host);
 }
 
 /** @throws {CompileError} */
-function interfaceShape(d: Ref<Stmt>, named: Ref<Named>, within: Ref<string[]>, at: Ref<TypeNode>): Shape {
-  if (d.kind !== "interface") throw refused("this type", CROSSING, at);
-  if (d.extends.length > 0) throw refused(`'${d.name}'`, "it extends another interface; write its fields out", at);
-  return membersShape(d.members, named, within);
+function interfaceShape(d: Ref<Stmt>, named: Ref<Named>, within: Ref<string[]>, at: Ref<TypeNode>, host: Ref<Host>): Shape {
+  if (d.kind !== "interface") throw refused("cantPassType", [], at.start, at.end, host);
+  if (d.extends.length > 0) throw refused("extends", [d.name], at.start, at.end, host);
+  return membersShape(d.members, named, within, host, d.name);
 }
 
 /** @throws {CompileError} */
-function membersShape(members: Ref<TypeMember[]>, named: Ref<Named>, within: Ref<string[]>): Shape {
+function membersShape(members: Ref<TypeMember[]>, named: Ref<Named>, within: Ref<string[]>, host: Ref<Host>, name?: string): Shape {
   let fields: FieldShape[] = [];
   for (const m of members) {
-    if (m.kind !== "property" || m.type === undefined || typeof m.name !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(m.name)) throw new CompileError("E1003", "an addon's object types hold only fields named and typed as written, like 'x: f64'", m.start, m.end);
-    fields.push({ name: m.name, optional: m.optional, shape: shapeOf(m.type!, named, within) });
+    if (m.kind !== "property" || m.type === undefined || typeof m.name !== "string" || !/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(m.name)) throw refused("fieldForm", [], m.start, m.end, host);
+    fields.push({ name: m.name, optional: m.optional, shape: shapeOf(m.type!, named, within, host) });
   }
   fields.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  const made: ObjectShape = { kind: "object", fields };
+  const made: ObjectShape = { kind: "object", fields, name };
   return made;
 }
 
 // The Fish spelling of a shape.
-function fishType(s: Ref<Shape>): string {
+export function fishType(s: Ref<Shape>): string {
   switch (s.kind) {
     case "number":
       return s.name;
@@ -163,7 +170,7 @@ function jsonable(s: Ref<Shape>): boolean {
 
 // The file's exported functions as they cross.
 /** @throws {CompileError} */
-function exportsOf(program: Ref<Stmt[]>): Export[] {
+export function exportsOf(program: Ref<Stmt[]>, host: Ref<Host>): Export[] {
   const named = declared(program);
   let found: Export[] = [];
   for (const s of program) {
@@ -171,31 +178,32 @@ function exportsOf(program: Ref<Stmt[]>): Export[] {
     const f: Ref<Func> = s.body;
     if (f.body === undefined) continue;
     const at = { start: f.start, end: f.end };
-    if (f.typeParams.length > 0) throw new CompileError("E1003", "an addon can't export a generic function, which JavaScript calls with no types; export one for each type", at.start, at.end);
-    if (f.generator) throw new CompileError("E1003", "an addon can't export a generator", at.start, at.end);
-    if (f.returnType === undefined) throw new CompileError("E1003", `'${f.name}' needs its return type written to be exported to JavaScript, 'void' if it returns nothing`, at.start, at.end);
+    if (f.typeParams.length > 0) throw refused("generic", [], at.start, at.end, host);
+    if (f.generator) throw refused("generator", [], at.start, at.end, host);
+    if (f.async && !host.async) throw refused("async", [], at.start, at.end, host);
+    if (f.returnType === undefined) throw refused("returnType", [f.name], at.start, at.end, host);
     let params: { name: string; shape: Shape }[] = [];
     for (const p of f.params) {
-      if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw new CompileError("E1003", "an addon's exported function takes plain named parameters with their types written, like 'x: f64'", p.start, p.end);
-      const shape = shapeOf(p.type!, named, []);
-      if (shape.kind === "void") throw refused("'void' as a parameter", "leave the parameter out", p.type!);
+      if (p.pattern.kind !== "ident" || p.type === undefined || p.rest || p.optional || p.default !== undefined) throw refused("paramForm", [], p.start, p.end, host);
+      const shape = shapeOf(p.type!, named, [], host);
+      if (shape.kind === "void") throw refused("voidParam", [], p.type!.start, p.type!.end, host);
       params.push({ name: p.pattern.name, shape });
     }
     const written: Ref<TypeNode> = f.returnType!;
     let returns: Shape = { kind: "void" };
     if (f.async) {
-      if (written.kind !== "ref" || written.name !== "Promise" || written.args.length !== 1) throw new CompileError("E1003", `'${f.name}' is async, so its return type is written 'Promise<T>'`, written.start, written.end);
-      returns = shapeOf(written.args[0]!, named, []);
-      if (!jsonable(returns)) throw new CompileError("E1003", "an async export's result crosses back to JavaScript as JSON, which has no bigint or bytes; give it as a string", written.start, written.end);
-    } else returns = shapeOf(written, named, []);
+      if (written.kind !== "ref" || written.name !== "Promise" || written.args.length !== 1) throw catalogued("E1003", "addon.asyncReturn", [f.name], written.start, written.end);
+      returns = shapeOf(written.args[0]!, named, [], host);
+      if (!jsonable(returns)) throw catalogued("E1003", "addon.asyncJson", [], written.start, written.end);
+    } else returns = shapeOf(written, named, [], host);
     found.push({ name: f.name, params, returns, async: f.async, throws: f.throws !== undefined });
   }
-  if (found.length === 0) throw new CompileError("E1003", "an addon has nothing for JavaScript to call; mark functions with 'export'", 0, 0);
+  if (found.length === 0) throw catalogued("E1003", `addon.nothing${host.key}`, [], 0, 0);
   return found;
 }
 
 // The conversions, made once per type and named by their order.
-function more(lines: Mut<string[]>, added: string[]): void {
+export function more(lines: Mut<string[]>, added: string[]): void {
   for (const l of added) lines.push(l);
 }
 
@@ -692,7 +700,7 @@ function declarations(exports: Ref<Export[]>): string {
 export function addonOf(src: string, specifier: string): Addon {
   let ids: Ids = { last: 0 };
   const program = parse(src, ids);
-  const exports = exportsOf(program);
+  const exports = exportsOf(program, JAVASCRIPT);
   let conv = new Converters();
   let wrappers: string[] = [];
   for (const e of exports) wrappers.push(wrapper(e, conv));
