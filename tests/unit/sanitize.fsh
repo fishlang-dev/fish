@@ -1,5 +1,6 @@
 // `fishc build --sanitize address|thread|undefined|memory`, the program, std and the C
-// runtime instrumented by one of clang's sanitizers, its reports naming .fsh lines. Resolving the
+// runtime instrumented by one of clang's sanitizers, its reports naming .fsh lines, and
+// `--sanitize ownership`, the runtime checking each drop beside them. Resolving the
 // target is tested in process; the runtime's compile flags are read from what the native fishc
 // hands clang; and every build is the native fishc's. The fetch test's server is a Node child
 // process.
@@ -107,7 +108,7 @@ test("a sanitizer instruments every compile and keeps frame pointers", () => {
 }, { timeout: 120_000 });
 
 test("one known sanitizer at a time, for a target clang has its runtime for", () => {
-  throwsWith(() => sanitizedTarget(hostTarget(), ["leak"], "aarch64-apple-darwin", anywhere), "fishc build: unknown sanitizer 'leak'; use one of address, thread, undefined, memory");
+  throwsWith(() => sanitizedTarget(hostTarget(), ["leak"], "aarch64-apple-darwin", anywhere), "fishc build: unknown sanitizer 'leak'; use one of address, thread, undefined, memory, ownership");
   throwsWith(() => sanitizedTarget(hostTarget(), ["address", "thread"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
   throwsWith(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-musl", "/s", "aarch64-apple-darwin", has), ["address"], "aarch64-apple-darwin", anywhere), "clang has no address sanitizer runtime for x86_64-unknown-linux-musl");
   throwsWith(() => sanitizedTarget(staticTarget(resolveTarget("x86_64-unknown-linux-musl", "/s", "aarch64-apple-darwin", has), "aarch64-apple-darwin"), ["thread"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize=thread links clang's sanitizer runtime, which a --static build can't; leave out one of them");
@@ -151,12 +152,14 @@ test("--sanitize refused where it can't apply", () => {
   const checks: [string[], string][] = [
     [["build", "lib.fsh", "--sanitize", "address", "--lib", "-o", "libf.a"], "2 fishc build: '--sanitize' can't build a library; build the program that uses it with '--sanitize' instead\n"],
     [["build", "lib.fsh", "--sanitize", "address", "--emit-llvm"], "2 fishc build: '--emit-llvm' prints the IR before clang instruments it, so '--sanitize' doesn't apply; leave it out\n"],
-    [["run", "lib.fsh", "--sanitize", "address"], "2 fishc run: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory', then run the binary it writes\n"],
-    [["check", "lib.fsh", "--sanitize", "address"], "2 fishc check: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory', then run the binary it writes\n"],
-    [["watch", "lib.fsh", "--sanitize", "address"], "2 fishc watch: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory', then run the binary it writes\n"],
+    [["run", "lib.fsh", "--sanitize", "address"], "2 fishc run: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n"],
+    [["check", "lib.fsh", "--sanitize", "address"], "2 fishc check: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n"],
+    [["watch", "lib.fsh", "--sanitize", "address"], "2 fishc watch: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n"],
     [["build", "lib.fsh", "--sanitize", "memory", "--link", "z"], "2 fishc build: '--sanitize memory' takes every value an uninstrumented library writes for uninitialized, so it doesn't go with '--link' libraries; build with '--sanitize address' instead\n"],
     [["build", "lib.fsh", "--sanitize=address,thread"], "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n"],
     [["build", "lib.fsh", "--sanitize", "address", "--sanitize", "thread"], "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n"],
+    [["build", "lib.fsh", "--sanitize", "ownership", "--release"], "2 fishc build: '--sanitize ownership' adds a debug build's checks to its runtime, so it doesn't go with '--release'; leave one of them out\n"],
+    [["build", "lib.fsh", "--sanitize", "address,ownership", "--leaks"], "2 fishc build: '--sanitize ownership' counts what is left undropped itself, so '--leaks' doesn't go with it; leave one of them out\n"],
   ];
   for (const [args, want] of checks) {
     const got = fishc(root, args.clone());
@@ -193,6 +196,69 @@ function clean(got: Ref<Ran>, out: string): void {
   same(got.err, "", "stderr");
   same(`${got.code} ${got.out}`, `0 ${out}`, "the exit code and stdout");
 }
+
+test("ownership goes beside one of clang's sanitizers, or alone", () => {
+  const root = scratch("fish-sanitize-");
+  const dir = join(root, "runtime");
+  made(dir);
+  write(join(dir, "libclang_rt.tsan_osx_dynamic.dylib"), "");
+  const alone = target(() => sanitizedTarget(hostTarget(), ["ownership"], "aarch64-apple-darwin", anywhere));
+  const plain: Target = { triple: "", compile: [], link: [], ar: "ar", ownership: true };
+  assert(alone === plain, `the ownership target: ${JSON.stringify(alone)}`);
+  const both = target(() => sanitizedTarget(hostTarget(), ["thread", "ownership"], "aarch64-apple-darwin", inside(dir)));
+  const wanted: Target = { triple: "", compile: ["-fsanitize=thread", "-fno-omit-frame-pointer"], link: [], ar: "ar", sanitize: "thread", ownership: true };
+  assert(both === wanted, `the thread and ownership target: ${JSON.stringify(both)}`);
+  throwsWith(() => sanitizedTarget(hostTarget(), ["address", "thread", "ownership"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
+  removed(root);
+}, { timeout: 120_000 });
+
+// Strings, arrays, an Rc and a closure, each made, shared, moved and dropped.
+const OWNING = `class Node {
+  name: string;
+  constructor(name: string) {
+    this.name = name;
+  }
+}
+
+function main() {
+  let words: string[] = [];
+  for (let i = 0; i < 100; i++) words.push(\`word \${i}\`);
+  const kept = words.slice(10, 20);
+  const shared = new Rc(new Node(kept.join(",")));
+  const other = shared.clone();
+  const length = () => other.name.length;
+  console.log(length(), words.length, shared.name.slice(0, 7));
+}
+`;
+
+test("--sanitize ownership runs a safe program clean, and stops at a block dropped twice as fishc's bug", () => {
+  const root = scratch("fish-sanitize-");
+  clean(run(root, "owning", OWNING, ["--sanitize", "ownership"]), "79 100 word 10\n");
+  const twice = `declare function fsh_rt_alloc(size: i64): MutPtr<u8>;
+declare function fsh_rt_free(p: MutPtr<u8>): void;
+
+function main() {
+  unsafe {
+    const p = fsh_rt_alloc(16);
+    fsh_rt_free(p);
+    fsh_rt_free(p);
+  }
+}
+`;
+  const got = run(root, "twice", twice, ["--sanitize", "ownership"]);
+  assert(got.code !== 0, "the program exited with 0");
+  same(got.err, "fish: ownership: a value was dropped twice; safe Fish can't do this, so it is a bug in fishc, not in the program\n", "stderr");
+  const left = run(root, "left", "declare function fsh_rt_alloc(size: i64): MutPtr<u8>;\n\nfunction main() {\n  unsafe { fsh_rt_alloc(8); }\n}\n", ["--sanitize", "ownership"]);
+  same(`${left.code} ${left.err}`, "0 fish: leaked 1 allocations\n", "a block never dropped");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("--sanitize address,ownership runs a safe program clean", () => {
+  need("address");
+  const root = scratch("fish-sanitize-");
+  clean(run(root, "owning", OWNING, ["--sanitize", "address,ownership"]), "79 100 word 10\n");
+  removed(root);
+}, { timeout: 120_000 });
 
 // A field a check narrowed is read, written and lent inside its union's payload, through a class's
 // boxed field and a parameter whose argument stores the field as a narrower type.

@@ -33,7 +33,9 @@ export const isBareMetal = (triple: string) => triple === "thumbv7em-none-eabihf
 // rather than speed.
 // `package` is the directory of the program built, where process.build reads its version and commit.
 // `opt` is `--opt`'s level, which replaces the one `--release` or a dev build would choose.
-export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string; package?: string; opt?: string };
+// `ownership` builds the runtime checking that each value it owns is dropped exactly once and
+// that a value read through a borrow hasn't been dropped, `--sanitize ownership`.
+export type Target = { triple: string; compile: string[]; link: string[]; ar: string; sanitize?: string; cc?: string; linker?: string; size?: boolean; allocator?: string; package?: string; opt?: string; ownership?: boolean };
 
 export const HOST_TARGET: Target = { triple: "", compile: [], link: [], ar: "ar" };
 
@@ -44,7 +46,7 @@ export function hostTarget(): Target {
 
 // A copy of `target` for a caller to own.
 export function copyTarget(target: Ref<Target>): Target {
-  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator, package: target.package, opt: target.opt };
+  return { triple: target.triple, compile: [...target.compile], link: [...target.link], ar: target.ar, sanitize: target.sanitize, cc: target.cc, linker: target.linker, size: target.size, allocator: target.allocator, package: target.package, opt: target.opt, ownership: target.ownership };
 }
 
 export const LINKERS = ["system", "lld", "mold"];
@@ -321,7 +323,7 @@ export function dockerfilePath(binary: string, container: Ref<Container>): strin
   return at;
 }
 
-export const SANITIZERS = ["address", "thread", "undefined", "memory"];
+export const SANITIZERS = ["address", "thread", "undefined", "memory", "ownership"];
 
 // The directory where clang keeps its runtime libraries for `triple`, sanitizers' among them.
 /** @throws {Error | IoError} */
@@ -417,12 +419,17 @@ export function fuzzerTarget(asan = true): Target {
 // the C runtime and std are checked as well as the program. Frame pointers are kept so reports show
 // whole stacks. Clang ships the runtimes per target, and none for musl, so a target it has none for
 // is refused. Throws an Error whose message is the user-facing reason.
+// `ownership` is Fish's own checks rather than clang's, made in the runtime, so it goes beside any
+// one of clang's.
 /** @throws {Error | IoError} */
 export function sanitizedTarget(target: Target, kinds: string[], given?: string, runtimeDir?: RuntimeDir): Target {
   const unknown = kinds.find((k) => !SANITIZERS.includes(k));
   if (unknown !== undefined) throw new Error(`fishc build: unknown sanitizer '${unknown}'; use one of ${SANITIZERS.join(", ")}`);
-  if (kinds.length > 1) throw new Error(`fishc build: --sanitize takes one sanitizer at a time; ${kinds.join(" and ")} can't instrument the same build`);
-  const kind = kinds[0]!;
+  const ownership = kinds.includes("ownership");
+  const clang = kinds.filter((k) => k !== "ownership");
+  if (clang.length === 0) return { ...target, ownership: true };
+  if (clang.length > 1) throw new Error(`fishc build: --sanitize takes one sanitizer at a time; ${clang.join(" and ")} can't instrument the same build`);
+  const kind = clang[0]!;
   const triple = target.triple !== "" ? target.triple : given ?? hostTriple();
   if (target.link.includes("-static")) throw new Error(`fishc build: --sanitize=${kind} links clang's sanitizer runtime, which a --static build can't; leave out one of them`);
   const cpu = triple === undefined ? undefined : triple.split("-")[0];
@@ -440,7 +447,7 @@ export function sanitizedTarget(target: Target, kinds: string[], given?: string,
   // it was read.
   let flags = [`-fsanitize=${kind}`, "-fno-omit-frame-pointer"];
   if (kind === "memory") flags.push("-fsanitize-memory-track-origins");
-  return { ...target, compile: [...target.compile, ...flags], sanitize: kind };
+  return ownership ? { ...target, compile: [...target.compile, ...flags], sanitize: kind, ownership: true } : { ...target, compile: [...target.compile, ...flags], sanitize: kind };
 }
 
 // Clang's front end marks each function a sanitizer should instrument, and Fish's IR carries no
