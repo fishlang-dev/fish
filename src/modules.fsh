@@ -900,7 +900,7 @@ function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<E
 /** @throws {CompileError} */
 function rustMember(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, path: string, m: Ref<ClassMember>): ClassMember {
   const named = m.kind === "constructor" ? "new" : m.kind === "method" && typeof m.name === "string" ? m.name : undefined;
-  if (named === undefined || (m.kind !== "constructor" && m.kind !== "method") || (m.kind === "method" && (m.optional || m.generator || m.typeParams.length > 0))) {
+  if (named === undefined || (m.kind !== "constructor" && m.kind !== "method") || (m.kind === "method" && (m.optional || m.generator))) {
     throw catalogued("E1004", "modules.rustMembers", [], m.start, m.end);
   }
   if (m.kind === "method" && m.name === "constructor") throw catalogued("E0407", "classes.methodConstructor", [], m.start, m.end);

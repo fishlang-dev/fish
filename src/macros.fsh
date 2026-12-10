@@ -1153,6 +1153,7 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   // it is called.
   if (id === undefined) throw catalogued("E1103", "macros.genericParams", [], macro.start, macro.end);
   const param: Ref<Param> = macro.params[0]!;
+  if (param.type?.kind === "array") throw catalogued("E1103", "macros.parameterType", [], param.start, param.end);
   const returns = host.tables.arenas.instanceOf(id).returns;
   if (typeof returns === "string" || host.tables.typing.kindOf(returns) === "literal") throw catalogued("E1103", "macros.givesType", [host.tables.typing.show(returns)], macro.start, macro.end);
   const input = localType(host, id, param);

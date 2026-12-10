@@ -423,8 +423,11 @@ function macroShape(f: Ref<Declared>) {
   const name = f.name.replace(/-fsh\d+$/, "");
   if (f.typeParams.length > 0) throw catalogued("E1103", "check.macroTypeParams", [name], f.typeParams[0]!.start, f.typeParams[0]!.end);
   if (f.params.length === 0 || f.params.some((p) => p.rest)) throw catalogued("E1103", "check.macroParams", [name], f.start, f.end);
-  const t = cloneParam(f.params[0]!).type;
-  if (t?.kind !== "ref" || (t.name !== "Ast" && t.name !== "AstStmt") || t.args.length > 0) {
+  // `AstStmt[]` is a codemod's whole file; a decorator applying one is refused where it runs.
+  const written = cloneParam(f.params[0]!).type;
+  const list = written?.kind === "array";
+  const t = written?.kind === "array" ? written.element : written;
+  if (t?.kind !== "ref" || (t.name !== "Ast" && t.name !== "AstStmt") || t.args.length > 0 || (list && t.name !== "AstStmt")) {
     throw catalogued("E1103", "check.macroParamType", [], f.params[0]!.start, f.params[0]!.end);
   }
   if (f.returnType === undefined) throw catalogued("E1103", "check.macroReturns", [name], f.start, f.end);

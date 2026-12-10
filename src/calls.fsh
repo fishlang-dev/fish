@@ -833,6 +833,8 @@ export class Calls<C extends Context> {
     // A parameter of a function that isn't generic has its type before the call; an arrow
     // given to a package is a callback JS keeps, so it owns what it captures.
     const param = isKnown && i < known.length ? known[i] : undefined;
+    // A callback given to a package may throw: JS gets its error as an exception.
+    if (js && param !== undefined && recOf(this.typing(), param)?.kind === "function") this.ctx.tables().jsThrowing.addId(a.id);
     if (a.kind !== "arrow" && param !== undefined) {
       const want = js ? this.ctx.tables().typing.jsTakes(param) : param;
       this.ctx.expect(a, want);

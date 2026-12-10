@@ -619,8 +619,9 @@ export class Coercion<C extends Context> {
     // A generic function value is held as it is, captures nothing, and is called by name.
     const fr = recOf(this.typing(), field.type);
     if (fr?.kind === "closure" && (fr.generic !== undefined)) return field;
-    // A value for a field the object's type holds a Dyn in is boxed into it.
-    const boxed = p.kind === "property" ? this.ctx.exprsState.wanted.get(p.value) : undefined;
+    // A value for a field the object's type holds a Dyn in is boxed into it. An array literal's
+    // wanted type is its element's, which its elements are boxed into instead.
+    const boxed = p.kind === "property" && p.value.kind !== "array" ? this.ctx.exprsState.wanted.get(p.value) : undefined;
     // `null`, or an Option, already is what an optional Dyn field holds.
     const plain = this.ctx.tables().typing.lower(field.type);
     const already = plain === "null" || (typeof plain !== "string" && this.typing().kindOf(plain) === "union") || (boxed !== undefined && plain === this.ctx.tables().typing.lower(boxed));
