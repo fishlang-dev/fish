@@ -57,10 +57,10 @@ import { directive, fix, migrations, type Hit, type Imported, type TsOptions } f
 import { tsOptions } from "./tsconfig.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
-import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
+import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, slowestFirst, type TestKey } from "./testcache.fsh";
 import { dependencies, expectedErrorsIn, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, withoutExpected, type ExpectedError, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
-import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
+import { checkRules, formatRanking, formatRuleCheck, rank, readPlan, type Plan } from "./rank.fsh";
 import { formatPort, portTests, skeleton } from "./port.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
@@ -68,7 +68,7 @@ import { formatUnused, unused } from "./unused.fsh";
 import { formatNodeCoverage, nodeCoverage } from "./nodestd.fsh";
 import { dependencyApis, formatDependencyApis } from "./depapi.fsh";
 import { compareRuns } from "./compare.fsh";
-import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
+import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, ruleFeatures, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
 import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
@@ -274,6 +274,64 @@ function portableReported(entry: string): boolean {
     if (f.errors.length > 0) clean = false;
   }
   return clean;
+}
+
+// The baseline `fishc check --files --update` writes in a package's directory: each file that
+// failed to check, by its path from there, with its first error's message.
+export const FILES_BASELINE = "check-files.json";
+type FilesBaseline = { failing: { file: string; error: string }[] };
+
+// `fishc check --files`: checks each `.fsh` file under `dir` as an entry of its own, needing no
+// `main`, and prints whether it checks or its first error. A file failing that the baseline doesn't
+// list as failing has regressed, and fails the command; `update` writes the baseline instead.
+/** @throws {IoError} */
+function checkedFiles(fresh: () => BuildSession, dir: string, update: boolean): i64 {
+  let problems: string[] = [];
+  const files = fishFiles(dir, problems);
+  for (const p of problems) console.error(p);
+  const manifest = findManifest(dir);
+  let names: string[] = [];
+  let failing: { file: string; error: string }[] = [];
+  for (const path of files) {
+    const name = relative(dir, path).split(sep).join("/");
+    names.push(name);
+    try {
+      let looked: string[] = [];
+      new Queries(path, manifest, new Map<string, string>(), true).checked(plain(fresh()), looked, undefined);
+      console.log(`ok    ${name}`);
+    } catch (e) {
+      // A checker failing on a file counts as the file failing, so one can't stop the report.
+      const error = e instanceof CompileError ? e.message : `internal error: ${(e as { message: string }).message}`;
+      const shown = e instanceof CompileError ? formatError(e, relative(process.cwd(), path), readFileSync(path, "utf8")).split("\n")[0]! : error;
+      console.log(`fail  ${name}  ${shown}`);
+      failing.push({ file: name, error });
+    }
+  }
+  console.log(`\n${files.length - failing.length} of ${files.length} files check`);
+  const at = join(dir, FILES_BASELINE);
+  if (update) {
+    const kept: FilesBaseline = { failing };
+    writeFileSync(at, `${indented(JSON.stringify(kept))}\n`);
+    console.log(`wrote ${relative(process.cwd(), at)}`);
+    return 0;
+  }
+  let before = new Set<string>();
+  if (existsSync(at)) {
+    try {
+      const kept = JSON.parse<FilesBaseline>(readFileSync(at, "utf8"));
+      for (const f of kept.failing) before.add(f.file);
+    } catch (e) {
+      console.error(`fishc check --files: '${relative(process.cwd(), at)}' isn't a baseline this command wrote (${(e as { message: string }).message}); write it again with --update`);
+      return 1;
+    }
+  }
+  const now = new Set<string>(failing.map((f) => f.file));
+  const fixed = names.filter((n) => before.has(n) && !now.has(n));
+  if (fixed.length > 0) console.log(`${fixed.length} file(s) the baseline lists as failing now check: ${fixed.join(", ")}; record them with 'fishc check --files --update'`);
+  const regressed = failing.filter((f) => !before.has(f.file)).map((f) => f.file);
+  if (regressed.length === 0) return 0;
+  console.error(`fishc check --files: ${regressed.length} file(s) failed that the baseline doesn't list as failing: ${regressed.join(", ")}; fix them, or record them with 'fishc check --files --update'`);
+  return 1;
 }
 
 // The program checked and turned into IR, timed as the codegen stage, its packages bundled in and,
@@ -1566,7 +1624,8 @@ async function mutantRun(session: BuildSession, dir: string, out: string, files:
   let running = new Set<i32>();
   let times = new Map<string, f64>();
   let failing = new Set<usize>();
-  const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+  const order = startOrder(dir, chosen);
+  const code = await Promise.race([runTests(running, out, chosen, order, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
   stopTests(running);
   return code;
 }
@@ -1739,7 +1798,8 @@ async function testsBuilt(session: BuildSession, dir: string, out: string, files
       let times = new Map<string, f64>();
       let failing = new Set<usize>();
       stageSnapshots(snapshotsOf(out), chosen);
-      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+      const order = startOrder(dir, chosen);
+      const code = await Promise.race([runTests(running, out, chosen, order, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
       if (code < 2) {
@@ -1767,6 +1827,13 @@ async function testsBuilt(session: BuildSession, dir: string, out: string, files
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
+}
+
+// The order to start `chosen` in: the slowest files of the package's last full run first.
+function startOrder(dir: string, chosen: Ref<Test[]>): usize[] {
+  let keys: string[] = [];
+  for (const t of chosen) keys.push(packageKey(dir, t.module.path));
+  return slowestFirst(keys, readTimes(dir));
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
@@ -2357,6 +2424,19 @@ function runBenches(session: BuildSession, dir: string, files: Ref<string[]>, fi
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
+}
+
+// The lines `fishc fmt --range <start>:<end>` formats, from 1, in the one file it names.
+/** @throws {IoError} */
+function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
+  const m = /^(\d+):(\d+)$/.exec(range);
+  if (m === null) fail(`fishc fmt: '--range ${range}' isn't a range of lines; write it as <start>:<end>, as in '--range 3:7'`);
+  const first = (parseInt(m![1]!) ?? 0) as i64;
+  const last = (parseInt(m![2]!) ?? 0) as i64;
+  if (first < 1 || last < first) fail(`fishc fmt: '--range ${range}' covers no lines; lines count from 1 and the end comes at or after the start`);
+  if (paths.length !== 1) fail("fishc fmt: '--range' formats lines of one file; name a single file, or '-' for standard input");
+  if (paths[0] !== "-" && statSync(paths[0]!, { throwIfNoEntry: false })?.isDirectory() === true) fail(`fishc fmt: '--range' formats lines of one file, and '${paths[0]!}' is a directory`);
+  return [first, last];
 }
 
 // Lints the files among `paths`, a directory standing for its `.fsh` files as for `fishc fmt`, and
@@ -5036,6 +5116,7 @@ async function main(): Promise<void> {
           "from-c": { type: "string" },
           tests: { type: "boolean" },
           "node-std": { type: "boolean" },
+          "check-rules": { type: "boolean" },
           deps: { type: "boolean" },
           module: { type: "string", multiple: true },
           all: { type: "boolean" },
@@ -5060,6 +5141,7 @@ async function main(): Promise<void> {
           yes: { type: "boolean" },
           check: { type: "boolean" },
           exclude: { type: "string", multiple: true },
+          range: { type: "string" },
           fix: { type: "boolean" },
           leaks: { type: "boolean" },
           profile: { type: "boolean" },
@@ -5192,6 +5274,14 @@ async function main(): Promise<void> {
     return;
   }
   throughWorkspace(command, values.package, command === "fmt" ? positionals.length > 1 : (command === "build" || command === "check") && file !== undefined, values.out !== undefined);
+  if (command === "check" && (values.files === true || values.update === true)) {
+    const allowed = ["files", "update", "panic", "locked", "offline", "no-check-cache", "comptime-steps", "comptime-depth", "flag"];
+    if (values.files !== true || positionals.length > 2 || flags.some((k) => !allowed.includes(k))) fail("fishc check --files [<dir>] [--update]: checks each file of a package on its own against its baseline; '--update' writes the baseline, and neither takes a file or a build's flags");
+    const found = findManifest(process.cwd());
+    const dir = named ?? (found !== undefined ? dirname(found!) : fail(`fishc check --files: no ${MANIFEST} here or in any directory above; give the directory whose files to check`));
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) fail(`fishc check --files: '${dir}' isn't a directory; give the directory whose files to check`);
+    process.exit(checkedFiles(sessionFor, dir, values.update === true));
+  }
   if (command === "repl") {
     if (positionals.length !== 1 || flags.some((k) => k !== "panic")) fail(usageOf("repl"));
     runRepl(locked, timed, checking);
@@ -5408,6 +5498,18 @@ async function main(): Promise<void> {
     else console.log(values.json === true ? indented(JSON.stringify(apis)) : formatDependencyApis(apis, values.all === true));
     process.exit(0);
   }
+  if (command === "survey" && values["check-rules"] === true) {
+    if (positionals.length > 1 || values.plan === undefined || flags.some((k) => k !== "check-rules" && k !== "plan" && k !== "json" && k !== "panic")) fail(usageOf("survey"));
+    let plan: Plan | undefined = undefined;
+    try {
+      plan = readPlan(values.plan!);
+    } catch (e) {
+      fail(`fishc survey: the plan '${values.plan!}' can't be read: ${(e as { message: string }).message}`);
+    }
+    const checked = checkRules(ruleFeatures(), plan!);
+    console.log(values.json === true ? indented(JSON.stringify(checked)) : formatRuleCheck(checked));
+    process.exit(checked.missing.length + checked.done.length > 0 ? 1 : 0);
+  }
   if (command === "survey" && values["node-std"] === true) {
     if (positionals.length > 2 || flags.some((k) => k !== "node-std" && k !== "module" && k !== "all" && k !== "json" && k !== "panic")) fail(usageOf("survey"));
     const only: string[] = values.module === undefined ? [] : [...values.module];
@@ -5492,9 +5594,10 @@ async function main(): Promise<void> {
   if (command === "fmt") {
     const usage = usageOf("fmt");
     let paths = positionals.slice(1);
-    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude") || (paths.includes("-") && paths.length > 1)) fail(usage);
+    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude" && k !== "range") || (paths.includes("-") && paths.length > 1)) fail(usage);
     const check = values.check === true;
-    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check));
+    const lines = values.range === undefined ? undefined : rangeOf(values.range!, paths);
+    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check, lines));
     const found = findManifest(process.cwd());
     if (paths.length === 0) {
       if (found === undefined) fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
@@ -5513,7 +5616,7 @@ async function main(): Promise<void> {
         process.exit(1);
       }
     }
-    process.exit(formatPaths(paths, check, skip));
+    process.exit(formatPaths(paths, check, skip, lines));
   }
   if (command === "lint") {
     let paths = positionals.slice(1);

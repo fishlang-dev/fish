@@ -1135,9 +1135,9 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
   return { passed, output: signal !== null ? `killed by ${signal}\n` : `exited with ${code}\n` };
 }
 
-// Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, and reports them
-// in order: `ok`, `FAIL` or `skip`, the file and the name, a failed test's output or a skipped test's
-// reason, then the counts; with `options.repeat` above 1, one line per test after all its runs,
+// Runs each of `tests` in the program `binary`, as many at once as `options.jobs`, starting them in
+// `order`, every test's index in `tests` once, and reports them in their own order: `ok`, `FAIL` or
+// `skip`, the file and the name, a failed test's output or a skipped test's reason, then the counts; with `options.repeat` above 1, one line per test after all its runs,
 // `flaky` with how many failed when some did and some didn't, and noting
 // each test's process group in `running` while it runs. A test past its own limit, or the run's, has
 // its group killed; once a test exits, the rest of its group is killed, as a child it left behind
@@ -1146,7 +1146,7 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 // `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
 // started natively ran together, by the file's path, and `failing` the index of each test that failed
 // in any run. Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
-export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>, failing: Mut<Set<usize>>): Promise<i64> {
+export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, order: Ref<usize[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>, failing: Mut<Set<usize>>): Promise<i64> {
   const begun = performance.now();
   let cases: RunCase[] = [];
   if (options.sim) {
@@ -1158,6 +1158,10 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   } else {
     for (let ti: usize = 0; ti < tests.length; ti++) for (let k: usize = 0; k < options.repeat; k++) cases.push({ testAt: ti, seed: undefined });
   }
+  // A test's cases sit together in `cases`, `each` of them.
+  const each: usize = options.sim ? options.seeds : options.repeat;
+  let starts: usize[] = [];
+  for (const ti of order) for (let k: usize = 0; k < each; k++) starts.push(ti * each + k);
   const width = Math.min(options.jobs as i64, cases.length as i64);
   let flight: Running[] = [];
   let done: (Outcome | undefined)[] = [];
@@ -1176,8 +1180,8 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   // With `--repeat`, a test's runs sit together in `cases` and are reported as one line.
   const per: usize = options.sim ? 1 : options.repeat;
   while (true) {
-    while (next < cases.length && (flight.length as i64) < width) {
-      const at = next;
+    while (next < starts.length && (flight.length as i64) < width) {
+      const at = starts[next]!;
       next++;
       const c: Ref<RunCase> = cases[at]!;
       if (done[at] !== undefined) continue;

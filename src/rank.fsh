@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { roleOf, roles, targeted } from "./roles.fsh";
-import { featureOf, featuresOf, scanFiles, type FileScan } from "./survey.fsh";
+import { featureOf, featuresOf, scanFiles, type FileScan, type RuleFeature } from "./survey.fsh";
 import { trial, type Tried } from "./trial.fsh";
 
 // `fishc survey --rank`: which Fish features to build first. A file is portable once every
@@ -283,6 +283,49 @@ export function readPlan(path: string): Plan {
   }
   if (plan.size === 0) throw new Error("it has no '- [ ] N. **Title**' items");
   return plan;
+}
+
+// `fishc survey --check-rules`: each rule naming a feature, against a plan. A rule whose feature the
+// plan lacks names nothing to build, and one whose item is done counts a form that should port by
+// now; either way it inflates every score until it is changed or removed. A done rule that says
+// why it stays is listed apart.
+export type CheckedRule = { rule: string; feature: string; item?: string; stays?: string };
+export type RuleCheck = { rules: usize; missing: CheckedRule[]; done: CheckedRule[]; kept: CheckedRule[] };
+
+export function checkRules(rules: Ref<RuleFeature[]>, plan: Ref<Plan>): RuleCheck {
+  let out: RuleCheck = { rules: rules.length, missing: [], done: [], kept: [] };
+  for (const r of rules) {
+    const p = plan.get(r.feature.replaceAll("`", "").toLowerCase());
+    if (p === undefined) {
+      out.missing.push({ rule: r.rule, feature: r.feature });
+      continue;
+    }
+    if (!p.done) continue;
+    const stays = r.stays;
+    if (stays !== undefined) out.kept.push({ rule: r.rule, feature: r.feature, item: p.item, stays });
+    else out.done.push({ rule: r.rule, feature: r.feature, item: p.item });
+  }
+  return out;
+}
+
+export function formatRuleCheck(c: Ref<RuleCheck>): string {
+  let out = [`fishc survey --check-rules: ${plural(c.rules, "rule")} naming a feature; ${c.missing.length} not in the plan, ${c.done.length} done`];
+  if (c.missing.length > 0) {
+    out.push("");
+    out.push("naming a feature the plan doesn't have; name a plan item's title, or plan the feature:");
+    for (const r of c.missing) out.push(`  ${r.rule}: ${r.feature}`);
+  }
+  if (c.done.length > 0) {
+    out.push("");
+    out.push("whose item is done; remove the rule, narrow it to what still waits, or say why it stays:");
+    for (const r of c.done) out.push(`  ${r.rule}: ${r.feature} (plan item ${r.item ?? ""})`);
+  }
+  if (c.kept.length > 0) {
+    out.push("");
+    out.push("whose item is done, kept on purpose:");
+    for (const r of c.kept) out.push(`  ${r.rule}: ${r.feature} (plan item ${r.item ?? ""}): ${r.stays ?? ""}`);
+  }
+  return out.join("\n");
 }
 
 function plural(n: usize, what: string): string {

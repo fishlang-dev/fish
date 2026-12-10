@@ -24,7 +24,7 @@ import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shift
 import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
-import { callsMain, runsAtStartUp, startUp } from "./startup.fsh";
+import { callsMain, makesAny, makings, runsAtStartUp, startUp } from "./startup.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
@@ -1201,13 +1201,21 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
     let body = all[li]!.body.splice(0);
     renameIn(compilation.ids, body, (name) => to.get(name));
     const file = all[li]!.file;
+    // Std's consts are all computed while compiling.
+    const starts = !library && !lenient;
+    const consts = starts && !modules[li]!.path.startsWith("std:");
     let ran: Stmt[] = [];
     body.reverse();
     while (body.length > 0) {
       const s = body.pop()!;
-      if (!library && !lenient && runsAtStartUp(s)) {
+      if (starts && runsAtStartUp(s)) {
         if (!(li === 0 && callsMain(s))) ran.push(s);
         continue;
+      }
+      if (consts) {
+        let made = makings(compilation.ids, s);
+        made.reverse();
+        while (made.length > 0) ran.push(made.pop()!);
       }
       if (firstForeign(s, foreign, file !== "" ? file : "the entry file")) program.push(s);
     }
@@ -1266,7 +1274,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
     at++;
   }
   if (at !== known.length) return { statements: [], fallback: "the file's imports changed" };
-  if (loaded.startUp === true || parsed.some((s) => runsAtStartUp(s))) return { statements: [], fallback: "the program has top-level code that runs at start-up" };
+  if (loaded.startUp === true || parsed.some((s) => runsAtStartUp(s) || makesAny(s))) return { statements: [], fallback: "the program has top-level code that runs at start-up" };
   const globals = globalsIn(parsed);
   if (globals.length !== m.globals.size || globals.some((g) => !m.globals.has(g))) return { statements: [], fallback: "the file reaches other std modules through their names" };
   return { statements: parsed, fallback: undefined };

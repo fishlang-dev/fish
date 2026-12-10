@@ -14,6 +14,7 @@ import { idOf, isFloat, isInteger, literalText, type ClassType, type Integer, ty
 import { jsRuntime } from "./jsruntime.fsh";
 import { printStream } from "./context.fsh";
 import { lowerInstance, type Hir } from "./hir.fsh";
+import { madeConst } from "./startup.fsh";
 
 export type JsOptions = { src: string; file: string; sources: Source[]; release: boolean; library: boolean };
 export type JsModule = { js: string; dts: string };
@@ -480,6 +481,12 @@ class JsEmitter {
       case "expr":
         return `${pad}${this.expr(s.expr)};\n`;
       case "let": {
+        // A const start-up makes: its value, made once, made here.
+        const making = madeConst(s);
+        if (making !== undefined) {
+          const c = this.checked.instances.find((i) => this.bodyAt(i).name === making && this.bodyAt(i).comptime === "const");
+          return c === undefined ? "" : `${pad}${this.functionName(c!, s)}();\n`;
+        }
         if (s.keyword === "using" || s.keyword === "await using") throw this.refused("using", s);
         const keyword = s.keyword === "const" ? "const" : "let";
         let parts: string[] = [];

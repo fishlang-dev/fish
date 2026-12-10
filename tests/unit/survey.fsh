@@ -5,8 +5,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
-import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { checkRules, formatRanking, formatRuleCheck, needsOf, rank, readPlan, stepsOf, type CheckedRule, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, ruleFeatures, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { LINT_RULES, RULES } from "../../src/rules.fsh";
 import { formatSketch, sketch, type Sketch } from "../../src/sketch.fsh";
 import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
@@ -142,6 +143,33 @@ test("the reject rules are counted through the migration detector, R5 to R7 too"
 
 test("A1, A3 and A8 are counted through the migration detector, as before, fixable or not", () => {
   countsAre("var a = 1;\nfor (var i = 0; i < 2; i++) {}\ndeclare var d: number;\nconst b = a == 1 || x != y;\nconst u = JSON.parse(s) as U;\nconst v = JSON.parse<U>(s) as U;\n", ["A1: 2", "A3: 2", "A8: 2"]);
+});
+
+test("the lint and the survey share one rule table: every id the lint names, each with the table's action and title in the survey", () => {
+  let table: string[] = [];
+  for (const r of LINT_RULES) {
+    assert(!table.includes(r.id), `${r.id} is in the table twice`);
+    table.push(r.id);
+  }
+  let named: string[] = [];
+  for (const file of ["migrate.fsh", "needless.fsh"]) {
+    for (const m of read(join(root(), "src", file)).matchAll(/"([ACGOR]\d+)"/g)) if (!named.includes(m[1])) named.push(m[1]);
+  }
+  named.sort();
+  let sorted = table.clone();
+  sorted.sort();
+  list(named, sorted, "the ids the lint's sources name against the table's");
+  let ids = RULES.clone();
+  ids.sort();
+  list(ids, sorted, "fishc lint --rule's ids against the table's");
+  const dir = project([["a.ts", "export const x = 1;\n"]]);
+  const r = survey(dir);
+  for (const want of LINT_RULES) {
+    const row = r.rules.find((x) => x.id === want.id);
+    if (want.lintOnly === true) assert(row === undefined, `the survey counts ${want.id}, which the table marks lint-only`);
+    else assert(row !== undefined && row.action === want.action && row.title === want.title, `the survey's row for ${want.id} isn't the table's`);
+  }
+  done(dir);
 });
 
 test("the survey counts G2, G3 and G11 through the migration detector, with rows for each", () => {
@@ -542,6 +570,40 @@ test("a plan names each feature's item and whether it is done", () => {
   }
   assert(thrown.includes("no '- [ ] N. **Title**' items"), `readPlan gives: ${thrown === "" ? "a plan" : thrown}`);
   done(readme);
+});
+
+test("--check-rules reports a rule whose feature the plan lacks or has done, and keeps one that says it stays", () => {
+  const dir = project([["plan.md", "- [ ] 1. **Open thing** - x\n- [x] 2. **`Done thing`** - y\n- [x] 3. **Kept thing** - z\n"]]);
+  const plan = planOf(join(dir, "plan.md"));
+  const c = checkRules([
+    { rule: "a", feature: "Open thing" },
+    { rule: "b", feature: "done thing" },
+    { rule: "c", feature: "Kept thing", stays: "part of it still waits" },
+    { rule: "d", feature: "Nowhere" },
+  ], plan);
+  const shown = (rs: Ref<CheckedRule[]>): string => rs.map((r) => `${r.rule} ${r.feature} ${r.item ?? "-"} ${r.stays ?? "-"}`).join("; ");
+  same(`${c.rules} | ${shown(c.missing)} | ${shown(c.done)} | ${shown(c.kept)}`, "4 | d Nowhere - - | b done thing 2 - | c Kept thing 3 part of it still waits", "the check");
+  const text = formatRuleCheck(c);
+  assert(text.startsWith("fishc survey --check-rules: 4 rules naming a feature; 1 not in the plan, 1 done"), text);
+  assert(text.includes("  b: done thing (plan item 2)") && text.includes("  c: Kept thing (plan item 3): part of it still waits"), text);
+  done(dir);
+});
+
+test("every survey rule naming a feature is checked, Node built-ins' planned equivalents by module", () => {
+  const rules = ruleFeatures().map((r) => r.rule);
+  assert(rules.includes("forIn") && rules.includes("nodeBuiltins (node:events)"), rules.join(", "));
+  assert(!rules.includes("R1") && !rules.includes("nodeBuiltins (node:fs)"), rules.join(", "));
+});
+
+test("fishc survey --check-rules takes a plan, and fails while a rule is reported", () => {
+  const dir = project([["plan.md", "- [ ] 1. **Nothing the survey names** - x\n"]]);
+  const ran = cli(["survey", "--check-rules", "--plan", join(dir, "plan.md")]);
+  assert(ran.code === 1 && ran.out.includes("not in the plan") && ran.out.includes("  forIn: for...in"), `${ran.code}\n${ran.out}${ran.err}`);
+  const json = cli(["survey", "--check-rules", "--plan", join(dir, "plan.md"), "--json"]);
+  assert(json.code === 1 && json.out.includes('"missing"'), json.out);
+  const bare = cli(["survey", "--check-rules"]);
+  assert(bare.code !== 0 && bare.err.includes("--check-rules --plan"), bare.err);
+  done(dir);
 });
 
 test("a plan line's needs are read as item numbers, ranges spelled out", () => {
