@@ -356,7 +356,7 @@ class Loader {
     const script = join(this.fish![0]!.dir, BUILD_SCRIPT);
     cx.looked.push(script);
     if (!existsSync(script)) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and this package has none; ${add}`, s.start, s.end);
-    if (realpathSync(this.entry) === realpathSync(script)) throw new CompileError("E0913", `a build script can't import '${BUILD_MODULE}', the module it gives`, s.start, s.end);
+    if (realpathSync(this.entry) === realpathSync(script)) throw new CompileError("E0913", `a build script can't import '${BUILD_MODULE}', since that is the module it gives`, s.start, s.end);
     if (cx.session.buildScripts === undefined) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and build scripts aren't run here; build the program with fishc`, s.start, s.end);
     const made = cx.session.buildScripts!(scriptSettings(cx.session), script, { start: s.start, end: s.end });
     for (const f of made.looked) cx.looked.push(f);
