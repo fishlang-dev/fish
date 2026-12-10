@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { didYouMean } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
+import { buildFor, fileEnd, fileStart, scriptSettings, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
 import { dependencyLib, dependencyOf, packageOf, resolvePackages, type Package as FishPackage } from "./dependencies.fsh";
 import { CompileError, type Source } from "./diag.fsh";
 import { NODE_MODULES } from "./survey.fsh";
@@ -24,7 +24,6 @@ import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
-import { buildScriptSource } from "./buildscript.fsh";
 
 // A program spread over files: the entry and every file it imports, each parsed once with its own
 // offset range, so a position anywhere in the program says which file it is in.
@@ -345,7 +344,8 @@ class Loader {
     cx.looked.push(script);
     if (!existsSync(script)) throw new CompileError("E0911", `'${BUILD_MODULE}' is the module a build script gives, and this package has none; ${add}`, s.start, s.end);
     if (realpathSync(this.entry) === realpathSync(script)) throw new CompileError("E0911", `a build script can't import '${BUILD_MODULE}', the module it gives`, s.start, s.end);
-    const made = buildScriptSource(cx.session, script, { start: s.start, end: s.end });
+    if (cx.session.buildScripts === undefined) throw new CompileError("E0911", `'${BUILD_MODULE}' is the module a build script gives, and build scripts aren't run here; build the program with fishc`, s.start, s.end);
+    const made = cx.session.buildScripts!(scriptSettings(cx.session), script, { start: s.start, end: s.end });
     for (const f of made.looked) cx.looked.push(f);
     if (made.text === undefined) throw made.error!;
     return this.visit(cx, read, BUILD_MODULE, made.text!, BUILD_MODULE);

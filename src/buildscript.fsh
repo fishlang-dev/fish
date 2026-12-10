@@ -7,22 +7,30 @@ import { expanded, sourced } from "./analysis.fsh";
 import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { check, type Checked } from "./check.fsh";
 import { comptimeCall, type ComptimeHost } from "./comptime.fsh";
-import { buildFor, newCompilation, type Compilation, type Session, type Tables } from "./compilation.fsh";
+import { newCompilation, type BuildScriptRun, type Compilation, type ScriptSettings, type Session, type Tables } from "./compilation.fsh";
 import { CompileError, copyNames, formatError } from "./diag.fsh";
 import { readsOf } from "./manifest.fsh";
 import { load, type Loaded } from "./modules.fsh";
 import type { Span, Stmt } from "./parser.fsh";
 
-// What running a build script gave: the source it returned, or the error saying why it gave none,
-// with every file loading it read or looked for either way, which a rebuild depends on.
-export type BuildScriptRun = { text?: string; error?: CompileError; looked: string[] };
+// `buildScriptSource` as a session holds it, which can't throw: what reading or running the script
+// throws becomes the error the import reports.
+export function runBuildScript(from: ScriptSettings, script: string, at: Span): BuildScriptRun {
+  const start = at.start;
+  const end = at.end;
+  try {
+    return buildScriptSource(from, script, at);
+  } catch (e) {
+    return { error: new CompileError("E0911", `the build script '${script}' couldn't run: ${(e as Error).message}`, start, end), looked: [script] };
+  }
+}
 
 // Runs the build script at `script` for a file importing `build:` at `at`, in a session of its
 // own with the importing build's target and flags.
 /** @throws {Error | IoError} */
-export function buildScriptSource(outer: Ref<Session>, script: string, at: Span): BuildScriptRun {
+export function buildScriptSource(from: ScriptSettings, script: string, at: Span): BuildScriptRun {
   const text = readFileSync(script, "utf8");
-  let compilation = newCompilation(scriptSession(outer));
+  let compilation = newCompilation(scriptSession(from));
   compilation.reads = readsOf(script);
   let looked: string[] = [];
   let loaded: Loaded | undefined = undefined;
@@ -66,14 +74,14 @@ export function buildScriptSource(outer: Ref<Session>, script: string, at: Span)
 
 // A session for the script: the importing build's target, flags and comptime limits, and caches
 // of its own.
-function scriptSession(outer: Ref<Session>): Session {
+function scriptSession(from: ScriptSettings): Session {
   return {
-    locking: { locked: outer.locking.locked, offline: outer.locking.offline },
+    locking: { locked: from.locked, offline: from.offline },
     engineHook: false,
     std: { kept: [], times: [], parses: 0, last: 0 },
-    build: outer.build === undefined ? undefined : buildFor(outer.build, undefined, outer.build!.release),
-    comptimeSteps: outer.comptimeSteps,
-    comptimeDepth: outer.comptimeDepth,
+    build: from.build,
+    comptimeSteps: from.comptimeSteps,
+    comptimeDepth: from.comptimeDepth,
   };
 }
 
