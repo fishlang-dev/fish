@@ -7,7 +7,7 @@ import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { extractable, extractFunction } from "./extract.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
-import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
+import { here, Index, membersOf, staticsOf, type Declared, type Fn, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import { format } from "./printer.fsh";
@@ -29,6 +29,9 @@ type Params = {
   capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
   // A code action being resolved, as `textDocument/codeAction` gave it.
   data?: { uri: string; range: Range };
+  // A call hierarchy item, as `textDocument/prepareCallHierarchy` gave it: the document whose check
+  // it was found in, and where the function's name starts in that check.
+  item?: { data?: { uri: string; start: usize } };
 };
 // What the client turns on and off: in `initialize`'s options, and as the editor's `fsh` settings
 // in `workspace/didChangeConfiguration`. An empty logPath records nothing.
@@ -41,6 +44,7 @@ type Range = { start: Position; end: Position };
 type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
 type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; relatedInformation?: Related[] };
+type Item = { name: string; kind: usize; uri: string; range: Range; selectionRange: Range; data: { uri: string; start: usize } };
 type Hint = { position: Position; label: string; paddingLeft: boolean; tooltip?: string };
 
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
@@ -248,6 +252,39 @@ export function references(index: Ref<Index>, path: string, text: string, offset
     if (at !== undefined) out.push(at!);
   }
   return out;
+}
+
+// A function as a call hierarchy item, found in the check of the document at `uri`; none for one in std.
+function itemOf(lines: Mut<Lines>, index: Ref<Index>, uri: string, path: string, text: string, f: Ref<Fn>): Item | undefined {
+  const span = located(lines, path, text, index.files, f.span.start, f.span.end);
+  const name = located(lines, path, text, index.files, f.decl.start, f.decl.end);
+  if (span === undefined || name === undefined) return undefined;
+  return { name: f.name, kind: f.kind, uri: span!.uri, range: span!.range, selectionRange: name!.range, data: { uri, start: f.decl.start } };
+}
+
+// The call hierarchy's answers: the function at `offset`, for `textDocument/prepareCallHierarchy`,
+// or the calls into or out of the item's function, each caller or callee with the ranges in the
+// caller where it is called.
+export function callHierarchy(index: Ref<Index>, uri: string, path: string, text: string, method: string, offset: usize, start: usize): string {
+  let lines = new Lines();
+  if (method === "textDocument/prepareCallHierarchy") {
+    const f = index.fnAt(offset);
+    const item = f === undefined ? undefined : itemOf(lines, index, uri, path, text, f!);
+    return item === undefined ? "null" : JSON.stringify([item!]);
+  }
+  const incoming = method === "callHierarchy/incomingCalls";
+  let out: string[] = [];
+  for (const c of index.callsOf(start, incoming)) {
+    const item = itemOf(lines, index, uri, path, text, c.fn);
+    if (item === undefined) continue;
+    let ranges: Range[] = [];
+    for (const a of c.at) {
+      const l = located(lines, path, text, index.files, a.start, a.end);
+      if (l !== undefined) ranges.push(l!.range);
+    }
+    out.push(`{${JSON.stringify(incoming ? "from" : "to")}:${JSON.stringify(item!)},"fromRanges":${JSON.stringify(ranges)}}`);
+  }
+  return `[${out.join(",")}]`;
 }
 
 // `fishc type`: the type of the expression at 1-based `line` and `col` of `path`, whose text is
@@ -551,6 +588,7 @@ type Reply = { result: string } | { code: i64; message: string };
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
+  callHierarchyProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, documentRangeFormattingProvider: true,
   codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
@@ -766,6 +804,21 @@ class Server {
     return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));
   }
 
+  // The call hierarchy: an item's calls are read from the check of the document it was prepared in.
+  hierarchy(this: Mut<this>, method: string, params: Ref<Params>): string {
+    const prepare = method === "textDocument/prepareCallHierarchy";
+    const uri = prepare ? params.textDocument?.uri ?? "" : params.item?.data?.uri ?? "";
+    const at: Ref<Position | undefined> = params.position;
+    if ((prepare && at === undefined) || !this.current(uri)) return prepare ? "null" : "[]";
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    try {
+      const offset = prepare ? offsetOf(held.text, at!) : 0;
+      return callHierarchy(held.index[0]!, uri, fileURLToPath(uri), held.text, method, offset, params.item?.data?.start ?? 0);
+    } catch (e) {
+      return prepare ? "null" : "[]";
+    }
+  }
+
   // Completion, formatting and code lenses, which read the document's text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
@@ -883,6 +936,7 @@ class Server {
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/rangeFormatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/prepareCallHierarchy" || method === "callHierarchy/incomingCalls" || method === "callHierarchy/outgoingCalls") return { result: this.hierarchy(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
