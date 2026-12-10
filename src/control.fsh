@@ -358,7 +358,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const callee = this.host.calls().get(s.expr);
         const made = pausing ? YIELD_NOW : this.host.types().get(s.expr) ?? this.host.cx.tables.arenas.instanceOf(callee)?.returns;
         const r = recOf(this.host.cx.tables.typing, made);
-        const boxed = r?.kind === "dyn" && this.host.cx.tables.typing.promiseElement(r.of) !== undefined;
+        const promised = (t: Type) => { const d = recOf(this.host.cx.tables.typing, t); return d?.kind === "dyn" && this.host.cx.tables.typing.promiseElement(d.of) !== undefined; };
+        // A union that may hold a Promise drops it unpolled too.
+        const boxed = made !== undefined && (promised(made) || (r?.kind === "union" && r.members.some((m) => promised(m))));
         if (s.expr.kind !== "assign" && s.expr.kind !== "destructure" && (r?.kind === "future" || boxed)) {
           // The prelude's call of a promise's executor: the executor written gives a Promise.
           const callee = s.start >= STD_BASE && s.expr.kind === "call" ? this.host.types().get(s.expr.callee) : undefined;

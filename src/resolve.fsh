@@ -1393,6 +1393,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     const t = this.resolveType(node);
     if (t === "void") throw catalogued("E0118", "resolve.unionVoid", [], node.start, node.end);
     const r = this.recOf(t);
+    // A `Promise<T>` member holds the future as a stored Promise, unpolled until awaited.
+    if (r?.kind === "interface" && this.host.tables.typing.promiseElement(t) !== undefined) return this.host.tables.typing.stored(t);
     if (r?.kind === "interface") throw catalogued("E0115", "resolve.unionInterface", [r.name], node.start, node.end);
     // A union holds a value, so a function type in one is a stored callable.
     if (r?.kind === "function" && r.generic !== undefined) throw catalogued("E0115", "resolve.unionGenericFunction", [], node.start, node.end);

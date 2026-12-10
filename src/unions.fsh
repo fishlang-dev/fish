@@ -257,11 +257,12 @@ export function instanceofCheck<B extends UnionContext, H extends Union<B>>(e: R
   }
   const c = e.right.kind === "ident" ? host.classNamed(e.right.name) : undefined;
   // `Map`, `Set` and `Array` aren't classes in Fish; testing for one picks a union's member.
-  if (c === undefined && e.right.kind === "ident" && (e.right.name === "Map" || e.right.name === "Set" || e.right.name === "Array")) {
+  // Nor is `Promise`: it picks a union's stored Promise.
+  if (c === undefined && e.right.kind === "ident" && (e.right.name === "Map" || e.right.name === "Set" || e.right.name === "Array" || e.right.name === "Promise")) {
     if (h === undefined || h.kind === "literal" || h.kind === "pattern") {
       throw catalogued("E0109", "unions.instanceofNever", [host.ctx.tables().typing.show(held), e.right.name], e.start, e.end);
     }
-    const kind: Kind = e.right.name === "Map" ? "Map" : e.right.name === "Set" ? "Set" : "Array";
+    const kind: Kind = e.right.name === "Map" ? "Map" : e.right.name === "Set" ? "Set" : e.right.name === "Promise" ? "Promise" : "Array";
     host.ctx.tables().kindTests.set(cloneExpr(e), kind);
     return "boolean";
   }
