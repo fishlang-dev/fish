@@ -16,6 +16,7 @@ function main() {
   first = "changed";
   console.log(first, second);
 }
+// spec: memory.graphs normative
 // case: arena_links
 // expect: b c
 // expect: c none A 3

@@ -9,6 +9,7 @@ function first(x: Ref<P>, y: Ref<P>): Ref<P> {
 
 function main() {}
 // error: this function returns a reference and takes several, so say which it points into
+// spec: memory.lifetimes normative
 // case: lifetime_caller
 class P {
   x = 0
@@ -27,6 +28,7 @@ function main() {
   print(f.x)
 }
 // error: cannot change 'a.x' while 'f' borrows 'a' and is used later
+// spec: memory.lifetimes normative
 // case: lifetime_caller_ok
 // A result borrows only what its lifetime ties it to, and only until its last use.
 class P {
