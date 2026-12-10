@@ -297,10 +297,10 @@ test("no module that calls back into its host keeps state of its own", () => {
 // choice: it is checked with the checker from then on.
 function checkerReaches(): string[] {
   return [
-    "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "cancels", "check", "classes", "cliscripts", "coercion", "compilation", "comptime", "context", "control", "css", "csv", "declarations",
-    "defaults", "destructuring", "diag", "docs", "edits", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer",
+    "arenas", "ast", "awaits", "bodies", "builtins", "callbacks", "calls", "cancels", "check", "classes", "cliscripts", "coercion", "compilation", "comptime", "comptrace", "context", "control", "css", "csv", "deadstores", "declarations",
+    "defaults", "destructuring", "diag", "docs", "edits", "emoji", "enums", "expecting", "expressions", "flow", "generics", "ids", "interfaces", "interop", "jsx", "keys", "lexer",
     "library", "loadenv", "locals", "match", "matchers", "messages", "moves", "narrow", "nodes", "nopanic", "operations", "operators", "overloads", "ownership", "parseargs",
-    "parser", "patterns", "places", "program", "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "routeclient", "rust", "sizes", "sql", "std",
+    "parser", "patterns", "places", "program", "quote", "reads", "rebuild", "receivers", "regex", "registry", "resolve", "routeclient", "rust", "scoping", "sizes", "sql", "std",
     "suggest", "suppress", "taint", "toml", "tomlread", "typefns", "types", "typing", "unions",
     "uniprops", "unsupported", "values", "walk", "warnings",
   ];
