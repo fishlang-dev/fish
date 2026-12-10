@@ -1841,7 +1841,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
   // parameters and giving a C.
   /** @throws {CompileError} */
   classValueType(this: Mut<this>, name: string, at: Span): FunctionType {
-    if (this.templates.has(name)) throw new CompileError("E0801", `'typeof' of the generic class '${name}' isn't supported yet: what it constructs depends on type arguments, and none are chosen here`, at.start, at.end);
+    if (this.templates.has(name)) throw catalogued("E0801", "check.typeofGenericClass", [name], at.start, at.end);
     const c = this.tables.arenas.classOf(this.classes.get(name)!);
     const abstract = c.node.abstract === true;
     const made = c.type;
