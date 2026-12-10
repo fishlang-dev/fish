@@ -2357,10 +2357,13 @@ class Router {
       let res = __wsHandshake(req, protocols);
       if (res.status !== 101) return res;
       if (protocol !== "") res.headers.set("sec-websocket-protocol", protocol.clone());
+      const agreed = __wsAgree(req.headers.get("sec-websocket-extensions"));
+      const deflate = agreed === null ? 0 : agreed.bits;
+      if (agreed !== null) res.headers.set("sec-websocket-extensions", agreed.answer.clone());
       const run = handler.clone();
       const kept = limits.clone();
       const session: __wsUpgrade = async (conn: TcpStream, start: u8[], stop: AbortSignal) => {
-        await __wsSession(conn, start, stop, kept.clone(), run.clone(), req.clone());
+        await __wsSession(conn, start, stop, kept.clone(), run.clone(), req.clone(), deflate);
       };
       res.__upgradeWith(session);
       return res;
@@ -3054,8 +3057,9 @@ function __staticType(path: string): string {
 
 // WebSockets over HTTP/1.1, as RFC 6455 has a server speak them: text and binary messages, each
 // whole however the client fragmented it, pings answered with pongs, and the close handshake.
-// Extensions such as permessage-deflate are never agreed to; a subprotocol is when the route
-// lists it.
+// permessage-deflate is agreed to when a client offers it, with neither side keeping its context
+// between messages, so a connection holds no compressor while idle; a subprotocol is agreed to when
+// the route lists it.
 
 // A WebSocket route's limits. maxMessageSize is the most bytes one message may take, past which
 // the connection is closed with 1009; maxBuffered the most bytes sends and pongs may queue for a client
@@ -3075,8 +3079,11 @@ type __wsOut = { bytes: u8[]; closing: boolean; bell: AbortController; heard: i6
 // What every handle on one connection shares. The stream is held in an array of at most one, so
 // the session can take it out as it ends, and no sender kept elsewhere holds the socket open.
 // The writer and the reader end once ending aborts; returned aborts as the handler returns.
-// id names the connection in the rooms it subscribes to.
-type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64; id: i64 };
+// id names the connection in the rooms it subscribes to. deflate is the window permessage-deflate
+// compresses with, in bits, or 0 when it wasn't agreed.
+type __wsState = { conn: Lock<TcpStream[]>; out: Lock<__wsOut>; writing: Semaphore; ending: AbortController; returned: AbortController; maxBuffered: i64; id: i64; deflate: i64 };
+// The permessage-deflate offer agreed to: the server's window in bits, and the header answering it.
+type __wsAgreed = { bits: i64; answer: string };
 
 // Rooms, as Bun's topics: each room's subscribers by connection, a message published to a room
 // going to each of them as a send would. Lazy, since a top-level const is otherwise computed while
@@ -3133,6 +3140,51 @@ function __wsChosen(offered: string | null, protocols: Ref<string[]>): string | 
     if (protocols.includes(name)) return name;
   }
   return null;
+}
+
+// The first permessage-deflate offer whose parameters RFC 7692 allows and zlib can honour, or null
+// for none or when the program has no zlib linked. An offer naming a parameter twice, one it
+// doesn't define, or a bad window is declined, as is a server window of 8 bits, which zlib's raw
+// deflate can't make. The answer turns off context takeover both ways, which either side may ask
+// of the other, so each message is compressed alone.
+function __wsAgree(offered: string | null): __wsAgreed | null {
+  if (offered === null || !__wsZlibOn()) return null;
+  for (const offer of offered.split(",")) {
+    const params = offer.split(";");
+    if (params[0].trim().toLowerCase() !== "permessage-deflate") continue;
+    let bits: i64 = 15;
+    let named = false;
+    let ok = true;
+    let names: string[] = [];
+    for (let i: usize = 1; i < params.length; i++) {
+      const eq = params[i].indexOf("=");
+      const name = (eq < 0 ? params[i].clone() : params[i].slice(0, eq)).trim().toLowerCase();
+      let value = eq < 0 ? "" : params[i].slice(eq + 1).trim();
+      if (value.length >= 2 && value.startsWith("\"") && value.endsWith("\"")) value = value.slice(1, (value.length as i64) - 1);
+      const window = __wsWindow(value);
+      if (names.includes(name)) ok = false;
+      names.push(name.clone());
+      if (name === "server_no_context_takeover" || name === "client_no_context_takeover") {
+        if (eq >= 0) ok = false;
+      } else if (name === "server_max_window_bits") {
+        if (window < 9) ok = false;
+        bits = window;
+        named = true;
+      } else if (name === "client_max_window_bits") {
+        if (eq >= 0 && window < 8) ok = false;
+      } else ok = false;
+    }
+    if (!ok) continue;
+    const answer = "permessage-deflate; server_no_context_takeover; client_no_context_takeover";
+    return { bits: bits, answer: named ? answer + "; server_max_window_bits=" + String(bits) : answer };
+  }
+  return null;
+}
+
+// A window size parameter's bits, 8 to 15 written without a leading zero, or -1.
+function __wsWindow(value: string): i64 {
+  const at = ["8", "9", "10", "11", "12", "13", "14", "15"].indexOf(value);
+  return at < 0 ? -1 : at + 8;
 }
 
 function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
@@ -3335,6 +3387,10 @@ class WebSocketSender {
     return this.#state.id;
   }
 
+  __wsDeflate(): i64 {
+    return this.#state.deflate;
+  }
+
   // A close the client or the server's own rules call for, with a code a program can't send.
   __wsEnd(code: i64, reason: string) {
     __wsQueue(this.#state.clone(), 8, __wsClosing(code, reason));
@@ -3458,6 +3514,16 @@ function __wsFrame(opcode: i64, payload: Ref<u8[]>): u8[] {
   return out;
 }
 
+// A data frame whose payload is deflated, with RSV1 set to say so, when that makes it smaller. A
+// run ending in a final block takes one 0 byte after it, which RFC 7692 has stand for the empty
+// stored block a sync flush ends with, less the 4 bytes every message drops.
+function __wsPacked(opcode: i64, payload: Ref<u8[]>, bits: i64): u8[] {
+  let run = __wsZlib(false, bits, payload, 9007199254740991);
+  if (run.code !== 0 || (run.bytes.length + 1) >= payload.length) return __wsFrame(opcode, payload);
+  run.bytes.push(0 as u8);
+  return __wsFrame(64 | opcode, run.bytes);
+}
+
 // A close frame's payload: the code in two bytes, then the reason.
 function __wsClosing(code: i64, reason: string): u8[] {
   let out: u8[] = [(code >> 8) as u8, (code & 255) as u8];
@@ -3469,7 +3535,7 @@ function __wsClosing(code: i64, reason: string): u8[] {
 // frame that would take the queue past its limit, pongs to a client that pings and never reads
 // included, closes the connection with 1013 instead.
 function __wsQueue(state: shared<__wsState>, opcode: i64, payload: u8[]) {
-  const frame = __wsFrame(opcode, payload);
+  const frame = (opcode === 1 || opcode === 2) && state.deflate !== 0 ? __wsPacked(opcode, payload, state.deflate) : __wsFrame(opcode, payload);
   const limit = state.maxBuffered;
   state.out.update((o) => {
     if (o.closing) return;
@@ -3528,11 +3594,11 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
 // frames, and closes the connection once the handler returns: with 1000, 1011 when it panicked,
 // or 1001 when the server stops and it hasn't returned a second later. The client's own close
 // is waited for 5 seconds, then the connection ends.
-async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limits: __wsLimits, handler: __wsHandler, req: Request): Promise<void> {
+async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limits: __wsLimits, handler: __wsHandler, req: Request, deflate: i64): Promise<void> {
   const incoming = new Channel<string | u8[]>(16);
   const ending = new AbortController();
   const streams: TcpStream[] = [conn.clone()];
-  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered, id: __wsIds.add(1) + 1 }));
+  const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered, id: __wsIds.add(1) + 1, deflate: deflate }));
   spawn(__wsWriter(socket.__wsState()));
   const reader = spawn(__wsRead(conn, start, socket.clone(), incoming.clone(), stop.clone(), ending.signal, limits));
   const ws = new ServerWebSocket(socket.clone(), incoming);
@@ -3612,8 +3678,11 @@ async function __wsRead(conn: TcpStream, start: u8[], socket: WebSocketSender, i
 // client gave when it was heard closing.
 async function __wsFrames(conn: Ref<TcpStream>, buffer: Mut<u8[]>, socket: Ref<WebSocketSender>, incoming: Ref<Channel<string | u8[]>>, signal: Ref<AbortSignal>, limits: __wsLimits): Promise<__wsWhy | null> throws IoError | AbortError {
   let message: u8[] = [];
-  // The opcode of the message whose frames are arriving, or 0 between messages.
+  // The opcode of the message whose frames are arriving, or 0 between messages, and whether its
+  // first frame said it was deflated.
   let kind: i64 = 0;
+  let packed = false;
+  const deflate = socket.__wsDeflate() !== 0;
   while (true) {
     const started = await __wsFill(conn, buffer, 2, socket, signal, limits.idleTimeout);
     if (!started) return null;
@@ -3621,7 +3690,9 @@ async function __wsFrames(conn: Ref<TcpStream>, buffer: Mut<u8[]>, socket: Ref<W
     const second = buffer[1] as i64;
     const fin = (first & 128) !== 0;
     const opcode = first & 15;
-    if ((first & 112) !== 0) return { code: 1002, reason: "reserved bits are set", heard: false };
+    // RSV1 marks a message's first frame as deflated, once permessage-deflate was agreed.
+    const rsv1 = (first & 64) !== 0;
+    if ((first & 48) !== 0 || (rsv1 && (!deflate || opcode === 0 || opcode >= 8))) return { code: 1002, reason: "reserved bits are set", heard: false };
     if ((second & 128) === 0) return { code: 1002, reason: "a client's frames must be masked", heard: false };
     if (opcode > 10 || (opcode > 2 && opcode < 8)) return { code: 1002, reason: "unknown opcode", heard: false };
     let length = second & 127;
@@ -3659,10 +3730,20 @@ async function __wsFrames(conn: Ref<TcpStream>, buffer: Mut<u8[]>, socket: Ref<W
     } else if (opcode !== 10) {
       if (opcode === 0 && kind === 0) return { code: 1002, reason: "a continuation frame with no message to continue", heard: false };
       if (opcode !== 0 && kind !== 0) return { code: 1002, reason: "a new message began before the last one ended", heard: false };
-      if (opcode !== 0) kind = opcode;
+      if (opcode !== 0) {
+        kind = opcode;
+        packed = rsv1;
+      }
       for (const b of payload) message.push(b);
       if (fin) {
-        const done = message.splice(0);
+        let done = message.splice(0);
+        if (packed) {
+          for (const b of [0, 0, 255, 255]) done.push(b as u8);
+          const run = __wsZlib(true, 15, done, limits.maxMessageSize);
+          if (run.code === 2) return { code: 1009, reason: "message too big", heard: false };
+          if (run.code !== 0) return { code: 1007, reason: "a deflated message's data is corrupt", heard: false };
+          done = run.bytes;
+        }
         const text = kind === 1;
         kind = 0;
         if (text && !__wsUtf8(done)) return { code: 1007, reason: "a text message must be UTF-8", heard: false };

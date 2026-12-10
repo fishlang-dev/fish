@@ -39,7 +39,9 @@ static fsh_zlib_run *fsh_zlib_fail(z_stream *s, fsh_zlib_run *r, int err, const 
 // Deflates or inflates data whole. windowBits picks the format: 15 zlib, 31 gzip, -15 raw, and
 // 47 either zlib or gzip when inflating, as unzip does, each with a smaller window as asked.
 // result is [failed, errno, length]. limit, unless it is -1, is the most output a run may give:
-// past it the run stops with result[0] 2. A dictionary of length 0 is none.
+// past it the run stops with result[0] 2. A dictionary of length 0 is none. inflating 2 also takes
+// input that ends without the stream's end, as a permessage-deflate message flushed and not
+// finished does, as whole.
 fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, int64_t memory, int64_t strategy, const uint8_t *dictionary, int64_t words, const uint8_t *data, int64_t length, int64_t limit, int64_t *result) {
   fsh_zlib_run *r = fsh_zlib_grow(NULL, sizeof *r);
   r->data = NULL;
@@ -113,6 +115,7 @@ fsh_zlib_run *fsh_rt_zlib_run(int64_t inflating, int64_t bits, int64_t level, in
     if (err == Z_OK || err == Z_BUF_ERROR) {
       if (s.avail_out == 0 || (s.avail_in == 0 && left > 0)) continue;
     }
+    if (inflating == 2 && (err == Z_OK || err == Z_BUF_ERROR) && s.avail_in == 0 && left == 0) break;
     fsh_zlib_fail(&s, r, err, err == Z_NEED_DICT ? "Missing dictionary" : err == Z_OK || err == Z_BUF_ERROR ? "unexpected end of file" : "Zlib error", result);
     if (inflating) inflateEnd(&s); else deflateEnd(&s);
     return r;
