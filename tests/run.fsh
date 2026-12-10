@@ -16,7 +16,8 @@
 //   // warning: <text>  the build must warn with a message containing <text>, and a program
 //                       stating any warning must give no other; one stating none may warn
 //   // note: <text>     the build must print a note containing <text>, as comptime code's
-//                       console.log does
+//                       console.log does, or as an error or warning prints its notes
+//   // note: <n>: <text>  the same, from a note pointing at line <n>
 //   // mode: release    build with --release
 //   // mode: overflow-checks  build with --overflow-checks, beside --release to keep its panics
 //   // mode: abort      build with --panic=abort: a panic aborts (SIGABRT) instead of exiting 101
@@ -61,7 +62,7 @@
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { binaryName, directive, environment, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
+import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
 
 // How many errors a build's printed output names.
 function errorCount(text: string): i64 {
@@ -72,11 +73,12 @@ function errorCount(text: string): i64 {
 }
 
 // A build's warnings or notes, as `kind` says, each its header line and the source lines under it.
+// An error's header ends the note before it, so a failed build's notes hold only their own lines.
 function reportedOf(stderr: string, kind: string): string[] {
   let chunks: string[] = [];
   let current: string[] = [];
   for (const line of stderr.split("\n")) {
-    if (/^\S+:\d+:\d+: (warning|note)/.test(line) && current.length > 0) {
+    if (/^\S+:\d+:\d+: (error|warning|note)/.test(line) && current.length > 0) {
       chunks.push(current.join("\n"));
       current = [];
     }
@@ -224,6 +226,15 @@ function irVerdict(src: string, ir: string): string {
   return "";
 }
 
+// Why the notes a build printed miss one a program's `// note:` lines state, or "" when none do.
+function notesVerdict(src: string, notes: Ref<string[]>): string {
+  for (const stated of directive(src, "note")) {
+    const why = noteProblem(stated, notes);
+    if (why !== "") return why;
+  }
+  return "";
+}
+
 // Why a program's outcome doesn't meet what its comments state, or "" when it does.
 function verdict(p: Program, run: Outcome): string {
   const src = p.src;
@@ -238,17 +249,17 @@ function verdict(p: Program, run: Outcome): string {
     const counted = stated.length > 0 ? (parseInt(stated[0]!) ?? 1) : 1;
     const got = errorCount(run.printed);
     if (got !== counted) return `expected ${counted} error(s), got ${got}:\n${run.printed}`;
-    if (counted > 1) return inOrder(run.printed, errors) ? "" : `expected the errors in order:\n  ${errors.join("\n  ")}\ngot:\n${run.printed}`;
+    if (counted > 1 && !inOrder(run.printed, errors)) return `expected the errors in order:\n  ${errors.join("\n  ")}\ngot:\n${run.printed}`;
     for (const e of errors) if (!run.printed.includes(e)) return `expected an error containing '${e}', got:\n${run.printed}`;
-    return "";
+    return notesVerdict(src, reportedOf(run.printed, "note:"));
   }
   if (errors.length > 0) return `expected an error containing '${errors[0]!}', but it built`;
   if (src.includes("// mode: parse")) return "";
   const all = run.warnings.join("\n");
   for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
   if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
-  const noted = run.notes.join("\n");
-  for (const text of directive(src, "note")) if (!noted.includes(text)) return `expected a note containing '${text}', got:\n${noted}`;
+  const notes = notesVerdict(src, run.notes);
+  if (notes !== "") return notes;
   if (src.includes("// mode: llvm")) return irVerdict(src, run.stdout);
   if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds${directive(src, "timeout").length > 0 ? ", its '// timeout:'," : ""} and was killed`;
   let expected = "";

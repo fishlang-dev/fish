@@ -86,6 +86,22 @@ export function programsOf(dir: string, tmp: string, entry: string): Program[] t
   return out;
 }
 
+// Why a `// note:` a program states matches none of the notes a build printed, each its location
+// line and the source lines under it, or "" when one does. `<line>: <text>` wants a note pointing at
+// that line whose message contains the text; any other text is looked for anywhere the notes printed.
+export function noteProblem(stated: string, notes: Ref<string[]>): string {
+  const all = notes.join("\n");
+  const at = /^(\d+): (.*)$/.exec(stated);
+  if (at === null) return all.includes(stated) ? "" : `expected a note containing '${stated}', got:\n${all}`;
+  const line = at[1]!;
+  const text = at[2]!;
+  for (const n of notes) {
+    const head = /^\S+:(\d+):\d+: note: (.*)$/m.exec(n);
+    if (head !== null && head[1]! === line && head[2]!.includes(text)) return "";
+  }
+  return `expected a note at line ${line} containing '${text}', got:\n${all}`;
+}
+
 export function environment(extra: string): { [name: string]: string } {
   let env: { [name: string]: string } = {};
   // A program that serves or runs tasks would trace, inspect, profile, or simulate from the runner's env.
