@@ -378,7 +378,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       if (f.readonly !== undefined) made.readonly = f.readonly;
       fields.push(made);
     }
-    return this.typing().objectType(fields);
+    const ordered = this.typing().inDeclaredOrder(t, fields);
+    return this.typing().objectType(ordered);
   }
 
   // `Required<T>`: no field optional, each without the empty value `?` added to it. A tuple's
@@ -402,7 +403,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       if (f.readonly !== undefined) kept.readonly = f.readonly;
       fields.push(kept);
     }
-    return this.typing().objectType(fields);
+    const ordered = this.typing().inDeclaredOrder(t, fields);
+    return this.typing().objectType(ordered);
   }
 
   // `Readonly<T>`: every field read-only; a tuple stays a tuple, `readonly [A, B]`.
@@ -422,7 +424,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
       kept.readonly = true;
       fields.push(kept);
     }
-    return this.typing().objectType(fields);
+    const ordered = this.typing().inDeclaredOrder(t, fields);
+    return this.typing().objectType(ordered);
   }
 
   // `Pick<T, K>`: only the fields K names, each of which T must have.
@@ -433,7 +436,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     for (const name of names) if (!fields.some((f) => f.name === name)) throw catalogued("E0114", "typefns.pickNotField", [name, this.typing().show(t)], keyAt.start, keyAt.end);
     let kept: Field[] = [];
     for (const f of fields) if (names.includes(f.name)) kept.push(copyField(f));
-    return this.typing().objectType(kept);
+    const ordered = this.typing().inDeclaredOrder(t, kept);
+    return this.typing().objectType(ordered);
   }
 
   // `Omit<T, K>`: every field but those K names; as in TypeScript, K may name fields T lacks.
@@ -442,7 +446,8 @@ export class TypeFunctions<H extends TypeFunctionsHost> {
     const names = this.keysOf(k, "'Omit'", keyAt);
     let kept: Field[] = [];
     for (const f of this.fieldsOf(t, "'Omit'", at)) if (!names.includes(f.name)) kept.push(copyField(f));
-    return this.typing().objectType(kept);
+    const ordered = this.typing().inDeclaredOrder(t, kept);
+    return this.typing().objectType(ordered);
   }
 
   // The members of a union, or the one type that isn't one, through a type parameter given a type.

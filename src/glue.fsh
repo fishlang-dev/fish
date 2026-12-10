@@ -625,7 +625,10 @@ export class Glue<H extends CodegenHost> {
       this.jsonRaw(w, "]");
       return;
     }
-    this.jsonObject(w, v, t, this.host.objectJsonFields(object, as));
+    // Keys go in the order the type declares them, though the object is laid out sorted by name.
+    const order = this.host.tables.typing.declaredOrder(written) ?? this.host.tables.typing.declaredOrder(object);
+    const fields = this.host.objectJsonFields(object, as);
+    this.jsonObject(w, v, t, order === undefined ? fields : fields.toSorted((a, b) => order.indexOf(a.name) - order.indexOf(b.name)));
   }
 
   // Where an instance of a class extending Map or Set, itself or through its bases, holds the
