@@ -1,7 +1,7 @@
 import { collection } from "./typefns.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
+import type { Expr, ObjectProp, Param, Pattern, PatternProp, Span, Stmt } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
 import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
@@ -146,6 +146,7 @@ export class Builtins<C extends Context> {
   objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     if (name === "groupBy") return this.groupBy(e, callee, "Object");
+    if (name === "assign") throw catalogued("E0504", "expr.objectAssignValue", [], e.start, e.end);
     if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw catalogued("E0502", "expr.objectNoStatic", [name], callee.start, callee.end);
     if (callee.optional || e.optional) throw catalogued("E0505", "expr.staticAlwaysThere", ["Object", name], e.start, e.end);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [`Object.${name}`], e.start, e.end);
@@ -251,6 +252,119 @@ export class Builtins<C extends Context> {
     const made = this.ctx.tables().rewrites.replace(e, test);
     this.ctx.tables().ownKeyTests.addId(made.id);
     return { type: this.ctx.value(made), what: "'Object.hasOwn'" };
+  }
+
+  // Whether a call is `Object.assign(...)` with the global `Object` meant.
+  objectAssignCall(this: Mut<this>, e: Ref<Expr>): boolean {
+    if (e.kind !== "call") return false;
+    const callee: Ref<Expr> = e.callee;
+    if (callee.kind !== "member" || callee.name !== "assign") return false;
+    const object: Ref<Expr> = callee.object;
+    if (object.kind !== "ident" || object.name !== "Object") return false;
+    return this.ctx.lookup("Object", undefined) === undefined && !this.ctx.classes().has("Object") && !this.ctx.byName().has("Object") && !this.ctx.byName().has("const Object") && !this.ctx.enums().has("Object");
+  }
+
+  // `Object.assign(target, ...sources)` as a statement: a block of one destructuring assignment
+  // per source, as `({ a: target.a, b: target.b } = source)`, so each source is read once and its
+  // fields written in order. The target keeps its shape: a field it lacks, or a value wider than
+  // its field holds, is refused, since building an object up is what a spread does.
+  /** @throws {CompileError} */
+  objectAssign(this: Mut<this>, e: Ref<Call>): Stmt {
+    const callee: Ref<Expr> = e.callee;
+    if (e.optional || (callee.kind === "member" && callee.optional)) throw catalogued("E0505", "expr.staticAlwaysThere", ["Object", "assign"], e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["Object.assign"], e.start, e.end);
+    if (e.args.length < 2) throw catalogued("E0504", "expr.objectAssignArgs", [], e.start, e.end);
+    this.refuseSpread(e.args);
+    const target: Ref<Expr> = e.args[0]!;
+    const into = this.assignTarget(target);
+    let body: Stmt[] = [];
+    for (let i: usize = 1; i < e.args.length; i++) {
+      const source: Ref<Expr> = e.args[i]!;
+      const at = { start: source.start, end: source.end };
+      const value = source.kind === "object" ? this.assignLiteral(source) : cloneExpr(source);
+      let props: PatternProp[] = [];
+      const keys = this.assignedKeys(source);
+      for (const key of keys.names) {
+        const f = into.fields.find((x) => x.name === key);
+        if (f === undefined) throw catalogued("E0502", "expr.objectAssignAdds", [key, this.typing().show(into.type), didYouMean(key, into.fields.map((x) => x.name))], source.start, source.end);
+        const from = keys.given.find((x) => x.name === key);
+        if (from !== undefined && !this.ctx.tables().typing.fits(from.type, f.type)) throw catalogued("E0101", "expr.objectAssignWidens", [key, this.typing().show(from.type), this.typing().show(f.type)], source.start, source.end);
+        const write: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: this.spannedCopy(target), name: key, optional: false, start: target.start, end: target.end };
+        const place: Pattern = { id: nextId(this.ctx.tables().ids), kind: "expr", expr: write, ...at };
+        props.push({ id: nextId(this.ctx.tables().ids), key, value: place, ...at });
+      }
+      const pattern: Pattern = { id: nextId(this.ctx.tables().ids), kind: "object", props, rest: undefined, ...at };
+      const assigned: Expr = { id: nextId(this.ctx.tables().ids), kind: "destructure", pattern, value, ...at };
+      body.push({ id: nextId(this.ctx.tables().ids), kind: "expr", expr: assigned, ...at });
+    }
+    return { id: 0, kind: "block", body, start: e.start, end: e.end };
+  }
+
+  // The type `Object.assign` writes into and its fields. `this` in a constructor is typed as its
+  // class without being read, since its fields may not all be assigned yet.
+  /** @throws {CompileError} */
+  private assignTarget(this: Mut<this>, target: Ref<Expr>): { type: Type; fields: Field[] } {
+    if (!namedPlace(target)) throw catalogued("E0504", "expr.objectAssignTarget", [], target.start, target.end);
+    let t: Type;
+    if (target.kind === "this" && this.ctx.st.self !== undefined) t = this.ctx.st.self!.type;
+    else {
+      const probe = this.spannedCopy(target);
+      const read = this.ctx.read(probe);
+      t = this.ctx.tables().typing.unfolded(read);
+      if (!this.rooted(probe)) throw catalogued("E0504", "expr.objectAssignTarget", [], target.start, target.end);
+    }
+    if (isRefType(this.typing(), t)) t = this.typing().rec(t).to;
+    return { type: t, fields: this.assignFields(t, { start: target.start, end: target.end }, false) };
+  }
+
+  // The fields of an object type or a class instance, only the public ones when `open`.
+  /** @throws {CompileError} */
+  private assignFields(this: Mut<this>, t: Type, at: Ref<Span>, open: boolean): Field[] {
+    const r = recOf(this.typing(), t);
+    const shape: Type = r?.kind === "param" && r.bound !== undefined && kindOf(this.typing(), r.bound) === "object" ? r.bound : t;
+    const sr = recOf(this.typing(), shape);
+    if (sr === undefined || !((sr.kind === "object" && !this.typing().isTuple(shape)) || sr.kind === "class")) throw catalogued("E0504", "expr.objectAssignFields", [this.typing().show(t)], at.start, at.end);
+    let all: Field[] = [];
+    if (sr.kind === "class") all = this.typing().allFields(shape as ClassType);
+    else if (sr.kind === "object") for (const f of sr.fields) all.push({ ...f });
+    let fields: Field[] = [];
+    for (const f of all) if (!open || (f.access ?? "public") === "public") fields.push({ ...f });
+    return fields;
+  }
+
+  // A literal source with each shorthand written out, so the destructuring takes it part by part,
+  // each part typed as the field it goes to.
+  /** @throws {CompileError} */
+  private assignLiteral(this: Mut<this>, source: Ref<Extract<Expr, { kind: "object" }>>): Expr {
+    let props: ObjectProp[] = [];
+    for (const p of source.props) {
+      if (p.kind === "property" && typeof p.key === "string") props.push({ id: nextId(this.ctx.tables().ids), kind: "property", key: p.key, value: cloneExpr(p.value), start: p.start, end: p.end });
+      else if (p.kind === "shorthand" && p.default === undefined) props.push({ id: nextId(this.ctx.tables().ids), kind: "property", key: p.name, value: { id: nextId(this.ctx.tables().ids), kind: "ident", name: p.name, start: p.start, end: p.end }, start: p.start, end: p.end });
+      else throw catalogued("E0504", "expr.objectAssignLiteral", [], p.start, p.end);
+    }
+    return { id: nextId(this.ctx.tables().ids), kind: "object", props, start: source.start, end: source.end };
+  }
+
+  // The names a source gives `Object.assign`, each once, in order: a literal's as written, typed
+  // as the fields they go to, or the public fields of a source's type, given with their types.
+  /** @throws {CompileError} */
+  private assignedKeys(this: Mut<this>, source: Ref<Expr>): { names: string[]; given: Field[] } {
+    let keys: string[] = [];
+    let given: Field[] = [];
+    if (source.kind === "object") {
+      for (const p of source.props) {
+        const key = p.kind === "property" && typeof p.key === "string" ? p.key : p.kind === "shorthand" ? p.name : "";
+        if (!keys.includes(key)) keys.push(key);
+      }
+    } else {
+      const probe = this.spannedCopy(source);
+      const read = this.ctx.value(probe);
+      let t = this.ctx.tables().typing.unfolded(read);
+      if (isRefType(this.typing(), t)) t = this.typing().rec(t).to;
+      given = this.assignFields(t, { start: source.start, end: source.end }, true);
+      for (const f of given) keys.push(f.name);
+    }
+    return { names: keys, given };
   }
 
   /** @throws {CompileError} */

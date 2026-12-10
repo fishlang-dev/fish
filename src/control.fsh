@@ -308,6 +308,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           this.host.cx.tables.discarded.addId(run.id);
           return this.host.statement(run);
         }
+        if (s.expr.kind === "call" && this.exprs().builtins().objectAssignCall(s.expr)) {
+          const lowered = this.exprs().builtins().objectAssign(s.expr);
+          const block = this.host.cx.tables.rewrites.replaceStmt(s, lowered);
+          return this.host.statement(block);
+        }
         const inPlace = this.mapEntryChange(s, s.expr);
         if (inPlace !== undefined) return this.host.statement(inPlace);
         this.host.state.whole = s.expr.id;
