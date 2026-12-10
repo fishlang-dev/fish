@@ -1689,6 +1689,7 @@ export const ENGLISH: Record<string, string> = {
   "moves.lentEarlierUntilLastUse": "'{0}' is lent here on an earlier pass through this loop, so it can't change or move until the borrow's last use",
   "moves.lentEarlierUntilLoop": "'{0}' is lent here on an earlier pass through this loop, so it can't change or move until the loop ends",
   "moves.lentEarlierUntilSwitch": "'{0}' is lent here on an earlier pass through this loop, so it can't change or move until the 'switch' tests finish",
+  "moves.lentIntoNextIteration": "this '{0}' loop comes round again while '{1}' is still lent, so the borrow lasts into its next iteration",
   "moves.lentMutablyEarlierUntilBuilt": "'{0}' is lent mutably here on an earlier pass through this loop, so it can't be used until the value is built",
   "moves.lentMutablyEarlierUntilCall": "'{0}' is lent mutably here on an earlier pass through this loop, so it can't be used until the call returns",
   "moves.lentMutablyEarlierUntilComparison": "'{0}' is lent mutably here on an earlier pass through this loop, so it can't be used until the comparison finishes",
