@@ -109,6 +109,31 @@ function main() {
   console.log(f2?.code ?? -1, g2?.code ?? -1);
   console.log(total());
 }
+// case: comptime_backtrace
+// error: this comptime code panicked: attempt to divide by zero
+// error: note: it panicked here
+// error: note: in 'ratio', called here
+// error: note: in 'scaled', called here
+// A comptime panic lists the comptime calls that led to it, innermost first.
+function ratio(a: i64, b: i64): i64 { return a / b; }
+function scaled(n: i64): i64 { return ratio(n, 0) * 2; }
+function main() { console.log(comptime scaled(3)); }
+// case: comptime_backtrace_deep
+// error: this comptime code panicked: attempt to divide by zero
+// error: note: in 'down', called here
+// error: note: in 'down', called here, with 11 calls between this one and the one above left out
+// A deep chain keeps five calls at each end and counts the ones between.
+function down(n: i64): i64 { return n === 0 ? 1 / n : down(n - 1); }
+function main() { console.log(comptime down(20)); }
+// case: comptime_backtrace_thrown
+// error: this comptime code threw an error it didn't catch
+// error: note: in 'parse', called here
+// An error comptime code throws and doesn't catch lists its calls too.
+function parse(s: string): i64 {
+  if (s === "") throw new Error("empty");
+  return 1;
+}
+function main() { console.log(comptime parse("")); }
 // case: comptime_block_break
 // error: 'break' can't leave a comptime block
 // A comptime block runs while compiling, so nothing in it can jump out to the program.

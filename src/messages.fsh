@@ -1519,6 +1519,8 @@ export const ENGLISH: Record<string, string> = {
   "defaults.restDefault": "a rest parameter can't have a default; it is an empty array when nothing is passed",
   "defaults.restLast": "a rest parameter has to be the last one, since it takes every argument after those before it",
   "defaults.setterDefault": "a setter's parameter can't have a default; an assignment always gives it a value",
+  "comptime.called": "in '{0}', called here",
+  "comptime.calledAfter": "in '{0}', called here, with {1} calls between this one and the one above left out",
   "comptime.declarationName": "'declarationOf' takes the name as a string",
   "comptime.declarationOutsideMacro": "'declarationOf' runs only in a macro, where it reads the file of the declaration the macro is applied to",
   "comptime.depth": "this comptime code nests calls more than {0} deep; is there a recursion that never ends? if it ends, raise the limit with --comptime-depth <n>",
