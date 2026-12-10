@@ -223,6 +223,9 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   copied = new Set<usize>();
   // Whether the body stores a value holding references into `this`.
   keepsInThis = false;
+  // The places, below a variable, that hold a shared reference: what is reached through one lives
+  // where it points, not in the variable, so it outlives the variable.
+  sharedRefs = new Set<string>();
   // An async function's loops whose back-edges lend nothing, so a task may stop there.
   preempts = new Set<usize>();
   // Active fresh `match` expressions whose temporary subject is dropped when the match ends.
@@ -485,7 +488,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     let found: { place: string; start: usize; end: usize; root: LocalId; outside: LocalId[] } | undefined = undefined;
     for (const loan of this.state.loans.values()) {
       const root = byName.get(loan.place.split(".")[0]!);
-      if (root === undefined || this.isRef(cx, cx.tables.arenas.localOf(root).type)) continue;
+      if (root === undefined || this.isRef(cx, cx.tables.arenas.localOf(root).type) || this.throughSharedRef(loan.place)) continue;
       let outside: LocalId[] = [];
       for (const h of loan.holders) if (!gone.includes(h) && (this.last.get(h) ?? -1) > (end as f64)) outside.push(h);
       if (outside.length === 0) continue;
@@ -3567,11 +3570,28 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     // Every element of an array is one place inside it: borrowing any borrows the array.
     if (e.kind === "index") {
       const object = e.kind === "index" && this.element(cx, e) ? this.key(cx, e.object) : undefined;
-      return object === undefined ? undefined : `${object}.[]`;
+      return object === undefined ? undefined : this.placeOf(cx, e, `${object}.[]`);
     }
     if (e.kind !== "member" || cx.instance.calls.has(e) || cx.instance.copiesOut.has(e) || cx.tables.computed.has(e) || !cx.instance.types.has(e.object)) return undefined;
     const object = this.key(cx, e.object);
-    return object === undefined ? undefined : `${object}.${e.name}`;
+    return object === undefined ? undefined : this.placeOf(cx, e, `${object}.${e.name}`);
+  }
+
+  // `place`, the key of field or element `e`, noted when it holds a shared reference.
+  placeOf(this: Mut<this>, cx: Ref<MoveCx<T, B, I>>, e: Ref<Expr>, place: string): string {
+    const t = cx.instance.types.get(e);
+    if (t !== undefined && this.isRef(cx, t) && !cx.tables.typing.rec(t).mutable) this.sharedRefs.add(place);
+    return place;
+  }
+
+  // Whether `place` is, or is reached through, a shared reference held below its variable.
+  throughSharedRef(place: string): boolean {
+    let at = place.indexOf(".");
+    while (at >= 0) {
+      at = place.indexOf(".", at + 1);
+      if (this.sharedRefs.has(at < 0 ? place : place.slice(0, at))) return true;
+    }
+    return false;
   }
 
   // Whether a closure holding a copy of this variable holds a mutable reference it lends again.
