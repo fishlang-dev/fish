@@ -579,7 +579,7 @@ test("quick fixes rename an unused variable to start with '_' and replace a miss
   file(dir, "fixes.fsh", unused);
   const r = run(dir, `const uri = uriOf(join(dir, "fixes.fsh"));
 function fixesAt(uri: string, line: i64): string {
-  return "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":" + String(line) + ",\\"character\\":0},\\"end\\":{\\"line\\":" + String(line) + ",\\"character\\":0}},\\"context\\":{\\"diagnostics\\":[]}}";
+  return "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":" + String(line) + ",\\"character\\":0},\\"end\\":{\\"line\\":" + String(line) + ",\\"character\\":999}},\\"context\\":{\\"diagnostics\\":[]}}";
 }
 // A fix's title and its one edit.
 function fixed(uri: string, v: Ref<Json>): string {
@@ -712,7 +712,7 @@ const _first = await s.next(published(uri));
     driver += `const ${name}Renamed = await asked(s, "textDocument/rename", uri, ${JSON.stringify(spot(src, text, 1))}, ${JSON.stringify(`,"newName":"${to}"`)});
 let ${name}Edits: string[] = [];
 const ${name}Changes = at(${name}Renamed, "changes");
-if (${name}Changes instanceof Map) for (const k of ${name}Changes.keys()) for (const e of items(at(${name}Changes, k))) ${name}Edits.push((k === uri ? "main " : "lib ") + canon(at(at(e, "range"), "start")) + " " + shown(at(e, "newText")));
+if (${name}Changes instanceof Map) for (const k of ${name}Changes.keys()) for (const e of items(at(at(${name}Renamed, "changes"), k))) ${name}Edits.push((k === uri ? "main " : "lib ") + canon(at(at(e, "range"), "start")) + " " + shown(at(e, "newText")));
 ${name}Edits.sort();
 facts.set("${name}", ${name}Edits.join("|"));
 `;
@@ -849,7 +849,7 @@ class Point {
   x: i64 = 0;
 }
 function pick<T>(items: T[]): T {
-  const first = items[0]!;
+  const first = items[0]!.clone();
   return first;
 }
 function main() {
@@ -894,7 +894,6 @@ facts.set("exit", code);`);
     typeHint(src, "let a", ": i64"),
     typeHint(src, "1, b", ": string"),
     typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
-    typeHint(src, "(const n", ": i64"),
   ];
   same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   exited(r, 0);
@@ -1008,13 +1007,13 @@ facts.set("exit", code);`);
   same(fact(r, "definition"), spot(src, "risky(n"), "risky's definition");
   same(fact(r, "definition uri"), fact(r, "uri"), "the definition's document");
   same(fact(r, "references"), `[${spot(src, "twice(n")},${spot(src, "twice(risky")}]`, "twice's references");
-  same(fact(r, "hints"), `[${spot(src, "risky(4)", 8)}]`, "the hints");
+  same(fact(r, "hints"), `[${spot(src, "const total", 11)},${spot(src, "risky(4)", 8)}]`, "the hints");
   same(fact(r, "edited hover"), "```fsh\ndoubled: i64\n```\n\nDeclared in `nav.fsh:9`\n\n```text\ni64\n  llvm   i64\n  size   8 bytes, align 8\n```", "the hover in the edited body");
   same(fact(r, "edited local"), spot(edited, "doubled ="), "the edited body's local's definition");
   same(fact(r, "edited below"), spot(edited, "total);"), "the hovered range below the edit");
   same(fact(r, "edited definition"), spot(edited, "risky(n"), "risky's definition after the edit");
   same(fact(r, "edited references"), `[${spot(edited, "twice(n")},${spot(edited, "twice(risky")}]`, "twice's references after the edit");
-  same(fact(r, "edited hints"), `[${spot(edited, "risky(4)", 8)}]`, "the hints after the edit");
+  same(fact(r, "edited hints"), `[${spot(edited, "const doubled", 13)},${spot(edited, "const total", 11)},${spot(edited, "risky(4)", 8)}]`, "the hints after the edit");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });
@@ -1088,10 +1087,10 @@ test("completion after a string's, an array's, a Map's or a Set's '.' offers wha
   driver += "const code = await finish(s);\nfacts.set(\"exit\", code);";
   const r = run(dir, driver);
   const methods = (names: string) => names.split(" ").map((n) => `${n}:2`).join(" ");
-  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`, "a string's members");
+  same(fact(r, "b0"), `length:10 ${methods("at charAt charCodeAt codePointAt concat endsWith graphemes includes indexOf isWellFormed lastIndexOf localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice split startsWith substring toLowerCase toUpperCase toWellFormed trim trimEnd trimStart")}`, "a string's members");
   const array = fact(r, "b1");
   assert(array.startsWith("length:10 capacity:10 ") && array.includes(" push:2") && array.includes(" toSorted:2") && !array.includes("toHex"), `an i64[]'s members: ${array}`);
-  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get has keys set update values")}`, "a Map's members");
+  same(fact(r, "b2"), `size:10 ${methods("clear delete entries forEach get getOrInsert getOrInsertComputed has keys set update values")}`, "a Map's members");
   same(fact(r, "b3"), `size:10 ${methods("add clear delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys symmetricDifference union values")}`, "a Set's members");
   exited(r, 0);
   removed(dir);

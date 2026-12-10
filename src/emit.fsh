@@ -215,6 +215,8 @@ export interface CodegenHost extends PrintHost {
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
   // holding one can't cross, as Rust's `CString` refuses it.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string;
+  // Checks that the argument a type predicate's call narrows holds what `answer` says it does.
+  predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string): void;
   // A map's entry: its state, hash and key bits for the runtime, then its key and value.
   entryType(t: MapType): string;
   // Which parameters of the method, constructor or static a call takes are written with `?`.

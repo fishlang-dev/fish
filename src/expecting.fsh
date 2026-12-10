@@ -602,6 +602,8 @@ export class Expecting<C extends Context> {
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
       // A call that never returns ends the statements it is in.
       if (type === "never") this.ctx.types().set(e, type);
+      // A JsValue a call, an invoke or a read gives is a handle, released when it is dropped.
+      if (type !== "boolean" && this.ctx.tables().jsAccessors.has(e)) this.ctx.types().set(e, type);
       // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
       if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = recOf(this.typing(), type);

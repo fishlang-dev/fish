@@ -201,7 +201,10 @@ export class Expressions<C extends Context> implements Union<C> {
       let signatures: Type[][] = [];
       let generic: boolean[] = [];
       for (const x of found) if (x.kind === "method") {
-        signatures.push(this.interop().jsParams(x.params));
+        // A generic signature is chosen by its arity alone, so its type parameters read as JsValue.
+        let open = new Map<string, Type>();
+        for (const tp of x.typeParams) open.set(tp.name, this.ctx.tables().typing.blockType("JsValue"));
+        signatures.push(this.interop().jsParams(x.params, x.typeParams.length > 0 ? open : undefined));
         generic.push(x.typeParams.length > 0);
       }
       const k = found.length > 1 ? this.interop().jsSignature(e, signatures, generic, `'${jsClass.name}.${callee.name}'`) : 0;
