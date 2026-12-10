@@ -5,7 +5,7 @@ import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
-import { infoOf, openapiOf } from "./openapi.fsh";
+import { infoOf, openapiOf, panicTestsPlace } from "./openapi.fsh";
 import { integerInfo, SLEEP, type ArrayType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
 import { type CodegenHost, Emitted, FARG, UNWINDS, Hooks, PAIR, Placed, brief, crossed, crossing, exprKey, onPath, placeName, pointerSymbol, quoted, shortened } from "./emit.fsh";
@@ -352,6 +352,10 @@ export class StdCalls<H extends CodegenHost> {
     if (e.callee.kind === "ident" && e.callee.name === "__openapiText" && e.start >= STD_BASE) {
       const info = infoOf(this.host.file);
       return this.host.text(openapiOf(this.host.tables, info.title, info.version).document);
+    }
+    if (e.callee.kind === "ident" && e.callee.name === "__panicTestsText" && e.start >= STD_BASE) {
+      const entry = this.host.tables.files.find((f) => f.base === 0);
+      return this.host.text(this.host.release || entry === undefined ? "" : panicTestsPlace(this.host.file, entry.src));
     }
     if (e.callee.kind === "ident" && e.callee.name === "__docsText" && e.start >= STD_BASE) {
       const info = infoOf(this.host.file);

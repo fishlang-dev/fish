@@ -1851,6 +1851,126 @@ function __serveProduction(): boolean {
   return env === "production";
 }
 
+// A dev build's tests for panics: a request whose handler panics under serve is written down as
+// a test replaying it through the entry's exported app(), so the panic can be reproduced and,
+// once fixed, kept from coming back.
+declare function fsh_rt_panic_test_write(root: Ptr<u8>, name: Ptr<u8>, text: Ptr<u8>, length: i64): i64;
+
+// What a request a panic test replays holds, kept before its handler's task takes it.
+type __PanicRequest = { method: string; target: string; headers: string[][]; body: u8[] };
+
+// The headers and query parameters std:cassette scrubs, whose values a panic test doesn't keep,
+// and the headers it leaves out, which the test client's request sets or doesn't need.
+const __PANIC_SCRUBBED_HEADERS = ["authorization", "cookie", "proxy-authorization", "set-cookie", "x-api-key", "x-auth-token"];
+const __PANIC_SCRUBBED_PARAMS = ["access_token", "api_key", "apikey", "client_secret", "password", "secret", "token"];
+const __PANIC_DROPPED_HEADERS = ["host", "content-length", "connection", "transfer-encoding", "keep-alive", "upgrade"];
+
+// Where a dev build writes its panic tests: the package root, then on a line of its own the entry
+// file's path from it; empty in a release build or one whose entry exports no app, which writes
+// none. Its text differs per program, so the build counts this function as the program's own.
+function __panicTestsPlace(): string {
+  return __panicTestsText();
+}
+
+// Codegen writes the place's text in place of this call.
+function __panicTestsText(): string {
+  return "";
+}
+
+// The request as a panic test would replay it, or null when the build writes no panic tests.
+function __panicKeep(method: Ref<string>, target: Ref<string>, headers: Ref<Headers>, body: Ref<u8[]>): __PanicRequest | null {
+  if (__panicTestsPlace() === "") return null;
+  let kept: string[][] = [];
+  for (let i: usize = 0; i < headers.names.length; i++) {
+    const name = headers.names[i]!;
+    if (__PANIC_DROPPED_HEADERS.includes(name)) continue;
+    kept.push([name.clone(), __PANIC_SCRUBBED_HEADERS.includes(name) ? "[scrubbed]" : headers.__values[i]!.clone()]);
+  }
+  return { method: method.clone(), target: __panicScrubbedTarget(target), headers: kept, body: body.clone() };
+}
+
+// The target with the values of the query parameters std:cassette scrubs made [scrubbed].
+function __panicScrubbedTarget(target: Ref<string>): string {
+  const q = target.indexOf("?");
+  if (q < 0) return target.clone();
+  let out = target.slice(0, q + 1);
+  const pairs = target.slice(q + 1).split("&");
+  for (let i: usize = 0; i < pairs.length; i++) {
+    const pair = pairs[i]!;
+    if (i > 0) out += "&";
+    const eq = pair.indexOf("=");
+    const name = eq < 0 ? pair.clone() : pair.slice(0, eq);
+    out += eq >= 0 && __PANIC_SCRUBBED_PARAMS.includes(name.toLowerCase()) ? name + "=[scrubbed]" : pair.clone();
+  }
+  return out;
+}
+
+// The test's file name, <method>-<slug>-<hash>.fsh: the path made a slug, and FNV-1a over the
+// method, target, body and panic, so one panic of one request is written once.
+function __panicTestName(req: Ref<__PanicRequest>, panic: Ref<string>): string {
+  const q = req.target.indexOf("?");
+  const path = (q < 0 ? req.target.clone() : req.target.slice(0, q)).toLowerCase();
+  let slug = "";
+  for (let i: usize = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i) as i64;
+    const kept = (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+    if (kept) slug += path.charAt(i as i64);
+    else if (slug.length > 0 && !slug.endsWith("-")) slug += "-";
+    if (slug.length >= 40) break;
+  }
+  while (slug.endsWith("-")) slug = slug.slice(0, -1);
+  if (slug === "") slug = "root";
+  let h: i64 = 2166136261;
+  for (const part of [new TextEncoder().encode(req.method), new TextEncoder().encode(req.target), req.body.clone(), new TextEncoder().encode(panic)]) {
+    for (const b of part) h = ((h ^ (b as i64)) * 16777619) % 4294967296;
+    h = ((h ^ 255) * 16777619) % 4294967296;
+  }
+  return req.method.toLowerCase() + "-" + slug + "-" + __traceHex([h]).slice(8) + ".fsh";
+}
+
+// The test's text: the request built as it came, scrubbed, sent through the entry's app() by the
+// test client, expecting the panic.
+function __panicTestText(req: Ref<__PanicRequest>, panic: Ref<string>, entry: Ref<string>): string {
+  const q = req.target.indexOf("?");
+  const path = q < 0 ? req.target.clone() : req.target.slice(0, q);
+  let out = "// A request whose handler panicked under serve in a dev build, replayed through the app's\n";
+  out += "// router. It expects the panic until the handler is fixed; then assert the response instead.\n";
+  out += 'import { testClient } from "std:testclient";\n';
+  out += "import { app } from " + JSON.stringify("../../" + entry) + ";\n\n";
+  out += "test(" + JSON.stringify(req.method + " " + path + " panics") + ", async () => {\n";
+  let init = "method: " + JSON.stringify(req.method);
+  if (req.headers.length > 0) {
+    out += "  let headers = new Headers();\n";
+    for (const pair of req.headers) out += "  headers.append(" + JSON.stringify(pair[0]!) + ", " + JSON.stringify(pair[1]!) + ");\n";
+    init += ", headers";
+  }
+  if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
+    const text = utf8Decode(req.body);
+    init += ", body: " + (text.includes("�") ? "u8.fromBase64(" + JSON.stringify(req.body.toBase64()) + ")" : JSON.stringify(text));
+  }
+  out += "  const req = new Request(" + JSON.stringify("http://localhost" + req.target) + ", { " + init + " });\n";
+  out += "  const client = testClient(app());\n";
+  out += "  const panic = await client.panicOf(req);\n";
+  out += "  const expected = " + JSON.stringify(panic) + ";\n";
+  out += '  assert(panic === expected, "expected the handler to panic with: " + expected + "\\nbut it " + (panic === "" ? "answered" : "panicked with: " + panic));\n';
+  out += "});\n";
+  return out;
+}
+
+// Writes the test for a request whose handler panicked, and says where; a file already there for
+// the same panic is kept.
+function __panicWrite(req: Ref<__PanicRequest>, panic: Ref<string>): void {
+  const place = __panicTestsPlace();
+  const line = place.indexOf("\n");
+  if (line < 0) return;
+  const root = place.slice(0, line);
+  const name = __panicTestName(req, panic);
+  const text = new TextEncoder().encode(__panicTestText(req, panic, place.slice(line + 1)));
+  const wrote = unsafe { fsh_rt_panic_test_write(cString(root), cString(name), ptrOf(text[0]), text.length as i64) };
+  if (wrote === 1) console.error("serve: wrote tests/panics/" + name + " to replay the request whose handler panicked");
+  else if (wrote < 0) console.error("serve: couldn't write tests/panics/" + name + " under " + root + " to replay the request whose handler panicked");
+}
+
 // A listener serving TLS with serve's tls option's PEM certificate chain and key, when cert isn't
 // "", failing when they can't be used.
 function __serveTls(made: TcpListener, cert: string, key: string): TlsListener throws IoError {
@@ -2148,6 +2268,8 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
+      // A dev build keeps the request to write a test replaying it should its handler panic.
+      const replay = __panicKeep(method, head.target, head.headers, body);
       let req = new Request((limits.secure ? "https://" : "http://") + authority + head.target, { method: method, headers: head.headers, signal: signal.clone() });
       req.__setBody(body);
       req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
@@ -2173,6 +2295,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
         if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
+        if (spent === 0 && replay !== null) __panicWrite(replay, e.message);
         __traceServed(traced, spent > 0 ? Http1.budgetStatus(spent) : 500);
         done.abort();
         await watching;

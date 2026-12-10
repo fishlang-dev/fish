@@ -73,7 +73,7 @@ const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "Ro
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
-  return name === "__openapiDocument" || name === "__docsPage";
+  return name === "__openapiDocument" || name === "__docsPage" || name === "__panicTestsPlace";
 }
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
