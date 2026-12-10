@@ -4973,7 +4973,7 @@ async function main(): Promise<void> {
       process.exit(0);
     }
     const text = explain(named!);
-    if (text === undefined) fail(`fishc explain: '${named ?? ""}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`);
+    if (text === undefined) fail(`fishc explain: '${named!}' isn't an error code; a code looks like E0201 or W0001, as an error shows it`);
     console.log(text);
     process.exit(0);
   }

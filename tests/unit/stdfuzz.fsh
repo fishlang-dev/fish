@@ -19,8 +19,7 @@ const CLASS = [
 test("a class's public members are read with their parameters, the receiver's mutability apart", () => {
   const got = declaredMembers(CLASS, "Thing");
   assert(got.map((m) => `${m.kind} ${m.name}`).join(",") === "static make,get size,method bump,method clone", got.map((m) => m.name).join(","));
-  const bump = got[2]!;
-  assert(bump.mutates && bump.params.length === 2 && bump.params[0]!.type === "i64" && !bump.params[0]!.optional && bump.params[1]!.optional);
+  assert(got[2]!.mutates && got[2]!.params.length === 2 && got[2]!.params[0]!.type === "i64" && !got[2]!.params[0]!.optional && got[2]!.params[1]!.optional);
   assert(got[0]!.params[1]!.type === "string | Thing");
   assert(declaredMembers(CLASS, "Other").length === 0);
 });

@@ -142,7 +142,7 @@ function caches(root: string): void {
   const release = cached(root, ["build", "--addon", "math.fsh", "--cache", "--release"]);
   assert(release.code === 0 && release.out.trim().startsWith(join(root, "cache", "addons", "release")), `a release build is kept apart: ${release.out}${release.err}`);
   for (const args of [["build", "--addon", "math.fsh", "--cache", "-o", "x.node"], ["build", "--addon", "math.fsh", "--cache", "-g"], ["build", "math.fsh", "--cache"]]) {
-    const refused = cached(root, args);
+    const refused = cached(root, args.clone());
     assert(refused.code !== 0 && refused.err.includes("fishc build --addon <file.fsh> --cache [--release]"), `fishc ${args.join(" ")}: ${refused.err}`);
   }
 }

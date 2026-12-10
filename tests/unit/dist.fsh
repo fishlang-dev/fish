@@ -9,14 +9,31 @@ function is(got: string, want: string, what: string): void {
   assert(got === want, `${what}:\n--- expected\n${want}\n--- got\n${got}`);
 }
 
+function pack(binary: Uint8Array): Uint8Array throws Error {
+  try {
+    return archive("app", "1.2.0", "x86_64-unknown-linux-musl", binary);
+  } catch (e) {
+    throw new Error(`can't pack: ${e.message}`);
+  }
+}
+
+function gunzip(packed: Uint8Array): Uint8Array throws Error {
+  try {
+    return new Uint8Array(gunzipSync(packed));
+  } catch (e) {
+    throw new Error(`can't unzip: ${e.message}`);
+  }
+}
+
 test("an archive holds the binary, executable, under a directory named for the package, version and target, the same bytes each time", () => {
   const binary = new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 1, 2, 3]);
-  const packed = archive("app", "1.2.0", "x86_64-unknown-linux-musl", binary.slice());
-  const files = untar(new Uint8Array(gunzipSync(packed.slice())), 1 << 20);
+  const packed = pack(binary.slice());
+  const raw = gunzip(packed.slice());
+  const files = untar(raw.slice(), 1 << 20);
   is(files.map((f) => f.path).join(","), "app-1.2.0-x86_64-unknown-linux-musl/app", "the path inside");
-  is(`${files[0]!.executable}`, "true", "executable");
+  is(Array.from(raw.slice(100, 107)).map((b) => String.fromCharCode(b as u16)).join(""), "0000755", "the mode in the entry's header");
   is(Array.from(files[0]!.data).join(","), Array.from(binary).join(","), "the binary's bytes");
-  is(Array.from(archive("app", "1.2.0", "x86_64-unknown-linux-musl", binary.slice())).join(","), Array.from(packed).join(","), "reproducible");
+  is(Array.from(pack(binary.slice())).join(","), Array.from(packed).join(","), "reproducible");
   is(archiveName("app", "1.2.0", "aarch64-apple-darwin"), "app-1.2.0-aarch64-apple-darwin", "the name");
 });
 
@@ -31,7 +48,7 @@ test("a musl target is built static and a macOS one as a release build, with the
 
 test("a target's own sysroot variable takes the place of FISH_SYSROOT for its build", () => {
   is(sysrootVariable("x86_64-unknown-linux-musl"), "FISH_SYSROOT_X86_64_UNKNOWN_LINUX_MUSL", "the variable's name");
-  const env = { PATH: "/bin", FISH_SYSROOT: "/any", FISH_SYSROOT_X86_64_UNKNOWN_LINUX_MUSL: "/musl" };
+  const env: { [name: string]: string } = { PATH: "/bin", FISH_SYSROOT: "/any", FISH_SYSROOT_X86_64_UNKNOWN_LINUX_MUSL: "/musl" };
   is(buildEnv("x86_64-unknown-linux-musl", env).FISH_SYSROOT!, "/musl", "its own");
   is(buildEnv("aarch64-unknown-linux-musl", env).FISH_SYSROOT!, "/any", "the shared one");
   is(buildEnv("aarch64-unknown-linux-musl", env).PATH!, "/bin", "the rest kept");

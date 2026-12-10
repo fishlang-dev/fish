@@ -1,9 +1,8 @@
 // `fishc explore`: the IR and assembly kept for a file and linked to its spans, the drops read off
 // the IR, the page, and the command run as the native fishc.
-import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { exploredAsm, exploredIr, explorePage, type AsmLine, type IrLine } from "../../src/explore.fsh";
-import { fishc, ran, removed, same, scratch } from "./support.fsh";
+import { fishc, ran, read, removed, same, scratch, write } from "./support.fsh";
 
 const IR = `define internal void @"fsh.main"() uwtable {
 entry:
@@ -110,9 +109,9 @@ test("explore's page holds the source, events and code as data a closing script 
 
 test("fishc explore --out writes the page with the file's IR, assembly, moves and drops", () => {
   const dir = scratch("fish-explore-");
-  writeFileSync(join(dir, "main.fsh"), `function main() {\n  const a = "hi" + String(1);\n  const b = a;\n  console.log(b);\n}\n`);
+  write(join(dir, "main.fsh"), `function main() {\n  const a = "hi" + String(1);\n  const b = a;\n  console.log(b);\n}\n`);
   ran(fishc(dir, ["explore", "main.fsh", "--out", "page.html"]), 0, "", "", "--out");
-  const page = readFileSync(join(dir, "page.html"), "utf8");
+  const page = read(join(dir, "page.html"));
   assert(page.includes(`define internal void @\\"fsh.main\\"`) && page.includes(`"asm":[[`) && page.includes(`"kind":"move"`) && page.includes("is dropped here"), `the page: ${page}`);
   ran(fishc(dir, ["explore"]), 2, "", "usage: fishc explore <file.fsh> [--port <n>] [--release] [--out <page.html>]\n", "no file");
   ran(fishc(dir, ["explore", "main.fsh", "--port", "x"]), 2, "", "fishc explore: '--port x' isn't a port; give one from 0 to 65535, 0 for any free one\n", "a bad port");

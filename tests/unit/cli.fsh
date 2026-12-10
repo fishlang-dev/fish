@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { indented } from "../../src/main.fsh";
 import { explain } from "../../src/codes.fsh";
 import { COMMANDS, completionScript, flagsOf, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
-import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, type Ran } from "./support.fsh";
+import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, write, type Ran } from "./support.fsh";
 
 // Runs the native fishc with `args` in `cwd`, without the variables that decide whether output is
 // coloured, and with `vars`, each `NAME=value`, set.
@@ -235,7 +235,7 @@ test("fishc run <name> runs the script fish.toml names, in the package's directo
   ran(fishcIn(p, ["run", "hello"]), 0, "from hello.fsh\n", "", "a file of the script's name");
   ran(fishcIn(p, ["run", "--", "where"]), 0, "where\n", "", "a name after --, passed to the program");
   ran(fishcIn(p, ["run", "other", "x"]), 0, "other,x\n", "", "a name no script has, passed to the program");
-  writeFileSync(join(p, "fish.toml"), `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = 3\n`);
+  write(join(p, "fish.toml"), `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = 3\n`);
   const bad = fishcIn(p, ["run", "where"]);
   assert(bad.code === 1 && bad.err.includes("fish.toml:5:9: error[E0905]: a script is the shell command"), `stderr: ${bad.err}`);
   removed(root);

@@ -100,14 +100,10 @@ function refusedAt(src: string, path: string): string {
 // Each migration hint for `src` as a `.ts` file named `name`, as its code, source and severity
 // and the line it starts on, sorted.
 function portingHints(dir: string, name: string, src: string): string {
-  try {
-    let found: string[] = [];
-    for (const d of migrationDiagnostics(file(dir, name, src), src)) found.push(`${d.code} ${d.source} ${d.severity} ${d.range.start.line}`);
-    found.sort();
-    return found.join("\n");
-  } catch (e) {
-    return `(threw: ${e.message})`;
-  }
+  let found: string[] = [];
+  for (const d of migrationDiagnostics(file(dir, name, src), src)) found.push(`${d.code} ${d.source} ${d.severity} ${d.range.start.line}`);
+  found.sort();
+  return found.join("\n");
 }
 
 test("a .ts file's migration hints are the lint's hits and the survey's other findings, each at its line", () => {
@@ -117,7 +113,7 @@ test("a .ts file's migration hints are the lint's hits and the survey's other fi
   for (const want of ["A1 fish lint 3 1", "A3 fish lint 3 2", "R1 fish lint 2 2", "collections fish survey 2 3"]) assert(got.includes(want), `expected ${want} among:\n${got.join("\n")}`);
   same(portingHints(dir, "quiet.ts", "export const n = 1;\n"), "", "a file with nothing to change");
   same(portingHints(dir, "types.d.ts", "declare var x: number;\n"), "", "a declaration file");
-  same(portingHints(dir, "broken.ts", "export const = ;\n").split(" ")[2] ?? "", "1", "an unparsable file's error severity");
+  same(portingHints(dir, "broken.ts", "export const = ;\n").split(" ")[2]!, "1", "an unparsable file's error severity");
   removed(dir);
 });
 
