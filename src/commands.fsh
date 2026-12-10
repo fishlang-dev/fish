@@ -41,6 +41,7 @@ export const COMMANDS: Command[] = [
   { name: "compare", summary: "run a TypeScript program under Bun and its Fish port alike, and compare what each prints and exits with", usage: ["fishc compare <original.ts> <port.fsh> [-- <args>...]"] },
   { name: "unused", summary: "list a package's files, exports and dependencies its entry points never reach", usage: ["fishc unused [<dir>] [--json]"] },
   { name: "explain", summary: "explain an error code", usage: ["fishc explain <code>"] },
+  { name: "ownership-diff", summary: "show the ownership changes between two commits: borrow modes, clones, new moves", usage: ["fishc ownership-diff <base> <head> [<file.fsh>] [--json]"] },
   { name: "explain-borrows", summary: "show where ownership moves and lends values, line by line", usage: ["fishc explain-borrows <file.fsh> [--fn <name> | --line <start>[-<end>]] [--json | --html]"] },
   { name: "learn", summary: "work through the exercises that teach Fish", usage: ["fishc learn [hint] [--check]"] },
   { name: "doc", summary: "write HTML documentation for a package", usage: ["fishc doc [<file.fsh>] [-o <dir>]"] },
