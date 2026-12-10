@@ -555,6 +555,16 @@ void fsh_rt_js_set(fsh_js *object, fsh_str *key, fsh_js *part, const char *where
   fsh_js_leave();
 }
 
+// Writes an element of a JS value, giving up the value's box; writing to undefined or null
+// throws, as a setter may.
+void fsh_rt_js_set_at(fsh_js *object, int64_t i, fsh_js *part, const char *where) {
+  JSContext *cx = fsh_js_enter_at(where);
+  int done = JS_SetPropertyInt64(cx, object->value, i, JS_DupValue(cx, part->value));
+  fsh_js_drop(cx, part);
+  if (done < 0) fsh_js_throw(cx, where);
+  fsh_js_leave();
+}
+
 // new of a JS class, giving up its box and every argument's.
 fsh_js *fsh_rt_js_new(fsh_js *made, int64_t argc, fsh_js **argv, const char *where) {
   JSContext *cx = fsh_js_enter_at(where);

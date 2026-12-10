@@ -218,6 +218,43 @@ test("JsValues are narrowed and read", () => {
   removed(dir);
 }, { timeout: 30_000 });
 
+function writing(): string {
+  return `import { evaluate } from "std:engine";
+
+function main() {
+  const o = evaluate("export default { list: [1, 2] };");
+  o.set("name", "fish");
+  o.set("point", { x: 1, y: 2.5 });
+  o.set("flag", true);
+  const list = o.get("list");
+  list.setAt(0, "first");
+  list.setAt(3, 4);
+  const made = JsValue.from([1, 2, 3]);
+  o.set("made", made);
+  const text = JsValue.from("text");
+  if (typeof text === "string") console.log(text.length);
+  const name = o.get("name");
+  if (typeof name === "string") console.log(name);
+  const y = o.get("point").get("y");
+  if (typeof y === "number") console.log(y);
+  const first = list.at(0);
+  if (typeof first === "string") console.log(first);
+  const length = list.get("length");
+  if (typeof length === "number") console.log(length);
+  const two = o.get("made").at(1);
+  if (typeof two === "number") console.log(two);
+  console.log(o.has("flag"), list.at(2) === undefined);
+}
+`;
+}
+
+// Properties and elements written, and Fish values turned into JS values, each box freed.
+test("JsValues are written", () => {
+  const dir = scratch("fish-engine-");
+  sameRun(sanitized(join(dir, "writing.fsh"), writing()), "4\nfish\n2.5\nfirst\n4\n2\ntrue true\n", "writing");
+  removed(dir);
+}, { timeout: 30_000 });
+
 // Builds `src` as `file` within a session allowing the test hook, into `file`.out.
 async function hookBuilt(file: string, src: string): Promise<void> {
   write(file, src);
@@ -255,17 +292,21 @@ test("refused", () => {
   const cases: [string, string][] = [
     ["const v = evaluate(''); console.log(v.a);", "a 'JsValue' could be anything, as an 'unknown' could, so it has no property 'a' to use; read one with 'v.get(\"a\")'"],
     ["const v = evaluate(''); const x = v[0];", "a 'JsValue' could be anything, as an 'unknown' could, so its elements are read with 'at': 'v.at(i)'"],
-    ["const v = evaluate(''); v.push(1);", "a 'JsValue' has no method 'push': its own are 'get', 'at' and 'has', and it is narrowed with 'typeof' to read it"],
+    ["const v = evaluate(''); v.push(1);", "a 'JsValue' has no method 'push': its own are 'get', 'at', 'has', 'set' and 'setAt', and it is narrowed with 'typeof' to read it"],
     ["const v = evaluate(''); const x = v.get(1);", "'get' takes a key, as a 'string', not 'i64'"],
     ["const v = evaluate(''); const x = v.at();", "'at' takes an index, as an 'i64'"],
     ["const v = evaluate(''); const x = typeof v === 'nope';", "'typeof' can only be compared with \"number\", \"boolean\", \"string\", \"object\", \"undefined\", \"function\", \"bigint\", \"symbol\" here"],
     ["const v = evaluate(''); if (typeof v === 'string') { const o = { v }; }", "'v' is read out of JS as a 'string' here; write 'v: v'"],
     ["const v = evaluate(''); const u: JsValue | string = v; const s = typeof u === 'string';", "'typeof' can't tell what a 'JsValue' in a union holds yet; test the 'JsValue' on its own"],
-    ["const v = evaluate(''); const xs: (JsValue | string)[] = [v, 's']; const ys: JsValue[] = xs;", "turning a Fish value into a JS value isn't supported yet, outside a call or a write that gives it to JS; a 'JsValue' or a package's object comes only from JS"],
+    ["const v = evaluate(''); const xs: (JsValue | string)[] = [v, 's']; const ys: JsValue[] = xs;", "a Fish value becomes a JS value only where a call or a write gives it to JS, or through 'JsValue.from(value)'; a package's object comes only from JS"],
     ["const v = evaluate(''); if (typeof v === 'string') { const r: Ref<string> = v; }", "'r' would keep borrowing what 'v' gives here, which is read out of JS anew at each use"],
-    ["const v = evaluate(''); v.x = 1;", "writing a JS value's properties isn't supported yet; a 'JsValue' is read with 'get'"],
-    ["const v = evaluate(''); v[0] = 1;", "writing a JS value's elements isn't supported yet; a 'JsValue' is read with 'at'"],
+    ["const v = evaluate(''); v.x = 1;", "a 'JsValue' could be anything, as an 'unknown' could, so its properties are written with 'set': 'v.set(\"x\", value)'"],
+    ["const v = evaluate(''); v[0] = 1;", "a 'JsValue' could be anything, as an 'unknown' could, so its elements are written with 'setAt': 'v.setAt(i, value)'"],
     ["const v = evaluate(''); const g = v.get;", "'get' is a method of a 'JsValue'; call it, as in 'v.get(...)'"],
+    ["const v = evaluate(''); v.set('x');", "'set' takes a key, as a 'string', then the value to write, as in 'v.set(\"name\", value)'"],
+    ["const v = evaluate(''); v.setAt('0', 1);", "'setAt' takes an index, as an 'i64', not 'string'"],
+    ["const v = JsValue.make(1);", "'JsValue' has no static 'make': 'JsValue.from(value)' turns a Fish value into one"],
+    ["const v = JsValue.from();", "'JsValue.from' takes the one value to turn into a JS value"],
   ];
   const dir = scratch("fish-engine-");
   let failed: string[] = [];

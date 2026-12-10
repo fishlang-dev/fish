@@ -1409,8 +1409,8 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   private jsProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): Type {
     if (this.typing().rec(t).of === "void") {
-      if (this.ctx.exprsState.writing === e.id) throw catalogued("E1005", "expr.jsValueWrite", [], e.start, e.end);
-      if (["get", "at", "has"].includes(e.name)) throw catalogued("E1005", "expr.jsValueMethod", [e.name, this.receivers().placeText(e)], e.start, e.end);
+      if (this.ctx.exprsState.writing === e.id) throw catalogued("E1005", "expr.jsValueWrite", [e.name, this.receivers().placeText(e.object)], e.start, e.end);
+      if (["get", "at", "has", "set", "setAt"].includes(e.name)) throw catalogued("E1005", "expr.jsValueMethod", [e.name, this.receivers().placeText(e)], e.start, e.end);
       throw catalogued("E1005", "expr.jsValueProperty", [e.name, this.receivers().placeText(e.object)], e.start, e.end);
     }
     const shape = this.typing().jsShape(t);
@@ -1453,6 +1453,7 @@ export class Interop<C extends Context> {
   /** @throws {CompileError} */
   private jsAccessor(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
+    if (name === "set" || name === "setAt") return this.jsWrite(e, name);
     const takes: Type | undefined = name === "get" || name === "has" ? "string" : name === "at" ? "i64" : undefined;
     if (takes === undefined) throw catalogued("E1005", "expr.jsValueNoMethod", [name], callee.start, callee.end);
     if (e.args.length !== 1) throw catalogued("E0504", takes === "i64" ? "expr.jsValueIndexArg" : "expr.jsValueKeyArg", [name], e.start, e.end);
@@ -1461,6 +1462,34 @@ export class Interop<C extends Context> {
     this.ctx.coerceAs(e.args[0]!, given, takes, takes === "i64" ? "expr.jsValueIndexType" : "expr.jsValueKeyType", [name]);
     this.ctx.tables().jsAccessors.addId(e.id);
     return { type: name === "has" ? "boolean" : this.ctx.tables().typing.blockType("JsValue"), what: `'${name}'` };
+  }
+
+  // `v.set(key, value)` and `v.setAt(i, value)` write a property or an element of a JsValue, the
+  // value going to JS as a package's `any` parameter takes it.
+  /** @throws {CompileError} */
+  private jsWrite(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
+    const takes: Type = name === "set" ? "string" : "i64";
+    if (e.args.length !== 2 || e.args[0]!.kind === "spread") throw catalogued("E0504", name === "set" ? "expr.jsValueSetArgs" : "expr.jsValueSetAtArgs", [], e.start, e.end);
+    this.ctx.expect(e.args[0]!, takes);
+    const given = this.ctx.value(e.args[0]!);
+    this.ctx.coerceAs(e.args[0]!, given, takes, takes === "i64" ? "expr.jsValueIndexType" : "expr.jsValueKeyType", [name]);
+    const js = this.ctx.tables().typing.blockType("JsValue");
+    this.jsArg(e.args[1]!, js);
+    this.ctx.tables().jsCrossings.addId(e.id);
+    this.ctx.tables().jsAccessors.addId(e.id);
+    return { type: "void", what: `'${name}'` };
+  }
+
+  // `JsValue.from(value)`: a Fish value turned into a new JS value, as a package's `any`
+  // parameter takes it.
+  /** @throws {CompileError} */
+  jsFrom(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (callee.name !== "from") throw catalogued("E0502", "expr.jsValueNoStatic", [callee.name], callee.start, callee.end);
+    if (e.args.length !== 1) throw catalogued("E0504", "expr.jsValueFromArgs", [], e.start, e.end);
+    const js = this.ctx.tables().typing.blockType("JsValue");
+    this.jsArg(e.args[0]!, js);
+    this.ctx.tables().jsCrossings.addId(e.id);
+    return { type: js, what: "'JsValue.from'" };
   }
 
   // A JS handle's method, called with its declared parameters.
