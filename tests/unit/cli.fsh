@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { indented } from "../../src/main.fsh";
+import { explain } from "../../src/codes.fsh";
 import { COMMANDS, completionScript, flagsOf, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
 import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, type Ran } from "./support.fsh";
 
@@ -74,7 +75,7 @@ test("a package's entry and its errors are found through the manifest", () => {
   const gone = dir(root, "gone", [["fish.toml", `[package]\nname = "gone"\nversion = "1.0.0"\nentry = "src/app.fsh"\n`]]);
   same(firstLine(fishcIn(gone, ["build"]).err), `fish.toml:4:9: error[E0905]: the entry 'src/app.fsh' doesn't exist; create it, or name another with entry = "..."`, "a missing entry");
   const typo = dir(root, "typo", [["fish.toml", `[package]\nname = "typo"\nverison = "1.0.0"\n`]]);
-  same(firstLine(fishcIn(typo, ["build"]).err), "fish.toml:3:1: error[E0905]: [package] has no key 'verison'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable", "a misspelled key");
+  same(firstLine(fishcIn(typo, ["build"]).err), "fish.toml:3:1: error[E0905]: [package] has no key 'verison'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, links", "a misspelled key");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -224,6 +225,22 @@ test("fishc check checks a file or package without building, exiting 1 on an err
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc run <name> runs the script fish.toml names, in the package's directory, unless <name>.fsh is there", () => {
+  const root = scratch("fish-cli-");
+  const program = `import { argv } from "node:process";\nfunction main() {\n  console.log(argv().slice(2).join(","));\n}\n`;
+  const manifest = `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = "basename \\"$PWD\\"; echo"\nfails = "exit 7"\nhello = "echo from the script"\n`;
+  const p = dir(root, "scripted", [["fish.toml", manifest], ["src/main.fsh", program], ["hello.fsh", `function main() { console.log("from hello.fsh"); }\n`], ["sub/keep", ""]]);
+  ran(fishcIn(join(p, "sub"), ["run", "where", "a b", "c"]), 0, "scripted\na b c\n", "$ basename \"$PWD\"; echo\n", "a script, from below the package, with arguments");
+  ran(fishcIn(p, ["run", "fails"]), 7, "", "$ exit 7\n", "a script's exit code");
+  ran(fishcIn(p, ["run", "hello"]), 0, "from hello.fsh\n", "", "a file of the script's name");
+  ran(fishcIn(p, ["run", "--", "where"]), 0, "where\n", "", "a name after --, passed to the program");
+  ran(fishcIn(p, ["run", "other", "x"]), 0, "other,x\n", "", "a name no script has, passed to the program");
+  writeFileSync(join(p, "fish.toml"), `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = 3\n`);
+  const bad = fishcIn(p, ["run", "where"]);
+  assert(bad.code === 1 && bad.err.includes("fish.toml:5:9: error[E0905]: a script is the shell command"), `stderr: ${bad.err}`);
+  removed(root);
+}, { timeout: 30_000 });
+
 test("fishc run builds and runs a program with its arguments and exit code", () => {
   const root = scratch("fish-cli-");
   const program = `import { argv, exit } from "node:process";\nfunction main() {\n  const args = argv();\n  console.log(args.slice(2).join(","));\n  if (args.length > 3) exit(3);\n}\n`;
@@ -253,7 +270,24 @@ test("--comptime-depth and --comptime-steps raise or lower comptime's limits, an
   removed(root);
 }, { timeout: 60_000 });
 
-test("fishc explain prints a code's explanation, and refuses a code that isn't one", () => {
+test("fishc build --trace-comptime shows each comptime call and macro expansion as a tree or JSON, filtered by name", () => {
+  const root = scratch("fish-cli-");
+  const program = `macro function withDouble(input: AstStmt): Ast[] {\n  return [input, quote\`function \${ident("double")}(n: i64): i64 { return n * 2; }\`];\n}\nfunction fib(n: i64): i64 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n@withDouble function one(): i64 { return 1; }\nfunction main() { console.log(comptime fib(3), double(one())); }\n`;
+  const p = dir(root, "traced", [["main.fsh", program]]);
+  const tree = fishcIn(p, ["build", "--trace-comptime", "main.fsh"]);
+  assert(tree.code === 0, `tree: code ${tree.code}, stderr: ${tree.err}`);
+  for (const line of ["comptime trace:", "\n@withDouble on one -> ", "\nfib(3) -> 2  (main.fsh:6:", "\n  fib(2) -> 1  (main.fsh:4:", "\n    fib(0) -> 0  (main.fsh:4:", "\n  fib(1) -> 1  (main.fsh:4:"]) assert(tree.err.includes(line), `tree lacks '${line}': ${tree.err}`);
+  assert(tree.err.split("\n").some((l) => l.startsWith("@withDouble on one -> ") && l.includes("double")), `the expansion's result: ${tree.err}`);
+  const filtered = fishcIn(p, ["build", "--trace-comptime", "--trace-filter", "fib", "main.fsh"]);
+  assert(filtered.code === 0 && filtered.err.includes("\nfib(3) -> 2") && !filtered.err.includes("withDouble"), `filtered: code ${filtered.code}, stderr: ${filtered.err}`);
+  const json = fishcIn(p, ["build", "--trace-comptime", "--trace-format", "json", "--trace-filter", "fib", "main.fsh"]);
+  assert(json.code === 0 && json.out.startsWith(`[{"kind":"call","name":"fib","at":"main.fsh:6:`) && json.out.includes(`"args":["3"],"result":"2","threw":false,"calls":[{"kind":"call","name":"fib"`), `json: code ${json.code}, stdout: ${json.out}`);
+  const alone = fishcIn(p, ["build", "--trace-filter", "fib", "main.fsh"]);
+  assert(alone.code !== 0 && alone.err.includes("give '--trace-comptime' too"), `filter alone: code ${alone.code}, stderr: ${alone.err}`);
+  removed(root);
+}, { timeout: 120_000 });
+
+test("fishc explain prints a code's explanation, lists every code with none, and refuses a code that isn't one", () => {
   const root = scratch("fish-cli-");
   const explained = fishcIn(root, ["explain", "e0201"]);
   assert(explained.code === 0, `exited with ${explained.code}`);
@@ -261,7 +295,11 @@ test("fishc explain prints a code's explanation, and refuses a code that isn't o
   same(explained.err, "", "stderr");
   assert(explained.out.includes("In TypeScript, both names would refer to the same object"), `stdout: ${explained.out}`);
   ran(fishcIn(root, ["explain", "E9999"]), 2, "", "fishc explain: 'E9999' isn't an error code; a code looks like E0201 or W0001, as an error shows it\n", "an unknown code");
-  same(fishcIn(root, ["explain"]).err, "usage: fishc explain <code>\n", "no code");
+  const listed = fishcIn(root, ["explain"]);
+  assert(listed.code === 0, `exited with ${listed.code}`);
+  same(firstLine(listed.out), "E0001: syntax error", "the listing's first code");
+  assert(listed.out.includes("\nE0201: use of a moved value\n"), `stdout: ${listed.out}`);
+  same(fishcIn(root, ["explain", "E0201", "E0202"]).err, "usage: fishc explain [<code>]\n", "two codes");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -297,6 +335,21 @@ test("a failed build ends with one line naming fishc explain for its first error
   const hint = "help: run 'fishc explain E0101' to learn more about E0101";
   assert(built.err.endsWith(`previous errors\n\n${hint}\n`), `stderr: ${built.err}`);
   same(`${built.err.split(hint).length - 1}`, "1", "the hint's count");
+  removed(root);
+}, { timeout: 30_000 });
+
+test("fishc build --explain follows each error with its code's explanation, once per code", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "explained", [["main.fsh", `function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const s: string = 1;\n  console.log(a());\n}\n`]]);
+  const built = fishcIn(p, ["build", "main.fsh", "--explain"]);
+  assert(built.code === 1, `exited with ${built.code}`);
+  const text = explain("E0101")!;
+  same(`${built.err.split(text).length - 1}`, "1", "the explanation's count");
+  const [first, second] = built.err.split(`\n\n${text}\n\n`);
+  assert(first!.startsWith("main.fsh:2:10: error[E0101]") && !first!.includes("main.fsh:5:"), `before the explanation: ${built.err}`);
+  assert(second!.startsWith("main.fsh:5:21: error[E0101]") && second!.endsWith("previous errors\n"), `after the explanation: ${built.err}`);
+  assert(!built.err.includes("help: run 'fishc explain"), `stderr: ${built.err}`);
+  ran(fishcIn(p, ["check", "main.fsh", "--explain"]), 2, "", "fishc: '--explain' follows each of a build's errors with its explanation; 'fishc check' takes no '--explain', and 'fishc explain <code>' explains one code\n", "a check");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -554,7 +607,7 @@ test("completions read each command's flags from its usage lines", () => {
   same(flagsOf("explain-borrows").join(" "), "--fn --line --json --html", "explain-borrows");
   same(flagsOf("fmt").join(" "), "-p --check --exclude", "fmt, whose '-' reads stdin");
   same(flagsOf("run").slice(0, 3).join(" "), "--release --overflow-checks -g", "run, whose '--' passes the program's arguments");
-  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip -u --update --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --coverage --coverage-reporter --mutate -g -o", "test");
+  same(flagsOf("test").join(" "), "-p --release --offline --timeout --jobs --shard --repeat --failed --fail-on-skip --bail --shuffle -u --update --no-doc --seed --sim --seeds --show-output --comptime-steps --comptime-depth --watch --interpret --check-unsafe --coverage --coverage-reporter --mutate -g -o", "test");
   assert(flagsOf("build").includes("--panic") && flagsOf("build").includes("--pgo-instrument") && flagsOf("build").includes("--mobile"), `build: ${flagsOf("build").join(" ")}`);
   assert(completionScript("powershell") === undefined, "a shell with no script");
 }, { timeout: 30_000 });

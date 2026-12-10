@@ -218,22 +218,306 @@ function g(x: string): string;
 function g(x: i64 | string): string { return ""; }
 function main() { const xs = [1]; g(...xs); }
 // case: overload_async
-// error: overloads of async functions and generators are not supported yet
-async function f(x: i64): Promise<string>;
-async function f(x: i64): Promise<string> { return ""; }
+// expect: hi! 42
+// expect: log 3
+// expect: log x
+// expect: 0 1 2 | 2 3 4
+// expect: 5 | 1 2
+// Async functions and generators: an async signature's Promise gives the narrowed awaited value,
+// and a generator signature hands on the implementation's generator. Signatures may be written
+// with or without `async`, as TypeScript's are without `*`.
+async function f(x: string): Promise<string>;
+function f(x: i64): Promise<i64>;
+async function f(x: string | i64): Promise<string | i64> {
+  if (typeof x === "string") return x + "!";
+  return x * 2;
+}
+function log(x: i64): Promise<void>;
+function log(x: string): Promise<void>;
+async function log(x: i64 | string): Promise<void> {
+  if (typeof x === "string") console.log("log " + x);
+  else console.log("log", x);
+}
+function range(end: i64): Generator<i64>;
+function range(start: i64, end: i64): Generator<i64>;
+function* range(a: i64, b: i64 = -1): Generator<i64> {
+  let lo = 0;
+  let hi = a;
+  if (b >= 0) {
+    lo = a;
+    hi = b;
+  }
+  for (let i = lo; i < hi; i++) yield i;
+}
+function ticks(n: i64): AsyncGenerator<i64>;
+function ticks(s: string): AsyncGenerator<i64>;
+async function* ticks(x: i64 | string): AsyncGenerator<i64> {
+  if (typeof x === "string") {
+    yield x.length;
+  } else {
+    yield x;
+    yield x + 1;
+  }
+}
+function joined(g: Generator<i64>): string {
+  let parts: string[] = [];
+  for (const v of g) parts.push(`${v}`);
+  return parts.join(" ");
+}
+async function main(): Promise<void> {
+  const a: string = await f("hi");
+  const b: i64 = await f(21);
+  console.log(a, b);
+  await log(3);
+  await log("x");
+  console.log(joined(range(3)), "|", joined(range(2, 5)));
+  let got: string[] = [];
+  for await (const v of ticks("hello")) got.push(`${v}`);
+  got.push("|");
+  for await (const v of ticks(1)) got.push(`${v}`);
+  console.log(got.join(" "));
+}
+// case: overload_async_methods
+// expect: #7 3
+// expect: 7 8 | 3
+// Async and generator methods, their signatures written with and without the modifier.
+class Store {
+  async get(k: i64): Promise<string>;
+  get(k: string): Promise<i64>;
+  async get(k: i64 | string): Promise<string | i64> {
+    if (typeof k === "string") return k.length;
+    return `#${k}`;
+  }
+  items(n: i64): Generator<i64>;
+  items(s: string): Generator<i64>;
+  *items(x: i64 | string): Generator<i64> {
+    if (typeof x === "string") {
+      yield x.length;
+    } else {
+      yield x;
+      yield x + 1;
+    }
+  }
+  static make(n: i64): Promise<Store>;
+  static make(s: string): Promise<Store>;
+  static async make(x: i64 | string): Promise<Store> {
+    return new Store();
+  }
+}
+async function main(): Promise<void> {
+  const s = await Store.make(1);
+  const a: string = await s.get(7);
+  const b: i64 = await s.get("abc");
+  console.log(a, b);
+  let got: string[] = [];
+  for (const v of s.items(7)) got.push(`${v}`);
+  got.push("|");
+  for (const v of s.items("abc")) got.push(`${v}`);
+  console.log(got.join(" "));
+}
+// case: overload_async_return_type
+// error: an async function's return type is 'Promise<T>', the type of what it gives once awaited
+function f(x: i64): string;
+async function f(x: i64 | string): Promise<string> { return ""; }
 function main() {}
 // case: overload_static_mixed
 // error: the overload signatures of 'm' have to be static or not as its implementation is
 class A { static m(x: i64): i64; m(x: i64 | string): i64 { return 1; } }
 function main() {}
 // case: overload_constructor
-// error: constructor overloads are not supported yet
-class A { constructor(x: i64); constructor(x: i64 | string) {} }
+// expect: 3 3
+// expect: 7 0
+// expect: 1 2
+// A class's constructor signatures choose at each `new`; the implementation runs for every one.
+class Point {
+  x: i64;
+  y: i64;
+  constructor(text: string);
+  constructor(x: i64, y: i64);
+  constructor(a: string | i64, b?: i64) {
+    if (typeof a === "string") {
+      this.x = a.length;
+      this.y = a.length;
+    } else {
+      this.x = a;
+      this.y = b ?? 0;
+    }
+  }
+}
+function main() {
+  const p = new Point("abc");
+  console.log(p.x, p.y);
+  const q = new Point(7, 0);
+  console.log(q.x, q.y);
+  const r = new Point(1, 2);
+  console.log(r.x, r.y);
+}
+// case: overload_constructor_generic
+// expect: 5
+// expect: 9
+class Box<T> {
+  value: T;
+  constructor(value: T);
+  constructor(value: T, again: T);
+  constructor(value: T, again?: T) {
+    this.value = again ?? value;
+  }
+}
+function main() {
+  console.log(new Box(5).value);
+  console.log(new Box<i64>(1, 9).value);
+}
+// case: overload_constructor_super
+// expect: named 3
+// expect: plain 0
+// expect: named 5
+// A derived class's `super(...)`, and `new` of one with no constructor, take the base's signatures.
+class Base {
+  label: string;
+  n: i64;
+  constructor();
+  constructor(label: string, n: i64);
+  constructor(label?: string, n?: i64) {
+    this.label = label ?? "plain";
+    this.n = n ?? 0;
+  }
+}
+class Named extends Base {
+  constructor(n: i64) {
+    super("named", n);
+  }
+}
+class Plain extends Base {}
+function main() {
+  const a = new Named(3);
+  console.log(a.label, a.n);
+  const b = new Plain();
+  console.log(b.label, b.n);
+  const c = new Plain("named", 5);
+  console.log(c.label, c.n);
+}
+// case: overload_constructor_no_match
+// error: no overload of 'new A' takes (boolean); its overloads are (x: i64), (x: string)
+class A {
+  constructor(x: i64);
+  constructor(x: string);
+  constructor(x: i64 | string | boolean) {}
+}
+function main() { new A(true); }
+// case: overload_constructor_implementation_hidden
+// error: no overload of 'new A' takes (); its overloads are (x: i64)
+class A {
+  constructor(x: i64);
+  constructor(x?: i64) {}
+}
+function main() { new A(); }
+// case: overload_constructor_super_no_match
+// error: no overload of 'new A' takes (string); its overloads are (x: i64)
+class A {
+  constructor(x: i64);
+  constructor(x: i64 | string) {}
+}
+class B extends A {
+  constructor() { super("no"); }
+}
+function main() { new B(); }
+// case: overload_constructor_derived_no_match
+// error: no overload of 'new A' takes (string); its overloads are (x: i64)
+class A {
+  constructor(x: i64);
+  constructor(x: i64 | string) {}
+}
+class B extends A {}
+function main() { new B("no"); }
+// case: overload_constructor_after
+// error: a constructor overload signature comes before the implementation, not after it
+class A {
+  constructor(x: i64 | string) {}
+  constructor(x: i64);
+}
+function main() {}
+// case: overload_constructor_missing
+// error: constructor overload signatures need an implementation after them
+class A {
+  constructor(x: i64);
+  constructor(x: string);
+}
+function main() {}
+// case: overload_constructor_property
+// error: a parameter property belongs in the constructor's implementation, not an overload signature
+class A {
+  constructor(private x: i64);
+  constructor(x: i64) {}
+}
+function main() {}
+// case: overload_constructor_default
+// error: an overload signature can't give a parameter a default; give it in the implementation
+class A {
+  constructor(x: i64 = 1);
+  constructor(x: i64) {}
+}
 function main() {}
 // case: overload_interface
-// error: 'f' is declared twice in interface 'I'; method overloads in interfaces aren't supported yet, so give each signature its own name
+// expect: 3 a! 5 b! 7 c!
+// expect: 2
+// An interface's method with several signatures, satisfied by a class's matching overloads and
+// called through a Dyn, a type parameter bounded by it and a parameter typed by it.
+interface I {
+  f(x: i64): i64;
+  f(x: string): string;
+}
+class C {
+  f(x: i64): i64;
+  f(x: string): string;
+  f(x: i64 | string): i64 | string {
+    if (typeof x === "string") return x + "!";
+    return x + 1;
+  }
+}
+interface Counter {
+  bump(this: Mut<this>, by: i64): i64;
+  bump(this: Mut<this>, by: string): i64;
+}
+class Hits {
+  n: i64 = 0;
+  bump(by: i64): i64;
+  bump(by: string): i64;
+  bump(this: Mut<this>, by: i64 | string): i64 { this.n += typeof by === "string" ? 1 : by; return this.n; }
+}
+function bounded<T extends I>(x: T): string {
+  const n: i64 = x.f(4);
+  const s: string = x.f("b");
+  return `${n} ${s}`;
+}
+function typed(x: I): string {
+  const n: i64 = x.f(6);
+  const s: string = x.f("c");
+  return `${n} ${s}`;
+}
+function main() {
+  const d: Dyn<I> = new C();
+  const n: i64 = d.f(2);
+  const s: string = d.f("a");
+  console.log(n, s, bounded(new C()), typed(new C()));
+  let h: Dyn<Counter> = new Hits();
+  h.bump("x");
+  console.log(h.bump(1));
+}
+// case: overload_interface_missing
+// error: overload 1 of method 'f' is missing in type 'C' but required in type 'I'
+// A class's one method doesn't satisfy an interface's overloads, which need its own.
 interface I { f(x: i64): i64; f(x: string): string; }
-function main() {}
+class C { f(x: i64 | string): i64 | string { return x; } }
+function main() { const d: Dyn<I> = new C(); }
+// case: overload_interface_no_match
+// error: no overload of 'f' takes (boolean); its overloads are (i64): i64, (string): string
+interface I { f(x: i64): i64; f(x: string): string; }
+class C {
+  f(x: i64): i64;
+  f(x: string): string;
+  f(x: i64 | string): i64 | string { return x; }
+}
+function main() { const d: Dyn<I> = new C(); d.f(true); }
 // case: overload_literal_types
 // expect: one many 1 s
 // Numeric and boolean literal-type signatures are taken by a literal of their value.

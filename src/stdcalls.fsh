@@ -273,8 +273,9 @@ export class StdCalls<H extends CodegenHost> {
   }
 
   // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
-  // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void {
+  // is an array whose elements, of type `inner[0]`, are cloned in turn the same way, one level of
+  // nesting per entry, as `flat` does.
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type[]): void {
     const [lengthAt, dataAt, length, data, index] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.alloca("i64")];
     this.host.emit(`${lengthAt} = getelementptr ${ARRAY}, ptr ${from}, i32 0, i32 1`);
     this.host.emit(`${dataAt} = getelementptr ${ARRAY}, ptr ${from}, i32 0, i32 0`);
@@ -290,7 +291,7 @@ export class StdCalls<H extends CodegenHost> {
     this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
     this.host.startBlock(body);
     this.host.emit(`${slot} = getelementptr ${this.host.llvm(element)}, ptr ${data}, i64 ${i}`);
-    if (inner !== undefined) this.cloneAll(out, slot, inner, undefined);
+    if (inner.length > 0) this.cloneAll(out, slot, inner[0]!, inner.slice(1));
     else {
       const v = this.host.temp();
       this.host.emit(`${v} = load ${this.host.llvm(element)}, ptr ${slot}`);
@@ -829,7 +830,10 @@ export class StdCalls<H extends CodegenHost> {
       if (e.callee.kind === "member" && receiver !== undefined && receiver.kind === "generator" && receiver.async === true) {
         const made = this.host.temp();
         const get10 = this.host.cur().types.get(e)!;
-        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${this.host.receiver(e.callee.object, false)}, 1`;
+        const sent = receiver.sends !== undefined && e.args.length > 0 ? this.transfers().owned(e.args[0]!) : undefined;
+        const at = this.host.receiver(e.callee.object, false);
+        if (receiver.sends !== undefined) this.statements().sendInto(this.host.valueType(e.callee.object) as GeneratorType, at, sent);
+        const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${at}, 1`;
         this.host.emit(line22);
         return made;
       }

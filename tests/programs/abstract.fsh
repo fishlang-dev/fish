@@ -187,12 +187,88 @@ class Holder {
 function main() {}
 // error: 4:29: error[E0701]: 'Shape' is an abstract class
 // case: abstract_field
+// expect: 4 sides
+// expect: 3 sides
+// expect: 8 sides
+// expect: 6
+// An abstract field, supplied by a field, a parameter property or accessors, and read and
+// written by the base's code.
+abstract class Shape {
+  abstract sides: i64
+  count(): string { return `${this.sides} sides` }
+  double(this: Mut<this>) { this.sides = this.sides * 2 }
+}
+
+class Square extends Shape {
+  sides = 4
+}
+
+class Triangle extends Shape {
+  constructor(public sides: i64) { super() }
+}
+
+class Hexagon extends Shape {
+  #n = 6
+  get sides(): i64 { return this.#n }
+  set sides(v: i64) { this.#n = v }
+}
+
+function main() {
+  print(new Square().count())
+  print(new Triangle(3).count())
+  let s = new Square()
+  s.double()
+  print(s.count())
+  print(new Hexagon().sides)
+}
+// case: abstract_field_readonly
+// expect: hello Ada
+abstract class Named {
+  abstract readonly name: string
+  greet(): string { return `hello ${this.name}` }
+}
+
+class Person extends Named {
+  readonly name: string = "Ada"
+}
+
+function main() {
+  print(new Person().greet())
+}
+// case: abstract_field_missing
 abstract class Shape {
   abstract sides: i64
 }
 
+class Blob extends Shape {}
+
 function main() {}
-// error: 2:3: error[E0801]: abstract fields are not supported yet
+// error: 5:1: error[E0701]: class 'Blob' must implement the abstract field 'sides' of 'Shape'
+// case: abstract_field_initializer
+abstract class Shape {
+  abstract sides: i64 = 4
+}
+
+function main() {}
+// error: 2:3: error[E0701]: 'sides' can't have an initializer because it is marked abstract
+// case: abstract_field_untyped
+abstract class Shape {
+  abstract sides
+}
+
+function main() {}
+// error: 2:3: error[E0701]: 'sides' needs its type written, since it is abstract and has no initializer to infer it from
+// case: abstract_field_signature
+abstract class Shape {
+  abstract sides: i64
+}
+
+class Named extends Shape {
+  sides: string = "four"
+}
+
+function main() {}
+// error: 6:3: error[E0701]: 'sides' must be a 'i64', not a 'string', as 'Shape' declares it abstract
 // case: abstract_override_template
 // expect: 70 20
 // A subclass overriding a base method that calls an abstract member is reached through the
@@ -233,12 +309,95 @@ function main() {
   print(c.n)
 }
 // case: abstract_generic
-abstract class Source<T> {
-  abstract next(): T
+// expect: first ann
+// expect: first 3
+// expect: 2 found
+// A generic abstract class's instances each declare its abstract members, supplied by a generic
+// subclass and by one extending a concrete instance, and reached through the base's templates.
+abstract class Repo<T> {
+  abstract find(id: i64): T
+  abstract count(): usize
+  first(): T { return this.find(0) }
+  summary(): string { return `${this.count()} found` }
+}
+
+class ListRepo<T> extends Repo<T> {
+  constructor(public items: T[]) { super() }
+  find(id: i64): T { return this.items[id].clone() }
+  count(): usize { return this.items.length }
+}
+
+class Numbers extends Repo<i64> {
+  find(id: i64): i64 { return id + 3 }
+  count(): usize { return 2 }
+}
+
+function main() {
+  const names = new ListRepo<string>(["ann", "bob"])
+  print(`first ${names.first()}`)
+  print(`first ${new Numbers().first()}`)
+  print(new Numbers().summary())
+}
+// case: abstract_generic_signature
+abstract class Repo<T> {
+  abstract find(id: i64): T
+}
+
+class Words extends Repo<string> {
+  find(id: i64): i64 { return id }
+}
+
+function main() {
+  print(new Words().find(1))
+}
+// error: 6:3: error[E0701]: 'find' must return 'string', not 'i64', as 'Repo<string>' declares it abstract
+// case: abstract_generic_subclass_signature
+// A generic subclass's implementation is checked at its definition, against the base's instance.
+abstract class Repo<T> {
+  abstract find(id: i64): T
+}
+
+class Wrong<T> extends Repo<T> {
+  constructor(public v: T) { super() }
+  find(id: i64): string { return "x" }
 }
 
 function main() {}
-// error: 1:1: error[E0801]: generic abstract classes are not supported yet
+// error: 7:3: error[E0701]: 'find' must return
+// case: abstract_generic_method
+// expect: 2
+// expect: 4
+// expect: x
+// A generic abstract method is implemented by a generic method, whatever its type parameter is named.
+abstract class Boxer {
+  abstract wrap<U>(value: U): U[]
+  pair<U>(a: U, b: U): usize { return this.wrap(a).length + this.wrap(b).length }
+}
+
+class Single extends Boxer {
+  wrap<U>(value: U): U[] { return [value] }
+}
+
+class Double extends Boxer {
+  wrap<V>(value: V): V[] { return [value.clone(), value] }
+}
+
+function main() {
+  print(new Single().pair(1, 2))
+  print(new Double().pair("a", "b"))
+  print(new Single().wrap("x")[0])
+}
+// case: abstract_generic_method_type_params
+abstract class Boxer {
+  abstract wrap<U>(value: U): U[]
+}
+
+class Ints extends Boxer {
+  wrap(value: i64): i64[] { return [value] }
+}
+
+function main() {}
+// error: 6:3: error[E0701]: 'wrap' must take 1 type parameter(s), as 'Boxer' declares it abstract
 // case: abstract_generic_subclass
 // expect: area 9 x
 // expect: area 4 2

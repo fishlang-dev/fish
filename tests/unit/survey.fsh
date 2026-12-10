@@ -1,13 +1,14 @@
 // Each project is a fresh directory removed at the test's end, the CLI
 // is the native fishc, and an object Bun compares with toEqual is shown here as sorted lines or as
 // its JSON, so it prints in full when it differs.
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { formatRanking, rank, readPlan, stepsOf, type Curve, type Plan, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
-import { fishc, read, root, same, type Ran } from "./support.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatProfile, formatReadiness, formatReport, formatReportMarkdown, grade, profileRanking, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { fishc, fishcPath, read, root, same, text, type Ran } from "./support.fsh";
 
 function sample(): string {
   return join(root(), "tests", "survey", "sample");
@@ -161,7 +162,7 @@ test("import.meta is counted unless it reads a member Fish fixes while compiling
 
 test("the timer forms Fish doesn't take are counted, and the timers it does aren't", () => {
   countsAre("function main() {\n  setTimeout(f, 1);\n  const t = setInterval(f, 2, a, b);\n  clearTimeout(t);\n}\n", []);
-  countsAre("function main() {\n  setImmediate(f);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 3"]);
+  countsAre("function main() {\n  setImmediate(f);\n  setTimeout(f, 1).unref();\n  setTimeout(f, 1, a, b, c);\n}\n", ["timerForms: 2"]);
   countsAre("function main() {\n  auth.refresh();\n  page.hasRef();\n}\n", []);
 });
 
@@ -178,7 +179,7 @@ test("forms that look alike are told apart", () => {
   same(`${featureOf("nodeBuiltins", "tls") ?? "undefined"}, ${featureOf("nodeBuiltins", "https") ?? "undefined"}`, "node:tls, node:http server shim", "featureOf");
   countsAre('import path from "path";\nimport { sep } from "path";\nexport function f(x: string) {\n  return path.join(x, sep) + path.toNamespacedPath(x);\n}\n', ["nodeBuiltins: 1"]);
   countsAre('import path from "node:path";\nexport const b = path.isAbsolute(x) ? path.format(path.parse(x)) : x;\n', []);
-  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.table(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
+  countsAre("function f() {\n  console.error(1);\n  console.warn(2);\n  console.info(3);\n  console.time();\n  console.group();\n  console.dir(4);\n  const t = Date.now() + performance.now();\n}\n", ["console: 1"]);
   countsAre("function f() {\n  const a = process.argv[2];\n  const h = process.env.HOME;\n  process.exit(1);\n}\n", []);
   countsAre('function f() {\n  process.env.X = "y";\n  delete process.env.Y;\n  const p = process.ppid;\n  const c = { ...process.env, Z: "1" };\n  process.env.W += "x";\n}\n', ["process: 1"]);
   countsAre('function f() {\n  process.stdout.write("a");\n  process.stderr.write("b");\n  const t = process.stdout.isTTY;\n  const o = process.stdout;\n}\n', ["process: 1"]);
@@ -197,7 +198,7 @@ test("forms that look alike are told apart", () => {
   countsAre("function f() { enum E { A } class C {} }\n", []);
   countsAre("function f(n: number) { class C { m() { return n; } } class D { m(k: number) { return k; } } }\n", ["localCaptures: 1"]);
   countsAre("const s = f.call(o, 1);\nconst p = Promise.all([]);\nconst q = Promise.any([]);\n", ["G9: 1"]);
-  countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", ["classForms: 1"]);
+  countsAre("class A { #x = 1; get #g() { return 1; } m(o: A) { return this.#x + (#x in o ? 1 : 0); } }\n", []);
   countsAre("﻿var y = 2;\n", ["A1: 1"]);
   countsAre("function f(a?: string) { return () => class {}; }\n", ["A2: 1"]);
   countsAre('const a = Number.parseInt(s);\nconst f = Function("x");\n', ["R1: 1"]);
@@ -211,7 +212,7 @@ test("forms that look alike are told apart", () => {
   countsAre('const a = s.match("x") && s.search(`y`);\nconst n = s.matchAll(/z/g).next();\nconst r = s.replaceAll("a", "b") + s.replaceAll(/a/g, "b");\n', ["regexStrings: 3"]);
   countsAre('const r = new RegExp(p);\nconst t = s.replace(/a/g, "b").split(/,/);\nconst u = s.replace("a", "b");\n', ["dynamicRegex: 1"]);
   countsAre('declare let d: number;\ndeclare global { var g: number; }\ndeclare module "m" { export const x: number; }\n', ["namespaces: 2", "R7: 2"]);
-  countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", ["classForms: 1"]);
+  countsAre("abstract class A { abstract x: number; abstract m(): void; abstract get g(): number; }\n", []);
   countsAre("function main(): void {}\nmain();\nmain().catch(report);\n", []);
   countsAre('const a = String.raw`\\d+${x}`;\nconst b = sql`select ${x}`;\nconst c = String.raw({ raw: ["a"] });\n', ["tagged: 1"]);
 });
@@ -342,7 +343,7 @@ test("the JSON lists every rule, with zero counts", () => {
   try {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
-    assert(r.rules.length + r.waiting.length === 60, `${r.rules.length + r.waiting.length} rules`);
+    assert(r.rules.length + r.waiting.length === 64, `${r.rules.length + r.waiting.length} rules`);
   } catch (e) {
     assert(false, `the JSON doesn't parse as a report: ${e.message}\n${run.out}${run.err}`);
   }
@@ -376,7 +377,7 @@ test("the Markdown comparison has a then and now table and the rules that moved"
   const dir = project([["a.ts", "var a = 1;\n"]]);
   const then = survey(dir);
   try {
-    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.table(a);\nconsole.debug(a);\n");
+    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.dir(a);\nconsole.debug(a);\n");
   } catch (e) {
     assert(false, e.message);
   }
@@ -466,17 +467,17 @@ test("unread files are left out of the steps but not the shares, and the self cu
 });
 
 test("imports wait on other files or Node built-ins by how they are written, and npm packages run", () => {
-  const first = project([["a.ts", 'import x from "./x";\n'], ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'], ["c.ts", 'import tty from "node:tty";\nimport crypto = require("crypto");\n']]);
-  same(features(first), '[[],[],["Node built-ins","Terminal detection and styled text"]]', "relative, npm and built-in imports");
+  const first = project([["a.ts", 'import x from "./x";\n'], ["b.ts", 'import { z } from "zod";\nimport y from "@s/y";\n'], ["c.ts", 'import tty from "node:tty";\nimport crypto = require("crypto");\n'], ["d.ts", 'import * as m from "./x";\n'], ["e.ts", 'async function f() { const m = await import("./x"); const { y } = await import("./y"); }\n']]);
+  same(features(first), '[[],[],["Terminal detection and styled text"],[],[]]', "relative, npm and built-in imports");
   done(first);
   const second = project([["a.ts", 'import w from "ws";\nimport { test } from "bun:test";\n'], ["b.ts", 'import x from "~/x";\nimport y from "@/y";\nimport z from "#z";\n'], ["c.ts", 'async function f() { return await import("pkg"); }\n']]);
-  same(features(second), `[["Bun's own modules"],[],["Namespace imports"]]`, "bun, aliases and dynamic imports");
+  same(features(second), `[["Bun's own modules"],[],["Dynamic imports and whole-package re-exports"]]`, "bun, aliases and dynamic imports");
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
   assert(rules.includes("bunModules"), rules.join(", "));
   done(second);
-  const third = project([["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'], ["b.ts", 'import q = require("ws");\n'], ["c.ts", 'export * from "ws";\n']]);
-  same(features(third), '[[],["Namespace imports"],["Namespace imports"]]', "namespace forms");
+  const third = project([["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'], ["b.ts", 'import q = require("ws");\nexport = q;\n'], ["c.ts", 'export * from "ws";\n'], ["d.ts", 'import q = Outer.Inner;\n']]);
+  same(features(third), '[[],[],["Dynamic imports and whole-package re-exports"],["Dynamic imports and whole-package re-exports"]]', "namespace and CommonJS forms");
   done(third);
 });
 
@@ -572,17 +573,17 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
 });
 
 test("a comparison lists the rules that moved, the furthest first, a new rule from nothing", () => {
-  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.table(f, 1);\n"]]);
+  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.dir(f, 1);\n"]]);
   try {
     const then = readReport(JSON.stringify(survey(dir)));
-    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.table(f, 1) && console.table(g, 2) && console.table(h, 3);\ndelete o.k;\n");
+    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.dir(f, 1) && console.dir(g, 2) && console.dir(h, 3);\ndelete o.k;\n");
     const c = compare(then, survey(dir));
     list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "G7 0 1 1", "R3 0 1 1"], "the rules");
     assert(c.then.counts.reject === 0, `then rejects ${c.then.counts.reject}`);
     assert(c.now.counts.reject === 1, `now rejects ${c.now.counts.reject}`);
     const text = formatComparison(c);
     assert(text.includes("rejected  0 -> 1 (+1)"), text);
-    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert and trace (1 -> 3)"), text);
+    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace and table (1 -> 3)"), text);
     assert(text.indexOf("rewrites that changed") < text.indexOf("waiting on Fish, changed"), text);
     assert(formatComparison(compare(then, then)).includes("no rule's count changed"), formatComparison(compare(then, then)));
   } catch (e) {
@@ -908,7 +909,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ["c.ts", 'import vm from "vm";\nimport d = require("tty");\n'],
     ["plan.md", "- [ ] 1. **Terminal detection and styled text**\n- [ ] 2. **EventTarget and EventEmitter**\n"],
   ]);
-  // `timers/promises` is std's sleep, so b.ts waits on nothing.
+  // `timers/promises` is std's own, so b.ts waits on nothing.
   same(JSON.stringify(scanFiles(dir).filter((f) => f.file.endsWith(".ts")).map((f) => featuresOf(f))), '[["EventTarget and EventEmitter","Terminal detection and styled text"],[],["Node built-ins","Terminal detection and styled text"]]', "the features");
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
   list(r.curve.steps.map((s) => `${planShown(s)} ${s.rules.join(",")}`), [
@@ -925,7 +926,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     ["b.ts", 'import { test } from "node:test";\nimport http from "node:http";\nimport { Console } from "console";\n'],
     ["c.ts", "class A { constructor() {} }\n"],
   ]);
-  same(features(second), '[["Terminal detection and styled text"],["Jest-style test API","The rest of console","node:http server shim"],[]]', "re-exports and other built-ins");
+  same(features(second), '[["Terminal detection and styled text"],["Jest-style test API","The rest of console"],[]]', "re-exports and other built-ins");
   assert(scanFiles(second)[2]!.findings.length === 0, "c.ts has findings");
   done(second);
   // zlib's whole-buffer calls are std's, brotli's included.
@@ -936,13 +937,13 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   same(features(zlib), "[[],[]]", "zlib");
   done(zlib);
   // The global URL and URLSearchParams are std's, but Fish's url module has only the file URL
-  // functions, so importing URL from it is refused, and querystring has no std module.
+  // functions, so importing URL from it is refused; querystring is std's.
   const url = project([
     ["a.ts", 'const u = new URL("http://h/?a=1");\nconst p = new URLSearchParams(u.search);\n'],
     ["b.ts", 'import { URL } from "node:url";\nimport qs from "querystring";\n'],
   ]);
-  same(features(url), '[[],["Node built-ins","node:querystring"]]', "url");
-  list(builtinsOf(survey(url)), ["querystring 1 node:querystring true", "url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false"], "the built-ins");
+  same(features(url), '[[],["Node built-ins"]]', "url");
+  list(builtinsOf(survey(url)), ["querystring 1 std:querystring, for parse, stringify, escape and unescape false", "url 1 std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode false"], "the built-ins");
   done(url);
 });
 
@@ -967,7 +968,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
     "tty 2 Terminal detection and styled text true",
     "dgram 1 UdpSocket false",
     "events 1 EventTarget and EventEmitter true",
-    "http 1 node:http server shim true",
+    "http 1 std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address false",
     "net 1 std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream false",
     "vm 1",
   ], "the built-ins");
@@ -975,7 +976,7 @@ test("the report lists each Node built-in with its files and what replaces it", 
   for (const line of [
     "  tty                 2 files  planned: Terminal detection and styled text",
     "  dgram               1 file   in std: UdpSocket",
-    "  http                1 file   planned: node:http server shim",
+    "  http                1 file   in std: std:http, for createServer with writeHead, setHeader, write and end, and listen, close and address",
     "  vm                  1 file   nothing planned",
     "  net                 1 file   in std: std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream",
   ]) assert(text.includes(line), `missing ${line} in:\n${text}`);
@@ -1033,7 +1034,7 @@ test("generators, async generators, their methods and for await are portable", (
   done(dir);
 });
 
-test("for await over an array of promises is a guided rewrite, counted as Fish refuses it", () => {
+test("for await over an array of promises is portable", () => {
   countsAre([
     "async function f(urls: string[], ps: Promise<number>[]) {",
     "  for await (const x of [Promise.resolve(1)]) {}",
@@ -1045,7 +1046,7 @@ test("for await over an array of promises is a guided rewrite, counted as Fish r
     "  for await (const t of ticks()) {}",
     "}",
     "",
-  ].join("\n"), ["forAwaitArrays: 5"]);
+  ].join("\n"), []);
 });
 
 test("std's random functions and hash make Math.random, crypto imports of them, and uuid and nanoid portable", () => {
@@ -1184,10 +1185,76 @@ test("--files lists the files waiting on nothing first, then by fewest blockers"
   done(dir);
 });
 
+test("--profile ranks the sampled files by time per line, ready ones first", () => {
+  const dir = project([
+    ["a.ts", "export const a = 1;\nexport const b = 2;\n"],
+    ["b.ts", "export const c = 3;\n"],
+    ["c.ts", 'import vm from "vm";\n'],
+    ["d.ts", "export const d = 4;\n"],
+  ]);
+  let real = dir;
+  try {
+    real = realpathSync(dir);
+  } catch (_e) {}
+  // Root, a file:// URL, a plain path, a blocked file and a dependency, sampled 4, 4, 4, 8 and 0 times.
+  const nodes = [
+    `{"id":1,"callFrame":{"functionName":"(root)","url":""},"children":[2,3,4,5]}`,
+    `{"id":2,"callFrame":{"functionName":"f","url":"file://${real}/a.ts"}}`,
+    `{"id":3,"callFrame":{"functionName":"g","url":"${real}/b.ts"}}`,
+    `{"id":4,"callFrame":{"functionName":"h","url":"file://${real}/c.ts"}}`,
+    `{"id":5,"callFrame":{"functionName":"k","url":"file://${real}/node_modules/x/index.js"}}`,
+  ];
+  const samples = [1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4];
+  const profile = `{"nodes":[${nodes.join(",")}],"startTime":1000,"endTime":21000,"samples":[${samples.join(",")}],"timeDeltas":[]}`;
+  const path = join(dir, "cpu.cpuprofile");
+  try {
+    writeFileSync(path, profile);
+  } catch (e) {
+    assert(false, `can't write the profile: ${e.message}`);
+  }
+  let text = "";
+  try {
+    text = formatProfile(profileRanking(dir, profile));
+  } catch (e) {
+    assert(false, `the profile isn't ranked: ${e.message}`);
+  }
+  same(text, [
+    "fishc survey --profile: 20 samples over 20 ms, 80.0% in 3 files of the project, 20.0% elsewhere",
+    "1 file took no sampled time",
+    "",
+    "ready to port, most time per line first",
+    "  b.ts  20.0% (4 ms), 1 line, 0 rewrites",
+    "  a.ts  20.0% (4 ms), 2 lines, 0 rewrites",
+    "",
+    "waiting on Fish, most time per line first",
+    "  c.ts  40.0% (8 ms), 1 line, 0 rewrites: node:vm (1)",
+  ].join("\n"), "the text");
+  same(cli(["survey", dir, "--profile", path]).out, `${text}\n`, "the command");
+  const json = cli(["survey", "--profile", path, dir, "--json"]);
+  try {
+    const parsed = JSON.parse<{ samples: usize; files: { file: string; samples: usize }[] }>(json.out);
+    same(`${parsed.samples}: ${parsed.files.map((f) => `${f.file} ${f.samples}`).join(", ")}`, "20: b.ts 4, a.ts 4, c.ts 8", "the JSON");
+  } catch (e) {
+    assert(false, `the JSON doesn't parse: ${e.message}\n${json.out}${json.err}`);
+  }
+  const clash = cli(["survey", dir, "--profile", path, "--files"]);
+  assert(clash.code === 2 && clash.err.includes("leave out --rank, --compare and --files"), clash.err);
+  const md = cli(["survey", dir, "--profile", path, "--format", "md"]);
+  assert(md.code === 2 && md.err.includes("--profile prints as text or json"), md.err);
+  const none = cli(["survey", dir, "--profile"]);
+  assert(none.code === 2 && none.err.includes("give its file"), none.err);
+  try {
+    writeFileSync(path, "[1, 2]");
+  } catch (_e) {}
+  const bad = cli(["survey", dir, "--profile", path]);
+  assert(bad.code === 2 && bad.err.includes("isn't a V8 CPU profile"), bad.err);
+  done(dir);
+});
+
 test("require calls and the Buffer and process globals count as built-in uses, with what of each is used", () => {
   const dir = project([
     ["a.ts", 'const fs = require("fs");\nexport const t = fs.readFileSync("x", "utf8");\n'],
-    ["b.ts", 'const { spawn } = require("child_process");\nexport const p = process.argv.length + process.hrtime()[0];\nexport const b = Buffer.from("a").length + Buffer.poolSize;\n'],
+    ["b.ts", 'const { spawn } = require("child_process");\nexport const p = process.argv.length + process.umask();\nexport const b = Buffer.from("a").length + Buffer.poolSize;\n'],
     ["c.ts", 'import { readFileSync, watchFile } from "node:fs";\n'],
   ]);
   const r = survey(dir);
@@ -1196,7 +1263,7 @@ test("require calls and the Buffer and process globals count as built-in uses, w
     "fs 2/2: readFileSync 2, watchFile 1 (not in Fish)",
     "buffer 1/1: from 1, poolSize 1 (not in Fish)",
     "child_process 1/1: spawn 1 (not in Fish)",
-    "process 0/1: argv 1, hrtime 1 (not in Fish)",
+    "process 0/1: argv 1, umask 1 (not in Fish)",
   ], "the built-ins");
   const text = formatReport(r);
   assert(text.includes("                         readFileSync 2, watchFile 1 (not in Fish)"), text);
@@ -1231,5 +1298,77 @@ test("--fail-on-worse exits 1 when the grade, the score or a rejected construct 
   assert(gated.out.includes("grade "), gated.out);
   const alone = cli(["survey", dir, "--fail-on-worse"]);
   assert(alone.code === 2 && alone.err.includes("give the baseline with --compare"), alone.err);
+  done(dir);
+});
+
+test("a Markdown comparison lists the newly blocked lines, with where the head has them", () => {
+  const dir = project([["a.ts", "export const a = 1;\n"]]);
+  const base = join(dir, "base.json");
+  try {
+    writeFileSync(base, JSON.stringify(survey(dir)));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const unchanged = cli(["survey", dir, "--compare", base, "--format", "md"]);
+  assert(unchanged.code === 0 && !unchanged.out.includes("Newly blocked"), unchanged.out);
+  try {
+    writeFileSync(join(dir, "a.ts"), "export const a = 1;\nexport const b = eval(\"2\");\nexport const c = eval(\"3\");\n");
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const md = cli(["survey", dir, "--compare", base, "--format", "md"]).out;
+  assert(md.includes("#### Newly blocked lines (2)"), md);
+  assert(md.includes("| more | construct | found at, e.g. |"), md);
+  assert(md.includes("| +2 | eval and new Function") && md.includes("`a.ts:2:"), md);
+  done(dir);
+});
+
+// The survey-fish action's script, run as a pull request's step would be, with no pull request
+// to comment on, so the report goes only to the job summary.
+test("the survey-fish action compares the head with the base commit in the job summary", () => {
+  const dir = project([["repo/app/a.ts", "export const a = 1;\n"]]);
+  const repo = join(dir, "repo");
+  const git = "git -c user.name=t -c user.email=t@t";
+  const step = (path: string, gate: string): string =>
+    `FISHC='${fishcPath()}' INPUT_PATH=${path} INPUT_BASE=$(git rev-parse HEAD~1) INPUT_FAIL_ON_WORSE=${gate} RUNNER_TEMP='${dir}' GITHUB_STEP_SUMMARY='${dir}/summary' GITHUB_OUTPUT='${dir}/output' sh '${join(root(), "survey-fish", "survey.sh")}'`;
+  const setup = `git init -q && ${git} add -A && ${git} commit -qm base && printf 'export const a = 1;\\nexport const b = eval("2");\\n' > app/a.ts && ${git} commit -qam head`;
+  const shown = spawnSync("sh", ["-c", `${setup} && ${step("app", "false")}`], { cwd: repo });
+  assert(shown.status === 0, text(shown.stderr));
+  const summary = read(join(dir, "summary"));
+  assert(summary.startsWith("<!-- fishc-survey app -->\n### fishc survey: grade A -> "), summary);
+  assert(summary.includes("**Worse than the base branch:**") && summary.includes("- the score rose from 0 to "), summary);
+  assert(read(join(dir, "output")).includes("worse=true\n"), read(join(dir, "output")));
+  const gated = spawnSync("sh", ["-c", step("app", "true")], { cwd: repo });
+  assert(gated.status === 1 && text(gated.stderr).includes("worse than the base branch"), text(gated.stderr));
+  const fresh = spawnSync("sh", ["-c", `mkdir new && cp app/a.ts new/ && ${step("new", "true")}`], { cwd: repo });
+  assert(fresh.status === 0, text(fresh.stderr));
+  assert(read(join(dir, "summary")).includes("The base commit has no project at `new`"), read(join(dir, "summary")));
+  const worktrees = spawnSync("git", ["worktree", "list"], { cwd: repo });
+  same(text(worktrees.stdout).trim().split("\n").length.toString(), "1", "the worktrees left");
+  done(dir);
+});
+
+test("cluster, util.promisify, v8.serialize and module.createRequire are guided rewrites, not built-ins waiting", () => {
+  countsAre('import cluster from "node:cluster";\nif (cluster.isPrimary) cluster.fork();\n', ["cluster: 1"]);
+  countsAre('const cluster = require("cluster");\n', ["cluster: 1"]);
+  countsAre('import { promisify } from "util";\nexport const f = promisify(g);\n', ["promisify: 1"]);
+  countsAre('import util from "node:util";\nexport const f = util.promisify(g);\nexport const s = util.format("%s", "x");\n', ["promisify: 1"]);
+  countsAre('import { promisify, callbackify } from "util";\n', ["nodeBuiltins: 1", "promisify: 1"]);
+  countsAre('import { serialize, deserialize } from "v8";\nexport const c = deserialize(serialize(x));\n', ["v8Serialize: 2"]);
+  countsAre('import { serialize, getHeapStatistics } from "node:v8";\n', ["nodeBuiltins: 1", "v8Serialize: 1"]);
+  countsAre('import { createRequire } from "node:module";\nconst require = createRequire(import.meta.url);\n', ["createRequire: 1"]);
+  const dir = project([
+    ["a.ts", 'import cluster from "node:cluster";\ncluster.fork();\n'],
+    ["b.ts", 'import { promisify } from "node:util";\nexport const f = promisify(g);\n'],
+    ["c.ts", 'import { serialize } from "v8";\nexport const b = serialize(1);\n'],
+    ["d.ts", 'import { createRequire } from "module";\nexport const r = createRequire("/x");\n'],
+  ]);
+  same(features(dir), "[[],[],[],[]]", "the features");
+  const all = survey(dir).builtins;
+  let rows: string[] = [];
+  if (all !== undefined) for (const b of all) rows.push(`${b.module} ${b.files} ${b.equivalent !== undefined && b.equivalent.rewrite ? "rewrite" : "other"}`);
+  list(sorted(rows.filter((r) => !r.startsWith("util ") && !r.startsWith("v8 ") && !r.startsWith("module "))), ["cluster 0 rewrite", "module.createRequire 0 rewrite", "util.promisify 0 rewrite", "v8.serialize 0 rewrite"], "the built-ins");
+  const text = formatReport(survey(dir));
+  assert(text.includes("rewrite: one process, as the runtime uses every core"), text);
   done(dir);
 });

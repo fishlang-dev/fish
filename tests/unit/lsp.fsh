@@ -11,7 +11,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames } from "../../src/lsp.fsh";
+import { diagnose, foldingRanges, frames, migrationDiagnostics, selectionRanges } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -97,6 +97,37 @@ function refusedAt(src: string, path: string): string {
   }
 }
 
+// Each migration hint for `src` as a `.ts` file named `name`, as its code, source and severity
+// and the line it starts on, sorted.
+function portingHints(dir: string, name: string, src: string): string {
+  try {
+    let found: string[] = [];
+    for (const d of migrationDiagnostics(file(dir, name, src), src)) found.push(`${d.code} ${d.source} ${d.severity} ${d.range.start.line}`);
+    found.sort();
+    return found.join("\n");
+  } catch (e) {
+    return `(threw: ${e.message})`;
+  }
+}
+
+test("a .ts file's migration hints are the lint's hits and the survey's other findings, each at its line", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'export function f(n: number) {\n  var m = n;\n  if (m == 1) eval("m");\n  return new WeakSet();\n}\n';
+  const got = portingHints(dir, "port.ts", src).split("\n");
+  for (const want of ["A1 fish lint 3 1", "A3 fish lint 3 2", "R1 fish lint 2 2", "collections fish survey 2 3"]) assert(got.includes(want), `expected ${want} among:\n${got.join("\n")}`);
+  same(portingHints(dir, "quiet.ts", "export const n = 1;\n"), "", "a file with nothing to change");
+  same(portingHints(dir, "types.d.ts", "declare var x: number;\n"), "", "a declaration file");
+  same(portingHints(dir, "broken.ts", "export const = ;\n").split(" ")[2] ?? "", "1", "an unparsable file's error severity");
+  removed(dir);
+});
+
+test("a suppression comment turns a lint hint off in the editor as it does for fishc lint", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'export function f(n: number): boolean {\n  // fish-ignore-next-line A3\n  return n == 1;\n}\n';
+  same(portingHints(dir, "quiet.ts", src), "", "the hints with A3 turned off");
+  removed(dir);
+});
+
 test("a type error is thrown at its span", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main() {\n  const n: i64 = true;\n}\n";
@@ -142,6 +173,25 @@ test("frames are split by their byte lengths, and a partial one waits", () => {
   assert(bodies === ['{"a":"é"}', '{"b":2}'], `the bodies: ${JSON.stringify(bodies)}`);
   const next = frames(Buffer.concat([rest, Buffer.from(":3}")])).bodies;
   assert(next === ['{"c":3}'], `the bodies after the rest: ${JSON.stringify(next)}`);
+});
+
+test("functions, classes, match arms and an import group fold, each keeping its closing bracket in sight", () => {
+  const src = 'import { a } from "./a.fsh";\nimport {\n  b,\n} from "./b.fsh";\n\nclass Box {\n  n: i64;\n  constructor() {\n    this.n = 1;\n  }\n}\n\nfunction sign(n: i64): i64 {\n  return match (n) {\n    case 0 => {\n      return 0;\n    },\n    case _ => 1,\n  };\n}\n';
+  same(foldingRanges(src), '[{"startLine":0,"endLine":3,"kind":"imports"},{"startLine":5,"endLine":9},{"startLine":7,"endLine":8},{"startLine":12,"endLine":18},{"startLine":14,"endLine":15}]', "the folding ranges");
+  same(foldingRanges("function main() {\n  print(1);\n"), "null", "the folding ranges of a document that doesn't parse");
+});
+
+test("a selection grows from the node at the cursor through each node holding it to the whole document", () => {
+  const src = "function f() {\n  return 1 + 2;\n}\n";
+  const range = (a: string, b: string): string => `{"start":${a},"end":${b}}`;
+  const pos = (line: i64, character: i64): string => `{"line":${line},"character":${character}}`;
+  const document = `{"range":${range(pos(0, 0), pos(3, 0))}}`;
+  const fn = `{"range":${range(pos(0, 0), pos(2, 1))},"parent":${document}}`;
+  const ret = `{"range":${range(pos(1, 2), pos(1, 14))},"parent":${fn}}`;
+  const sum = `{"range":${range(pos(1, 9), pos(1, 14))},"parent":${ret}}`;
+  const one = `{"range":${range(pos(1, 9), pos(1, 10))},"parent":${sum}}`;
+  same(selectionRanges(src, [{ line: 1, character: 9 }, { line: 3, character: 0 }]), `[${one},${document}]`, "the selection ranges");
+  same(selectionRanges("function f( {", [{ line: 0, character: 0 }]), "null", "the selection ranges of a document that doesn't parse");
 });
 
 // What every driver starts with: a running `fishc lsp` and the messages it has sent, the JSON it
@@ -420,7 +470,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"textDocumentSync":1},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -478,6 +528,42 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("an open fish.toml's error is published at its span, cleared when fixed, and Fish's requests answer nothing for it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = '[package]\nname = "app"\nversion = "1.0"\n';
+  file(dir, "fish.toml", src);
+  const r = run(dir, `const src = ${JSON.stringify(src)};
+const uri = uriOf(join(dir, "fish.toml"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, src);
+const first = await s.next(published(uri));
+const found = diagnostics(first);
+const d = item(at(at(first, "params"), "diagnostics"), 0);
+facts.set("count", String(found.length));
+facts.set("line", shown(at(at(at(d, "range"), "start"), "line")));
+facts.set("code", shown(at(d, "code")));
+const id = await s.request("textDocument/formatting", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"options\\":{\\"tabSize\\":2,\\"insertSpaces\\":true}}");
+const formatted = await s.next(answering(id));
+facts.set("formatted", canon(at(formatted, "result")));
+await changed(s, uri, 2, src.replace("1.0", "1.0.0"));
+const fixed = await s.next(published(uri));
+facts.set("fixed", canon(at(at(fixed, "params"), "diagnostics")));
+await changed(s, uri, 3, src.replace("[package]", "[package]\\nnmae = \\"x\\"").replace("1.0", "1.0.0"));
+const typo = await s.next(published(uri));
+const t = item(at(at(typo, "params"), "diagnostics"), 0);
+facts.set("typo", shown(at(at(at(t, "range"), "start"), "line")) + " " + shown(at(t, "code")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "count"), "1", "the diagnostics published");
+  same(fact(r, "line"), "2", "the version's line");
+  same(fact(r, "code"), "E0905", "the code");
+  same(fact(r, "formatted"), "null", "formatting the manifest");
+  same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
+  same(fact(r, "typo"), "1 E0905", "a misspelled key at its line");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
 test("each function's error in a document is published, in source order", () => {
   const dir = scratch("fishc-lsp-");
   const src = 'function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const _n: i64 = true;\n  console.log(a());\n}\n';
@@ -497,7 +583,7 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
-test("a document's warnings are published with warning severity, and an error replaces them", () => {
+test("a document's warnings are published with warning severity and unused or unreachable code tagged unnecessary, and an error replaces them", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main() {\n  const unused = 1;\n  return;\n  print(2);\n}\n";
   file(dir, "warned.fsh", src);
@@ -507,7 +593,7 @@ let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
 const first = await s.next(published(uri));
 let found: string[] = [];
-for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(d, "message")) + "," + canon(at(at(d, "range"), "start")) + "]");
+for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(d, "message")) + "," + canon(at(at(d, "range"), "start")) + "," + canon(at(d, "tags")) + "]");
 facts.set("found", "[" + found.join(",") + "]");
 await changed(s, uri, 2, src.replace("= 1", "= true + 1"));
 const broken = await s.next(published(uri));
@@ -516,7 +602,7 @@ for (const d of diagnostics(broken)) severities.push(canon(at(d, "severity")));
 facts.set("broken", "[" + severities.join(",") + "]");
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1}],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3}]]`, "the warnings");
+  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1},[1]],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3},[1]]]`, "the warnings");
   same(fact(r, "broken"), "[1]", "the severities once broken");
   exited(r, 0);
   removed(dir);
@@ -728,6 +814,31 @@ facts.set("exit", code);`);
   same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   same(fact(r, "some"), "[17]", "the lines hinted in the first lines");
   same(fact(r, "broken"), "[]", "the hints once broken");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
+test("a use that moves a value is hinted, and still is once a later use of it fails the check", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "type Box = { items: string[] };\nfunction main() {\n  const b: Box = { items: [\"a\"] };\n  let kept: Box[] = [];\n  kept.push(b);\n  print(kept.length);\n}\n";
+  const broken = src.replace("  print(kept.length);", "  print(kept.length);\n  print(b.items.length);");
+  file(dir, "moved.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "moved.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const all = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":99,\\"character\\":0}}}";
+const id = await s.request("textDocument/inlayHint", all);
+const hinted = await s.next(answering(id));
+facts.set("clean", canon(at(hinted, "result")));
+await changed(s, uri, 2, ${JSON.stringify(broken)});
+const again = await s.request("textDocument/inlayHint", all);
+const failed = await s.next(answering(again));
+facts.set("broken", canon(at(failed, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const want = `[{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}]`;
+  same(fact(r, "clean"), want, "the move hints");
+  same(fact(r, "broken"), want, "the move hint once a later use fails");
   exited(r, 0);
   removed(dir);
 }, { timeout: 20_000 });
@@ -1011,6 +1122,37 @@ facts.set("exit", code);`);
   assert(fact(r, "whole").includes(" 1 | class P") && fact(r, "whole").includes("error[E0201]") && fact(r, "whole").includes("10 | }"), `the whole document: ${fact(r, "whole")}`);
   same(fact(r, "gone"), "-32602", "a function the document lacks");
   assert(fact(r, "other").includes("error[E0101]") && fact(r, "other").includes("bad.fsh:1:34:"), `another error: ${fact(r, "other")}`);
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
+test("hovering an error shows its explanation, and its quick fix and fish/explain give the whole of it", () => {
+  const dir = scratch("fishc-lsp-");
+  const bad = 'function main() { const x: i64 = "no"; }\n';
+  file(dir, "bad.fsh", bad);
+  const r = run(dir, `const uri = uriOf(join(dir, "bad.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(bad)});
+const hovered = await asked(s, "textDocument/hover", uri, "{\\"line\\":0,\\"character\\":35}");
+facts.set("hover", shown(at(at(hovered, "contents"), "value")));
+const away = await asked(s, "textDocument/hover", uri, "{\\"line\\":0,\\"character\\":2}");
+facts.set("away", canon(away));
+const acting = await s.request("textDocument/codeAction", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":0,\\"character\\":35},\\"end\\":{\\"line\\":0,\\"character\\":35}},\\"context\\":{\\"diagnostics\\":[]}}");
+const action = item(at(await s.next(answering(acting)), "result"), 0);
+facts.set("action", shown(at(action, "title")) + " " + shown(at(action, "kind")) + " " + shown(at(at(action, "command"), "command")) + " " + canon(at(at(action, "command"), "arguments")) + " " + shown(at(item(at(action, "diagnostics"), 0), "code")));
+const whole = await s.request("fish/explain", "{\\"code\\":\\"E0101\\"}");
+facts.set("whole", shown(at(at(await s.next(answering(whole)), "result"), "text")));
+const unknown = await s.request("fish/explain", "{\\"code\\":\\"E9999\\"}");
+facts.set("unknown", canon(at(at(await s.next(answering(unknown)), "error"), "code")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const hover = fact(r, "hover");
+  assert(hover.startsWith("**E0101**: mismatched types\n\n") && !hover.includes("For example"), `the hover: ${hover}`);
+  same(fact(r, "away"), "null", "a hover off the error");
+  same(fact(r, "action"), `Explain E0101: mismatched types quickfix fsh.explain ["E0101"] E0101`, "the quick fix");
+  const whole = fact(r, "whole");
+  assert(whole.startsWith("E0101: mismatched types\n\n") && whole.includes("For example, this fails:"), `the whole explanation: ${whole}`);
+  same(fact(r, "unknown"), "-32602", "a code fishc doesn't explain");
   exited(r, 0);
   removed(dir);
 }, { timeout: 60_000 });

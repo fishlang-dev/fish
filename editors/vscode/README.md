@@ -27,6 +27,14 @@ Support for Fish Lang (`.fsh`) files:
   `fsh.explainBorrows.codeLens` for an **Explain borrows** lens above each function, which shows
   just that function. The server answers it as the custom request `fish/explainBorrows`, given
   `{ textDocument: { uri }, name? }` and giving `{ text }`.
+- **Error explanations**: hovering an error or warning shows what `fishc explain` says about its
+  code, and its **Explain** quick fix opens the whole explanation, examples included, in a
+  read-only pane beside the code. The server answers it as the custom request `fish/explain`,
+  given `{ code }` and giving `{ text }`.
+- **Migration hints** in TypeScript files being ported: what `fishc lint` and `fishc survey` find,
+  as you type, Fish's rejected and unsupported constructs as warnings and the rewrites to make as
+  information. A `// fish-ignore-next-line` comment turns a lint rule off as it does for `fishc lint`;
+  `fsh.migrationHints.enabled` turns the hints off after a reload.
 - **Tasks**: `fishc build`, `fishc run` and `fishc check` on the open file, from **Run Task**, with
   errors and warnings linked to their source.
 

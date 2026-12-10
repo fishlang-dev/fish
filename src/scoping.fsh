@@ -152,6 +152,19 @@ export function bindingsIn(n: AnyNode, found: Mut<string[]>): void {
   });
 }
 
+// The names a declaration's pattern binds, with where each is written; a default's value binds none.
+export function boundNames(p: Ref<Pattern>, out: Mut<{ name: string; start: usize; end: usize }[]>): void {
+  if (p.kind === "ident") out.push({ name: p.name, start: p.start, end: p.end });
+  else if (p.kind === "default") boundNames(p.target, out);
+  else if (p.kind === "object") {
+    for (const prop of p.props) boundNames(prop.value, out);
+    if (p.rest !== undefined) boundNames(p.rest!, out);
+  } else if (p.kind === "array") {
+    for (const e of p.elements) if (e !== undefined) boundNames(e!, out);
+    if (p.rest !== undefined) boundNames(p.rest!, out);
+  }
+}
+
 // The top-level names a declaration introduces.
 export function namesOf(s: Ref<Stmt>): string[] {
   switch (s.kind) {
@@ -162,8 +175,9 @@ export function namesOf(s: Ref<Stmt>): string[] {
     case "let": {
       let out: string[] = [];
       for (const d of s.declarations) {
-        const target: Ref<Pattern> = d.target;
-        if (target.kind === "ident") out.push(target.name);
+        let bound: { name: string; start: usize; end: usize }[] = [];
+        boundNames(d.target, bound);
+        for (const b of bound) out.push(b.name);
       }
       return out;
     }

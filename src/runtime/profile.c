@@ -414,10 +414,24 @@ void *fsh_rt_pprof_heap(int64_t *length) {
 }
 #endif
 
+// A panic raised at an expression: its "panicked at" line, and what its raiser writes after it
+// through fsh_panic_write, are held until the panic hook has run, then written as they came.
+static _Thread_local int32_t fsh_panic_held = 0;
+static _Thread_local char *fsh_panic_text = NULL;
+static _Thread_local size_t fsh_panic_text_length = 0;
+
 static void fsh_panic_at(const char *at) {
   fflush(NULL);
-  fputs(at, stderr);
   fsh_panic_line = at;
+  fsh_panic_held = 1;
+}
+
+static void fsh_panic_write(const char *bytes, size_t length) {
+  char *grown = realloc(fsh_panic_text, fsh_panic_text_length + length);
+  if (!grown) return;
+  memcpy(grown + fsh_panic_text_length, bytes, length);
+  fsh_panic_text = grown;
+  fsh_panic_text_length += length;
 }
 
 // The stack, innermost first, numbered as Rust's is. The innermost frame is where the panic
@@ -558,6 +572,79 @@ static _Thread_local int32_t fsh_in_js = 0;
 static void fsh_crash_report(const char *message);
 #endif
 
+// setPanicHook's runner, called with the reason, where the panic happened (file null when no
+// place is known) and the frames, a "name at site" line each, innermost first.
+typedef void (*fsh_panic_hook_fn)(const char *message, const char *file, int64_t line, int64_t column, const char *frames);
+static fsh_panic_hook_fn fsh_panic_hook = NULL;
+// Set while this thread runs the hook: a panic inside it aborts, as Rust's does.
+static _Thread_local int32_t fsh_in_panic_hook = 0;
+
+void fsh_rt_panic_hook(fsh_panic_hook_fn run) {
+  __atomic_store_n(&fsh_panic_hook, run, __ATOMIC_RELEASE);
+}
+
+// Reads "<file>:<line>:<column>" from its end, as a file's name may hold ':'. 0 when it isn't one.
+static int64_t fsh_place_number(const char *from, const char **end) {
+  const char *at = *end;
+  int64_t n = 0, scale = 1;
+  while (at > from && at[-1] >= '0' && at[-1] <= '9' && scale < 1000000000) n += (*--at - '0') * scale, scale *= 10;
+  if (at == *end || at == from || at[-1] != ':') return 0;
+  *end = at - 1;
+  return n;
+}
+
+static void fsh_panic_hook_run(void) {
+  fsh_panic_hook_fn run = __atomic_load_n(&fsh_panic_hook, __ATOMIC_ACQUIRE);
+  if (!run) return;
+  char file[1024] = { 0 };
+  int64_t line = 0, column = 0;
+  const char *at = fsh_panic_line && strncmp(fsh_panic_line, "panicked at ", 12) == 0 ? fsh_panic_line + 12 : NULL;
+  if (at) {
+    const char *stop = at + strcspn(at, "\n");
+    if (stop > at && stop[-1] == ':') stop--;
+    const char *end = stop;
+    column = fsh_place_number(at, &end);
+    line = column ? fsh_place_number(at, &end) : 0;
+    if (!line) column = 0, end = stop;
+    snprintf(file, sizeof file, "%.*s", (int)(end - at), at);
+  }
+  // The frames as fsh_backtrace finds them, std's innermost place given as its caller's.
+  if (at && (strncmp(at, "<fish std>", 10) == 0 || strncmp(at, "std:", 4) == 0)) at = NULL;
+  char *frames = NULL;
+  size_t length = 0;
+  int64_t n = 0;
+  for (fsh_frame *f = fsh_rt_frames; f && n < 64; f = f->prev, n++) {
+    char entry[1024];
+    int size = n == 0 && at ? snprintf(entry, sizeof entry, "%s%s at %.*s", n ? "\n" : "", f->name, (int)strcspn(at, "\n") - 1, at)
+      : f->site ? snprintf(entry, sizeof entry, "%s%s at %s", n ? "\n" : "", f->name, f->site)
+      : snprintf(entry, sizeof entry, "%s%s", n ? "\n" : "", f->name);
+    if (size < 0) continue;
+    if ((size_t)size >= sizeof entry) size = sizeof entry - 1;
+    char *grown = realloc(frames, length + (size_t)size + 1);
+    if (!grown) break;
+    frames = grown;
+    memcpy(frames + length, entry, (size_t)size);
+    length += (size_t)size;
+  }
+  if (frames) frames[length] = 0;
+  // What is held for the default output is set aside, so a panic in the hook starts from nothing.
+  const char *place = fsh_panic_line;
+  int32_t held = fsh_panic_held;
+  char *text = fsh_panic_text;
+  size_t text_length = fsh_panic_text_length;
+  fsh_panic_held = 0;
+  fsh_panic_text = NULL;
+  fsh_panic_text_length = 0;
+  fsh_in_panic_hook = 1;
+  run(fsh_reason, file[0] || line ? file : NULL, line, column, frames ? frames : "");
+  fsh_in_panic_hook = 0;
+  fsh_panic_line = place;
+  fsh_panic_held = held;
+  fsh_panic_text = text;
+  fsh_panic_text_length = text_length;
+  free(frames);
+}
+
 _Noreturn void fsh_rt_panic(const char *message) {
 #ifndef __wasi__
   static _Thread_local struct _Unwind_Exception exception;
@@ -568,6 +655,9 @@ _Noreturn void fsh_rt_panic(const char *message) {
     fsh_panic_reason(reason, strlen(reason));
   }
   fsh_reason_given = 0;
+  if (strncmp(message, "panicked at ", 12) == 0) fsh_panic_line = message;
+  int32_t nested = fsh_in_panic_hook;
+  if (!nested) fsh_panic_hook_run();
   // A reader changed nothing, so its hold is given back rather than poisoning the lock, as in
   // Rust; the unwind skips the release after its callback.
   for (int64_t i = fsh_reading_count - 1; i >= 0; i--) {
@@ -596,13 +686,24 @@ _Noreturn void fsh_rt_panic(const char *message) {
   fsh_order_depth = 0;
 #endif
   fflush(NULL);
+  if (fsh_panic_held) {
+    fputs(fsh_panic_line, stderr);
+    if (fsh_panic_text_length > 0) fwrite(fsh_panic_text, 1, fsh_panic_text_length, stderr);
+    free(fsh_panic_text);
+    fsh_panic_text = NULL;
+    fsh_panic_text_length = 0;
+    fsh_panic_held = 0;
+  }
   fputs(message, stderr);
 #if defined(FSH_RELEASE) && !defined(_WIN32) && !defined(__wasi__)
   fsh_crash_report(message);
 #endif
-  if (strncmp(message, "panicked at ", 12) == 0) fsh_panic_line = message;
   fsh_backtrace();
   fsh_panic_line = NULL;
+  if (nested) {
+    fputs("thread panicked while processing panic. aborting.\n", stderr);
+    abort();
+  }
   // An unwind pops no frame, and a drop it runs may panic again: that panic starts from nothing,
   // rather than walking frames the unwind already left. A task's poller gets its own stack back.
   fsh_rt_frames = NULL;

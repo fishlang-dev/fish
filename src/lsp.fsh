@@ -10,21 +10,27 @@ import { extractable, extractFunction } from "./extract.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
-import { parse, type Stmt } from "./parser.fsh";
+import { parse, parseWithComments, type Stmt } from "./parser.fsh";
+import { folds, selection } from "./ranges.fsh";
 import { format } from "./printer.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
-import { CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
+import { CODES, explain, explainShort } from "./codes.fsh";
+import { catalogued, CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
 import { compiledOf } from "./emit.fsh";
+import { MANIFEST } from "./manifest.fsh";
+import { checkManifest } from "./workspace.fsh";
+import { importsOf, migrations, unsuppressedHits } from "./migrate.fsh";
+import { findingsIn, type Action } from "./survey.fsh";
 
 // The parameters of the methods served, each of which names a document; the methods that take
 // none name nothing.
 type Params = {
-  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; context?: { includeDeclaration?: boolean }; name?: string;
+  textDocument?: { uri: string; text?: string }; contentChanges?: { text: string }[]; range?: Range; position?: Position; positions?: Position[]; context?: { includeDeclaration?: boolean }; name?: string; code?: string;
   initializationOptions?: Options; settings?: { fsh?: Settings };
   capabilities?: { workspace?: { inlayHint?: { refreshSupport?: boolean }; codeLens?: { refreshSupport?: boolean } }; textDocument?: { codeAction?: { resolveSupport?: { properties: string[] } } } };
   // A code action being resolved, as `textDocument/codeAction` gave it.
@@ -40,8 +46,9 @@ type Position = { line: usize; character: usize };
 type Range = { start: Position; end: Position };
 type Location = { uri: string; range: Range };
 type Related = { location: Location; message: string };
-type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; relatedInformation?: Related[] };
-type Hint = { position: Position; label: string; paddingLeft: boolean; tooltip?: string };
+// `tags` holds 1, LSP's `Unnecessary`, on unused and unreachable code, which editors fade.
+type Diagnostic = { range: Range; severity: i64; code: string; source: string; message: string; tags?: i64[]; relatedInformation?: Related[] };
+type Hint = { position: Position; label: string; paddingLeft?: boolean; paddingRight?: boolean; tooltip?: string };
 
 // The message bodies whole in `buffer`, and the bytes after them, which wait for more input.
 // Each body follows headers ending in a blank line, with `Content-Length` its length in bytes.
@@ -107,7 +114,7 @@ function located(lines: Mut<Lines>, path: string, text: string, sources: Ref<Sou
 // it is. `kept` is the last check of this document, which an edit rechecks only the changed bodies
 // of; a check that fails gives nothing back, so the next one starts afresh.
 /** @throws {Error | IoError} */
-export function diagnose(session: Session, path: string, text: string, open: Map<string, string>, kept: Kept | undefined): { diagnostics: Diagnostic[]; kept?: Kept } {
+export function diagnose(session: Session, path: string, text: string, open: Map<string, string>, kept: Kept | undefined): { diagnostics: Diagnostic[]; kept?: Kept; moves: Hint[] } {
   let queries = new Queries(path, undefined, open, true);
   let looked: string[] = [];
   try {
@@ -117,16 +124,94 @@ export function diagnose(session: Session, path: string, text: string, open: Map
     let warnings: Diagnostic[] = [];
     for (const w of made.checked.warnings) {
       const at = located(lines, path, text, made.loaded.sources, w.start, w.end);
-      if (at !== undefined && at.uri === uri) warnings.push({ range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: said(w, w.names) });
+      if (at === undefined || at.uri !== uri) continue;
+      let d: Diagnostic = { range: at.range, severity: w.code === NOTE ? 3 : 2, code: w.code, source: "fish", message: said(w, w.names) };
+      if (w.code === "W0001" || w.code === "W0002") d.tags = [1];
+      warnings.push(d);
     }
-    return { diagnostics: warnings, kept: made };
+    return { diagnostics: warnings, kept: made, moves: [] };
   } catch (e) {
     if (!(e instanceof CompileError)) throw e;
     let lines = new Lines();
     let diagnostics: Diagnostic[] = [];
-    for (const x of errorsOf(e)) diagnostics.push(diagnostic(lines, x, path, text));
-    return { diagnostics };
+    let moves: Hint[] = [];
+    const uri = pathToFileURL(path).href;
+    for (const x of errorsOf(e)) {
+      diagnostics.push(diagnostic(lines, x, path, text));
+      // A use after a move notes the move, which a failed check has no other record of.
+      if (x.code !== "E0201" || x.note === undefined) continue;
+      const moved = located(lines, path, text, x.sources, x.note.start, x.note.end);
+      if (moved !== undefined && moved.uri === uri) moves.push(moveHint(moved.range.start));
+    }
+    return { diagnostics, moves };
   }
+}
+
+// The diagnostics checking `text` as the manifest at `path` gives: its error at its span, or one in
+// another manifest, a member's or the workspace root's, at the document's start, saying where it is.
+/** @throws {Error | IoError} */
+export function manifestDiagnostics(path: string, text: string): Diagnostic[] {
+  let out: Diagnostic[] = [];
+  try {
+    checkManifest(path, text);
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    let lines = new Lines();
+    let found = errorsOf(e);
+    for (let i: usize = 0; i < found.length; i++) {
+      // A manifest's error names its file from the working directory, and `diagnostic` reads it
+      // from the document's.
+      let sources: Source[] = [];
+      for (const s of found[i]!.sources) sources.push({ base: s.base, src: s.src, file: relative(dirname(path), resolve(s.file)) });
+      found[i]!.sources = sources;
+      out.push(diagnostic(lines, found[i]!, path, text));
+    }
+  }
+  return out;
+}
+
+// The diagnostics of a `.ts` file being ported, at `path`: the migration lint's hits no suppression
+// turns off, saying what `fishc lint` says, then what the survey finds there besides, or the parse
+// error when Fish's parser can't read the text. What Fish rejects or doesn't support yet is a
+// warning, and a rewrite to make, by hand or by `fishc lint --fix`, information.
+export function migrationDiagnostics(path: string, text: string): Diagnostic[] {
+  let out: Diagnostic[] = [];
+  if (path.endsWith(".d.ts")) return out;
+  let lines = new Lines();
+  try {
+    let ids: Ids = { last: 0 };
+    const hits = unsuppressedHits(text, migrations(parseWithComments(text, ids), text, importsOf(path, new Set<string>())));
+    for (const h of hits) {
+      let args: string[] = [];
+      if (h.args !== undefined) args = [...h.args!];
+      const told = catalogued("E0802", h.key ?? `migrate.reject${h.rule}`, args, h.start, h.end).message;
+      out.push(portingHint(lines, path, text, h.start, h.end, h.action, h.rule, "fish lint", told));
+    }
+    for (const f of findingsIn(path, text)) {
+      if (hits.some((h) => h.rule === f.rule && h.start === f.at)) continue;
+      out.push(portingHint(lines, path, text, f.at, f.at, f.action, f.rule, "fish survey", f.message));
+    }
+  } catch (e) {
+    for (const one of errorsOf(e)) out.push(diagnostic(lines, one, path, text));
+  }
+  return out;
+}
+
+function portingHint(lines: Mut<Lines>, path: string, text: string, start: usize, end: usize, action: Action, code: string, source: string, message: string): Diagnostic {
+  const range = { start: position(lines, path, text, start), end: position(lines, path, text, end) };
+  return { range, severity: action === "reject" || action === "unsupported" ? 2 : 3, code, source, message };
+}
+
+// Whether the document at `uri` is a TypeScript file, which answers no request made of Fish source
+// and, unless it is a declaration file, gets the migration hints.
+function isPorted(uri: string): boolean {
+  return uri.startsWith("file:") && uri.endsWith(".ts");
+}
+
+// Whether the document at `uri` is a package's manifest, which is checked as one and answers no
+// request made of Fish source.
+function isManifest(uri: string): boolean {
+  return uri.startsWith("file:") && uri.endsWith(`/${MANIFEST}`);
 }
 
 // An error as a diagnostic of the document at `path`; one in another file is shown at its start,
@@ -184,6 +269,32 @@ export function hints(checked: Ref<Checked>, sources: Ref<Source[]>, text: strin
   ends.sort((a, b) => (a as i64) - (b as i64));
   let out: Hint[] = [];
   for (const end of ends) out.push(found.get(end)!);
+  return out;
+}
+
+function moveHint(at: Position): Hint {
+  return { position: at, label: "move", paddingRight: true };
+}
+
+// A hint before each use in `text` within `range` that moves a value out of its place, which
+// can't be read again until it is given a new one. Like `hints`, a place is hinted once.
+export function moveHints(checked: Ref<Checked>, sources: Ref<Source[]>, text: string, range: Ref<Range>): Hint[] {
+  let found = new Set<usize>();
+  for (const instance of compiledOf(checked)) {
+    if (instance.moves === undefined) continue;
+    for (const start of instance.moves!) {
+      const at = here(sources, start);
+      if (at < text.length) found.add(at);
+    }
+  }
+  let starts = [...found];
+  starts.sort((a, b) => (a as i64) - (b as i64));
+  let lines = new Lines();
+  let out: Hint[] = [];
+  for (const start of starts) {
+    const place = position(lines, "", text, start);
+    if (before(range.start, place) && before(place, range.end)) out.push(moveHint(place));
+  }
   return out;
 }
 
@@ -264,19 +375,20 @@ function wordAt(text: string, offset: usize): { word: string; start: usize } | u
   return { word: text.slice(start as i64, end as i64), start };
 }
 
-// What hovering at `offset` shows: the type of the expression there, as `name: type` for a name,
-// where the name is declared and how its type is laid out; or, on a type's name, its layout.
+// What hovering at `offset` shows, in markdown, and where: the type of the expression there, as
+// `name: type` for a name, where the name is declared and how its type is laid out; or, on a
+// type's name, its layout.
 /** @throws {TypeError} */
-export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): string {
+export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, text: string, offset: usize): { value: string; range: Range } | undefined {
   const typed = index.typedAt(offset);
   let lines = new Lines();
   if (typed === undefined) {
     const w = wordAt(text, offset);
-    if (w === undefined) return "null";
+    if (w === undefined) return undefined;
     const block = layoutBlock(path, text, w!.word);
-    if (block === "") return "null";
+    if (block === "") return undefined;
     const range = { start: position(lines, path, text, w!.start), end: position(lines, path, text, w!.start + w!.word.length) };
-    return JSON.stringify({ contents: { kind: "markdown", value: "```fsh\ntype " + w!.word + "\n```" + block }, range });
+    return { value: "```fsh\ntype " + w!.word + "\n```" + block, range };
   }
   const t = named(checked, typed!.type);
   let value = "```fsh\n" + (typed!.name === undefined ? t : `${typed!.name!}: ${t}`) + "\n```";
@@ -287,7 +399,7 @@ export function hover(checked: Ref<Checked>, index: Ref<Index>, path: string, te
   }
   value += layoutBlock(path, text, t);
   const range = { start: position(lines, path, text, typed!.start), end: position(lines, path, text, typed!.end) };
-  return JSON.stringify({ contents: { kind: "markdown", value }, range });
+  return { value, range };
 }
 
 // The places naming the declaration at `offset`, with the declaration itself when `withDecl`;
@@ -472,6 +584,64 @@ export function formatting(text: string): string {
   return JSON.stringify([{ range: { start: { line: 0, character: 0 }, end: position(lines, "", text, text.length) }, newText: formatted }]);
 }
 
+// The folding ranges of `text` from its parse, each over more than one line, or none when it
+// doesn't parse. A range whose last line holds only its closing bracket ends the line before, so
+// the bracket stays in sight, as TypeScript's server folds.
+export function foldingRanges(text: string): string {
+  let ids: Ids = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, ids);
+  } catch (e) {
+    return "null";
+  }
+  let lines = new Lines();
+  let out: string[] = [];
+  let seen = new Set<string>();
+  for (const f of folds(program)) {
+    const first = position(lines, "", text, f.start).line;
+    let last = position(lines, "", text, f.end).line;
+    if (!f.imports && last > first && closesLine(text, f.end)) last--;
+    if (last <= first || seen.has(`${first}:${last}`)) continue;
+    seen.add(`${first}:${last}`);
+    out.push(`{"startLine":${first},"endLine":${last}${f.imports ? ',"kind":"imports"' : ""}}`);
+  }
+  return `[${out.join(",")}]`;
+}
+
+// Whether the text ending at `end` ends with a closing bracket alone on its line.
+function closesLine(text: string, end: usize): boolean {
+  if (end === 0 || !["}", "]", ")"].includes(text.slice((end as i64) - 1, end as i64))) return false;
+  const lineStart = text.lastIndexOf("\n", (end as i64) - 1) + 1;
+  return text.slice(lineStart, (end as i64) - 1).trim() === "";
+}
+
+// The selection ranges of `text` at each of `at`, from its parse: the nodes holding the position,
+// innermost first, each the parent of the one before, out to the whole document; none when it
+// doesn't parse.
+export function selectionRanges(text: string, at: Ref<Position[]>): string {
+  let ids: Ids = { last: 0 };
+  let program: Stmt[] = [];
+  try {
+    program = parse(text, ids);
+  } catch (e) {
+    return "null";
+  }
+  let lines = new Lines();
+  let out: string[] = [];
+  for (const p of at) {
+    let chain = selection(program, offsetOf(text, p), text.length);
+    if (chain.length === 0 || chain[chain.length - 1]!.start !== 0 || chain[chain.length - 1]!.end !== text.length) chain.push({ start: 0, end: text.length });
+    let json = "";
+    for (let i = chain.length; i > 0; i--) {
+      const range = { start: position(lines, "", text, chain[i - 1]!.start), end: position(lines, "", text, chain[i - 1]!.end) };
+      json = json === "" ? `{"range":${JSON.stringify(range)}}` : `{"range":${JSON.stringify(range)},"parent":${json}}`;
+    }
+    out.push(json);
+  }
+  return `[${out.join(",")}]`;
+}
+
 // "Run" and "Debug" lenses above `main` and "Run test" and "Debug test" above each test, whose
 // commands the editor runs as `fishc run` and `fishc test <name>`, or builds with `-g` and starts
 // a debugger on; a document that doesn't parse has none.
@@ -608,12 +778,15 @@ type Reply = { result: string } | { code: i64; message: string };
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
-  codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
+  foldingRangeProvider: true, selectionRangeProvider: true,
+  codeActionProvider: { codeActionKinds: ["quickfix", "refactor.extract"], resolveProvider: true },
   semanticTokensProvider: { legend: { tokenTypes: ["variable", "parameter"], tokenModifiers: ["declaration", "readonly", "mutable", "mutableBorrow"] }, full: true },
 };
 
 const EXTRACT = "Extract function";
 const EXTRACT_KIND = "refactor.extract.function";
+// The client's command opening a code's whole explanation, which it reads with `fish/explain`.
+const EXPLAIN = "fsh.explain";
 
 // What a document's last clean check read: its own text and every file's, by path, so a pass over
 // the open documents leaves one alone while they read the same, whether or not its check is held.
@@ -623,6 +796,9 @@ type Settled = { text: string; contents: Map<string, string | undefined> };
 // next check of the same document starts from, and the index hover, definition and references read
 // from it, made when one first asks, in an array since it is made after the check is held.
 export type Held = { uri: string; text: string; kept: Kept; index: Index[] };
+
+// A document whose check failed: the text checked, and the moves its use-after-move errors name.
+type Broken = { text: string; moves: Hint[] };
 
 // How many documents' checks are held, the least recently checked dropped first, so editing across
 // a few open files keeps each one's check incremental while memory stays bounded.
@@ -636,6 +812,9 @@ class Server {
   documents: Map<string, string>;
   held: Held[];
   settled: Map<string, Settled>;
+  broken: Map<string, Broken>;
+  // The diagnostics last published for each Fish document, and the text they were for.
+  published: Map<string, { text: string; diagnostics: Diagnostic[] }>;
   completed: Completed[];
   changed: boolean;
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
@@ -653,6 +832,8 @@ class Server {
     this.documents = new Map<string, string>();
     this.held = [];
     this.settled = new Map<string, Settled>();
+    this.broken = new Map<string, Broken>();
+    this.published = new Map<string, { text: string; diagnostics: Diagnostic[] }>();
     this.completed = [];
     this.changed = false;
     this.inlayHints = true;
@@ -689,6 +870,17 @@ class Server {
     return process.exit(this.shutdown ? 0 : 1);
   }
 
+  // The moves the failed check of the document at `uri` named within `range`, while it reads as
+  // it did then.
+  brokenMoves(uri: string, range: Ref<Range>): Hint[] {
+    const b = this.broken.get(uri);
+    const written = this.documents.get(uri);
+    let out: Hint[] = [];
+    if (b === undefined || written === undefined || b!.text !== written!) return out;
+    for (const m of b!.moves) if (before(range.start, m.position) && before(m.position, range.end)) out.push({ ...m });
+    return out;
+  }
+
   // Where the held check of the document at `uri` is, or -1.
   heldAt(uri: string): i64 {
     for (let i: usize = 0; i < this.held.length; i++) if (this.held[i]!.uri === uri) return i as i64;
@@ -719,6 +911,14 @@ class Server {
     if (text === undefined || !uri.startsWith("file:")) return;
     const now = text!;
     try {
+      if (isManifest(uri)) {
+        notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: manifestDiagnostics(fileURLToPath(uri), now) }));
+        return;
+      }
+      if (isPorted(uri)) {
+        notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: migrationDiagnostics(fileURLToPath(uri), now) }));
+        return;
+      }
       // An open file's unsaved text, and any other's on disk.
       let open = new Map<string, string>();
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
@@ -727,7 +927,10 @@ class Server {
       this.settled.delete(uri);
       let kept = this.taken(uri);
       const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
-      notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
+      notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics.clone() }));
+      this.published.set(uri, { text: now, diagnostics: found.diagnostics });
+      this.broken.delete(uri);
+      if (found.kept === undefined) this.broken.set(uri, { text: now, moves: found.moves });
       if (found.kept !== undefined) {
         this.settled.set(uri, { text: now, contents: found.kept!.contents.clone() });
         this.held.push({ uri, text: now, kept: found.kept!, index: [] });
@@ -766,6 +969,8 @@ class Server {
       this.documents.delete(uri);
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
+      this.broken.delete(uri);
+      this.published.delete(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.
@@ -798,17 +1003,52 @@ class Server {
     return at;
   }
 
+  // The diagnostics published for the document at `uri`, while it reads as it did then, that touch
+  // `from` to `to` and whose code `fishc explain` knows, one per code.
+  explainable(uri: string, from: Ref<Position>, to: Ref<Position>): Diagnostic[] {
+    const p = this.published.get(uri);
+    const written = this.documents.get(uri);
+    let out: Diagnostic[] = [];
+    if (p === undefined || written === undefined || p!.text !== written!) return out;
+    for (const d of p!.diagnostics) {
+      if (!before(d.range.start, to) || !before(from, d.range.end) || CODES[d.code] === undefined || out.some((o) => o.code === d.code)) continue;
+      out.push({ ...d });
+    }
+    return out;
+  }
+
+  // Hover at `at`: the explanation of each diagnostic there, then the type there when the document
+  // checked cleanly. A failed check has no types, so its errors are explained alone.
+  hovered(this: Mut<this>, uri: string, at: Ref<Position>): string {
+    let typed: { value: string; range: Range } | undefined = undefined;
+    if (this.current(uri)) {
+      const held: Ref<Held> = this.held[this.indexed(uri)]!;
+      const index: Ref<Index> = held.index[0]!;
+      try {
+        typed = hover(held.kept.checked, index, fileURLToPath(uri), held.text, offsetOf(held.text, at));
+      } catch (e) {
+        typed = undefined;
+      }
+    }
+    const notes = this.explainable(uri, at, at);
+    if (notes.length === 0) return typed === undefined ? "null" : JSON.stringify({ contents: { kind: "markdown", value: typed!.value }, range: typed!.range });
+    let parts = notes.map((d) => explainShort(d.code)!);
+    if (typed !== undefined) parts.push(typed!.value);
+    const range = typed === undefined ? notes[0]!.range.clone() : typed!.range;
+    return JSON.stringify({ contents: { kind: "markdown", value: parts.join("\n\n---\n\n") }, range });
+  }
+
   // Hover, definition and references, at the request's position in the held check's document.
   navigate(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const at: Ref<Position | undefined> = params.position;
+    if (at !== undefined && method === "textDocument/hover") return this.hovered(uri, at!);
     if (at === undefined || !this.current(uri)) return method === "textDocument/references" ? "[]" : "null";
     const held: Ref<Held> = this.held[this.indexed(uri)]!;
     const index: Ref<Index> = held.index[0]!;
     let path = "";
     try {
       path = fileURLToPath(uri);
-      if (method === "textDocument/hover") return hover(held.kept.checked, index, path, held.text, offsetOf(held.text, at!));
     } catch (e) {
       return "null";
     }
@@ -822,7 +1062,8 @@ class Server {
     return JSON.stringify(references(index, path, held.text, offset, params.context?.includeDeclaration ?? true));
   }
 
-  // Completion, formatting and code lenses, which read the document's text as it is now.
+  // Completion, formatting, code lenses, folding and selection ranges, which read the document's
+  // text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
@@ -831,6 +1072,9 @@ class Server {
       const path = resolve(fileURLToPath(uri));
       if (method === "textDocument/formatting") return formatting(text!);
       if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
+      if (method === "textDocument/foldingRange") return foldingRanges(text!);
+      const positions: Ref<Position[] | undefined> = params.positions;
+      if (method === "textDocument/selectionRange") return positions === undefined ? "null" : selectionRanges(text!, positions!);
       const at: Ref<Position | undefined> = params.position;
       if (at === undefined) return "null";
       let open = new Map<string, string>();
@@ -874,20 +1118,31 @@ class Server {
     }
   }
 
-  // "Extract function" for a selection of statements. Making its edit checks the program twice, so
-  // a client that resolves actions is given the action alone, and the edit once it is picked.
+  // "Explain" for each diagnostic in the range whose code `fishc explain` knows, opening its whole
+  // explanation, then "Extract function" for a selection of statements. Making that edit checks the
+  // program twice, so a client that resolves actions is given the action alone, and the edit once
+  // it is picked.
   actions(params: Ref<Params>): Reply {
     const uri = params.textDocument?.uri ?? "";
     const text = this.documents.get(uri);
     const range: Ref<Range | undefined> = params.range;
     if (text === undefined || range === undefined || !uri.startsWith("file:")) return { result: "[]" };
+    let out: string[] = [];
+    for (const d of this.explainable(uri, range!.start, range!.end)) {
+      const title = `Explain ${d.code}: ${CODES[d.code]!.title}`;
+      out.push(JSON.stringify({ title, kind: "quickfix", diagnostics: [d.clone()], command: { title, command: EXPLAIN, arguments: [d.code] } }));
+    }
     const start = offsetOf(text!, range!.start);
     const end = offsetOf(text!, range!.end);
-    if (end <= start || !extractable(text!, start, end)) return { result: "[]" };
-    if (this.resolvesEdits) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }]) };
-    const made = this.extracted(uri, start, end);
-    if ("reason" in made) return { result: JSON.stringify([{ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }]) };
-    return { result: `[{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}]` };
+    if (end > start && extractable(text!, start, end)) {
+      if (this.resolvesEdits) out.push(JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, data: { uri, range: range!.clone() } }));
+      else {
+        const made = this.extracted(uri, start, end);
+        if ("reason" in made) out.push(JSON.stringify({ title: EXTRACT, kind: EXTRACT_KIND, disabled: { reason: made.reason } }));
+        else out.push(`{"title":${JSON.stringify(EXTRACT)},"kind":${JSON.stringify(EXTRACT_KIND)},"edit":${made.edit}}`);
+      }
+    }
+    return { result: `[${out.join(",")}]` };
   }
 
   // `codeAction/resolve`: the picked action with its edit, or why it can't be made.
@@ -923,12 +1178,16 @@ class Server {
   }
 
   request(this: Mut<this>, method: string, params: Ref<Params>): Reply {
+    if (method.startsWith("textDocument/") && (isManifest(params.textDocument?.uri ?? "") || isPorted(params.textDocument?.uri ?? ""))) return { result: method === "textDocument/inlayHint" || method === "textDocument/references" || method === "textDocument/codeLens" || method === "textDocument/foldingRange" || method === "textDocument/codeAction" ? "[]" : "null" };
     if (method === "textDocument/inlayHint") {
       const uri = params.textDocument?.uri ?? "";
       const range: Ref<Range | undefined> = params.range;
-      if (!this.inlayHints || !this.current(uri) || range === undefined) return { result: "[]" };
+      if (!this.inlayHints || range === undefined) return { result: "[]" };
+      if (!this.current(uri)) return { result: JSON.stringify(this.brokenMoves(uri, range)) };
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
-      return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
+      let out = hints(h.kept.checked, h.kept.loaded.sources, h.text, range);
+      for (const m of moveHints(h.kept.checked, h.kept.loaded.sources, h.text, range)) out.push({ ...m });
+      return { result: JSON.stringify(out) };
     }
     if (method === "textDocument/semanticTokens/full") {
       const uri = params.textDocument?.uri ?? "";
@@ -938,7 +1197,14 @@ class Server {
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/foldingRange" || method === "textDocument/selectionRange") return { result: this.edited(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
+    if (method === "fish/explain") {
+      const code = params.code ?? "";
+      const text = explain(code);
+      if (text === undefined) return { code: -32602, message: `'${code}' isn't a code fishc explains; 'fishc explain' lists them` };
+      return { result: JSON.stringify({ text: text! }) };
+    }
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
     if (method === "initialize") {

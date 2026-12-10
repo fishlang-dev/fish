@@ -5,7 +5,7 @@ import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
 import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
-import type { ArrayType, FixedType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
+import type { ArrayType, UnionType, FixedType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
@@ -46,6 +46,42 @@ export class Builtins<C extends Context> {
     return { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "ident", name, start: at.start, end: at.end }, args, typeArgs: [], optional: false, start: at.start, end: at.end };
   }
 
+  // `Error.isError(v)`: whether v holds an Error, decided by its type or a union's tag, which
+  // narrows a union to its Error members as `Array.isArray` does to its arrays.
+  /** @throws {CompileError} */
+  errorIsError(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (callee.optional || e.optional) throw catalogued("E0505", "expr.alwaysThere", ["Error.isError"], e.start, e.end);
+    if (e.typeArgs.length > 0 || e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.errorIsErrorArgs", [], e.start, e.end);
+    const v: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(v);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "dyn" || this.typing().holdsPlainJs(held)) throw catalogued("E0109", "expr.errorIsErrorUnknown", [this.typing().show(held)], v.start, v.end);
+    if (held !== t && r?.kind === "union") throw unsupported("unsupported.errorIsErrorThroughReferences", v);
+    this.ctx.tables().kindTests.setId(e.id, "Error");
+    return { type: "boolean", what: "'Error.isError'" };
+  }
+
+  // `Iterator.from(xs)`: a generator over what `for...of` reads from xs. A named array is lent, as
+  // its `values()` is; a reference is read through, each value cloned; anything else moves in.
+  /** @throws {CompileError} */
+  iteratorFrom(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (callee.optional || e.optional) throw catalogued("E0505", "expr.alwaysThere", ["Iterator.from"], e.start, e.end);
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["Iterator.from"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.iteratorFromArgs", [], e.start, e.end);
+    const source: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    const t = this.ctx.value(source);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const ref = held !== t;
+    if (this.ctx.tables().typing.iteratedBy(held) === undefined && recOf(this.typing(), held)?.kind !== "class") throw catalogued("E0119", "expr.iteratorFromSource", [this.typing().show(t)], source.start, source.end);
+    let made: Expr;
+    if (isArray(this.typing(), held) && namedPlace(source)) made = { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(source), name: "values", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
+    else made = this.interop().stdHelper("Iterator.from", ref ? "iterator from ref" : "iterator from", [cloneExpr(source)], at);
+    const replaced = this.ctx.tables().rewrites.replace(e, made);
+    return this.receivers().callMade(replaced);
+  }
+
   /** @throws {CompileError} */
   arrayStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const at = { start: callee.start, end: callee.end };
@@ -65,6 +101,7 @@ export class Builtins<C extends Context> {
       this.ctx.tables().kindTests.setId(e.id, "Array");
       return { type: "boolean", what: "'Array.isArray'" };
     }
+    if (callee.name === "fromAsync") return this.fromAsync(e, at);
     if (callee.name !== "from") throw catalogued("E0502", "expr.arrayNoStatic", [callee.name], callee.start, callee.end);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.arrayFromTypeArgs", [], e.start, e.end);
     if (e.args.length < 1 || e.args.length > 2) throw catalogued("E0504", "expr.arrayFromArgs", [], e.start, e.end);
@@ -117,6 +154,32 @@ export class Builtins<C extends Context> {
     const madeId = idOfExpr(made);
     const replaced = this.ctx.tables().rewrites.replace(e, withIdExpr(made, madeId, 0, [e.start, e.end]));
     return this.receivers().callMade(replaced);
+  }
+
+  // `Array.fromAsync(xs)`: an async generator collected in order by the prelude's helper, or an
+  // array of promises, which already run, awaited together as `Promise.all` of it.
+  /** @throws {CompileError} */
+  private fromAsync(this: Mut<this>, e: Ref<Call>, at: Ref<Span>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["Array.fromAsync"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.arrayFromAsyncArgs", [], e.start, e.end);
+    const source: Ref<Expr> = e.args[0]!;
+    let promises = source.kind === "array";
+    if (!promises) {
+      const t = this.ctx.value(source);
+      const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+      const r = recOf(this.typing(), held);
+      const er = isArray(this.typing(), held) ? recOf(this.typing(), this.typing().rec(held as ArrayType).element) : undefined;
+      promises = er !== undefined && er.kind === "dyn" && this.typing().promiseElement(er.of) !== undefined;
+      if (!promises && (r === undefined || r.kind === "dyn" || this.typing().yieldsOf(held, true) === undefined)) throw catalogued("E0119", "expr.arrayFromAsyncSource", [this.typing().show(t)], source.start, source.end);
+    }
+    let callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "array collect async", start: at.start, end: at.end };
+    if (promises) {
+      if (!this.ctx.view().awaitedNow.has(e)) throw catalogued("E0305", "expr.arrayFromAsyncAwaited", [], e.start, e.end);
+      const promise: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Promise", start: at.start, end: at.end };
+      callee = { id: nextId(this.ctx.tables().ids), kind: "member", object: promise, name: "all", optional: false, start: at.start, end: at.end };
+    }
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee, args: [cloneExpr(source)], typeArgs: [], optional: false, start: e.start, end: e.end });
+    return this.receivers().callMade(made);
   }
 
   // `Array.from(fixed)` clones a fixed array's elements onto a new array; with a function, it is
@@ -603,13 +666,7 @@ export class Builtins<C extends Context> {
       }
       return { type: array, what: "'concat'" };
     }
-    if (name === "flat") {
-      if (e.args.length > 0) throw catalogued("E0504", "expr.flatDepth", [], e.args[0]!.start, e.args[0]!.end);
-      const arg4463_1 = this.typing().rec(array).element;
-      const inner = this.ctx.tables().typing.lower(arg4463_1);
-      if (typeof inner === "string" || this.typing().kindOf(inner) !== "array") throw catalogued("E0504", "expr.flatArrays", [this.typing().show(array)], callee.start, callee.end);
-      return { type: inner, what: "'flat'" };
-    }
+    if (name === "flat") return this.flatCall(e, callee, array);
     const finds = name === "includes" || name === "indexOf" || name === "lastIndexOf";
     const most: usize = name === "join" && !finds ? 1 : 2;
     const least: usize = finds ? 1 : 0;
@@ -643,6 +700,48 @@ export class Builtins<C extends Context> {
     if (e.args.length > 1) this.argument(e.args[1]!, "i64");
     const gives: Type = name === "includes" ? "boolean" : "i64";
     return { type: gives, what: `'${name}'` };
+  }
+
+  // `flat(depth)`: the depth, a whole number or `Infinity` as written, decides the result's type,
+  // so it must be known while compiling. It flattens as many levels as it names and the arrays
+  // hold, and is replaced by that count, which codegen reads.
+  /** @throws {CompileError} */
+  flatCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
+    if (e.args.length > 1) throw catalogued("E0504", "expr.flatDepth", [], e.args[1]!.start, e.args[1]!.end);
+    const given: Ref<Expr> | undefined = e.args.length > 0 ? e.args[0]! : undefined;
+    let depth: bigint = 1n;
+    if (given !== undefined) {
+      if (given.kind === "int") depth = given.value;
+      else if (given.kind === "ident" && given.name === "Infinity" && this.ctx.peek("Infinity") === undefined) depth = -1n;
+      else throw catalogued("E0504", "expr.flatDepth", [], given.start, given.end);
+    }
+    let result = array;
+    let levels: bigint = 0n;
+    while (depth < 0n || levels < depth) {
+      const element = this.typing().rec(result).element;
+      const inner = this.ctx.tables().typing.lower(element);
+      if (isArray(this.typing(), inner)) {
+        result = inner as ArrayType;
+        levels += 1n;
+        continue;
+      }
+      // JavaScript flattens only the elements that are arrays, which a union can't tell apart
+      // while compiling.
+      let mixed = false;
+      const members: Type[] = typeof inner !== "string" && this.typing().kindOf(inner) === "union" ? [...this.typing().rec(inner as UnionType).members] : [];
+      for (const m of members) {
+        const lowered = this.ctx.tables().typing.lower(m);
+        if (isArray(this.typing(), lowered)) mixed = true;
+      }
+      if (levels === 0n || mixed) throw catalogued("E0504", "expr.flatArrays", [this.typing().show(result)], callee.start, callee.end);
+      break;
+    }
+    this.receivers().clonable(this.typing().rec(result).element, callee, "flat");
+    if (given !== undefined) {
+      const count = this.ctx.tables().rewrites.replaceAt(given.id, { id: given.id, kind: "int", value: levels, start: given.start, end: given.end });
+      this.argument(count, "i64");
+    }
+    return { type: result, what: "'flat'" };
   }
 
   // An argument checked as a `want`, converted to it where it fits.

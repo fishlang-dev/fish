@@ -322,6 +322,12 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // The name JavaScript gives each arrow, from where it is written or the function it stands for,
+  // which `console.log` prints it under.
+  arrowNames: NodeMap<Expr, string>;
+  // The arguments given for a package's callback parameters, which may throw: JS gets the error
+  // as an exception, and the call throws a JsError.
+  jsThrowing: NodeSet<Expr>;
   // The arrows written as the callback of an array's `map` or `reduce`, which may give references.
   elementArrows: NodeSet<Expr>;
   // The `fill length` checks that panic on a negative length.
@@ -617,6 +623,8 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    arrowNames: new NodeMap<Expr, string>(),
+    jsThrowing: new NodeSet<Expr>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),
     fileCalls: new NodeSet<Expr>(),
@@ -1054,7 +1062,10 @@ export type Free = Map<string, string>;
 // A quote's value, and a clone of one, holds `quote`, naming its entries in the quote tables.
 export type Record = { kind: "record"; type: ObjectType | ClassType; fields: Map<string, Value>; quote?: usize };
 
-export type Items = { kind: "array"; items: Value[]; quote?: usize };
+// `storage`, stamped while `fishc test --check-unsafe` runs when a raw pointer is first taken into
+// the array, names its buffer: growing, shrinking or replacing the array leaves it unstamped, so a
+// pointer taken before then is known to dangle.
+export type Items = { kind: "array"; items: Value[]; quote?: usize; storage?: usize };
 
 // A data-carrying enum's member and its payload.
 export type Variant = { kind: "variant"; type: VariantType; args: Value[] };
@@ -1084,12 +1095,19 @@ export type Place =
   | { kind: "place"; of: "accessor"; self: Place; name: string; getter: InstanceId | undefined; setter: InstanceId; at: Span }
   | { kind: "place"; of: "char"; text: string; index: bigint; length: bigint; before: bigint; at: Span };
 
+// A raw pointer while `fishc test --check-unsafe` interprets unsafe code: the place it points into,
+// an array's when `inArray` and the value's own otherwise, or none for a null pointer; the element
+// it is at and how many the allocation holds; the serial of the call the place lives in, as a
+// returned call's frame index is used again; the array's storage stamp; and the size and alignment
+// of what it points at, which an address made from it counts bytes by.
+export type Pointer = { kind: "pointer"; to: Place | undefined; inArray: boolean; index: bigint; length: bigint; serial: usize; storage: usize; size: bigint; align: bigint };
+
 // A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
 // null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,
 // so a JS reference stands for one.
-export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place;
+export type Value = bigint | f64 | boolean | string | null | undefined | Record | Items | Variant | Interior | Table | Member | Place | Pointer;
 
-export type Kind = "Map" | "Set" | "Array";
+export type Kind = "Map" | "Set" | "Array" | "Error" | "RawJSON";
 
 // Whether a member of `v` has key `x`, for `"x" in v`: "both" when its `x` is optional, since a
 // value may have left it out.

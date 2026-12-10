@@ -2,6 +2,7 @@
 // early errors, including Annex B's leniencies for patterns without `u` or `v`. Without those
 // flags a pattern is a sequence of UTF-16 code units, as JavaScript reads it; with them, of code
 // points.
+import { EMOJI_SEQUENCES } from "./emoji.fsh";
 import { UNICODE_PROPERTIES } from "./uniprops.fsh";
 
 // Inclusive ranges of code units or code points, sorted and merged.
@@ -12,7 +13,8 @@ export type RegexNode =
   | { kind: "char"; c: u32; fold: boolean }
   | { kind: "dot"; dotAll: boolean }
   // A class: what it matches as ranges, or, under `v`, also strings; `fold` when it ignores case.
-  | { kind: "set"; ranges: Ranges; negated: boolean; strings: string[]; fold: boolean }
+  // `may` is ECMAScript's MayContainStrings, which a negated class must not be.
+  | { kind: "set"; ranges: Ranges; negated: boolean; strings: string[]; fold: boolean; may?: boolean }
   | { kind: "seq"; items: RegexNode[] }
   | { kind: "alt"; options: RegexNode[] }
   | { kind: "group"; index: usize | undefined; body: RegexNode }
@@ -75,13 +77,14 @@ export function complement(ranges: Ref<Ranges>, top: u32): Ranges {
   return out;
 }
 
-function intersect(a: Ref<Ranges>, b: Ref<Ranges>): Ranges {
+export function intersect(a: Ref<Ranges>, b: Ref<Ranges>): Ranges {
   let out: Ranges = [];
   for (const [alo, ahi] of a) for (const [blo, bhi] of b) if (Math.max(alo, blo) <= Math.min(ahi, bhi)) out.push([Math.max(alo, blo), Math.min(ahi, bhi)]);
   return normalize(out);
 }
 
-// The properties of strings `v` allows, which match emoji sequences rather than characters.
+// The properties of strings `v` allows, which match emoji sequences rather than characters, from
+// the tables in ./emoji.fsh.
 const STRING_PROPERTIES = new Set(["Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"]);
 
 // What property escapes match and which characters fold together, each worked out once, so the
@@ -137,11 +140,27 @@ function propertyRow(kind: string, name: string): string | undefined {
   return undefined;
 }
 
+// A property of strings' single code points and its longer sequences; RGI_Emoji is every row.
+function stringProperty(name: string): { ranges: Ranges; strings: string[] } {
+  let ranges: Ranges = [];
+  let strings: string[] = [];
+  for (const row of EMOJI_SEQUENCES) {
+    if (name !== "RGI_Emoji" && row[0]! !== name) continue;
+    for (const r of decodeRanges(row[1]!)) ranges.push(r);
+    if (row[2]! === "") continue;
+    for (const sequence of row[2]!.split(",")) {
+      let text = "";
+      for (const point of sequence.split(" ")) text += String.fromCodePoint(parseInt(point, 16)! as u32);
+      strings.push(text);
+    }
+  }
+  return { ranges: normalize(ranges), strings };
+}
+
 // What a property escape matches, as ECMAScript names them: a General_Category value or binary
 // property alone, or `gc`, `sc` or `scx` with a value, every name matched exactly.
 /** @throws {RegexSyntaxError} */
-function property(tables: Mut<RegexTables>, body: string, sets: boolean): Ranges {
-  if (sets && STRING_PROPERTIES.has(body)) return fail("properties of strings are not supported yet");
+function property(tables: Mut<RegexTables>, body: string): Ranges {
   if (!tables.properties.has(body)) {
     const eq = body.indexOf("=");
     let row: string | undefined = undefined;
@@ -529,7 +548,12 @@ class Parser {
       let body = "";
       while (this.pos < this.text.length && this.peek() !== at("}")) body += String.fromCodePoint(this.text[this.pos++]!);
       if (!this.eat("}")) fail("invalid property expression");
-      return { kind: "set", ranges: [...property(tables, body, this.sets)], negated: upper, strings: [], fold: this.fold };
+      if (this.sets && STRING_PROPERTIES.has(body)) {
+        if (upper) fail("invalid property expression");
+        const matched = stringProperty(body);
+        return { kind: "set", ranges: matched.ranges, negated: false, strings: matched.strings, fold: this.fold, may: true };
+      }
+      return { kind: "set", ranges: [...property(tables, body)], negated: upper, strings: [], fold: this.fold };
     }
     return undefined;
   }
@@ -647,10 +671,10 @@ class Parser {
   // A class under `v`: unions, intersections with `&&`, differences with `--`, nested classes
   // and `\q{...}` strings.
   /** @throws {RegexSyntaxError} */
-  classSetOperand(this: Mut<this>, tables: Mut<RegexTables>): { ranges: Ranges; strings: string[] } {
+  classSetOperand(this: Mut<this>, tables: Mut<RegexTables>): { ranges: Ranges; strings: string[]; may: boolean } {
     if (this.peek() === at("[")) {
       const inner = this.classSet(tables);
-      return { ranges: inner.negated ? complement(inner.ranges, this.top) : inner.ranges, strings: inner.strings };
+      return { ranges: inner.negated ? complement(inner.ranges, this.top) : inner.ranges, strings: inner.strings, may: inner.may ?? false };
     }
     if (this.peek() === at("\\")) {
       this.pos++;
@@ -679,30 +703,30 @@ class Parser {
         }
         if (count === 1) ranges.push([firstCode, firstCode]);
         else strings.push(current);
-        return { ranges: normalize(ranges), strings };
+        return { ranges: normalize(ranges), may: strings.length > 0, strings };
       }
-      if (this.eat("b")) return { ranges: [[8, 8]], strings: [] };
+      if (this.eat("b")) return { ranges: [[8, 8]], strings: [], may: false };
       const set = this.classEscape(tables);
-      if (set !== undefined) return { ranges: set.negated ? complement(set.ranges, this.top) : set.ranges, strings: set.strings };
+      if (set !== undefined) return { ranges: set.negated ? complement(set.ranges, this.top) : set.ranges, strings: set.strings, may: set.may ?? false };
       const c = this.peek()!;
       // Under `v`, class punctuation may be escaped.
       if ("&-!#%,:;<=>@`~".includes(String.fromCodePoint(c))) {
         this.pos++;
-        return { ranges: [[c, c]], strings: [] };
+        return { ranges: [[c, c]], strings: [], may: false };
       }
       const v = this.characterEscape(true);
-      return { ranges: [[v, v]], strings: [] };
+      return { ranges: [[v, v]], strings: [], may: false };
     }
     if (this.pos >= this.text.length) fail("missing terminating ] for character class");
     const c = this.text[this.pos]!;
     const ch = String.fromCodePoint(c);
     if ("()[]{}/-|".includes(ch) || (c === this.peek(1) && "&!#$%*+,.:;<=>?@^`~".includes(ch))) fail("invalid class set character");
     this.pos++;
-    return { ranges: [[c, c]], strings: [] };
+    return { ranges: [[c, c]], strings: [], may: false };
   }
 
   /** @throws {RegexSyntaxError} */
-  classSetSingle(this: Mut<this>, tables: Mut<RegexTables>): { ranges: Ranges; strings: string[] } {
+  classSetSingle(this: Mut<this>, tables: Mut<RegexTables>): { ranges: Ranges; strings: string[]; may: boolean } {
     const start = this.pos;
     const first = this.classSetOperand(tables);
     // A lone character may start a range.
@@ -716,7 +740,7 @@ class Parser {
       if (!hiLone) fail("invalid class set character");
       const [lo, h] = [first.ranges[0]![0], hi.ranges[0]![0]];
       if (lo > h) fail("range out of order in character class");
-      return { ranges: [[lo, h]], strings: [] };
+      return { ranges: [[lo, h]], strings: [], may: false };
     }
     return first;
   }
@@ -725,7 +749,7 @@ class Parser {
   classSet(this: Mut<this>, tables: Mut<RegexTables>): Extract<RegexNode, { kind: "set" }> {
     this.pos++;
     const negated = this.eat("^");
-    let result: { ranges: Ranges; strings: string[] } = { ranges: [], strings: [] };
+    let result: { ranges: Ranges; strings: string[]; may: boolean } = { ranges: [], strings: [], may: false };
     let op: "union" | "and" | "minus" | undefined = undefined;
     let count = 0;
     for (;;) {
@@ -739,19 +763,19 @@ class Parser {
         op = next;
         const rhs = this.classSetSingle(tables);
         result = next === "and"
-          ? { ranges: intersect(result.ranges, rhs.ranges), strings: result.strings.filter((s) => rhs.strings.includes(s)) }
-          : { ranges: intersect(result.ranges, complement(rhs.ranges, this.top)), strings: result.strings.filter((s) => !rhs.strings.includes(s)) };
+          ? { ranges: intersect(result.ranges, rhs.ranges), strings: result.strings.filter((s) => rhs.strings.includes(s)), may: result.may && rhs.may }
+          : { ranges: intersect(result.ranges, complement(rhs.ranges, this.top)), strings: result.strings.filter((s) => !rhs.strings.includes(s)), may: result.may };
         count++;
         continue;
       }
       if (op === "and" || op === "minus") fail("invalid operation in class set");
       if (count > 0) op = "union";
       const part = this.classSetSingle(tables);
-      result = { ranges: normalize([...result.ranges, ...part.ranges]), strings: [...new Set([...result.strings, ...part.strings])] };
+      result = { ranges: normalize([...result.ranges, ...part.ranges]), strings: [...new Set([...result.strings, ...part.strings])], may: result.may || part.may };
       count++;
     }
-    if (negated && result.strings.length > 0) fail("negated class set may contain strings");
-    return { kind: "set", ranges: result.ranges, negated, strings: result.strings, fold: this.fold };
+    if (negated && result.may) fail("negated class set may contain strings");
+    return { kind: "set", ranges: result.ranges, negated, strings: result.strings, fold: this.fold, may: result.may };
   }
 }
 
@@ -891,10 +915,14 @@ class Compiler {
       case "set": {
         let ranges: Ranges = n.fold ? foldRanges(tables, [...n.ranges], this.unicode) : [...n.ranges];
         if (n.negated) ranges = complement(ranges, this.top);
-        // A class under `v` holding strings tries the longest string first, as JavaScript does.
+        // A class under `v` holding strings tries the longest string first, as JavaScript does:
+        // every string through a tree of their shared prefixes, then single characters, then an
+        // empty string.
         if (n.strings.length > 0) {
-          let options: RegexNode[] = n.strings.toSorted((a, b) => ([...b].length as i64) - ([...a].length as i64)).map((s): RegexNode => ({ kind: "seq", items: [...s].map((c): RegexNode => ({ kind: "char", c: c.codePointAt(0)!, fold: n.fold })) }));
+          const points = n.strings.filter((s) => s !== "").map((s) => [...s].map((c) => c.codePointAt(0)! as u32));
+          let options = prefixTree(tables, points, n.fold, this.unicode);
           options.push({ kind: "set", ranges, negated: false, strings: [], fold: false });
+          if (n.strings.includes("")) options.push({ kind: "empty" });
           this.node({ kind: "alt", options }, back, tables);
           return;
         }
@@ -996,6 +1024,37 @@ class Compiler {
       }
     }
   }
+}
+
+// Strings as alternatives sharing their prefixes, each branch before the strings that end where it
+// starts. Two strings matching at one place are prefixes of each other, so this tries the longer
+// first. Under `i` a branch is keyed by what its character folds to, so no two branches overlap.
+function prefixTree(tables: Mut<RegexTables>, strings: Ref<u32[][]>, fold: boolean, unicode: boolean): RegexNode[] {
+  let keyed: [u32, u32[]][] = [];
+  let ends = false;
+  for (const s of strings) {
+    if (s.length === 0) {
+      ends = true;
+      continue;
+    }
+    const first: Ranges = [[s[0]!, s[0]!]];
+    keyed.push([fold ? foldRanges(tables, first, unicode)[0]![0] : s[0]!, [...s]]);
+  }
+  keyed.sort((a, b) => (a[0] as i64) - (b[0] as i64));
+  let options: RegexNode[] = [];
+  let i: usize = 0;
+  while (i < keyed.length) {
+    let rests: u32[][] = [];
+    let j = i;
+    while (j < keyed.length && keyed[j]![0] === keyed[i]![0]) {
+      rests.push(keyed[j]![1].slice(1));
+      j++;
+    }
+    options.push({ kind: "seq", items: [{ kind: "char", c: keyed[i]![1][0]!, fold }, { kind: "alt", options: prefixTree(tables, rests, fold, unicode) }] });
+    i = j;
+  }
+  if (ends) options.push({ kind: "empty" });
+  return options;
 }
 
 /** @throws {RegexSyntaxError} */

@@ -8,10 +8,10 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, ASYNC_ITERATOR, DISPOSE, ITERATOR, isInteger, isNumeric, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, Method, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isIteratorKey } from "./keys.fsh";
+import { isAsyncIteratorKey, isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenCommands, writtenFields } from "./parseargs.fsh";
 import { loadEnvCall } from "./loadenv.fsh";
@@ -22,7 +22,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { type Call, type Context, arity, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { type Call, type Context, arity, formatPlan, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -145,7 +145,7 @@ export class Calls<C extends Context> {
 
   /** @throws {CompileError} */
   private callee(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
-    // `c[Symbol.iterator]()` calls the method that key names.
+    // `c[Symbol.iterator]()` and `c[Symbol.asyncIterator]()` call the method that key names.
     const now = this.ctx.tables().rewrites.rewritten(given.callee);
     if (now !== undefined) notByHand(now);
     else notByHand(given.callee);
@@ -154,11 +154,12 @@ export class Calls<C extends Context> {
     return this.calleeKeyed(given);
   }
 
-  // A call whose callee is `c[Symbol.iterator]`, made a call of the method that key names.
+  // A call whose callee is `c[Symbol.iterator]` or `c[Symbol.asyncIterator]`, made a call of the
+  // method that key names.
   private iteratorCallee(this: Mut<this>, e: Ref<Call>, key: Ref<Expr>): Expr | undefined {
-    if (key.kind !== "index" || !isIteratorKey(key.index)) return undefined;
+    if (key.kind !== "index" || !(isIteratorKey(key.index) || isAsyncIteratorKey(key.index))) return undefined;
     const tables = this.ctx.tables();
-    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: ITERATOR, optional: key.optional, start: key.start, end: key.end });
+    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: isIteratorKey(key.index) ? ITERATOR : ASYNC_ITERATOR, optional: key.optional, start: key.start, end: key.end });
     const later = this.ctx.tables();
     return later.rewrites.replace(e, { ...callNode(e), callee: cloneExpr(member) });
   }
@@ -392,6 +393,7 @@ export class Calls<C extends Context> {
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw catalogued("E1109", "expr.sqlTagged", [], e.start, e.end);
     if (target.foreign === true && target.rust === undefined) {
+      for (const a of e.args) if (a.kind === "call" && a.callee.kind === "ident" && a.callee.name === "cString") this.ctx.st.cArgs.add(cloneExpr(a));
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
     }
@@ -692,10 +694,14 @@ export class Calls<C extends Context> {
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
     if (target.js) for (const a of e.args) this.interop().givenToJs(a, this.ctx.held().types.get(a)!);
+    if (target.js) this.interop().jsThrown(e, e.args, `'${target.name}'`);
     // An async function's call only makes its future; its error comes at the `await`.
     // The error a call raises is the implementation's own, since that is what it gives, or what
     // an abstract declaration says it may.
-    const declared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    // A generic declaration is the call's own target, whose instance has the call's type arguments.
+    const abstractDeclared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    const generic = abstractDeclared !== undefined && this.ctx.view().arenas.bodyOf(abstractDeclared).typeParams !== undefined && this.ctx.view().arenas.bodyOf(abstractDeclared).typeParams!.length > 0;
+    const declared = generic ? undefined : abstractDeclared;
     let error = this.ctx.errorOf(instance);
     if (error === undefined && declared !== undefined) {
       const declaredInstance = this.ctx.instanceOf(declared, undefined);
@@ -808,6 +814,7 @@ export class Calls<C extends Context> {
     const r = recOf(this.typing(), t);
     if (r?.kind === "function") {
       const want = js ? this.ctx.tables().typing.jsTakes(t as FunctionType) : t!;
+      if (js) this.ctx.tables().jsThrowing.addId(a.id);
       this.ctx.expect(a, want);
     }
     // A `new Promise` given for a `Promise<T>` parameter takes its T from there.
@@ -1315,7 +1322,16 @@ export class Calls<C extends Context> {
       if (printable(this.typing(), type)) continue;
       this.ctx.tables().printed.addId(a.id);
       const part = this.typing().uninspectable(type);
-      if ((part === undefined)) continue;
+      if ((part === undefined)) {
+        // Node formats a function given to '%s' or a number's specifier from its source text,
+        // which a native binary doesn't keep, and '%o' shows its hidden properties.
+        const first: Ref<Expr> = args[from]!;
+        const lowered = this.ctx.tables().typing.lower(type);
+        const kind = this.typing().kindOf(lowered);
+        const spec = i > from && first.kind === "string" && (kind === "closure" || kind === "dyn") ? formatPlan(first.value, args.length - from).specs[(i - from - 1) as usize] : undefined;
+        if (spec !== undefined && spec !== "O") throw catalogued("E0510", "expr.formatFunction", [spec], a.start, a.end);
+        continue;
+      }
       const fn = typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn");
       throw fn ? catalogued("E0510", "expr.printFunction", [], a.start, a.end) : catalogued("E0510", "expr.printType", [this.typing().show(part)], a.start, a.end);
     }

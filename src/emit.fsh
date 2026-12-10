@@ -1,13 +1,13 @@
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
 import { type Checked } from "./check.fsh";
-import { crossed as rustCrossing, trusted, type Crossing } from "./rust.fsh";
+import { crossed as rustCrossing, rustInstanceSymbol, type Crossing } from "./rust.fsh";
 import { CompileError, type Source } from "./diag.fsh";
 import { isMember } from "./comptime.fsh";
 import { RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { AssignOp, BinaryOp, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { ARRAY, atNamesIn, llvmOf, nameAt } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { idOf, type RecordOf, type Typing, TypeMap, TypeSet, type FixedType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, digest, type ClassType, type Numeric, type ObjectType, type UnionType, type Refinement, type Type, type TypeRecord, type LiteralType, literalText, integerInfo, isInteger } from "./typing.fsh";
+import { idOf, type ArrayType, type RecordOf, type Typing, TypeMap, TypeSet, type FixedType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, digest, type ClassType, type Numeric, type ObjectType, type UnionType, type Refinement, type Type, type TypeRecord, type LiteralType, literalText, integerInfo, isInteger } from "./typing.fsh";
 import { placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
 import { boxes, needsDrop, PlaceFaults, Places } from "./places.fsh";
@@ -106,6 +106,7 @@ export interface CodegenHost extends PrintHost {
   cancelled: Set<InstanceId>;
   stringers: TypeMap<Type, string>;
   constantGlobals: Map<InstanceId, string>;
+  runtimeConsts: Set<InstanceId>;
   uncopyable: Set<string>;
   settledOutput: boolean;
   elementDrops: TypeMap<Type, string>;
@@ -336,6 +337,10 @@ export interface CodegenHost extends PrintHost {
   // A JsValue read as the type its declaration gives it, checked, giving up its box: `what` says
   // what gave it, as "'f' from 'pkg' gave". A union takes the first member the JS value is.
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string;
+  // A Fish callback's error as the JS value JS throws for it, in a box of its own.
+  thrownToJs(this: Mut<this>, v: string, type: Type): string;
+  // JavaScript's String(x) of a value, a new string.
+  jsText(this: Mut<this>, v: string, type: Type): string;
   // A value moved into a new Dyn's block, with the vtable of its type for the Dyn's interface.
   box(this: Mut<this>, v: string, type: Type, to: DynType): string;
   // A slot of a socket task's frame, and a name for what is read from it.
@@ -379,7 +384,7 @@ export interface CodegenHost extends PrintHost {
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean;
   // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
   // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void;
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type[]): void;
   // `String.fromCharCode` and `String.fromCodePoint` over their gathered array, a temporary the
   // statement releases.
   stringBuilt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, kind: "units" | "points"): string;
@@ -560,10 +565,31 @@ export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
   if (t === "boolean") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
   const kind = typeof t === "string" ? undefined : typing.kindOf(t);
   let members: string[] = [];
-  if ((kind === "object" || kind === "class") && depth < 3) {
-    for (const p of placedParts(typing, t)) members.push(`!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`);
+  // A string's, an array's and a union's parts are named as no field can be: the lldb display
+  // rules `fishc debug` loads, in src/runtime/fish_lldb.py, recognize them by those names.
+  if (t === "string") members.push(debugMember("(text)", `!DIBasicType(name: "u64", size: 64, encoding: DW_ATE_unsigned)`, 8, 0));
+  else if (kind === "array" && depth < 3) {
+    const element = debugType(typing, typing.rec(t as ArrayType).element, depth + 1);
+    const count = `!DIBasicType(name: "usize", size: 64, encoding: DW_ATE_unsigned)`;
+    members.push(debugMember("(buffer)", `!DIDerivedType(tag: DW_TAG_pointer_type, baseType: ${element}, size: 64)`, 8, 0));
+    members.push(debugMember("(length)", count, 8, 8));
+    members.push(debugMember("(capacity)", count, 8, 16));
+  } else if (kind === "union" && depth < 3) {
+    // Each member sits at the payload's start, in the order its tag numbers it.
+    let held: string[] = [];
+    const holds = typing.rec(t as UnionType).members;
+    for (const m of holds) held.push(debugMember(typing.show(m), debugType(typing, m, depth + 1), sizeOf(typing, m)[0], 0));
+    members.push(debugMember("(tag)", `!DIBasicType(name: "u32", size: 32, encoding: DW_ATE_unsigned)`, 4, 0));
+    members.push(debugMember("(payload)", `!DICompositeType(tag: DW_TAG_union_type, size: ${(bytes - 8) * 8}, elements: !{${held.join(", ")}})`, bytes - 8, 8));
+  } else if ((kind === "object" || kind === "class") && depth < 3) {
+    for (const p of placedParts(typing, t)) members.push(debugMember(p.name, debugType(typing, p.type, depth + 1), p.size, p.offset));
   }
   return `!DICompositeType(tag: DW_TAG_structure_type, name: ${name}, size: ${bytes * 8}, align: ${align * 8}, elements: !{${members.join(", ")}})`;
+}
+
+// A structure's part as DWARF describes it, with its size and offset in bytes.
+function debugMember(name: string, type: string, bytes: usize, offset: usize): string {
+  return `!DIDerivedType(tag: DW_TAG_member, name: "${quoted(name)}", baseType: ${type}, size: ${bytes * 8}, offset: ${offset * 8})`;
 }
 
 // Bytes as the inside of an LLVM `c"..."` string: printable ASCII as itself, the rest escaped.
@@ -671,7 +697,7 @@ export function argumentKeys(typing: Ref<Typing>, bindings: Ref<Map<string, Type
 // An instance's name in the IR, from the names `symbolNames` gave the compilation's instances.
 export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<InstanceId, string>>) => {
   const b = bodyOf(arenas, i);
-  return b.rust !== undefined ? `@"${trusted(b.rust).symbol}"` : b.foreign === true ? `@"${quoted(b.name)}"` : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;
+  return b.rust !== undefined ? `@"${rustInstanceSymbol(b.rust, i.symbol)}"` : b.foreign === true ? `@"${quoted(b.name)}"` : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.

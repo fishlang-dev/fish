@@ -22,7 +22,7 @@ export type Guard = { yes: Facts; no: Facts };
 export const presentKey = (root: string, name: string): string => `${root}.${name}()`;
 
 // What `typeof` says for a value of each type. Every sized number is "number", as in
-// TypeScript, and every object and instance "object".
+// TypeScript, every function or stored callable "function", and every object and instance "object".
 export function category(typing: Ref<Typing>, t: Type): string {
   if (isNumeric(t)) return "number";
   if (t === "null") return "undefined";
@@ -31,6 +31,7 @@ export function category(typing: Ref<Typing>, t: Type): string {
   if (r.kind === "brand") return category(typing, r.base);
   if (r.kind === "literal") return typeof r.value === "string" ? "string" : typeof r.value === "boolean" ? "boolean" : "number";
   if (r.kind === "pattern") return "string";
+  if (r.kind === "closure" || r.kind === "function" || (r.kind === "dyn" && typing.callableOf.has(r.of))) return "function";
   return "object";
 }
 
@@ -38,11 +39,31 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   const held = typing.unfold(t);
   if (typeof held === "string") return false;
   const r = typing.rec(held);
+  if (kind === "Error") return r.kind === "ref" ? isError(typing, r.to) : isError(typing, held);
+  if (kind === "RawJSON") {
+    const c = r.kind === "ref" ? typing.unfold(r.to) : held;
+    if (typeof c === "string") return false;
+    const rc = typing.rec(c);
+    return rc.kind === "class" && rc.raw === true;
+  }
   return kind === "Array" ? r.kind === "array" : r.kind === "map" && r.set === (kind === "Set");
 }
 
+// Whether a type is one `Error.isError` holds for: std's Error, TypeError or AggregateError, or
+// a class extending one, as std's other Error classes do.
+function isError(typing: Ref<Typing>, t: Type): boolean {
+  let c: Type | undefined = t;
+  while (c !== undefined && typeof c !== "string") {
+    const r = typing.rec(c);
+    if (r.kind !== "class") return false;
+    if (r.generic !== undefined ? r.generic.name === "AggregateError" : r.name === "Error" || r.name === "TypeError") return true;
+    c = r.base;
+  }
+  return false;
+}
+
 // The names a `typeof` comparison can check for, and for a JsValue, all JS gives.
-export const TYPEOF = new Set(["number", "boolean", "string", "bigint", "object", "undefined"]);
+export const TYPEOF = new Set(["number", "boolean", "string", "bigint", "object", "function", "undefined"]);
 export const JS_TYPEOF = new Set(["number", "boolean", "string", "object", "undefined", "function", "bigint", "symbol"]);
 
 // The operand of `typeof x === "name"` or `"name" !== typeof x`, and the name, if `e` is one.

@@ -61,7 +61,7 @@ export function lendable(typing: Ref<Typing>, t: Type): boolean {
 }
 
 // The array members a shared reference reads, and the methods only a mutable one may call.
-const ARRAY_READS = new Set(["length", "includes", "indexOf", "lastIndexOf", "join"]);
+const ARRAY_READS = new Set(["length", "includes", "indexOf", "lastIndexOf", "join", "toString"]);
 const ARRAY_CHANGES = new Set(["push", "pop", "shift", "unshift", "sort", "reverse", "splice", "fill"]);
 
 // How a body uses one parameter: every use, those that only read, those that change what it

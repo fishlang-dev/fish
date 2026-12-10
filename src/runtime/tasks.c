@@ -555,7 +555,7 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
     if (outcome == 4) {
       const char reason[] = "a task this awaited was aborted";
       fsh_panic_at(at);
-      fputs(reason, stderr);
+      fsh_panic_write(reason, strlen(reason));
       fsh_panic_reason(reason, sizeof reason - 1);
       fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
@@ -565,7 +565,7 @@ int32_t fsh_rt_join(fsh_task *t, fsh_task *waiter, void *out, const char *at, fs
       FSH_OPEN(panic);
       int n = snprintf(reason, sizeof reason, "a task this awaited panicked: %.*s", (int)panic->length, panic->bytes);
       fsh_panic_at(at);
-      fputs(reason, stderr);
+      fsh_panic_write(reason, strlen(reason));
       fsh_panic_reason(reason, n < (int)sizeof reason ? (size_t)n : sizeof reason - 1);
       fsh_rt_panic("\nawait 'handle.join()' to catch it as a TaskPanic instead\n");
     }
@@ -955,6 +955,27 @@ void fsh_rt_timeout_unref(int64_t id) {
   fsh_task *waiter = fsh_timeouts_changed();
   pthread_mutex_unlock(&fsh_timeouts_lock);
   fsh_timeouts_wake(waiter);
+}
+
+// Marks a timer unref'd before as one the program waits for again.
+void fsh_rt_timeout_ref(int64_t id) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t at = fsh_timeout_find(id);
+  if (at >= 0 && fsh_timeouts[at].weak) {
+    fsh_timeouts[at].weak = 0;
+    fsh_timeout_strong++;
+  }
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+}
+
+// Whether a timer is pending and keeps the program running, as Node's hasRef() answers; one run
+// or cleared answers 0.
+int32_t fsh_rt_timeout_has_ref(int64_t id) {
+  pthread_mutex_lock(&fsh_timeouts_lock);
+  int64_t at = fsh_timeout_find(id);
+  int32_t strong = at >= 0 && !fsh_timeouts[at].weak;
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  return strong;
 }
 
 // Whether any timer left keeps the program running.

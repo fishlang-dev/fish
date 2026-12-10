@@ -275,6 +275,15 @@ export class Library<C extends Context> {
       const made = this.expecting().become(e, call);
       return this.receivers().callMade(made);
     }
+    // `toString()` is `join()`: the elements joined with commas, as JavaScript writes an array.
+    if (callee.name === "toString" && typed !== "Buffer") {
+      if (e.args.length > 0) throw catalogued("E0504", "expr.noArgs", [callee.name], e.start, e.end);
+      const join: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: "join", optional: false, start: callee.start, end: callee.end };
+      const none: Expr[] = [];
+      const joined: Expr = { ...e, callee: join, args: none };
+      const made = this.ctx.tables().rewrites.replace(e, joined);
+      return this.receivers().callMade(made);
+    }
     if (!ARRAY_METHODS.has(callee.name)) throw catalogued("E0502", "expr.arrayNoMethod", [callee.name, didYouMean(callee.name, [...ARRAY_METHODS])], callee.start, callee.end);
     if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfReferences", callee, [callee.name]);
     // Any other method would hand out a second copy of a mutable reference the array keeps.
@@ -283,13 +292,6 @@ export class Library<C extends Context> {
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end);
     // Methods giving clones of the elements refuse elements that can't be cloned.
     if (["at", "find", "findLast", "filter", "slice", "concat", "fill", "entries", "values", "copyWithin", ...COPYING_METHODS].includes(callee.name) || ((callee.name === "reduce" || callee.name === "reduceRight") && e.args.length === 1)) this.receivers().clonable(this.typing().rec(array).element, callee, callee.name);
-    if (callee.name === "flat") {
-      const nested = this.ctx.tables().typing.lower(this.typing().rec(array).element);
-      if (isArray(this.typing(), nested)) {
-        const element = this.typing().rec(nested as ArrayType).element;
-        this.receivers().clonable(element, { start: callee.start, end: callee.end }, "flat");
-      }
-    }
     // `entries()`, `keys()` and `values()` call the prelude's generators, which borrow the array
     // while they live and give `[i, element]` pairs, indexes and elements, each element a clone.
     if (Object.keys(ITERATORS).includes(callee.name)) {
@@ -1180,11 +1182,37 @@ export class Library<C extends Context> {
     return owner === "Date" ? "Date.now" : "performance.now";
   }
 
-  // `JSON.stringify` and `JSON.parse`, unless a name of the program's hides `JSON`.
-  jsonOf(this: Mut<this>, callee: Ref<Expr>): "stringify" | "parse" | undefined {
+  // `JSON.stringify`, `JSON.parse`, `JSON.rawJSON` and `JSON.isRawJSON`, unless a name of the
+  // program's hides `JSON`.
+  jsonOf(this: Mut<this>, callee: Ref<Expr>): "stringify" | "parse" | "rawJSON" | "isRawJSON" | undefined {
     if (callee.kind !== "member" || callee.object.kind !== "ident" || callee.object.name !== "JSON") return undefined;
     if ((this.ctx.lookup("JSON", undefined) !== undefined) || this.ctx.classes().has("JSON") || this.ctx.byName().has("JSON") || this.ctx.byName().has("const JSON") || this.ctx.enums().has("JSON")) return undefined;
-    return callee.name === "stringify" ? "stringify" : callee.name === "parse" ? "parse" : undefined;
+    const name = callee.name;
+    return name === "stringify" ? "stringify" : name === "parse" ? "parse" : name === "rawJSON" ? "rawJSON" : name === "isRawJSON" ? "isRawJSON" : undefined;
+  }
+
+  // `JSON.rawJSON(text)`: std's RawJSON holding text, which must be one JSON primitive.
+  /** @throws {CompileError} */
+  rawJson(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", ["JSON.rawJSON"], e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.jsonRawArgs", [], e.start, e.end);
+    const by = this.interop().stdHelper("JSON.rawJSON", "json raw json", [cloneExpr(e.args[0]!)], e);
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
+  // `JSON.isRawJSON(x)`: whether x is a RawJSON, tested as `Error.isError` tests for an error.
+  /** @throws {CompileError} */
+  isRawJson(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.typeArgs.length > 0 || e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.jsonIsRawArgs", [], e.start, e.end);
+    const v: Ref<Expr> = e.args[0]!;
+    const t = this.ctx.read(v);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const r = recOf(this.typing(), held);
+    if (r?.kind === "dyn" || this.typing().holdsPlainJs(held)) throw catalogued("E0109", "expr.jsonIsRawUnknown", [this.typing().show(held)], v.start, v.end);
+    if (held !== t && r?.kind === "union") throw unsupported("unsupported.isRawJsonThroughReferences", v);
+    this.ctx.tables().kindTests.setId(e.id, "RawJSON");
+    return { type: "boolean", what: "'JSON.isRawJSON'" };
   }
 
   // `JSON.stringify(x, keys?, indent?)`: x written as JSON text, which its type decides, keeping
@@ -1227,10 +1255,13 @@ export class Library<C extends Context> {
     this.interop().jsonable(t, { start: written.start, end: written.end }, "read from");
     if (this.typing().holdsRef(t)) throw catalogued("E0509", "expr.jsonParseRefs", [this.typing().show(t)], written.start, written.end);
     if (this.ctx.tables().typing.holdsPattern(t)) throw unsupported("unsupported.templateLiteralPatternTypesInJson", written);
-    if (this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "fixed")) throw unsupported("unsupported.fixedSizeArraysInJsonParse", written);
     if (this.typing().holdsPart(t, (u) => this.typing().isTuple(u) && this.typing().tailOf(u as ObjectType).length > 0)) throw unsupported("unsupported.tuplesWithElementsAfterRestInJsonParse", written);
     // Reading builds an instance without its constructor, so nothing would say it is one to dispose.
     if (this.typing().holdsPart(t, (u) => this.typing().disposable(u))) throw catalogued("E0509", "expr.jsonParseDisposable", [], written.start, written.end);
+    if (this.typing().holdsPart(t, (u) => {
+      const r = recOf(this.typing(), u);
+      return r !== undefined && r.kind === "class" && r.raw === true;
+    })) throw catalogued("E0509", "expr.jsonParseRaw", [], written.start, written.end);
     const hidden = this.typing().holdsPart(t, (u) => typeof u !== "string" && this.typing().kindOf(u) === "class" && this.typing().rec(u).fields.some((f) => f.name.startsWith("#")));
     if (hidden) throw catalogued("E0509", "expr.jsonParsePrivate", [], written.start, written.end);
     const s = this.ctx.read(e.args[0]!);
@@ -1308,6 +1339,19 @@ export class Library<C extends Context> {
       if (e.args.length > 0) throw catalogued("E0504", "expr.noArgs", ["Math.random"], e.start, e.end);
       this.ctx.tables().clocks.setId(e.id, "Math.random");
       return { type: "f64", what };
+    }
+    // `Math.sumPrecise(xs)` sums f64s as Math's other functions take them, so an array literal's
+    // integers are f64 too.
+    if (name === "sumPrecise") {
+      if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.sumPreciseArgs", [], e.start, e.end);
+      const xs: Ref<Expr> = e.args[0]!;
+      if (xs.kind === "array") {
+        const numbers = this.ctx.tables().typing.arrayType("f64");
+        this.ctx.expect(xs, numbers);
+      }
+      const by = this.interop().stdHelper("Math.sumPrecise", "math sum precise", [cloneExpr(xs)], e);
+      const made = this.ctx.tables().rewrites.replace(e, by);
+      return this.receivers().callMade(made);
     }
     const arity = MATH_FLOAT[name];
     if (arity !== undefined) {

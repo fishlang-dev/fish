@@ -356,3 +356,112 @@ const STACK = comptime new Error("made while compiling").stack;
 function main() {
   console.log(STACK);
 }
+// case: error_is_error
+// expect: true true true true true
+// expect: false false false false
+// expect: true false
+// expect: failed: boom
+// expect: got: fine
+class NotFound extends Error {
+  constructor(what: string) {
+    super(`${what} not found`);
+    this.name = "NotFound";
+  }
+}
+
+function describe(v: Error | string): string {
+  if (Error.isError(v)) return `failed: ${v.message}`;
+  return `got: ${v}`;
+}
+
+function main() {
+  const failure: Error | string = new Error("x");
+  const plain: Error | string = "y";
+  console.log(Error.isError(new Error("a")), Error.isError(new TypeError("b")), Error.isError(new NotFound("c")), Error.isError(new AggregateError([1])), Error.isError(failure));
+  console.log(Error.isError(1), Error.isError("Error"), Error.isError({ name: "Error", message: "m" }), Error.isError(plain));
+  const maybe: NotFound | null = new NotFound("d");
+  const none: NotFound | null = null;
+  console.log(Error.isError(maybe), Error.isError(none));
+  console.log(describe(new Error("boom")));
+  console.log(describe("fine"));
+}
+// case: error_is_error_arity
+// error: 'Error.isError' takes the value to test
+function main() {
+  console.log(Error.isError());
+}
+// case: error_is_error_dyn
+// error: keeps no record of its value's class, so 'Error.isError' can't test it
+interface Named {
+  name: string;
+}
+
+class Thing {
+  name = "thing";
+}
+
+function main() {
+  const d: Dyn<Named> = new Thing();
+  console.log(Error.isError(d));
+}
+// case: error_standard_classes
+// RangeError, SyntaxError, ReferenceError, URIError and EvalError are Errors by their names.
+// expect: RangeError r true true
+// expect: SyntaxError s true true
+// expect: ReferenceError f true true
+// expect: URIError u true true
+// expect: EvalError e true true
+// expect: [RangeError: plain]
+// expect: [SyntaxError: bad] { [cause]: [Error: root] }
+// expect: 0 ReferenceError
+// expect: SyntaxError: x
+function main() {
+  const r = new RangeError("r");
+  const s = new SyntaxError("s");
+  const f = new ReferenceError("f");
+  const u = new URIError("u");
+  const e = new EvalError("e");
+  console.log(r.name, r.message, r instanceof Error, Error.isError(r));
+  console.log(s.name, s.message, s instanceof Error, Error.isError(s));
+  console.log(f.name, f.message, f instanceof Error, Error.isError(f));
+  console.log(u.name, u.message, u instanceof Error, Error.isError(u));
+  console.log(e.name, e.message, e instanceof Error, Error.isError(e));
+  console.log(new RangeError("plain"));
+  console.log(new SyntaxError("bad", { cause: new Error("root") }));
+  const empty = new ReferenceError();
+  console.log(empty.message.length, empty.name);
+  console.log(new SyntaxError("x").stack.split("\n")[0]);
+}
+// case: error_standard_classes_thrown
+// A function throwing two of them is caught and told apart by instanceof.
+// expect: range 5 is out of range
+// expect: syntax unexpected token
+// expect: 1
+function parse(n: i64): i64 throws RangeError | SyntaxError {
+  if (n > 3) throw new RangeError(String(n) + " is out of range");
+  if (n < 0) throw new SyntaxError("unexpected token");
+  return n;
+}
+function main() {
+  for (const n of [5, -1, 1]) {
+    try {
+      console.log(parse(n));
+    } catch (e) {
+      if (e instanceof RangeError) console.log("range", e.message);
+      else console.log("syntax", e.message);
+    }
+  }
+}
+// case: error_own_range_error_class
+// A program's own RangeError class is the one it names, beside std's for Buffer.
+// expect: mine 3
+// expect: RangeError ERR_BUFFER_OUT_OF_BOUNDS
+class RangeError { constructor(public at: i64) {} }
+function main() {
+  console.log("mine", new RangeError(3).at);
+  try {
+    Buffer.from([1, 2]).readUInt32LE(0);
+  } catch (e) {
+    console.log(e.name, e.code);
+  }
+}

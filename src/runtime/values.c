@@ -246,7 +246,7 @@ _Noreturn void fsh_rt_panic_assert(const char *at, fsh_str *message) {
   FSH_OPEN(text);
   size_t length = text->length;
   fsh_panic_at(at);
-  if (length > 0) fwrite(text->bytes, 1, length, stderr);
+  if (length > 0) fsh_panic_write(text->bytes, length);
   fsh_panic_reason(length > 0 ? text->bytes : "", length);
   fsh_rt_str_release(message);
   fsh_rt_panic("\n");
@@ -270,7 +270,7 @@ void fsh_rt_rust_panicked(fsh_rust_message **out, const char *message, size_t le
 // The Fish panic a Rust panic becomes at its call; at is the "panicked at" line.
 _Noreturn void fsh_rt_panic_rust(const char *at, fsh_rust_message *reason) {
   fsh_panic_at(at);
-  fwrite(reason->bytes, 1, reason->length, stderr);
+  fsh_panic_write(reason->bytes, reason->length);
   fsh_panic_reason(reason->bytes, reason->length);
   fsh_rt_panic("\n");
 }

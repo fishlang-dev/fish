@@ -391,8 +391,9 @@ fsh_js *fsh_rt_js_of_empty(int32_t undefined) {
 
 // Calls a JS function with self as this, or undefined when there is none, giving up every box
 // it is given; the jobs the call queued run before it returns, as they would once JS's own call
-// stack emptied.
-fsh_js *fsh_rt_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv, const char *where) {
+// stack emptied. An exception panics at where, or with thrown, is given back there as a box,
+// the call giving null.
+static fsh_js *fsh_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv, const char *where, fsh_js **thrown) {
   JSContext *cx = fsh_js_enter_at(where);
   JSValue args[argc > 0 ? argc : 1];
   for (int64_t i = 0; i < argc; i++) {
@@ -407,16 +408,30 @@ fsh_js *fsh_rt_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv, co
   JS_FreeValue(cx, f);
   JS_FreeValue(cx, me);
   for (int64_t i = 0; i < argc; i++) JS_FreeValue(cx, args[i]);
-  if (JS_IsException(result)) fsh_js_throw(cx, where);
   JSContext *ran;
-  for (int done; (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
+  for (int done; !JS_IsException(result) && (done = JS_ExecutePendingJob(fsh_js_runtime, &ran)) != 0;) {
     if (done < 0) {
       JS_FreeValue(cx, result);
-      fsh_js_throw(cx, where);
+      result = JS_EXCEPTION;
     }
+  }
+  if (JS_IsException(result)) {
+    if (!thrown) fsh_js_throw(cx, where);
+    *thrown = fsh_js_box(JS_GetException(cx));
+    fsh_js_leave();
+    return NULL;
   }
   fsh_js_leave();
   return fsh_js_box(result);
+}
+
+fsh_js *fsh_rt_js_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv, const char *where) {
+  return fsh_js_call(fn, self, argc, argv, where, NULL);
+}
+
+// The same for a call given a Fish callback that throws, whose exception comes back to Fish.
+fsh_js *fsh_rt_js_try_call(fsh_js *fn, fsh_js *self, int64_t argc, fsh_js **argv, const char *where, fsh_js **thrown) {
+  return fsh_js_call(fn, self, argc, argv, where, thrown);
 }
 
 // Whether a JS value is of a kind a declared type has: 0 anything, 1 null or undefined, 2 a
@@ -713,6 +728,30 @@ static fsh_js_callback *fsh_js_callbacks = NULL;
 // dropping one callable may free other callbacks' functions.
 static int32_t fsh_js_tearing = 0;
 
+// What a Fish callback JS called threw, as a JS value: JS throws it once the callback returns.
+static _Thread_local fsh_js *fsh_js_raised = NULL;
+
+void fsh_rt_js_raise(fsh_js *b) {
+  fsh_js_raised = b;
+}
+
+// Whether the callback running threw, so what it gives is nothing to convert.
+int32_t fsh_rt_js_raising(void) {
+  return fsh_js_raised != NULL;
+}
+
+// A JS Error of a Fish error's name and message.
+fsh_js *fsh_rt_js_error(fsh_str *name, fsh_str *message) {
+  FSH_OPEN(name);
+  FSH_OPEN(message);
+  JSContext *cx = fsh_js_enter();
+  JSValue error = JS_NewError(cx);
+  JS_SetPropertyStr(cx, error, "message", JS_NewStringLen(cx, message->bytes, message->length));
+  JS_SetPropertyStr(cx, error, "name", JS_NewStringLen(cx, name->bytes, name->length));
+  fsh_js_leave();
+  return fsh_js_box(error);
+}
+
 // JS calling a Fish callback, with undefined for each parameter it left out.
 static JSValue fsh_js_called(JSContext *cx, JSValueConst self, int argc, JSValueConst *argv, int magic, void *opaque) {
   fsh_js_callback *c = opaque;
@@ -721,6 +760,13 @@ static JSValue fsh_js_called(JSContext *cx, JSValueConst self, int argc, JSValue
   fsh_in_js++;
   fsh_js *gives = c->run(c->data, c->table, c->length, boxes);
   fsh_in_js--;
+  if (fsh_js_raised) {
+    fsh_js *raised = fsh_js_raised;
+    fsh_js_raised = NULL;
+    JSValue thrown = JS_DupValue(cx, raised->value);
+    fsh_js_drop(cx, raised);
+    return JS_Throw(cx, thrown);
+  }
   if (!gives) return JS_UNDEFINED;
   JSValue v = JS_DupValue(cx, gives->value);
   fsh_js_drop(cx, gives);

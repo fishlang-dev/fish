@@ -4,7 +4,7 @@ import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
-import { Printer } from "./runtime.fsh";
+import { Printer, plain } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Numbers } from "./numbers.fsh";
@@ -576,6 +576,12 @@ export class Glue<H extends CodegenHost> {
       this.jsonRaw(w, r.fields.length > 1 ? "]}" : "}");
       return;
     }
+    if (r.kind === "class" && r.raw === true) {
+      const text = this.host.temp();
+      this.host.emit(`${text} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(`call void @fsh_rt_json_text(ptr ${w}, ptr ${text})`);
+      return;
+    }
     if (r.kind === "class") {
       this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false));
       return;
@@ -723,6 +729,14 @@ export class Glue<H extends CodegenHost> {
     if (!bare) this.jsonRaw(w, "]");
   }
 
+  // The string `console.table` prints for a value: its tree, laid out by the runtime as a table.
+  tabled(this: Mut<this>, v: string, type: Type): string {
+    const tree = this.host.inspectTree(v, type, "0");
+    const text = this.host.temp();
+    this.host.emit(`${text} = call ptr @fsh_rt_console_table(ptr ${tree})`);
+    return text;
+  }
+
   // The string `console.log` prints for a value: its tree, laid out by the runtime.
   inspected(this: Mut<this>, v: string, type: Type): string {
     const tree = this.host.inspectTree(v, type, "0");
@@ -797,6 +811,8 @@ export class Glue<H extends CodegenHost> {
     const from: usize = name === "assert" ? 1 : 0;
     const condition = from > 0 ? this.host.value(e.args[0]!, false) : "";
     let pieces: (string | [string, Type])[] = [];
+    // console.table's text, which the statement releases once printed.
+    let table = "";
     if (this.formats(e.args, from)) {
       // The statement releases the line, as it does a format call's value it drops.
       const piece: [string, Type] = [this.formatted(e, from), "string"];
@@ -807,7 +823,9 @@ export class Glue<H extends CodegenHost> {
         const a: Ref<Expr> = e.args[i]!;
         if (a.kind === "string") pieces.push(a.value);
         else {
-          const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
+          const type = this.host.cur().spelled?.get(a) ?? this.host.valueType(a);
+          if (name === "table" && !plain(this.host.tables.typing, type)) table = this.tabled(evaluated[i]!, type);
+          const piece: [string, Type] = table !== "" ? [table, "string"] : [evaluated[i]!, type];
           pieces.push(piece);
         }
       }
@@ -832,6 +850,7 @@ export class Glue<H extends CodegenHost> {
     // Node's group prints a line only when given something to print.
     const grouped = this.host.tables.consoleGroups.size > 0;
     if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix);
+    if (table !== "") this.host.emit(`call void @fsh_rt_str_release(ptr ${table})`);
     if (done !== "") {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);

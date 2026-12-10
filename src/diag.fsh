@@ -304,16 +304,26 @@ export class Lines {
 // the code: lint findings render through here under their rule's name. A group renders each
 // error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
 // location, label, message and caret line are painted for a terminal, as rustc paints them.
-export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false): string {
+// An error whose code `explanations` holds is followed by that text, the first time its code shows.
+export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false, explanations: Map<string, string> = new Map<string, string>()): string {
   let lines = new Lines();
+  let shown = new Set<string>();
   if (e.errors.length > 1) {
     const summary = `${paint("error", RED, colour)}${paint(`: could not compile due to ${e.errors.length} previous errors`, BOLD, colour)}`;
     let out: string[] = [];
-    for (const x of e.errors) out.push(rendered(x, e, path, program, kind, colour, lines));
+    for (const x of e.errors) out.push(rendered(x, e, path, program, kind, colour, lines) + explained(x.code, explanations, shown));
     out.push(summary);
     return out.join("\n\n");
   }
-  return rendered(e, e, path, program, kind, colour, lines);
+  return rendered(e, e, path, program, kind, colour, lines) + explained(e.code, explanations, shown);
+}
+
+// `code`'s explanation after a blank line, or "" when it has none or `shown` already holds it.
+function explained(code: string, explanations: Ref<Map<string, string>>, shown: Mut<Set<string>>): string {
+  const text = explanations.get(code);
+  if (text === undefined || shown.has(code)) return "";
+  shown.add(code);
+  return `\n\n${text}`;
 }
 
 // One error, rendered against its group's sources when it has none of its own, and with the

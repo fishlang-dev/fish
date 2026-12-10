@@ -1,5 +1,6 @@
 // Where `fishc <file.fsh>` keeps a script's binary between runs, and how a run knows the binary it
-// finds was built from the script as it is now, by this fishc.
+// finds was built from the script as it is now, by this fishc. `fishc build --addon --cache` keeps
+// its addons the same way, under its own `kind` and artifact `name`.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,8 +18,8 @@ export function sha256(text: string): string {
 
 // The directory a script's binary and record live in, named by the script's real path.
 /** @throws {IoError} */
-export function scriptDir(script: string): string {
-  return join(cacheDir(), "scripts", sha256(realpathSync(script)).slice(0, 16));
+export function scriptDir(script: string, kind = "scripts"): string {
+  return join(cacheDir(), kind, sha256(realpathSync(script)).slice(0, 16));
 }
 
 // What the binary was built from, one line each: this fishc, then every file the build looked at
@@ -54,10 +55,10 @@ export function scriptRecord(script: string, looked: Ref<string[]>): string {
 
 // The cached binary for `script` when its record still holds: the same fishc, and every file it
 // lists unchanged. Undefined is a miss, never an error: the cache only ever saves a build.
-export function cachedScript(script: string): string | undefined {
+export function cachedScript(script: string, kind = "scripts", name = "program"): string | undefined {
   try {
-    const dir = scriptDir(script);
-    const binary = join(dir, "program");
+    const dir = scriptDir(script, kind);
+    const binary = join(dir, name);
     const record = join(dir, "record");
     if (!existsSync(binary) || !existsSync(record)) return undefined;
     const text = readFileSync(record, "utf8");
@@ -76,9 +77,9 @@ export function cachedScript(script: string): string | undefined {
 // Puts a binary built at `built` in place for `script` with its record, each through a rename, so a
 // run reading the cache never sees half of either. Gives where the binary now is.
 /** @throws {IoError} */
-export function keepScript(script: string, built: string, looked: Ref<string[]>): string {
-  const dir = scriptDir(script);
-  const binary = join(dir, "program");
+export function keepScript(script: string, built: string, looked: Ref<string[]>, kind = "scripts", name = "program"): string {
+  const dir = scriptDir(script, kind);
+  const binary = join(dir, name);
   const record = join(dir, "record");
   // The record goes first and the binary last, so a run between the two sees an old binary under a
   // new record, or a new binary under a new record: never a new record vouching for an old binary
@@ -95,6 +96,6 @@ export function keepScript(script: string, built: string, looked: Ref<string[]>)
 
 // Where a script's build writes before it is kept: beside the cache, so the rename stays on one disk.
 /** @throws {IoError} */
-export function scriptBuildPath(script: string): string {
-  return partial(join(scriptDir(script), "program"));
+export function scriptBuildPath(script: string, kind = "scripts", name = "program"): string {
+  return partial(join(scriptDir(script, kind), name));
 }

@@ -943,7 +943,8 @@ export const LIMIT: usize = 10_000;
 // deterministic simulation mode is enabled with its starting seed and seed count.
 // `propSeed`, given with `--seed` and no `--sim`, is the seed every property draws its inputs from.
 // `docs` runs the examples in doc comments as tests too. With `interpret`, tests are tried in the
-// comptime interpreter before their native build. With `showOutput`, a passing test's output is shown
+// comptime interpreter before their native build, and with `checkUnsafe` too, their `unsafe` code
+// run there with every raw pointer checked. With `showOutput`, a passing test's output is shown
 // too, each test started natively says how long it ran, and the counts how long the run took. With
 // `coverage`, each test's run leaves its counts beside the build, where `profilesOf` says, and the
 // run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
@@ -952,8 +953,10 @@ export const LIMIT: usize = 10_000;
 // the tests that failed when they last ran, as the package's test cache keeps them. With
 // `failOnSkip`, from `--fail-on-skip`, a test that skipped itself fails the run, so a CI job missing
 // a tool its tests need can't pass. With `update`, from `--update`, each snapshot a test matches is
-// stored as it received it rather than compared. With `quiet` nothing is printed, as for a mutant's run.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; shard?: { index: usize; count: usize }; quiet?: boolean };
+// stored as it received it rather than compared. With `bail`, from `--bail`, the run stops at the
+// first test reported failing, ending those still running. `shuffle`, from `--shuffle`, is the seed
+// the tests' order is drawn from. With `quiet` nothing is printed, as for a mutant's run.
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; checkUnsafe: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; bail: boolean; shuffle?: u64; shard?: { index: usize; count: usize }; quiet?: boolean };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -1065,7 +1068,24 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false, update: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, checkUnsafe: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false, update: false, bail: false };
+}
+
+// Puts `order` in the order `seed` draws with SplitMix64, as property tests draw, so a seed gives the
+// same order on every machine: Fisher-Yates from the last place down.
+export function shuffled(order: Mut<usize[]>, seed: u64) {
+  let state = seed;
+  for (let i = order.length; i > 1; i--) {
+    state = state.wrappingAdd(0x9e3779b97f4a7c15);
+    let z = state;
+    z = (z ^ (z >> 30)).wrappingMul(0xbf58476d1ce4e5b9);
+    z = (z ^ (z >> 27)).wrappingMul(0x94d049bb133111eb);
+    z = z ^ (z >> 31);
+    const j = (z % (i as u64)) as usize;
+    const last = order[i - 1]!;
+    order[i - 1] = order[j]!;
+    order[j] = last;
+  }
 }
 
 // The exit status of a test that called `skip(reason)`, as Automake's test drivers read it.
@@ -1108,18 +1128,27 @@ function outcome(text: string, code: i64, late: boolean, signal: string | null, 
 // its index already ran in the interpreter and isn't started, outside simulation; with
 // `options.interpret` each line says which way its test ran. `times` gets how long each file's tests
 // started natively ran together, by the file's path, and `failing` the index of each test that failed
-// in any run. Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
+// in any run. With `options.shuffle` the tests run and are reported in the order its seed draws, the
+// seed printed first so the order can be had again; with `options.bail` the run stops at the first
+// failing or flaky test reported, counting the tests it never reported as not run.
+// Gives the exit code, 1 when any failed, or with `options.failOnSkip` when any skipped.
 export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Ref<Test[]>, cwd: string, options: Ref<RunOptions>, known: Ref<Map<usize, Outcome>>, times: Mut<Map<string, f64>>, failing: Mut<Set<usize>>): Promise<i64> {
   const begun = performance.now();
+  let order: usize[] = [];
+  for (let ti: usize = 0; ti < tests.length; ti++) order.push(ti);
+  if (options.shuffle !== undefined) {
+    shuffled(order, options.shuffle!);
+    if (options.quiet !== true) console.log(`shuffled with seed ${options.shuffle!}`);
+  }
   let cases: RunCase[] = [];
   if (options.sim) {
-    for (let ti: usize = 0; ti < tests.length; ti++) {
+    for (const ti of order) {
       for (let k: usize = 0; k < options.seeds; k++) {
         cases.push({ testAt: ti, seed: options.seed + (k as u64) });
       }
     }
   } else {
-    for (let ti: usize = 0; ti < tests.length; ti++) for (let k: usize = 0; k < options.repeat; k++) cases.push({ testAt: ti, seed: undefined });
+    for (const ti of order) for (let k: usize = 0; k < options.repeat; k++) cases.push({ testAt: ti, seed: undefined });
   }
   const width = Math.min(options.jobs as i64, cases.length as i64);
   let flight: Running[] = [];
@@ -1136,6 +1165,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
   let failed = 0;
   let skipped = 0;
   let flaky = 0;
+  let bailed = false;
   // With `--repeat`, a test's runs sit together in `cases` and are reported as one line.
   const per: usize = options.sim ? 1 : options.repeat;
   while (true) {
@@ -1152,7 +1182,7 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
         done[at] = { passed: false, output: `the test couldn't be run: ${e instanceof Error ? e.message : (e as IoError).message}\n` };
       }
     }
-    while (shown < cases.length && per > 1) {
+    while (!bailed && shown < cases.length && per > 1) {
       if (!done.slice(shown as i64, (shown + per) as i64).every((d) => d !== undefined)) break;
       const test: Ref<Test> = tests[cases[shown]!.testAt]!;
       let fails: usize = 0;
@@ -1172,8 +1202,9 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const counted = why !== undefined ? `: ${why}` : fails > 0 && fails < per ? `: failed ${fails} of ${per} runs` : ` (${per} runs)`;
       if (options.quiet !== true) process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${counted}\n${first}`);
       shown += per;
+      bailed = options.bail && fails > 0;
     }
-    while (shown < cases.length && per === 1) {
+    while (!bailed && shown < cases.length && per === 1) {
       const o: Ref<Outcome | undefined> = done[shown];
       if (o === undefined) break;
       const c: Ref<RunCase> = cases[shown]!;
@@ -1192,6 +1223,11 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
       const output = !o.passed ? o.output : !options.showOutput || o.output === "" ? "" : o.output.endsWith("\n") ? o.output : `${o.output}\n`;
       if (options.quiet !== true) process.stdout.write(`${verdict} ${test.module.file} > ${test.name}${seedTag}${way}${timing}${why !== undefined ? `: ${why}` : ""}\n${output}`);
       shown++;
+      bailed = options.bail && !o.passed;
+    }
+    if (bailed) {
+      for (const r of flight) ended(running, r.group);
+      break;
     }
     if (shown === cases.length) break;
     const event = await nextEvent(flight);
@@ -1225,7 +1261,8 @@ export async function runTests(running: Mut<Set<i32>>, binary: string, tests: Re
     done[event.at] = o.passed && o.skip === undefined && ran.expect !== undefined ? printed(both[0], ran.expect!) : o;
   }
   const total = options.showOutput ? ` in ${Math.round(performance.now() - begun) as i64} ms` : "";
-  const reported = cases.length / per;
-  if (options.quiet !== true) console.log(`${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${total}`);
+  const reported = shown / per;
+  const unrun = cases.length / per - reported;
+  if (options.quiet !== true) console.log(`${reported - failed - skipped - flaky} passed, ${failed} failed${flaky > 0 ? `, ${flaky} flaky` : ""}${skipped > 0 ? `, ${skipped} skipped` : ""}${unrun > 0 ? `, ${unrun} not run` : ""}${total}`);
   return failed > 0 || flaky > 0 || (options.failOnSkip && skipped > 0) ? 1 : 0;
 }

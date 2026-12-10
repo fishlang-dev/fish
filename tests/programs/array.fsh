@@ -437,8 +437,33 @@ async function main(): Promise<void> {
   if (o !== null) { const b = await o; console.log(b); }
 }
 // case: array_flat_depth
-// error: 'flat' flattens one level so far, so it takes no depth
-function main() { const xs: i64[][] = [[1]]; console.log(xs.flat(2).length); }
+// flat(depth) flattens as many levels as it names and the arrays hold, typed by that depth;
+// Infinity flattens them all, and 0 gives a clone.
+// expect: 1,2,3,4,5 5
+// expect: 1,2,3,4,5
+// expect: 1,2,3,4,5
+// expect: 3 2
+// expect: a b c
+function main() {
+  const xs: i64[][][] = [[[1, 2], [3]], [[4], [5]]];
+  const two: i64[] = xs.flat(2);
+  console.log(two.join(), two.length);
+  const all: i64[] = xs.flat(Infinity);
+  console.log(all.join());
+  const deep: i64[] = xs.flat(10);
+  console.log(deep.join());
+  const one: i64[][] = xs.flat(1);
+  const none: i64[][][] = xs.flat(0);
+  console.log(one.length, none.length);
+  const words: string[][][] = [[["a"]], [["b", "c"]]];
+  console.log(words.flat(Infinity).join(" "));
+}
+// case: array_flat_depth_variable
+// error: 'flat' takes one depth, written as a whole number or 'Infinity'
+function main() { const xs: i64[][] = [[1]]; const d = 2; console.log(xs.flat(d).length); }
+// case: array_flat_depth_mixed
+// error: 'flat' flattens an array of arrays, not
+function main() { const xs: (i64 | i64[])[][] = [[1, [2]]]; console.log(xs.flat(2).length); }
 // case: array_flatmap_panic
 // panic: attempt to divide by zero
 // A panicking flatMap callback drops what has been gathered.
@@ -1623,3 +1648,91 @@ async function main() throws TaskPanic {
     console.log("caught");
   }
 }
+// case: array_from_async_generator
+async function* ticks(n: i64): AsyncGenerator<i64> {
+  for (let i = 0; i < n; i++) {
+    await sleep(1);
+    yield i * 10;
+  }
+}
+async function* words(): AsyncGenerator<string> {
+  yield "a" + 1;
+  yield "b";
+}
+async function main() {
+  const xs = await Array.fromAsync(ticks(3));
+  console.log(xs);
+  const ws = await Array.fromAsync(words());
+  console.log(ws.join("-"), ws.length);
+  const none = await Array.fromAsync(ticks(0));
+  console.log(none.length);
+}
+// expect: [ 0, 10, 20 ]
+// expect: a1-b 2
+// expect: 0
+// case: array_from_async_promises
+async function after(ms: i64, n: i64): Promise<i64> {
+  await sleep(ms);
+  return n;
+}
+async function main() {
+  const xs = await Array.fromAsync([after(5, 1), after(1, 2), after(3, 3)]);
+  console.log(xs);
+  const ps: Promise<i64>[] = [after(2, 4), after(1, 5)];
+  const ys = await Array.fromAsync(ps);
+  console.log(ys);
+}
+// expect: [ 1, 2, 3 ]
+// expect: [ 4, 5 ]
+// case: array_from_async_sync_source
+async function main() {
+  const xs = await Array.fromAsync([1, 2].map((x) => x + 1).slice(0));
+  console.log(xs);
+}
+// error: 'Array.fromAsync' collects an async generator or an array of Promises, not 'i64[]'
+// case: array_from_async_map
+async function* one(): AsyncGenerator<i64> {
+  yield 1;
+}
+async function main() {
+  const xs = await Array.fromAsync(one(), (x: i64) => x * 2);
+  console.log(xs);
+}
+// error: 'Array.fromAsync' takes what to collect
+// case: array_from_async_not_awaited
+async function after(n: i64): Promise<i64> {
+  return n;
+}
+async function main() {
+  const p = Array.fromAsync([after(1)]);
+  const xs = await p;
+  console.log(xs);
+}
+// error: 'Array.fromAsync' over Promises is awaited where it is called
+// case: array_as_string
+function show(xs: Ref<string[]>): string {
+  return `[${xs}]`;
+}
+
+function main() {
+  const xs = [1, 2, 3];
+  const empty: i64[] = [];
+  console.log(`${xs}`);
+  console.log(String(xs));
+  console.log(xs.toString());
+  console.log("xs: " + xs, xs + "!");
+  console.log(`<${empty}>`, String([true, false]), [1.5, 2].toString());
+  console.log(show(["a", "b"]));
+}
+// expect: 1,2,3
+// expect: 1,2,3
+// expect: 1,2,3
+// expect: xs: 1,2,3 1,2,3!
+// expect: <> true,false 1.5,2
+// expect: [a,b]
+// case: array_to_string_args
+function main() {
+  const xs = [1, 2];
+  console.log(xs.toString(10));
+}
+// error: 'toString' takes no arguments

@@ -1245,7 +1245,7 @@ export class Expecting<C extends Context> {
   // infers the generic function's types from them.
   /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
-    if (e.kind === "arrow" && e.typeParams.some((p) => !isLifetime(p))) {
+    if (e.kind === "arrow" && (e.typeParams.some((p) => !isLifetime(p)) || this.ctx.takesInterface(e.params))) {
       const lifted = this.ctx.liftArrow(e);
       return this.identArrow(lifted) ?? lifted;
     }
@@ -1270,6 +1270,7 @@ export class Expecting<C extends Context> {
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replace(e, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, ...at });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    this.ctx.tables().arrowNames.setId(arrow.id, e.name);
     return arrow;
   }
 
@@ -1396,9 +1397,17 @@ export class Expecting<C extends Context> {
     const r = recOf(this.typing(), t);
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
-    if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) return described;
+    if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) {
+      const thrown = this.typing().promiseThrows(promise!);
+      if (thrown !== undefined) this.ctx.raise(e, thrown, "this Promise");
+      return described;
+    }
     if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("unsupported.awaitsPromiseTParameters", e.operand);
-    if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) return this.typing().promiseElement(r.of)!;
+    if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) {
+      const thrown = this.typing().promiseThrows(t);
+      if (thrown !== undefined) this.ctx.raise(e, thrown, "this Promise");
+      return this.typing().promiseElement(r.of)!;
+    }
     if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw catalogued("E0305", "expr.awaitPromise", [this.typing().show(t)], e.operand.start, e.operand.end);
     const gives = r.gives;
     const throws = r.throws;
@@ -1422,7 +1431,7 @@ export class Expecting<C extends Context> {
     if (e.kind !== "member" || e.optional) return undefined;
     const name = identName(e.object);
     if (name === undefined || (this.ctx.lookup(name, undefined) !== undefined)) return undefined;
-    const c = this.ctx.classes().get(name);
+    const c = this.ctx.classes().get(name) ?? this.ctx.definedClass(name);
     return c === undefined ? undefined : this.staticOf(c, e.name);
   }
 
@@ -1507,7 +1516,9 @@ export class Expecting<C extends Context> {
     const declaring = this.ctx.view().arenas.classOf(found.declaring).type;
     if (found.field !== undefined) {
       this.visible(found.field, declaring, e.name, { start: e.start, end: e.end });
-      return { id: nextId(this.ctx.tables().ids), kind: "ident", name: `${this.typing().rec(declaring).name}.${e.name}`, start: e.start, end: e.end };
+      // A generic class's instances share its one const, named by the class.
+      const r = this.typing().rec(declaring);
+      return { id: nextId(this.ctx.tables().ids), kind: "ident", name: `${r.generic?.name ?? r.name}.${e.name}`, start: e.start, end: e.end };
     }
     if (found.getter === undefined) {
       const baseId = this.ctx.view().arenas.classOf(found.declaring).base;

@@ -77,8 +77,8 @@ export const LITERAL_OPERATORS = new Set<string>(["+", "-", "*", "/", "%", "**",
 export const BITWISE_OPERATORS = new Set<string>(["&", "|", "^", "<<", ">>", ">>>"]);
 
 // The console methods that print their arguments as `console.log` does, and those writing to stdout.
-const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace"]);
-const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace", "table"]);
+const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group", "table"]);
 // The console methods taking a label, or nothing: what they print the runtime writes.
 export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
 
@@ -197,6 +197,8 @@ export class ContextState {
   matching: boolean[] = [];
   // Whether the body is a closure written inside `unsafe`.
   unsafe: boolean = false;
+  // The `cString(...)` calls written straight as a C function's arguments.
+  cArgs: NodeSet<Expr> = new NodeSet<Expr>();
 }
 
 export interface Context {
@@ -363,6 +365,9 @@ export interface Context {
   // A closure written inside `unsafe` is checked inside it too.
   /** @throws {CompileError} */
   closure(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>, expected: FunctionType | undefined, unsafe: boolean | undefined, owning: boolean | undefined): ClosureType;
+  // Whether a function written in a body takes an interface, which makes it generic.
+  /** @throws {CompileError} */
+  takesInterface(this: Mut<this>, params: Ref<Param[]>): boolean;
   // Makes a generic arrow written as a value a generic function of its own, the arrow its name.
   /** @throws {CompileError} */
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr;
@@ -493,6 +498,7 @@ export type Combiner = "all" | "race" | "allSettled" | "any";
 export const COMBINERS: string[] = ["all", "race", "allSettled", "any"];
 // The timer globals, Node's and the browser's.
 export const TIMER_CALLS = new Set(["setTimeout", "setInterval", "clearTimeout", "clearInterval"]);
+export const TIMER_METHODS = new Set(["unref", "ref", "hasRef"]);
 
 // What a literal format does with the arguments after it, as the runtime's routine reads it:
 // the specifier each one it takes is given to, and where those left, appended, start.
