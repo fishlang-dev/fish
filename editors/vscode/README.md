@@ -33,6 +33,12 @@ Support for Fish Lang (`.fsh`) files:
 without a reload. `fsh.lsp.logPath` names a file the server appends its JSON-RPC traffic and errors
 to, each line timestamped, as `fishc lsp --log <path>` does; it helps when reporting a server bug.
 
+The server keeps a record, on this machine only, of which error codes you hit and how many edits
+each outlived before it went away, in `~/.fishc_stuck.json` (or the file `FISH_STUCK` names; set it
+empty to keep none). Nothing is sent anywhere. The five codes that have cost the most edits, each at
+least three, get a note on their errors pointing at `fishc explain <code>`, and at `fishc fix` for
+the ownership errors it can fix.
+
 ## Developing
 
 ```sh

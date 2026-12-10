@@ -2,7 +2,7 @@ import { bodyOf, type Arenas } from "./arenas.fsh";
 import { catalogued, noted, type CompileError } from "./diag.fsh";
 import type { InstanceId } from "./ids.fsh";
 import { nextId, renumberStmt, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
-import type { Declarator, Expr, Func, Span, Stmt, TypeNode } from "./parser.fsh";
+import type { Declarator, Expr, Func, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
 import { cloneExpr, cloneStmt, cloneTypeNode } from "./rebuild.fsh";
 
 // A program's top-level statements that do something rather than declare, gathered while its
@@ -59,7 +59,10 @@ function madeAtStartUp(init: Ref<Expr>): boolean {
 // The const body a start-up making makes, as `const <name>`, or undefined for another statement.
 export function madeConst(s: Ref<Stmt>): string | undefined {
   if (s.kind !== "let" || s.declarations.length !== 1) return undefined;
-  const target: Ref<Declarator["target"]> = s.declarations[0]!.target;
+  return constNamed(s.declarations[0]!.target);
+}
+
+function constNamed(target: Ref<Pattern>): string | undefined {
   return target.kind === "ident" && target.name.startsWith("const ") ? target.name : undefined;
 }
 

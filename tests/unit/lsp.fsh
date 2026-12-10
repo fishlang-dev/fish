@@ -302,7 +302,7 @@ async function server(fishc: string, dir: string, n: i64, log: string = ""): Pro
   const pipes = [inPipe.clone(), outPipe.clone()];
   const _made = await spawnBlocking(() => spawnSync("mkfifo", pipes));
   const logging = log === "" ? "" : " --log \"$4\"";
-  const child = Bun.spawn(["sh", "-c", "exec \"$1\" lsp" + logging + " < \"$2\" > \"$3\"", "sh", fishc, inPipe, outPipe, log], { stdout: "ignore", stderr: "ignore" });
+  const child = Bun.spawn(["sh", "-c", "exec env FISH_STUCK= \"$1\" lsp" + logging + " < \"$2\" > \"$3\"", "sh", fishc, inPipe, outPipe, log], { stdout: "ignore", stderr: "ignore" });
   const toServer = await open(inPipe, "w");
   const fromServer = await open(outPipe, "r");
   return new Server(child, toServer, fromServer);

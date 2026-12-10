@@ -317,7 +317,9 @@ export class Index {
   fnAt(offset: usize): Fn | undefined {
     for (const f of this.fns.values()) if (f.decl.start <= offset && offset <= f.decl.end) return f.clone();
     const decl = this.declAt(offset);
-    return decl === undefined ? undefined : this.fns.get(decl!.start)?.clone();
+    if (decl === undefined) return undefined;
+    const f = this.fns.get(decl!.start);
+    return f === undefined ? undefined : f!.clone();
   }
 
   // The functions calling the one named at `start`, when `incoming`, or those it calls, each with

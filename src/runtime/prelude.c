@@ -763,7 +763,7 @@ static int64_t fsh_allocated_before_main = 0;
 // count, and one counter every thread writes at each allocation and free slows a server down, so
 // a program not asked for its leaks counts nothing. A top-level const's constructor may allocate
 // before any of this file's run, which is why the first allocation reads the environment.
-#ifdef FSH_LEAK_SITES
+#if defined(FSH_LEAK_SITES) || defined(FSH_CHECK_OWNERSHIP)
 static int32_t fsh_counting = 1;
 #else
 static int32_t fsh_counting = -1;
@@ -868,6 +868,60 @@ static pthread_mutex_t fsh_blocks_lock = PTHREAD_MUTEX_INITIALIZER;
 static void fsh_site(fsh_block *b);
 #endif
 
+#ifdef FSH_CHECK_OWNERSHIP
+// A `--sanitize ownership` build's blocks each start with a header saying whether the block is
+// live, so a value dropped a second time, or read through a borrow after its drop, is caught where
+// it happens, even when it happens to do no harm a sanitizer would see. A dropped block is kept
+// among the last FSH_QUARANTINE dropped, its header saying so, before it is given back, so a second
+// drop or a late read soon after still finds it; under AddressSanitizer its bytes are poisoned
+// meanwhile, so a raw read of them is reported too. Its size keeps the block after it 16-byte
+// aligned, as malloc's is.
+#define FSH_LIVE 0x4c4956454f574e44ULL
+#define FSH_DEAD 0x444541444f574e44ULL
+#define FSH_QUARANTINE 4096
+typedef struct fsh_oblock { uint64_t state; int64_t size; } fsh_oblock;
+static fsh_oblock *fsh_dropped[FSH_QUARANTINE];
+static int64_t fsh_dropped_next = 0;
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define FSH_OWNED_ASAN 1
+void __asan_poison_memory_region(void const volatile *addr, size_t size);
+void __asan_unpoison_memory_region(void const volatile *addr, size_t size);
+#endif
+#endif
+
+// Ends the program when `p`, a block fsh_rt_alloc gave, is not live. Safe Fish can't drop a value
+// twice or read one after its drop, so this is a bug in the compiler or its runtime, reported as
+// one rather than as a panic the program could catch.
+_Noreturn static void fsh_ownership_bug(const char *what, const char *more) {
+  fflush(stdout);
+  fprintf(stderr, "fish: ownership: %s%s; safe Fish can't do this, so it is a bug in fishc, not in the program\n", what, more);
+  abort();
+}
+
+static void fsh_check_live(const void *p, const char *what) {
+  const fsh_oblock *o = (const fsh_oblock *)p - 1;
+  if (o->state == FSH_LIVE) return;
+  fsh_ownership_bug(what, o->state == FSH_DEAD ? "" : " (its block was never allocated by the runtime, or was overwritten)");
+}
+
+// Keeps a dropped block, giving back the oldest kept one, or NULL while there is room.
+static fsh_oblock *fsh_quarantined(fsh_oblock *o) {
+#ifdef FSH_OWNED_ASAN
+  __asan_poison_memory_region(o + 1, (size_t)o->size);
+#endif
+  int64_t i = __atomic_fetch_add(&fsh_dropped_next, 1, __ATOMIC_RELAXED) % FSH_QUARANTINE;
+  fsh_oblock *old = __atomic_exchange_n(&fsh_dropped[i], o, __ATOMIC_ACQ_REL);
+#ifdef FSH_OWNED_ASAN
+  if (old) __asan_unpoison_memory_region(old + 1, (size_t)old->size);
+#endif
+  return old;
+}
+#define FSH_OWNED(p, what) fsh_check_live(p, what)
+#else
+#define FSH_OWNED(p, what) ((void)0)
+#endif
+
 // A request's budget under serve's limits: what its tasks have allocated, how many tasks it has
 // spawned (its handler's own included), and the CPU its tasks' polls took, against the limits
 // given, 0 for none. The task running when it is entered, and every task spawned from one holding
@@ -943,6 +997,13 @@ void *fsh_rt_alloc(int64_t size) {
     h->size = size;
     fsh_heap_alloc(h);
   }
+#elif defined(FSH_CHECK_OWNERSHIP)
+  fsh_oblock *o = size < 0 || size > INT64_MAX - (int64_t)sizeof(fsh_oblock) ? NULL : fsh_malloc(sizeof(fsh_oblock) + size);
+  void *p = o ? o + 1 : NULL;
+  if (o) {
+    o->state = FSH_LIVE;
+    o->size = size;
+  }
 #else
   void *p = fsh_malloc(size);
 #endif
@@ -957,6 +1018,8 @@ void *fsh_rt_alloc(int64_t size) {
     if (fsh_stats_on()) fsh_stats_alloc(b);
 #elif defined(FSH_HEAP_PROFILE)
     if (fsh_stats_on()) fsh_stats_alloc(h);
+#elif defined(FSH_CHECK_OWNERSHIP)
+    if (fsh_stats_on()) fsh_stats_alloc(o);
 #else
     if (fsh_stats_on()) fsh_stats_alloc(p);
 #endif
@@ -990,8 +1053,17 @@ void fsh_rt_free(void *p) {
   fsh_hblock *h = (fsh_hblock *)p - 1;
   if (h->stack != 0) fsh_heap_free(h);
   p = h;
+#elif defined(FSH_CHECK_OWNERSHIP)
+  fsh_check_live(p, "a value was dropped twice");
+  fsh_oblock *o = (fsh_oblock *)p - 1;
+  o->state = FSH_DEAD;
+  p = o;
 #endif
   if (counted && fsh_stats_on()) __atomic_sub_fetch(&fsh_heap_bytes, fsh_block_bytes(p), __ATOMIC_RELAXED);
+#ifdef FSH_CHECK_OWNERSHIP
+  p = fsh_quarantined(o);
+  if (!p) return;
+#endif
   fsh_free(p);
 }
 
@@ -1095,7 +1167,11 @@ typedef struct {
 } fsh_view;
 
 static fsh_str *fsh_open(fsh_str *s, fsh_view *v) {
-  if (!fsh_small(s)) return s;
+  if (!fsh_small(s)) {
+    // A literal's count is -1, and it has no block.
+    if (s && s->count >= 0) FSH_OWNED(s, "a string was read through a borrow after it was dropped");
+    return s;
+  }
   uint64_t w = (uint64_t)(uintptr_t)s;
   int64_t n = (int64_t)(w >> 1 & 7);
   for (int64_t i = 0; i < 8; i++) v->own[i] = i < n ? (char)(w >> (8 * (i + 1))) : 0;
@@ -1121,11 +1197,15 @@ static int64_t fsh_known_units(fsh_str *s);
 
 // A string may be shared between tasks on different threads, so its count changes atomically.
 void fsh_rt_str_retain(fsh_str *s) {
-  if (s && !fsh_small(s) && __atomic_load_n(&s->count, __ATOMIC_RELAXED) >= 0) __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED);
+  if (!s || fsh_small(s) || __atomic_load_n(&s->count, __ATOMIC_RELAXED) < 0) return;
+  FSH_OWNED(s, "a string was copied through a borrow after it was dropped");
+  __atomic_fetch_add(&s->count, 1, __ATOMIC_RELAXED);
 }
 
 void fsh_rt_str_release(fsh_str *s) {
-  if (!s || fsh_small(s) || __atomic_load_n(&s->count, __ATOMIC_RELAXED) < 0 || __atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL) > 0) return;
+  if (!s || fsh_small(s) || __atomic_load_n(&s->count, __ATOMIC_RELAXED) < 0) return;
+  FSH_OWNED(s, "a string was dropped twice");
+  if (__atomic_sub_fetch(&s->count, 1, __ATOMIC_ACQ_REL) > 0) return;
   fsh_rt_str_release(s->base);
   fsh_rt_free(s->crumbs);
   fsh_rt_free(s);

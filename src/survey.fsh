@@ -53,7 +53,7 @@ export type BuiltinFunction = { name: string; files: usize; fish: boolean };
 export type BuiltinUse = { module: string; name: string | undefined; fish: boolean };
 
 // The lint rules the survey counts come first, from the table the lint shares, then its own.
-const RULES: Rule[] = lintRules().concat([
+const RULES: Rule[] = withLintRules([
   { id: "structuredClone", action: "auto", title: "structuredClone(x): a deep x.clone()" },
   { id: "routes", action: "auto", title: "Hono, Express and Fastify route registrations: Router handlers taking a Request and giving a Response, written by fishc port --skeleton" },
   { id: "testSuites", action: "auto", title: "Jest, Vitest and bun:test suites: test() blocks with std:test's expect, written by fishc port --tests, mocks given as guided rewrites" },
@@ -95,9 +95,10 @@ const RULES: Rule[] = lintRules().concat([
   { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
 ]);
 
-function lintRules(): Rule[] {
+function withLintRules(own: Rule[]): Rule[] {
   let out: Rule[] = [];
   for (const r of LINT_RULES) if (r.lintOnly !== true) out.push({ id: r.id, action: r.action, title: r.title });
+  for (const r of own) out.push(r.clone());
   return out;
 }
 
