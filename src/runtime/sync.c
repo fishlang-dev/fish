@@ -758,6 +758,16 @@ fsh_channel *fsh_rt_channel_new(int64_t capacity, int64_t size, void (*drop)(voi
   return c;
 }
 
+// A channel's 'length' (0), 'capacity' (1) or 'isClosed' (2). The length is a snapshot: other
+// tasks may send or receive before the caller uses it.
+int64_t fsh_rt_channel_inspect(fsh_channel *c, int32_t what) {
+  if (what == 1) return c->capacity;
+  pthread_mutex_lock(&c->lock);
+  int64_t got = what == 0 ? c->length : c->closed;
+  pthread_mutex_unlock(&c->lock);
+  return got;
+}
+
 void fsh_rt_channel_release(fsh_channel *c) {
   if (!c || __atomic_sub_fetch(&c->count, 1, __ATOMIC_ACQ_REL) > 0) return;
   for (int64_t i = 0; i < c->length; i++) c->drop(c->ring + (c->head + i) % c->capacity * c->size);
