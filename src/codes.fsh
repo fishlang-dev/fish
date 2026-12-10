@@ -749,6 +749,28 @@ function main() {
   },
   E0515: { title: "an API version whose response changed with no converter" },
   E0516: { title: "an invalid topology file" },
+  E0517: {
+    title: "a JSX link or form that no route serves",
+    long: {
+      text: `An '<a>' whose href, or a '<form>' whose action, is written from the site's root, as a string or a template, is checked against the routes the program adds to std's Router once every body is checked. The path, its query and fragment left out, must reach a route for the method the link is followed with: GET for a link, the form's method for a form, GET when it names none. A value a template computes stands for any segment. A path 'static', 'docs', 'openapi' or 'ws' serves counts as a route. A form posting to a handler that says its body's type submits only that type's fields, a hidden input aside, and, when every field is written in the form, each field the type requires. Nothing is checked while a route's router, path or prefix is only known when the program runs.
+
+TypeScript checks no such thing: a link to a route that was renamed is found by clicking it.
+
+To fix it, link to a path a route serves, with the method it answers, and name the form's fields as the handler's body type does. A path written as a variable is not checked.`,
+      example: `async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", (req) => new Response("user " + req.param("id")));
+  const page: Html = <a href="/user/1">me</a>;
+  console.log(page.toString());
+}`,
+      fixed: `async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/users/:id", (req) => new Response("user " + req.param("id")));
+  const page: Html = <a href="/users/1">me</a>;
+  console.log(page.toString());
+}`,
+    },
+  },
 
   E0601: {
     title: "a path that ends without giving a value",

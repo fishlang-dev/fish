@@ -16,6 +16,7 @@ import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
+import type { LinkField } from "./compilation.fsh";
 
 // std's statics and the built-in collections: `Array` and `Object` statics, dictionaries, spreads,
 // interior and counted values, cells, blocks, maps, handles, sockets and signals.
@@ -499,6 +500,32 @@ export class Builtins<C extends Context> {
     }
     const made = this.ctx.tables().rewrites.replace(e, out);
     return { type: this.ctx.value(made), what: "the element's attributes" };
+  }
+
+  // A link the JSX parser marked, `__htmlRoute(path, method, complete, ...names, null, ...hidden)`:
+  // recorded once, for the routes to be checked against once every body is, and replaced by its path.
+  /** @throws {CompileError} */
+  htmlRoute(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const value: Ref<Expr> = e.args[0]!;
+    if (!this.ctx.view().linkCalls.has(e)) {
+      this.ctx.tables().linkCalls.addId(e.id);
+      let path = "";
+      if (value.kind === "string") path = value.value;
+      else if (value.kind === "template") path = value.quasis.join("\0");
+      const method: Ref<Expr> = e.args[1]!;
+      const complete: Ref<Expr> = e.args[2]!;
+      this.ctx.tables().links.push({
+        path,
+        method: method.kind === "string" ? method.value : "",
+        complete: complete.kind === "bool" && complete.value,
+        names: linkFields(e.args, false),
+        hidden: linkFields(e.args, true),
+        start: value.start,
+        end: value.end,
+      });
+    }
+    const made = this.ctx.tables().rewrites.replace(e, cloneExpr(value));
+    return { type: this.ctx.value(made), what: "the link's path" };
   }
 
   // The public fields a spread on an HTML element writes as attributes, each a string, a number, a
@@ -1521,4 +1548,17 @@ export class Builtins<C extends Context> {
     if (e.kind === "index" && this.receivers().element(e)) return this.rootedNow(e.object);
     return e.kind === "this" || (e.kind === "ident" && this.ctx.lookup(e.name, undefined) !== undefined);
   }
+}
+
+// The names a JSX form's fields submit, as the parser's mark lists them after its first three
+// arguments: a hidden input's after the null, the others before it.
+function linkFields(args: Ref<Expr[]>, hidden: boolean): LinkField[] {
+  let out: LinkField[] = [];
+  let past = false;
+  for (let i: usize = 3; i < args.length; i++) {
+    const x: Ref<Expr> = args[i]!;
+    if (x.kind === "null") past = true;
+    else if (x.kind === "string" && past === hidden) out.push({ name: x.value, start: x.start, end: x.end });
+  }
+  return out;
 }

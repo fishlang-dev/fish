@@ -292,6 +292,7 @@ export class Expressions<C extends Context> implements Union<C> {
       const made = tables.rewrites.replace(e, { ...e, callee: named });
       return this.receivers().callMade(made);
     }
+    if (callee.kind === "ident" && callee.name === "__htmlRoute" && (this.ctx.lookup("__htmlRoute", undefined) === undefined) && !this.ctx.byName().has("__htmlRoute")) return this.builtins().htmlRoute(e);
     if (callee.kind === "ident" && callee.name === "__htmlAttrs" && (this.ctx.lookup("__htmlAttrs", undefined) === undefined) && !this.ctx.byName().has("__htmlAttrs")) return this.builtins().htmlAttrs(e);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && (this.ctx.lookup("Object", undefined) === undefined) && !this.ctx.classes().has("Object") && !this.ctx.byName().has("Object") && !this.ctx.byName().has("const Object") && !this.ctx.enums().has("Object")) return this.builtins().objectStatic(e, callee);
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Map" && callee.name === "groupBy" && this.library().unhidden("Map")) return this.builtins().groupBy(e, callee, "Map");

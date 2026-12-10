@@ -200,6 +200,16 @@ export type Route = { mount: boolean; method?: string; path?: string; router?: L
 // `ALL` for every method, its path as std's Router splits it, a mounted router's under its prefix,
 // the call adding it and the router's name.
 export type RouteRow = { router: string; method: string; path: string; start: usize; end: usize };
+// A path a std Router serves with no route of its own: `static`'s prefix and everything under it,
+// or the one path `docs`, `openapi` and `ws` answer, for GET; `path` is left out when computed.
+export type Served = { router?: LocalId; path?: string; prefix: boolean };
+// A name a JSX form's field submits, where it is written.
+export type LinkField = { name: string; start: usize; end: usize };
+// A JSX link checked against the routes once every body is: an `<a>`'s href or a form's action,
+// its path with "\0" for each value a template computes, the method it is followed with ("" when
+// computed) and, for a form, the names its fields submit, a hidden input's apart, and whether
+// every field is in sight.
+export type Link = { path: string; method: string; complete: boolean; names: LinkField[]; hidden: LinkField[]; start: usize; end: usize };
 
 // The tables one check of a program fills in, by node and by type, for the rest of that check
 // and for the passes after it: moves, comptime and codegen. `check` makes a fresh set, and every
@@ -410,6 +420,10 @@ export type Tables = {
   // The routes added with a string method and path straight in the body declaring their router,
   // of each router mounted in no other, as `fishc routes` lists them.
   routeTable: RouteRow[];
+  served: Served[];
+  links: Link[];
+  // The calls `served` and `links` were recorded from, each recorded once however often it is checked.
+  linkCalls: NodeSet<Expr>;
   // The values printed as Node's util.inspect prints them, whose types as written say how their
   // fields were spelled.
   printed: NodeSet<Expr>;
@@ -680,6 +694,9 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     parsedArgs: new NodeSet<Expr>(),
     routes: new NodeMap<Expr, Route>(),
     routeTable: [],
+    served: [],
+    links: [],
+    linkCalls: new NodeSet<Expr>(),
     printed: new NodeSet<Expr>(),
     clocks: new NodeMap<Expr, "Date.now" | "performance.now" | "Math.random">(),
     jsonCalls: new NodeMap<Expr, "stringify" | "parse">(),
