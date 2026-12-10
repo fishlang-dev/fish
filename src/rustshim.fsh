@@ -8,7 +8,7 @@ import type { Checked } from "./check.fsh";
 import type { Type, RustClass } from "./typing.fsh";
 import type { RustDependency } from "./manifest.fsh";
 import type { RustCrate } from "./modules.fsh";
-import { crossed, dropSymbol, rustClassOf, rustSymbol, trusted, type Crossing, type RustName } from "./rust.fsh";
+import { crossed, dropSymbol, rustClassOf, rustInstanceSymbol, rustSymbol, trusted, type Crossing, type RustName } from "./rust.fsh";
 import { cacheDir } from "./target.fsh";
 
 // Rust functions reach Fish through a shim crate fishc generates: one `extern "C"` function per
@@ -31,8 +31,11 @@ export function rustShim(crates: Ref<RustCrate[]>, checked: Ref<Checked>): Shim 
   // The first declaration of each, as code generation declares it; the checker makes the rest agree.
   let seen = new Map<string, InstanceId>();
   for (const id of checked.instances) {
-    const rust: Ref<RustName | undefined> = bodyOf(tables.arenas, tables.arenas.instanceOf(id)).rust;
-    if (rust !== undefined && !seen.has(trusted(rust).symbol)) seen.set(rust.symbol, id);
+    const i = tables.arenas.instanceOf(id);
+    const b = bodyOf(tables.arenas, i);
+    if (b.rust === undefined) continue;
+    const symbol = rustInstanceSymbol(b.rust, (b.typeParams?.length ?? 0) > 0, i.symbol);
+    if (!seen.has(symbol)) seen.set(symbol, id);
   }
   const called = [...seen.values()];
   if (called.length === 0) return undefined;
@@ -165,6 +168,24 @@ function typePath(c: Ref<RustClass>): string {
   return `::${c.crate.replace(/-/g, "_")}::${c.path}`;
 }
 
+// The Rust type a value crossing as `c` is given to Rust as, for a generic function's type argument:
+// a string as a `String` and an array as a `Vec`, as Rust owns them.
+function rustType(c: Ref<Crossing>): string {
+  switch (c.kind) {
+    case "plain":
+      return plainType(c);
+    case "handle":
+    case "lent":
+      return typePath(c.of);
+    case "string":
+      return "String";
+    case "array":
+      return `Vec<${rustType(c.element)}>`;
+    case "option":
+      return `Option<${rustType(c.of)}>`;
+  }
+}
+
 // The C parameters of the shim a crossing value takes, as Rust declares them.
 function rustParams(c: Ref<Crossing>, name: string): string[] {
   if (c.kind === "plain") return [`${name}: ${plainType(c)}`];
@@ -292,7 +313,16 @@ function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, Rus
   const b = bodyOf(tables.arenas, i);
   const rust: Ref<RustName | undefined> = b.rust;
   if (rust === undefined) throw new Error("internal error: a Rust shim for a function that isn't Rust");
-  const { crate, path, symbol } = trusted(rust);
+  const { crate, path } = trusted(rust);
+  const typeParams = b.typeParams ?? [];
+  const symbol = rustInstanceSymbol(rust, typeParams.length > 0, i.symbol);
+  // A generic one's type arguments, in the declaration's order, as the Rust types they are.
+  let typeArgs: string[] = [];
+  for (const p of typeParams) {
+    const c = crossed(tables.typing, i.bindings.get(p.name)!, true);
+    for (const k of classesIn(c)) types.set(typePath(k), { ...k });
+    typeArgs.push(rustType(c));
+  }
   const bowner = b.owner;
   const owner = bowner !== undefined ? rustClassOf(tables.typing, bowner) : undefined;
   const bself: Ref<Body["self"]> = b.self;
@@ -325,7 +355,7 @@ function wrapper(tables: Ref<Tables>, id: InstanceId, types: Mut<Map<string, Rus
   if (out !== undefined) params.push(out);
   if (throws !== undefined) params.push(`err: *mut *mut u8`);
   params.push("panicked: *mut *mut c_char");
-  const call = `::${crate.replace(/-/g, "_")}::${path}(${args.join(", ")})`;
+  const call = `::${crate.replace(/-/g, "_")}::${path}${typeArgs.length > 0 ? `::<${typeArgs.join(", ")}>` : ""}(${args.join(", ")})`;
   const failed = error !== undefined ? `handle::<${typePath(error)}>(e) as *mut u8` : "GiveStr::give(e.to_string()) as *mut u8";
   const fallible = throws !== undefined ? `match ${call} {\n            Ok(v) => ${given(gives, "v")},\n            Err(e) => {\n                *err = ${failed};\n                std::mem::zeroed()\n            }\n        }` : given(gives, call);
   // Every reference made from a pointer Fish gave lives only as long as \`scope\`, the call.

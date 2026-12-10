@@ -38,6 +38,17 @@ export function trusted(name: Ref<RustName>): RustName {
   return { crate, path, symbol };
 }
 
+// The shim symbol of one instance of a Rust function, named `instance`: a generic one's, named
+// `f#<digest>`, is its function's symbol with `_g` and the digest after it, which no plain
+// function's symbol can be, since each part of those is spelled after its length.
+export function rustInstanceSymbol(name: Ref<RustName>, generic: boolean, instance: string): string {
+  const own = trusted(name).symbol;
+  if (!generic) return own;
+  const suffix = instance.slice(instance.indexOf("#") + 1).replace(/\./g, "_");
+  assert(instance.includes("#") && /^[A-Za-z0-9_]+$/.test(suffix), `internal error: a generic Rust function's instance has no digest: ${instance}`);
+  return `${own}_g${suffix}`;
+}
+
 // The symbol of the shim function that drops a Rust type's boxed value. No member's symbol ends
 // so, since each of a symbol's parts is spelled after its length.
 export const dropSymbol = (c: RustClass) => `${trusted({ crate: c.crate, path: c.path, symbol: rustSymbol(c.crate, c.path) }).symbol}_drop`;
@@ -61,6 +72,8 @@ export function crossingOf(typing: Ref<Typing>, t: Type, giving: boolean): Cross
   const rust = rustClassOf(typing, t);
   if (rust !== undefined) return { kind: "handle", of: rust };
   const r = typing.rec(t);
+  // A type parameter of an instance crosses as what it stands for.
+  if (r.kind === "param" && r.concrete !== undefined) return crossingOf(typing, r.concrete, giving);
   if (r.kind === "ref") {
     if (giving) return "a borrow's lifetime can't cross from Rust yet; give the value itself";
     const lent = rustClassOf(typing, r.to);
