@@ -983,19 +983,24 @@ To fix it, remove it, or name it with a leading '_' when it is unused on purpose
       text: `A 'let' is never assigned again, no field of it is written, and nothing borrows it mutably or
 calls a method on it that changes it, so 'const' could declare it. A 'const' says at the
 declaration that the value never changes, which a reader of a 'let' has to check by reading every
-use. It is a warning, so the program still builds.
+use. It is a style warning, so it warns only where the program turns it on: a
+'// fish-warn prefer-const' comment turns it on for the rest of the file, and
+'@warn("prefer-const")' on a function, a method or a class for the whole declaration. It is a
+warning, so the program still builds.
 
 It doesn't warn where 'const' would give the variable another type, as a 'let' of a string literal
 holds any string and a 'const' of one only that string.
 
-ESLint's 'prefer-const' and Rust's 'unused_mut' are the same lint; turn it off as 'prefer-const'.
+ESLint's 'prefer-const' and Rust's 'unused_mut' are the same lint.
 
 To fix it, declare the variable with 'const'.`,
-      example: `function main() {
+      example: `// fish-warn prefer-const
+function main() {
   let total = 1 + 2;
   console.log(total);
 }`,
-      fixed: `function main() {
+      fixed: `// fish-warn prefer-const
+function main() {
   const total = 1 + 2;
   console.log(total);
 }`,
@@ -1052,26 +1057,29 @@ To fix it, remove the first assignment, or read the value before assigning again
     },
   },
   W0017: {
-    title: "a regex whose quantifiers nest or overlap",
+    title: "a regex pattern whose quantifiers nest or overlap",
     long: {
-      text: `A regex literal repeats a part that itself repeats, as '(a+)+', or has quantifiers that can
-match the same characters one after the other or as two options of one repeat, as '\\d+\\d+'
-and '(\\w|\\d)+'. The same text then has many ways to match, and when a match fails a
-backtracking matcher tries every one of them: exponentially many for a nested repeat, so a few
-dozen characters can hang the program. Fish's own matcher backtracks only for a pattern with a
-backreference or lookaround, but JavaScript's always does, and the literal means the same in both.
-It is a warning, so the program still builds.
+      text: `A regex pattern that leaves Fish's own matcher repeats a part that itself repeats, as '(a+)+',
+or has quantifiers that can match the same characters one after the other or as two options of
+one repeat, as '\\d+\\d+' and '(\\w|\\d)+'. The same text then has many ways to match, and when
+a match fails a backtracking matcher tries every one of them: exponentially many for a nested
+repeat, so a few dozen characters can hang the program. Fish's own matcher runs in linear time,
+so a regex it runs never warns; the pattern warns where a backtracking one may run it: a regex's
+'.source', a string given to a JS package, and a string a file exports. It is a warning, so the
+program still builds.
 
 ESLint's 'regexp/no-super-linear-backtracking' and the 'safe-regex' check are the same lint; turn
 it off as 'regex-blowup'.
 
 To fix it, write the pattern so each character has one way to match: '(a+)+' is 'a+', and
 '(\\w|\\d)+' is '\\w+'.`,
-      example: `function main() {
-  console.log(/^(a+)+$/.test("aaab"));
+      example: `export const NAME = "^(a+)+$";
+function main() {
+  console.log(NAME);
 }`,
-      fixed: `function main() {
-  console.log(/^a+$/.test("aaab"));
+      fixed: `export const NAME = "^a+$";
+function main() {
+  console.log(NAME);
 }`,
     },
   },

@@ -20,7 +20,7 @@ export const LINTS = new Map<string, string>([
 
 // The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or
 // `@warn("<name>", ...)` for a declaration, as `Suppression`s are written.
-export const OPT_IN = new Set(["shadow", "W0010"]);
+export const OPT_IN = new Set(["shadow", "W0010", "prefer-const", "W0014"]);
 
 // A suppression: where it is written, the names it gives, and the source it covers.
 export type Suppression = Span & { names: string[]; within: Span };
