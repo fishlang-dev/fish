@@ -16,6 +16,7 @@ import type { Type } from "./typing.fsh";
 import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, respanStmt, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneFunc, cloneStmt, cloneStmts, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
+import { traceAt, traceEnter, traceExit, traceOn, traceResult } from "./comptrace.fsh";
 import { markGenerated } from "./warnings.fsh";
 
 // Macros on declarations: `@name` before a top-level declaration runs `macro function name` on
@@ -1166,11 +1167,16 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   host.tables.hygienes.push(hygiene);
   let back: Hygiene | undefined = undefined;
   let result: Value = null;
+  const entry = traceOn() ? traceEnter("macro", [`@${macro.name}`, macro.name], traceAt(host.tables.files, nearest.start), [firstName(decl) ?? decl.kind]) : -1;
   try {
     let args: Value[] = [value];
     if (before === 2) args.push(BigInt(pending.index));
     for (let i: usize = 0; i < ready.args.length; i++) args.push(argumentValue(host, ready.args[i]!, pending.decorator, i, types[i]!));
     result = comptimeCall(host, id, args, { start: nearest.start, end: nearest.end });
+    traceExit(entry, "");
+  } catch (e) {
+    traceExit(entry, undefined);
+    throw e;
   } finally {
     const h = host.tables.hygienes.pop();
     // An error the expansion throws names them as written too.
@@ -1204,6 +1210,11 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   // A macro on a member gives the class back, and one on a parameter its function.
   if (pending.where !== "own" && !made.some((d) => declOf(d).kind === decl.kind)) {
     throw catalogued("E1103", pending.where === "member" ? "macros.memberGaveNone" : "macros.parameterGaveNone", [written(macro.name)], nearest.start, nearest.end);
+  }
+  if (entry >= 0) {
+    let gave: string[] = [];
+    for (const d of made) for (const n of namesOf(d)) gave.push(n);
+    traceResult(entry, gave.join(", "));
   }
   let rewrites = new Rewrites();
   restore(strip, decl, pending, made, rewrites);

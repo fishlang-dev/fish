@@ -270,6 +270,23 @@ test("--comptime-depth and --comptime-steps raise or lower comptime's limits, an
   removed(root);
 }, { timeout: 60_000 });
 
+test("fishc build --trace-comptime shows each comptime call and macro expansion as a tree or JSON, filtered by name", () => {
+  const root = scratch("fish-cli-");
+  const program = `macro function withDouble(input: AstStmt): Ast[] {\n  return [input, quote\`function \${ident("double")}(n: i64): i64 { return n * 2; }\`];\n}\nfunction fib(n: i64): i64 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n@withDouble function one(): i64 { return 1; }\nfunction main() { console.log(comptime fib(3), double(one())); }\n`;
+  const p = dir(root, "traced", [["main.fsh", program]]);
+  const tree = fishcIn(p, ["build", "--trace-comptime", "main.fsh"]);
+  assert(tree.code === 0, `tree: code ${tree.code}, stderr: ${tree.err}`);
+  for (const line of ["comptime trace:", "\n@withDouble on one -> ", "\nfib(3) -> 2  (main.fsh:6:", "\n  fib(2) -> 1  (main.fsh:4:", "\n    fib(0) -> 0  (main.fsh:4:", "\n  fib(1) -> 1  (main.fsh:4:"]) assert(tree.err.includes(line), `tree lacks '${line}': ${tree.err}`);
+  assert(tree.err.split("\n").some((l) => l.startsWith("@withDouble on one -> ") && l.includes("double")), `the expansion's result: ${tree.err}`);
+  const filtered = fishcIn(p, ["build", "--trace-comptime", "--trace-filter", "fib", "main.fsh"]);
+  assert(filtered.code === 0 && filtered.err.includes("\nfib(3) -> 2") && !filtered.err.includes("withDouble"), `filtered: code ${filtered.code}, stderr: ${filtered.err}`);
+  const json = fishcIn(p, ["build", "--trace-comptime", "--trace-format", "json", "--trace-filter", "fib", "main.fsh"]);
+  assert(json.code === 0 && json.out.startsWith(`[{"kind":"call","name":"fib","at":"main.fsh:6:`) && json.out.includes(`"args":["3"],"result":"2","threw":false,"calls":[{"kind":"call","name":"fib"`), `json: code ${json.code}, stdout: ${json.out}`);
+  const alone = fishcIn(p, ["build", "--trace-filter", "fib", "main.fsh"]);
+  assert(alone.code !== 0 && alone.err.includes("give '--trace-comptime' too"), `filter alone: code ${alone.code}, stderr: ${alone.err}`);
+  removed(root);
+}, { timeout: 120_000 });
+
 test("fishc explain prints a code's explanation, lists every code with none, and refuses a code that isn't one", () => {
   const root = scratch("fish-cli-");
   const explained = fishcIn(root, ["explain", "e0201"]);
