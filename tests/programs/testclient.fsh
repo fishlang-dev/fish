@@ -61,3 +61,24 @@ async function main(): Promise<void> {
   }
   console.log("route ran", ran.n.load());
 }
+// case: testclient_panic_of
+// expect: panic: attempt to divide by zero
+// expect: answered: []
+// expect: 200 5
+// panicOf runs the request on a task of its own and gives the panic's message, or "" when the
+// router answers; the client goes on answering after a panic.
+import { testClient } from "std:testclient";
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/div/:n", async (req) => {
+    const n = parseInt(req.params.n) ?? 1;
+    return new Response(String(10 / n));
+  });
+  const client = testClient(app);
+  const panic = await client.panicOf("/div/0");
+  console.log("panic:", panic);
+  const answered = await client.panicOf(new Request("http://localhost/div/2"));
+  console.log("answered: [" + answered + "]");
+  const res = await client.get("/div/2");
+  console.log(res.status, await res.text());
+}
