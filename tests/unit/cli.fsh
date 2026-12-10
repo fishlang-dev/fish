@@ -239,6 +239,28 @@ test("fishc check checks a file or package without building, exiting 1 on an err
   removed(root);
 }, { timeout: 30_000 });
 
+test("fishc check --files reports each file, writes a baseline with --update, and fails when a file regresses", () => {
+  const root = scratch("fish-cli-");
+  const p = dir(root, "files", [["fish.toml", `[package]\nname = "files"\nversion = "0.1.0"\n`], ["src/main.fsh", `import { one } from "./lib.fsh";\nfunction main() { console.log(one()); }\n`], ["src/lib.fsh", `export function one(): i64 { return 1; }\n`], ["src/bad.fsh", `export function two(): i64 {\n  return "two";\n}\n`]]);
+  const first = fishcIn(p, ["check", "--files"]);
+  assert(first.code === 1, `with no baseline: exited with ${first.code}`);
+  assert(first.out.startsWith("fail  src/bad.fsh  src/bad.fsh:2:10: error[E0101]:") && first.out.includes("\nok    src/lib.fsh\nok    src/main.fsh\n\n2 of 3 files check\n"), `stdout: ${first.out}`);
+  assert(first.err.includes("1 file(s) failed that the baseline doesn't list as failing: src/bad.fsh"), `stderr: ${first.err}`);
+  const updated = fishcIn(p, ["check", "--files", "--update"]);
+  assert(updated.code === 0 && updated.out.endsWith("wrote check-files.json\n"), `--update: code ${updated.code}, stdout: ${updated.out}`);
+  assert(read(join(p, "check-files.json")).includes(`"file": "src/bad.fsh"`), "the baseline doesn't list the failing file");
+  same(`${fishcIn(p, ["check", "--files"]).code}`, "0", "against the baseline");
+  writeFileSync(join(p, "src/lib.fsh"), `export function one(): i64 { return "one"; }\n`);
+  const worse = fishcIn(p, ["check", "--files"]);
+  assert(worse.code === 1 && worse.err.includes("baseline doesn't list as failing: src/lib.fsh"), `a regression: code ${worse.code}, stderr: ${worse.err}`);
+  writeFileSync(join(p, "src/lib.fsh"), `export function one(): i64 { return 1; }\n`);
+  writeFileSync(join(p, "src/bad.fsh"), `export function two(): i64 {\n  return 2;\n}\n`);
+  const better = fishcIn(p, ["check", "--files"]);
+  assert(better.code === 0 && better.out.includes("1 file(s) the baseline lists as failing now check: src/bad.fsh"), `a fix: code ${better.code}, stdout: ${better.out}`);
+  same(`${fishcIn(p, ["check", "--update"]).code}`, "2", "--update without --files");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("fishc run builds and runs a program with its arguments and exit code", () => {
   const root = scratch("fish-cli-");
   const program = `import { argv, exit } from "node:process";\nfunction main() {\n  const args = argv();\n  console.log(args.slice(2).join(","));\n  if (args.length > 3) exit(3);\n}\n`;

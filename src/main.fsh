@@ -276,6 +276,64 @@ function portableReported(entry: string): boolean {
   return clean;
 }
 
+// The baseline `fishc check --files --update` writes in a package's directory: each file that
+// failed to check, by its path from there, with its first error's message.
+export const FILES_BASELINE = "check-files.json";
+type FilesBaseline = { failing: { file: string; error: string }[] };
+
+// `fishc check --files`: checks each `.fsh` file under `dir` as an entry of its own, needing no
+// `main`, and prints whether it checks or its first error. A file failing that the baseline doesn't
+// list as failing has regressed, and fails the command; `update` writes the baseline instead.
+/** @throws {IoError} */
+function checkedFiles(fresh: () => BuildSession, dir: string, update: boolean): i64 {
+  let problems: string[] = [];
+  const files = fishFiles(dir, problems);
+  for (const p of problems) console.error(p);
+  const manifest = findManifest(dir);
+  let names: string[] = [];
+  let failing: { file: string; error: string }[] = [];
+  for (const path of files) {
+    const name = relative(dir, path).split(sep).join("/");
+    names.push(name);
+    try {
+      let looked: string[] = [];
+      new Queries(path, manifest, new Map<string, string>(), true).checked(plain(fresh()), looked, undefined);
+      console.log(`ok    ${name}`);
+    } catch (e) {
+      // A checker failing on a file counts as the file failing, so one can't stop the report.
+      const error = e instanceof CompileError ? e.message : `internal error: ${(e as { message: string }).message}`;
+      const shown = e instanceof CompileError ? formatError(e, relative(process.cwd(), path), readFileSync(path, "utf8")).split("\n")[0]! : error;
+      console.log(`fail  ${name}  ${shown}`);
+      failing.push({ file: name, error });
+    }
+  }
+  console.log(`\n${files.length - failing.length} of ${files.length} files check`);
+  const at = join(dir, FILES_BASELINE);
+  if (update) {
+    const kept: FilesBaseline = { failing };
+    writeFileSync(at, `${indented(JSON.stringify(kept))}\n`);
+    console.log(`wrote ${relative(process.cwd(), at)}`);
+    return 0;
+  }
+  let before = new Set<string>();
+  if (existsSync(at)) {
+    try {
+      const kept = JSON.parse<FilesBaseline>(readFileSync(at, "utf8"));
+      for (const f of kept.failing) before.add(f.file);
+    } catch (e) {
+      console.error(`fishc check --files: '${relative(process.cwd(), at)}' isn't a baseline this command wrote (${(e as { message: string }).message}); write it again with --update`);
+      return 1;
+    }
+  }
+  const now = new Set<string>(failing.map((f) => f.file));
+  const fixed = names.filter((n) => before.has(n) && !now.has(n));
+  if (fixed.length > 0) console.log(`${fixed.length} file(s) the baseline lists as failing now check: ${fixed.join(", ")}; record them with 'fishc check --files --update'`);
+  const regressed = failing.filter((f) => !before.has(f.file)).map((f) => f.file);
+  if (regressed.length === 0) return 0;
+  console.error(`fishc check --files: ${regressed.length} file(s) failed that the baseline doesn't list as failing: ${regressed.join(", ")}; fix them, or record them with 'fishc check --files --update'`);
+  return 1;
+}
+
 // The program checked and turned into IR, timed as the codegen stage, its packages bundled in and,
 // in a debug build, its debug info added.
 /** @throws {CompileError | Error | IoError | JsonError} */
@@ -5192,6 +5250,14 @@ async function main(): Promise<void> {
     return;
   }
   throughWorkspace(command, values.package, command === "fmt" ? positionals.length > 1 : (command === "build" || command === "check") && file !== undefined, values.out !== undefined);
+  if (command === "check" && (values.files === true || values.update === true)) {
+    const allowed = ["files", "update", "panic", "locked", "offline", "no-check-cache", "comptime-steps", "comptime-depth", "flag"];
+    if (values.files !== true || positionals.length > 2 || flags.some((k) => !allowed.includes(k))) fail("fishc check --files [<dir>] [--update]: checks each file of a package on its own against its baseline; '--update' writes the baseline, and neither takes a file or a build's flags");
+    const found = findManifest(process.cwd());
+    const dir = named ?? (found !== undefined ? dirname(found!) : fail(`fishc check --files: no ${MANIFEST} here or in any directory above; give the directory whose files to check`));
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) fail(`fishc check --files: '${dir}' isn't a directory; give the directory whose files to check`);
+    process.exit(checkedFiles(sessionFor, dir, values.update === true));
+  }
   if (command === "repl") {
     if (positionals.length !== 1 || flags.some((k) => k !== "panic")) fail(usageOf("repl"));
     runRepl(locked, timed, checking);
