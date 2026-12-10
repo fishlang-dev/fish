@@ -9,6 +9,7 @@ import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
 import { roleOf, roles, ROLES, targeted, type Placed, type Role } from "./roles.fsh";
 import { routeSites } from "./routes.fsh";
+import { LINT_RULES, type Action } from "./rules.fsh";
 import { TEST_RUNNERS } from "./suites.fsh";
 import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
 import { findTypings } from "./typings.fsh";
@@ -18,7 +19,6 @@ import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 // The grade counts the work a person does, the migration lint's rejected constructs and guided
 // rewrites; constructs Fish doesn't support yet are listed apart, as what Fish itself still needs.
 
-export type Action = "reject" | "unsupported" | "guided" | "auto";
 // `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet; `stays` says
 // why the rule still holds once that feature's item is done, so `--check-rules` keeps it.
 type Rule = { id: string; action: Action; title: string; feature?: string; stays?: string };
@@ -52,29 +52,8 @@ export type BuiltinFunction = { name: string; files: usize; fish: boolean };
 // One use of a Node built-in: a member of it, or the module itself when `name` is undefined.
 export type BuiltinUse = { module: string; name: string | undefined; fish: boolean };
 
-const RULES: Rule[] = [
-  { id: "R1", action: "reject", title: "eval and new Function: a native binary has no compiler to run code made at run time" },
-  { id: "R2", action: "reject", title: "prototype edits and Object.defineProperty: Fish types have fixed layouts" },
-  { id: "R3", action: "reject", title: "delete on an object not declared as a dictionary: Fish objects have fixed layouts; use an Option field, a dictionary type or a Map" },
-  { id: "R5", action: "reject", title: "the arguments object: use rest parameters" },
-  { id: "R6", action: "reject", title: "Symbol: Fish has no runtime reflection" },
-  { id: "R7", action: "reject", title: "declaration merging and module augmentation: Fish types are closed after they are declared" },
-  { id: "G1", action: "guided", title: "any: choose a concrete type, a union, unknown narrowed before use, or the dynamic Json value" },
-  { id: "G2", action: "guided", title: "a promise dropped un-awaited: add await, or spawn() it to run on its own" },
-  { id: "G3", action: "guided", title: "a number used as a count or an index: make it i64, or usize for an index" },
-  { id: "G4", action: "guided", title: "class extends with the base used as a type: Fish embeds the base, so a polymorphic hierarchy becomes an interface" },
-  { id: "G5", action: "guided", title: "instanceof a class others extend: match on an interface or an enum instead" },
-  { id: "G6", action: "guided", title: "indexing an object not declared as a dictionary with a string key, or testing a key known only at run time with 'in': declare it '{ [k: string]: T }' or 'Record<string, T>', or use a Map" },
-  { id: "G8", action: "guided", title: "isNaN after parsing: Fish's parsing gives an Option to check" },
-  { id: "G10", action: "guided", title: "an async callback passed to forEach: use for...of with await, or spawned tasks" },
-  { id: "G11", action: "guided", title: "a value aliased and changed from two names: the reference-counted edition for the file, Rc<T> in one thread, shared<T> across tasks, a .clone(), or restructuring" },
-  { id: "G12", action: "guided", title: "DisposableStack, and Symbol.dispose and Symbol.asyncDispose beyond a class's methods: give a class a [Symbol.dispose]() method, which runs when an instance is dropped, or an async [Symbol.asyncDispose]() one for 'await using'" },
-  { id: "A1", action: "auto", title: "var: const or let" },
-  { id: "A2", action: "auto", title: "null, undefined and ?: Option" },
-  { id: "A3", action: "auto", title: "== and !=: === and !==" },
-  { id: "A4", action: "auto", title: "a top-level let: a const holding an Atomic" },
-  { id: "A8", action: "auto", title: "JSON.parse(s) as T: JSON.parse<T>(s)" },
-  { id: "A9", action: "auto", title: "function expressions: arrow functions" },
+// The lint rules the survey counts come first, from the table the lint shares, then its own.
+const RULES: Rule[] = lintRules().concat([
   { id: "structuredClone", action: "auto", title: "structuredClone(x): a deep x.clone()" },
   { id: "routes", action: "auto", title: "Hono, Express and Fastify route registrations: Router handlers taking a Request and giving a Response, written by fishc port --skeleton" },
   { id: "testSuites", action: "auto", title: "Jest, Vitest and bun:test suites: test() blocks with std:test's expect, written by fishc port --tests, mocks given as guided rewrites" },
@@ -114,7 +93,13 @@ const RULES: Rule[] = [
   { id: "json", action: "unsupported", title: "JSON.parse revivers and JSON.stringify replacer functions" },
   { id: "nestedFunctions", action: "unsupported", title: "generic or generator function declarations inside a function" },
   { id: "generatorExpressions", action: "unsupported", title: "generator function expressions, as in 'function* () {}': declare the generator at the top level" },
-];
+]);
+
+function lintRules(): Rule[] {
+  let out: Rule[] = [];
+  for (const r of LINT_RULES) if (r.lintOnly !== true) out.push({ id: r.id, action: r.action, title: r.title });
+  return out;
+}
 
 // The console methods Fish has.
 const CONSOLE_METHODS = new Set(["log", "error", "warn", "debug", "info", "time", "timeEnd", "count", "group", "groupEnd", "assert", "trace"]);
