@@ -776,12 +776,30 @@ static int32_t fsh_leak_check_asked(void) {
   return check && check[0] == '1';
 }
 
+// FISH_STATS=1's figures, printed at exit: it counts blocks as FISH_LEAKS does, and also the bytes
+// live and their peak, -1 until read. A --leaks build counts from the start without reading
+// FISH_LEAKS, so this is read on its own, once, from the first counted allocation.
+static int32_t fsh_stats = -1;
+static int64_t fsh_heap_bytes = 0, fsh_heap_peak = 0;
+// Tasks made, the timer task not among them; an async main is one, which the report leaves out.
+static int64_t fsh_tasks_spawned = 0;
+
+static int32_t fsh_stats_on(void) {
+  int32_t on = __atomic_load_n(&fsh_stats, __ATOMIC_RELAXED);
+  if (on < 0) {
+    const char *asked = getenv("FISH_STATS");
+    on = asked && asked[0] == '1';
+    __atomic_store_n(&fsh_stats, on, __ATOMIC_RELAXED);
+  }
+  return on;
+}
+
 static int32_t fsh_counts(void) {
   int32_t counting = __atomic_load_n(&fsh_counting, __ATOMIC_RELAXED);
   if (counting < 0) {
     const char *check = getenv("FISH_LEAKS");
     const char *allocs = getenv("FISH_ALLOCS");
-    counting = (check && check[0] == '1') || fsh_leak_check_asked() || (allocs && allocs[0] == '1');
+    counting = (check && check[0] == '1') || fsh_leak_check_asked() || (allocs && allocs[0] == '1') || fsh_stats_on();
     __atomic_store_n(&fsh_counting, counting, __ATOMIC_RELAXED);
   }
   return counting;
@@ -891,6 +909,28 @@ static void fsh_budget_charge(fsh_budget *b, int64_t size) {
 #define fsh_free(p) free(p)
 #endif
 
+// The bytes the allocator gave a block, which may be more than were asked for, for FISH_STATS's
+// peak heap; a free knows only the block.
+#if defined(FSH_ALLOC_MIMALLOC)
+#define fsh_block_bytes(p) (int64_t)mi_usable_size(p)
+#elif defined(FSH_ALLOC_JEMALLOC)
+#define fsh_block_bytes(p) (int64_t)sallocx(p, 0)
+#elif defined(__APPLE__)
+#include <malloc/malloc.h>
+#define fsh_block_bytes(p) (int64_t)malloc_size(p)
+#elif defined(_WIN32)
+#define fsh_block_bytes(p) (int64_t)_msize(p)
+#else
+#include <malloc.h>
+#define fsh_block_bytes(p) (int64_t)malloc_usable_size(p)
+#endif
+
+static void fsh_stats_alloc(void *raw) {
+  int64_t live = __atomic_add_fetch(&fsh_heap_bytes, fsh_block_bytes(raw), __ATOMIC_RELAXED);
+  int64_t peak = __atomic_load_n(&fsh_heap_peak, __ATOMIC_RELAXED);
+  while (live > peak && !__atomic_compare_exchange_n(&fsh_heap_peak, &peak, live, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+}
+
 void *fsh_rt_alloc(int64_t size) {
 #ifdef FSH_LEAK_SITES
   // A size the header would overflow fails as one malloc can't give.
@@ -913,6 +953,13 @@ void *fsh_rt_alloc(int64_t size) {
   if (fsh_counts()) {
     __atomic_fetch_add(&fsh_live, 1, __ATOMIC_RELAXED);
     __atomic_fetch_add(&fsh_allocated, 1, __ATOMIC_RELAXED);
+#ifdef FSH_LEAK_SITES
+    if (fsh_stats_on()) fsh_stats_alloc(b);
+#elif defined(FSH_HEAP_PROFILE)
+    if (fsh_stats_on()) fsh_stats_alloc(h);
+#else
+    if (fsh_stats_on()) fsh_stats_alloc(p);
+#endif
   }
   if (fsh_budget_now) fsh_budget_charge(fsh_budget_now, size);
 #ifdef FSH_LEAK_SITES
@@ -930,7 +977,8 @@ void *fsh_rt_alloc(int64_t size) {
 
 void fsh_rt_free(void *p) {
   if (!p) return;
-  if (fsh_counts()) __atomic_fetch_sub(&fsh_live, 1, __ATOMIC_RELAXED);
+  int32_t counted = fsh_counts();
+  if (counted) __atomic_fetch_sub(&fsh_live, 1, __ATOMIC_RELAXED);
 #ifdef FSH_LEAK_SITES
   fsh_block *b = (fsh_block *)p - 1;
   pthread_mutex_lock(&fsh_blocks_lock);
@@ -943,6 +991,7 @@ void fsh_rt_free(void *p) {
   if (h->stack != 0) fsh_heap_free(h);
   p = h;
 #endif
+  if (counted && fsh_stats_on()) __atomic_sub_fetch(&fsh_heap_bytes, fsh_block_bytes(p), __ATOMIC_RELAXED);
   fsh_free(p);
 }
 

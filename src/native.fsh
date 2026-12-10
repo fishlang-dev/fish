@@ -8,6 +8,8 @@ import { UNICODE_TABLES } from "./unicode.fsh";
 // Every allocation goes through fsh_rt_alloc and fsh_rt_free. With FISH_LEAKS=1 in the
 // environment they count what is live, and a program reports at exit how many blocks it never
 // freed; a --leaks build always reports them, grouped by where each was allocated.
+// FISH_STATS=1 prints at exit the run time, allocations, peak heap, tasks spawned and worker
+// threads; unset, an allocation pays only the check leak counting already makes.
 //
 // A string is a block: a reference count, its length in bytes, a pointer to its bytes, the
 // block it shares them with when it is a slice, its UTF-16 length once known (-1 before), its
