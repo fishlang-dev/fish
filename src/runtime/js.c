@@ -238,8 +238,8 @@ int32_t fsh_rt_js_has(fsh_js *b, fsh_str *key, const char *where) {
 
 // Runs a module's source, NUL-terminated, to its end, its top-level awaits included, and gives
 // its namespace, inside the engine.
-static JSValue fsh_js_run(JSContext *cx, const char *text, size_t length, const char *where) {
-  JSValue compiled = JS_Eval(cx, text, length, "<module>", JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+static JSValue fsh_js_run(JSContext *cx, const char *text, size_t length, const char *name, const char *where) {
+  JSValue compiled = JS_Eval(cx, text, length, name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
   if (JS_IsException(compiled)) fsh_js_throw(cx, where);
   JSModuleDef *module = JS_VALUE_GET_PTR(compiled);
   JSValue finished = JS_EvalFunction(cx, compiled);
@@ -274,7 +274,7 @@ fsh_js *fsh_rt_js_evaluate(fsh_str *source, const char *where) {
   memcpy(text, source->bytes, source->length);
   text[source->length] = 0;
   JSContext *cx = fsh_js_enter();
-  JSValue names = fsh_js_run(cx, text, source->length, where);
+  JSValue names = fsh_js_run(cx, text, source->length, "<module>", where);
   free(text);
   JSValue exported = JS_GetPropertyStr(cx, names, "default");
   JS_FreeValue(cx, names);
@@ -283,15 +283,75 @@ fsh_js *fsh_rt_js_evaluate(fsh_str *source, const char *where) {
   return fsh_js_box(exported);
 }
 
-// The program's packages, bundled into one module, run on the first use of any of them.
+// The program's packages, bundled while compiling, run on the first use of any of them. The
+// bundle is JSON: `modules`, each module's source by its id, and `links`, each module's
+// specifiers to the ids they lead to. The engine's loader reads both; the entry,
+// `fish:packages`, exports the n-th package as `p<n>`.
 static int32_t fsh_js_bundled = 0;
 static JSValue fsh_js_packages;
+static JSValue fsh_js_bundle;
+
+// The id a module imports `name` by: its link, else a module the bundle has by that id. A
+// specifier the bundle doesn't have fails to load, as a module that isn't installed does.
+static char *fsh_js_normalize(JSContext *cx, const char *base, const char *name, void *opaque) {
+  JSValue links = JS_GetPropertyStr(cx, fsh_js_bundle, "links");
+  JSValue from = JS_IsObject(links) ? JS_GetPropertyStr(cx, links, base) : JS_UNDEFINED;
+  JSValue to = JS_IsObject(from) ? JS_GetPropertyStr(cx, from, name) : JS_UNDEFINED;
+  JS_FreeValue(cx, links);
+  JS_FreeValue(cx, from);
+  char *id = NULL;
+  if (JS_IsString(to)) {
+    const char *linked = JS_ToCString(cx, to);
+    if (linked) id = js_strdup(cx, linked);
+    JS_FreeCString(cx, linked);
+  } else {
+    JSValue modules = JS_GetPropertyStr(cx, fsh_js_bundle, "modules");
+    JSValue source = JS_GetPropertyStr(cx, modules, name);
+    if (JS_IsString(source)) id = js_strdup(cx, name);
+    else JS_ThrowReferenceError(cx, "Cannot find module '%s' imported from '%s'", name, base);
+    JS_FreeValue(cx, source);
+    JS_FreeValue(cx, modules);
+  }
+  JS_FreeValue(cx, to);
+  return id;
+}
+
+// The module the bundle has by an id, compiled.
+static JSModuleDef *fsh_js_load(JSContext *cx, const char *id, void *opaque) {
+  JSValue modules = JS_GetPropertyStr(cx, fsh_js_bundle, "modules");
+  JSValue source = JS_GetPropertyStr(cx, modules, id);
+  JS_FreeValue(cx, modules);
+  size_t length;
+  const char *text = JS_IsString(source) ? JS_ToCStringLen(cx, &length, source) : NULL;
+  JS_FreeValue(cx, source);
+  if (!text) {
+    if (!JS_HasException(cx)) JS_ThrowReferenceError(cx, "Cannot find module '%s'", id);
+    return NULL;
+  }
+  JSValue compiled = JS_Eval(cx, text, length, id, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
+  JS_FreeCString(cx, text);
+  if (JS_IsException(compiled)) return NULL;
+  JSModuleDef *module = JS_VALUE_GET_PTR(compiled);
+  JS_FreeValue(cx, compiled);
+  return module;
+}
 
 // An export of the program's n-th package.
 fsh_js *fsh_rt_js_export(const char *bundle, int64_t package, const char *name, const char *where) {
   JSContext *cx = fsh_js_enter_at(where);
   if (!fsh_js_bundled) {
-    fsh_js_packages = fsh_js_run(cx, bundle, strlen(bundle), where);
+    fsh_js_bundle = JS_ParseJSON(cx, bundle, strlen(bundle), "<bundle>");
+    if (JS_IsException(fsh_js_bundle)) fsh_js_throw(cx, where);
+    JS_SetModuleLoaderFunc(fsh_js_runtime, fsh_js_normalize, fsh_js_load, NULL);
+    JSValue modules = JS_GetPropertyStr(cx, fsh_js_bundle, "modules");
+    JSValue entry = JS_GetPropertyStr(cx, modules, "fish:packages");
+    JS_FreeValue(cx, modules);
+    size_t length;
+    const char *text = JS_ToCStringLen(cx, &length, entry);
+    JS_FreeValue(cx, entry);
+    if (!text) fsh_js_throw(cx, where);
+    fsh_js_packages = fsh_js_run(cx, text, length, "fish:packages", where);
+    JS_FreeCString(cx, text);
     fsh_js_bundled = 1;
   }
   char key[32];
@@ -777,7 +837,10 @@ static void fsh_js_end(void) {
     c->dropped = 1;
     c->run(c->data, c->table, -1, NULL);
   }
-  if (fsh_js_bundled) JS_FreeValue(cx, fsh_js_packages);
+  if (fsh_js_bundled) {
+    JS_FreeValue(cx, fsh_js_packages);
+    JS_FreeValue(cx, fsh_js_bundle);
+  }
   JS_FreeContext(cx);
   fsh_js_context = NULL;
   // What finalizers let go of while the collector removes cycles is collected by a later pass.

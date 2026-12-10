@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import type { Ids } from "./ids.fsh";
 import { parse, type Param, type Stmt } from "./parser.fsh";
 import { STD_MODULES, stdModule } from "./std.fsh";
-import { NODE_MODULES } from "./survey.fsh";
+import { NODE_MODULES } from "./noderesolve.fsh";
 import { DeclarationReader, declares, findTypings, unwrapped, type Declared, type Exports } from "./typings.fsh";
 
 // How many arguments a signature takes: at least `min`, at most `max` unless it has a rest parameter.

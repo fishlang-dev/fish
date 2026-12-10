@@ -241,7 +241,7 @@ function exportsTarget(exports: Ref<ExportsTarget>, key: string, root: string): 
 
 // The `*` pattern matching `key` with the longest prefix, the longer pattern on a tie, and what
 // its `*` matched.
-function bestPattern(patterns: Ref<string[]>, key: string): { pattern: string; match: string } | undefined {
+export function bestPattern(patterns: Ref<string[]>, key: string): { pattern: string; match: string } | undefined {
   let best: { prefix: string; pattern: string; match: string } | undefined = undefined;
   for (const pattern of patterns) {
     const star = pattern.indexOf("*");
