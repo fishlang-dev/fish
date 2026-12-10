@@ -15,8 +15,9 @@ import { markNote } from "./parser.fsh";
 import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed } from "./suppress.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
-import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Site, holdsNode } from "./nodes.fsh";
-import { cloneExpr, cloneInterface, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
+import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Ids, type Site, holdsNode } from "./nodes.fsh";
+import { boundNames } from "./scoping.fsh";
+import { cloneExpr, cloneInterface, clonePattern, cloneParam, cloneStmt, cloneStmts, cloneTypeAlias, cloneTypeNode, cloneTypeParam, rebuiltExpr, rebuiltParam, rebuiltStmts } from "./rebuild.fsh";
 import { alwaysReturns, assignedNames, assignsOwn, assignsOwnIn, closureAssigned, fieldRootsIn } from "./flow.fsh";
 import { declareEnum, enumMemberNames, enumMemberOf, enumType, settleEnum, type EnumHost, type EnumInfo, type EnumInstance } from "./enums.fsh";
 import { bindingKey, covers, guard, isPath, presentKey, type Facts, type Guard, type GuardHost } from "./narrow.fsh";
@@ -594,6 +595,30 @@ export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean
 // typed consts, and the errors declaring them gave.
 type TopLevel = { classes: Map<string, ClassId>; templates: Map<string, ClassNode & { name: string }>; enums: Map<string, EnumInfo>; funcs: BodyId[]; macroBodies: Set<BodyId>; typedArrows: { body: BodyId; type: TypeNode; arrow: Span & { throws?: TypeNode }; name: string }[]; errors: CompileError[]; unending: boolean };
 
+// `const { host, port } = config` at the top level: a const computed while compiling destructures
+// the value once and gives its parts as an object, and each name is a const reading its part.
+/** @throws {CompileError} */
+function destructuredConsts(ids: Mut<Ids>, d: Ref<Declarator>): (Func & { comptime: "const" })[] {
+  let bound: { name: string; start: usize; end: usize }[] = [];
+  boundNames(d.target, bound);
+  const whole = `{ ${bound.map((b) => b.name).join(", ")} }`;
+  let props: ObjectProp[] = [];
+  let out: (Func & { comptime: "const" })[] = [];
+  for (let i: usize = 0; i < bound.length; i++) {
+    const b: Ref<{ name: string; start: usize; end: usize }> = bound[i]!;
+    if (["undefined", "console", "print"].includes(b.name)) throw catalogued("E0407", "check.constNameTaken", [b.name], b.start, b.end);
+    props.push({ id: nextId(ids), kind: "property", key: `v${i}`, value: { id: nextId(ids), kind: "ident", name: b.name, start: b.start, end: b.end }, start: b.start, end: b.end });
+    const part: Expr = { id: nextId(ids), kind: "member", object: { id: nextId(ids), kind: "ident", name: whole, start: b.start, end: b.end }, name: `v${i}`, optional: false, start: b.start, end: b.end };
+    const giving: Stmt = { id: nextId(ids), kind: "return", value: part, start: b.start, end: b.end };
+    out.push({ id: nextId(ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name: `const ${b.name}`, returnType: undefined, body: [giving], start: b.start, end: b.end, comptime: "const" as const });
+  }
+  const init: Ref<Expr> = d.init!;
+  const declared: Stmt = { id: nextId(ids), kind: "let", keyword: "const", declarations: [{ id: nextId(ids), target: clonePattern(d.target), type: d.type === undefined ? undefined : cloneTypeNode(d.type!), init: cloneExpr(init), start: d.start, end: d.end }], start: d.start, end: d.end };
+  const giving: Stmt = { id: nextId(ids), kind: "return", value: { id: nextId(ids), kind: "object", props, start: d.start, end: d.end }, start: d.start, end: d.end };
+  out.push({ id: nextId(ids), kind: "function", async: false, generator: false, macro: false, typeParams: [], params: [], name: `const ${whole}`, returnType: undefined, body: [declared, giving], start: d.start, end: d.end, comptime: "const" as const });
+  return out;
+}
+
 // Declares each top-level statement in order, so a name is checked against those before it.
 /** @throws {CompileError} */
 function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declarations>): TopLevel {
@@ -735,7 +760,12 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
       const made = { kind: "function" as const, async: false, generator: false, macro: false, typeParams: none, params: noParams, start: s.start, end: s.end };
       if (s.kind === "let" && s.keyword === "const") {
         for (const d of s.declarations) {
-          if (d.target.kind !== "ident") throw unsupported("unsupported.destructuringTopLevelConsts", d.target);
+          if (d.target.kind !== "ident") {
+            if (d.init === undefined) throw catalogued("E0404", "check.topConstValue", [], d.start, d.end);
+            let consts = destructuredConsts(tables.ids, d);
+            while (consts.length > 0) top.funcs.push(addBodyTo(tables, consts.shift()!));
+            continue;
+          }
           if (["undefined", "console", "print"].includes(d.target.name)) throw catalogued("E0407", "check.constNameTaken", [d.target.name], d.target.start, d.target.end);
           if (d.init === undefined) throw catalogued("E0404", "check.topConstValue", [], d.start, d.end);
           // `const x = lazy(() => ...)`: the arrow is a function `lazy x`, which the first read of

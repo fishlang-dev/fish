@@ -2611,7 +2611,6 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.definiteAssignmentAssertions": "definite assignment assertions are not supported yet",
   "unsupported.destructuringPatterns": "destructuring patterns are not supported yet",
   "unsupported.destructuringPatternsHere": "destructuring patterns here are not supported yet",
-  "unsupported.destructuringTopLevelConsts": "destructuring top-level consts are not supported yet",
   "unsupported.disposablesInDyn": "values with a '[Symbol.dispose]' method held in a Dyn are not supported yet",
   "unsupported.dynMethodsGivingPromiseIsntAsync": "Dyn methods giving a Promise that isn't an async function's future are not supported yet",
   "unsupported.dynamicImports": "dynamic imports are not supported yet",
