@@ -2,13 +2,14 @@
 // fetched at its pinned commit into the cache on first use, then its source ranked by `fishc survey
 // --rank`. Names pick some of the repos. `--record` writes the ranking, with the release's version
 // and the pins, to benchmarks/rankings/v<version>.json, the version being what the fishc used says,
-// so each release's ranking can be kept beside the last.
+// so each release's ranking can be kept beside the last; the record also keeps each repo's survey
+// grade, which scripts/leaderboard.fsh shows.
 //   fishc run scripts/corpus.fsh -- [--fishc <path>] [--plan <build-plan.md>] [--json] [--record] [<name>...]
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { cacheDir } from "./stage0.fsh";
-import { checkoutOf, picked, readCorpus, recordText, versionOf, type Pin } from "./pinned.fsh";
+import { checkoutOf, picked, readCorpus, recordText, versionOf, type Graded, type Pin } from "./pinned.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");
 const USAGE = "usage: fishc run scripts/corpus.fsh -- [--fishc <path>] [--plan <build-plan.md>] [--json] [--record] [<name>...]";
@@ -47,6 +48,19 @@ function fetched(cache: string, p: Ref<Pin>): string throws IoError {
   }
   writeFileSync(done, `${p.commit}\n`);
   return dir;
+}
+
+// A repo's grade, from `fishc survey --json` over its source, run in the cache as the ranking is.
+function graded(fishc: string, cache: string, name: string, source: string): Graded {
+  const r = spawnSync(fishc, ["survey", "--json", source], { cwd: cache });
+  if (r.error !== null || r.status !== 0) fail(`${fishc} survey of ${name} exited with ${r.status ?? -1}:\n${text(r.stderr)}`);
+  type Survey = { grade: string | null; score: f64; files: usize; lines: usize };
+  try {
+    const s = JSON.parse<Survey>(text(r.stdout));
+    return { name, grade: s.grade, score: s.score, files: s.files, lines: s.lines };
+  } catch (e) {
+    return fail(`${fishc} survey of ${name} printed no report: ${e.message}`);
+  }
 }
 
 function main(): void throws IoError {
@@ -102,8 +116,10 @@ function main(): void throws IoError {
   } catch (e) {
     fail(e.message);
   }
+  let grades: Graded[] = [];
+  for (let i: usize = 0; i < pins.length; i++) grades.push(graded(fishc, cache, pins[i]!.name, dirs[i]!));
   const out = join(ROOT, "benchmarks", "rankings", `v${version}.json`);
   mkdirSync(join(ROOT, "benchmarks", "rankings"), { recursive: true });
-  writeFileSync(out, recordText(version, pins, text(r.stdout)));
+  writeFileSync(out, recordText(version, pins, grades, text(r.stdout)));
   console.log(`recorded the ranking of ${pins.length} repos for ${version} in benchmarks/rankings/v${version}.json`);
 }
