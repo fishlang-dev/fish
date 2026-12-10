@@ -468,6 +468,9 @@ export const STD_MODULES: Record<string, string> = {
   // Standard input as a global module, stdin.lines() and the rest, reading through readLine's
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
+  // node:readline's createInterface over standard input: question() and 'for await' over its
+  // lines, without history or cursor control.
+  readline: readText("src/std/modules/readline.fsh"),
   process: readText("src/std/modules/process.fsh"),
   // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
