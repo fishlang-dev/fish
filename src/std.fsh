@@ -533,7 +533,7 @@ const BROADCAST = readText("src/std/broadcast.fsh");
 const NOTIFY = readText("src/std/notify.fsh");
 // WaitGroup, in a program that names it: a count awaited until it reaches zero.
 const WAIT_GROUP = readText("src/std/wait-group.fsh");
-// skip, in a program that names it and doesn't declare it.
+// skip and expectType, in a program that names one and doesn't declare it.
 const SKIP = readText("src/std/skip.fsh");
 // blackBox, in a program that names it and doesn't declare it.
 const BLACK_BOX = readText("src/std/black-box.fsh");
@@ -782,7 +782,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, notifying, ["Notify"])) take(compilation, chosen, notifying);
   if (uses(compilation, seen, waitGroups, ["WaitGroup"])) take(compilation, chosen, waitGroups);
   if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
-  if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
+  if (uses(compilation, seen, skipping, ["skip", "expectType"])) take(compilation, chosen, skipping);
   if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
   if (uses(compilation, seen, parallels, ["parallel", "Parallel"])) take(compilation, chosen, parallels);
   if (uses(compilation, seen, trusting, ["trusted"])) take(compilation, chosen, trusting);

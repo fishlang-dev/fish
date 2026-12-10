@@ -959,6 +959,8 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
   E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
+  E1121: { title: "a type assertion that doesn't hold: 'expectType' given a type other than 'true'" },
+  E1122: { title: "a '// fish-expect-error' comment whose error doesn't happen, or that names no error code" },
 
   W0001: {
     title: "unused binding",
