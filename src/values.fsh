@@ -2,7 +2,7 @@ import { stdModuleAt } from "./program.fsh";
 import { inherited, instantiated } from "./classes.fsh";
 import { openParam, collection } from "./typefns.fsh";
 import { unsatisfied } from "./interfaces.fsh";
-import { catalogued, CompileError, withFixes } from "./diag.fsh";
+import { catalogued, CompileError, noted, withFixes } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { binaryType, SUPPORTED_OPERATORS } from "./operators.fsh";
 import type { BinaryOp, Expr, ObjectProp, Span, TypeNode } from "./parser.fsh";
@@ -982,6 +982,8 @@ export class Expressions<C extends Context> implements Union<C> {
       if (err.key === "" && err.message === block) {
         err.key = key;
         err.args = said;
+        // A plain mismatch says which part of the value's type kept it from fitting.
+        if (err.notes.length === 0) for (const r of this.ctx.tables().typing.whyNot(type, to)) err.notes.push(noted(r.key, [...r.args], err.start, err.end));
       } else if (err.key !== "") err.args = err.args.map((x) => x.split(block).join(text));
       err.message = `${err.message.slice(0, at)}${text}${err.message.slice(end + 1)}`;
       throw err;
