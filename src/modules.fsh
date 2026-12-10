@@ -9,7 +9,7 @@ import { message } from "./messages.fsh";
 import { NODE_MODULES } from "./noderesolve.fsh";
 import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
-import { parse, parseExpression, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
+import { parse, parseExpression, parseRecovering, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
 import { aliasedSpecifier, i18nSourceOf, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
@@ -202,7 +202,17 @@ class Loader {
       // A TS-compat file isn't compiled, whether or not it parses.
       if (!std) refuseCompat(text, this.packaged(key));
       const parsing = fileStart(cx.session);
-      parsed = parse(text, cx.ids);
+      if (cx.syntax !== undefined && !std) {
+        let made = parseRecovering(text, cx.ids);
+        parsed = made.program;
+        let all: CompileError[] = cx.syntax!.map((x) => x.clone());
+        while (made.errors.length > 0) {
+          let e = made.errors.shift()!;
+          shiftError(e, base);
+          all.push(e);
+        }
+        cx.syntax = all;
+      } else parsed = parse(text, cx.ids);
       fileEnd(cx.session, base, "parse", parsing);
     } catch (e) {
       // A parse or edition error's position is in its own file's text.
@@ -2264,4 +2274,5 @@ export function shiftError(e: Mut<CompileError>, by: usize): void {
     e.notes[i]!.start += by;
     e.notes[i]!.end += by;
   }
+  for (let i: usize = 0; i < e.errors.length; i++) shiftError(e.errors[i]!, by);
 }

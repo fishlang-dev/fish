@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { CompileError } from "../../src/diag.fsh";
 import { walk } from "../../src/nodes.fsh";
 import { programShape } from "../../src/printer.fsh";
-import { parse, type ClassMember, type ClassNode, type Expr, type Param, type Pattern, type PropertyName, type Declarator, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "../../src/parser.fsh";
-import { read, root } from "./support.fsh";
+import { parse, parseRecovering, type ClassMember, type ClassNode, type Expr, type Param, type Pattern, type PropertyName, type Declarator, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "../../src/parser.fsh";
+import { read, root, same } from "./support.fsh";
 
 function list(xs: Ref<TypeNode[]>, src: string, sep: string): string {
   let out: string[] = [];
@@ -1138,4 +1138,34 @@ test("static methods in interfaces", () => {
   });
   assert(got === "static method parse, property static, method parse", got);
   throwsWith(statementsShape("interface P { static count: i64 }"), "an interface's static member is a method", "interface P { static count: i64 }");
+});
+
+// A statement that doesn't parse is skipped to the next, in a block or at the top level, so every
+// syntax error is found and the declarations around them are kept.
+test("parsing recovers at the next statement", () => {
+  const src = 'function f() {\n  let x = ;\n  g();\n}\nconst y = 1 "a";\nfunction h() {}\n';
+  const made = parseRecovering(src, { last: 0 });
+  let errors: string[] = [];
+  for (const e of made.errors) errors.push(src.slice(e.start as i64, e.end as i64));
+  same(errors.join(" "), '; "a"', "the errors' spans");
+  let kept: string[] = [];
+  for (const s of made.program) {
+    if (s.kind === "function") kept.push(`${s.name} ${s.body !== undefined ? s.body!.length : 0}`);
+    else kept.push(s.kind);
+  }
+  same(kept.join(", "), "f 1, h 0", "the statements kept");
+  try {
+    parse(src, { last: 0 });
+    assert(false, "parse took a file with syntax errors");
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    assert(e.errors.length === 2, `parse threw ${e.errors.length} grouped errors`);
+    assert(e.message.includes("expected an expression"), e.message);
+  }
+});
+
+test("recovery stops at an unclosed bracket rather than reporting what follows from it", () => {
+  const src = "function f() {\n  const x = (1 +\n  g();\n}\nfunction h() {}\n";
+  const made = parseRecovering(src, { last: 0 });
+  assert(made.errors.length === 1, `${made.errors.length} errors`);
 });

@@ -1,5 +1,5 @@
-// Several errors per build: the checker recovers at function boundaries, so each independent
-// error is reported, in source order, then a line counting them.
+// Several errors per build: the checker recovers at function boundaries and the parser at the
+// next statement, so each independent error is reported, in source order, then a line counting them.
 // case: errors_in_three_functions
 // errors: 3
 // error: errors_in_three_functions.fsh:8:10: error[E0101]: type '"x"' is not assignable to return type 'i64'
@@ -188,3 +188,22 @@ interface Shape { area(): i64; }
 interface Label { area(): boolean; }
 class Sq implements Shape { constructor() {} area(): string { return "1"; } }
 function main() { const l: Dyn<Label> = new Sq(); console.log(l.area()); }
+// case: errors_syntax_each_reported
+// errors: 2
+// error: errors_syntax_each_reported.fsh:6:11: error[E0001]: expected an expression, found ';'
+// error: errors_syntax_each_reported.fsh:9:15: error[E0001]: expected ';', found a string literal
+// error: error: could not compile due to 2 previous errors
+function a(): void {
+  let x = ;
+}
+function b(): void {
+  const y = 1 "a";
+}
+function main(): void {}
+// case: errors_syntax_unclosed_bracket_once
+// error: error[E0001]: expected ')'
+function a(): void {
+  const x = (1 +
+  g();
+}
+function main(): void {}

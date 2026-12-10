@@ -13,7 +13,7 @@ import { expanded, sourced } from "./analysis.fsh";
 import { checkKeeping, recheckKept, type Checked, type CheckerParts } from "./check.fsh";
 import { newCompilation, partEnd, partStart, stageEnd, stageStart, stopAfter, type Compilation, type Session, type SqlSchemaFile } from "./compilation.fsh";
 import { CHECK_FORMAT, checkKey, checkPath, compilerDigest, readCheck, writeCheck, writtenWarnings, type Envelope } from "./checkcache.fsh";
-import { CompileError, copyNames, type Source } from "./diag.fsh";
+import { CompileError, compileErrors, copyNames, type Source } from "./diag.fsh";
 import { classified, type Changed, type Edit, type Replaced } from "./edits.fsh";
 import { composedMoves, loadedContents, reloaded, spillFrom, takenBodies, textIn, unchanged, type Kept } from "./incremental.fsh";
 import { load, type Loaded } from "./modules.fsh";
@@ -110,6 +110,8 @@ function preparedFrom(session: Session, file: string, looked: Mut<string[]>, man
   const manifestText = manifest !== undefined ? textIn(open, manifest!) : undefined;
   const src = textIn(open, file);
   let compilation = newCompilation(session);
+  // An editor's file may be half written: its syntax errors are reported with the rest's check.
+  if (editing) compilation.syntax = [];
   let loaded = loadedFrom(compilation, file, src !== undefined ? src! : readFileSync(file, "utf8"), looked, open);
   stopAfter(compilation.session, "parse");
   // Every file the load read, which is what the cached check is keyed by.
@@ -295,6 +297,8 @@ export function checkedLoaded(compilation: Compilation, loaded: Loaded, taken: S
   let program = compilation;
   let modules = loaded;
   const library = taken !== false;
+  let syntax: CompileError[] = [];
+  while (program.syntax !== undefined && program.syntax!.length > 0) syntax.push(program.syntax!.shift()!);
   let statements: Stmt[] = [];
   try {
     // An editor checks the package's tests too, so an error inside a `test` block is reported;
@@ -309,10 +313,10 @@ export function checkedLoaded(compilation: Compilation, loaded: Loaded, taken: S
     }
     statements = expanded(program, modules, library);
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, copyNames(program.names), modules.sources);
+    if (e instanceof CompileError) throw sourced(withSyntax(syntax, e), copyNames(program.names), modules.sources);
     throw e;
   }
-  let { checked, parts } = checkedProgram(program, statements, taken, modules.sources, editing);
+  let { checked, parts } = checkedProgram(program, statements, taken, modules.sources, editing, syntax);
   for (let i: usize = 0; i < checked.warnings.length; i++) checked.warnings[i]!.sources = [...modules.sources];
   return { checked, loaded: modules, parts };
 }
@@ -359,14 +363,32 @@ function loadedFrom(compilation: Mut<Compilation>, file: string, src: string, lo
 // its own so that the checked program is returned straight from the call: kept in a local across
 // the `try` and unwrapped after it, as `made!`, every array and map in it would be copied while
 // the original stayed alive beside the copy, the whole checked program held twice.
+// The syntax errors loading kept fail the check after it, with whatever it found besides.
 /** @throws {CompileError} */
-function checkedSourced(compilation: Compilation, program: Stmt[], taken: Set<string> | false, sources: Ref<Source[]>, module: boolean): { checked: Checked; parts: CheckerParts } {
+function checkedSourced(compilation: Compilation, program: Stmt[], taken: Set<string> | false, sources: Ref<Source[]>, module: boolean, syntax: CompileError[]): { checked: Checked; parts: CheckerParts } {
+  const clean = syntax.length === 0;
   try {
-    return checkKeeping(compilation, program, taken, false, module);
+    if (clean) return checkKeeping(compilation, program, taken, false, module);
+    checkKeeping(compilation, program, taken, false, module);
   } catch (e) {
-    if (e instanceof CompileError) throw sourced(e, undefined, sources);
+    if (e instanceof CompileError) throw sourced(withSyntax(syntax, e), undefined, sources);
     throw e;
   }
+  throw sourced(withSyntax(syntax, undefined), undefined, sources);
+}
+
+// The syntax errors, then the errors of `e` when there is one, as one error; the names the check's
+// messages are shown with are kept.
+function withSyntax(syntax: CompileError[], e: CompileError | undefined): CompileError {
+  let all = syntax;
+  if (e === undefined) return all.length === 1 ? all.shift()! : compileErrors(all);
+  const many = e!.errors.length > 0;
+  if (many) for (const x of e!.errors) all.push(x.clone());
+  else all.push(e!.clone());
+  if (all.length === 1) return all.shift()!;
+  let out = compileErrors(all);
+  out.names = copyNames(e!.names);
+  return out;
 }
 
 /** @throws {CompileError} */
@@ -381,9 +403,9 @@ function recheckedSourced(checked: Checked, parts: CheckerParts, bodies: Replace
 
 // `check` of a whole program, timed as the check stage, its errors given the program's files.
 /** @throws {CompileError} */
-export function checkedProgram(compilation: Compilation, program: Stmt[], taken: Set<string> | false, sources: Ref<Source[]>, module = false): { checked: Checked; parts: CheckerParts } {
+export function checkedProgram(compilation: Compilation, program: Stmt[], taken: Set<string> | false, sources: Ref<Source[]>, module = false, syntax: CompileError[] = []): { checked: Checked; parts: CheckerParts } {
   const started = stageStart(compilation.session);
-  let done = checkedSourced(compilation, program, taken, sources, module);
+  let done = checkedSourced(compilation, program, taken, sources, module, syntax);
   stageEnd(done.checked.tables.session, "check", started);
   stopAfter(done.checked.tables.session, "check");
   return done;
