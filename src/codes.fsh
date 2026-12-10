@@ -42,6 +42,7 @@ To fix it, look at the caret and just before it for what is missing or extra.`,
   E0004: { title: "a form written where it isn't allowed" },
   E0005: { title: "malformed edition directive" },
   E0006: { title: "a file in the TS-compat edition, which Fish doesn't compile" },
+  E0007: { title: "a form only Fish has, which 'fishc check --portable' refuses since Bun can't run it" },
 
   E0101: {
     title: "mismatched types",
