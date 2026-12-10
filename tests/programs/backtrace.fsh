@@ -233,6 +233,117 @@ async function main() {
 // stderr:    2: a at sleep_in_middle.fsh:12:13
 // stderr:    3: main at sleep_in_middle.fsh:17:13
 
+// case: await_through_all
+// A future polled by a combinator is polled inside its awaiter's poll, so the chain holds through it.
+async function c(n: i64): Promise<i64> {
+  await yieldNow();
+  return 10 / n;
+}
+
+async function b(n: i64): Promise<i64> {
+  const r = await Promise.all([c(1), c(n)]);
+  return r[0];
+}
+
+async function a(n: i64): Promise<i64> {
+  const r = await b(n);
+  return r;
+}
+
+async function main() {
+  const v = await a(0);
+  console.log(v);
+}
+// panic: attempt to divide by zero
+// stderr: stack backtrace:
+// stderr:    0: c at await_through_all.fsh:4:10
+// stderr:    1: b at await_through_all.fsh:8:13
+// stderr:    2: a at await_through_all.fsh:13:13
+// stderr:    3: main at await_through_all.fsh:18:13
+
+// case: await_through_race_and_arrow
+async function c(n: i64): Promise<i64> {
+  await yieldNow();
+  return 10 / n;
+}
+
+async function b(n: i64): Promise<i64> {
+  const f = async (m: i64): Promise<i64> => {
+    const r = await c(m);
+    return r;
+  };
+  const r = await Promise.race([f(n), c(5)]);
+  return r;
+}
+
+async function main() {
+  const v = await b(0);
+  console.log(v);
+}
+// panic: attempt to divide by zero
+// stderr: stack backtrace:
+// stderr:    0: c at await_through_race_and_arrow.fsh:3:10
+// stderr:    1: <arrow 7:13> at await_through_race_and_arrow.fsh:8:15
+// stderr:    2: b at await_through_race_and_arrow.fsh:11:13
+// stderr:    3: main at await_through_race_and_arrow.fsh:16:13
+
+// case: await_through_with_timeout
+// std's own futures keep no frames, so the chain goes from the awaited future to the awaiter.
+import { withTimeout, TimeoutError } from "std:async";
+
+async function c(n: i64): Promise<i64> {
+  await sleep(2);
+  return 10 / n;
+}
+
+async function b(n: i64): Promise<i64> throws TimeoutError {
+  const r = await withTimeout(c(n), 1000);
+  return r;
+}
+
+async function main(): Promise<void> throws TimeoutError {
+  const v = await b(0);
+  console.log(v);
+}
+// panic: attempt to divide by zero
+// stderr: stack backtrace:
+// stderr:    0: c at await_through_with_timeout.fsh:6:10
+// stderr:    1: b at await_through_with_timeout.fsh:10:13
+// stderr:    2: main at await_through_with_timeout.fsh:15:13
+
+// case: spawn_in_await_chain
+// A task spawned partway down a chain starts its own: its backtrace ends at the spawn, and its awaiter's goes on to main.
+async function c(n: i64): Promise<i64> {
+  await yieldNow();
+  return 10 / n;
+}
+
+async function b(n: i64): Promise<i64> {
+  const r = await spawn(c(n));
+  return r;
+}
+
+async function a(n: i64): Promise<i64> {
+  const r = await b(n);
+  return r;
+}
+
+async function main() {
+  const v = await a(0);
+  console.log(v);
+}
+// panic: a task this awaited panicked: attempt to divide by zero
+// stderr: stack backtrace:
+// stderr:    0: c at spawn_in_await_chain.fsh:4:10
+// stderr: spawned at spawn_in_await_chain.fsh:8:19
+// stderr: panicked at spawn_in_await_chain.fsh:8:13:
+// stderr: a task this awaited panicked: attempt to divide by zero
+// stderr: await 'handle.join()' to catch it as a TaskPanic instead
+// stderr: stack backtrace:
+// stderr:    0: b at spawn_in_await_chain.fsh:8:13
+// stderr:    1: a at spawn_in_await_chain.fsh:13:13
+// stderr:    2: main at spawn_in_await_chain.fsh:18:13
+
 // case: generator_body
 function* shares(from: i64): Generator<i64> {
   for (let i = from; i >= 0; i--) yield 6 / i;
