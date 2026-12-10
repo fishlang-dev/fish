@@ -86,7 +86,7 @@ import { doctor } from "./doctor.fsh";
 import { cmakeConfig, pkgConfig } from "./libfiles.fsh";
 import { heapDiffFiles } from "./heap.fsh";
 import { toolchainBinary, upgrade } from "./upgrade.fsh";
-import { command, COMMANDS, complete, entries, isMain, program, REPL_VALUE, richCode, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
+import { command, COMMANDS, complete, entries, evalProgram, isMain, program, REPL_VALUE, richCode, shown, thrownBy, without, type Entry, type ReplState } from "./repl.fsh";
 import { answered, completion, cursorOf, displayed, executeOf, failure, inspection, install, Kernel, readConnection, type Message } from "./jupyter.fsh";
 import { LineReader } from "./lineedit.fsh";
 import { comptimeBody, comptimeTest } from "./comptime.fsh";
@@ -104,7 +104,7 @@ import { mutantsIn, mutated } from "./mutate.fsh";
 import { jsModule, type JsModule } from "./jsgen.fsh";
 import { listening, nextChanges, received, SETTLE_MS, snapshot, watchedFiles, watchProgram, type Rebuilt } from "./watch.fsh";
 import { develop, HANDLERS_C, HOST_C, hostSource, stateShapes, type Handlers } from "./dev.fsh";
-import { cachedScript, keepScript, scriptBuildPath } from "./scripts.fsh";
+import { cachedScript, keepScript, scriptBuildPath, sha256 } from "./scripts.fsh";
 import { databaseTables, diffSql, typeTables, type Table } from "./dbdiff.fsh";
 import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn, type Dialect } from "./dbpull.fsh";
 import { buildSiteOnce, notSite, watchSite } from "./site.fsh";
@@ -4944,6 +4944,27 @@ function runScript(script: string, args: Ref<string[]>): i64 {
   return binary === undefined ? 1 : ranProgram(binary!, args);
 }
 
+// `fishc run -e '<code>'`: the snippet's program written under the cache at a path named by the
+// snippet's text and run as a script, so the same text runs again from the binary kept for it.
+/** @throws {IoError} */
+function runEval(code: string, args: Ref<string[]>): i64 {
+  let source = "";
+  try {
+    source = evalProgram(code);
+  } catch (e) {
+    console.error(painted(e, "<eval>", code));
+    return 1;
+  }
+  const script = join(cacheDir(), "eval", `${sha256(code).slice(0, 16)}.fsh`);
+  try {
+    mkdirSync(dirname(script), { recursive: true });
+    if (!existsSync(script) || readFileSync(script, "utf8") !== source) writeFileSync(script, source);
+  } catch (e) {
+    fail(`fishc run -e: can't write the snippet's program: ${(e as { message: string }).message}`);
+  }
+  return runScript(script, args);
+}
+
 // A site's program built as a script, or undefined, with why printed, when it doesn't build.
 function siteBinary(script: string): string | undefined {
   try {
@@ -5265,6 +5286,7 @@ async function main(): Promise<void> {
           learn: { type: "boolean" },
           os: { type: "string" },
           url: { type: "string" },
+          eval: { type: "string", short: "e" },
         },
       });
     } catch (e) {
@@ -5317,6 +5339,13 @@ async function main(): Promise<void> {
   const named = positionals.length > 1 ? positionals[1] : undefined;
   const file = (command === "run" || command === "watch") && named !== undefined && !named.endsWith(".fsh") && !named.endsWith(".ts") ? undefined : named;
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
+  if (values.eval !== undefined) {
+    if (command !== "run") fail(`fishc: '-e' gives 'fishc run' a snippet to run; 'fishc ${command ?? ""}' takes no '-e'`);
+    if (file !== undefined) fail(`fishc run -e: runs the snippet it is given, so it takes no file; drop '${file!}' or the '-e'`);
+    const others = flags.filter((k) => k !== "eval" && k !== "panic");
+    if (others.length > 0) fail(`fishc run -e: builds the snippet as a script, so it takes no '--${others[0]!}'; write the snippet to a .fsh file and give that to 'fishc run' instead`);
+    process.exit(runEval(values.eval!, programArgs));
+  }
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
   const errorFormat = values["error-format"];
   if (errorFormat !== undefined) {

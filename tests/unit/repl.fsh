@@ -2,9 +2,9 @@
 // and whole sessions through the fishc binary with the lines on its standard input.
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { command, complete, entries, isMain, program, thrownBy, without, type ReplState } from "../../src/repl.fsh";
+import { command, complete, entries, evalProgram, isMain, program, thrownBy, without, type ReplState } from "../../src/repl.fsh";
 import { keyOf, press, remembered, rendered, type Editing } from "../../src/lineedit.fsh";
-import { fishc, removed, same, scratch } from "./support.fsh";
+import { fishc, ran, removed, same, scratch } from "./support.fsh";
 
 // What a session printed, with each prompt taken out so the answers stand alone.
 function answers(lines: string[]): { out: string; err: string; code: i64; left: string[] } {
@@ -236,3 +236,23 @@ test("the repl keeps each new line in its history once, and the newest thousand"
   const kept = remembered(many, "new");
   same(`${kept.length} ${kept[0]} ${kept[999]}`, "1000 1 new", "the oldest dropped");
 });
+
+test("fishc run -e puts a snippet's declarations at the top level and its statements in main", () => {
+  try {
+    same(evalProgram("function f(x: i64): i64 { return x * 2; }\nconsole.log(f(21))"), "function f(x: i64): i64 { return x * 2; }\nfunction main(): void {\nconsole.log(f(21));\n}\n", "a declaration and a statement");
+    same(evalProgram("const r = await fetch(url); console.log(r.status)"), "async function main(): Promise<void> {\nconst r = await fetch(url);\nconsole.log(r.status);\n}\n", "an await making main async");
+    same(evalProgram("function main() { console.log(1); }"), "function main() { console.log(1); }", "a snippet with its own main");
+  } catch (e) {
+    assert(false, `a snippet doesn't parse: ${e.message}`);
+  }
+});
+
+test("fishc run -e runs a snippet with the prelude in scope, its arguments after --, and runs it again from the cache", () => {
+  const dir = scratch("run-eval");
+  const code = "let xs = [3, 1, 2]; xs.sort(); console.log(xs.join(','), process.argv.length)";
+  ran(fishc(dir, ["run", "-e", code, "--", "a", "b"]), 0, "1,2,3 4\n", "", "the first run, which builds");
+  ran(fishc(dir, ["run", "-e", code, "--", "a", "b"]), 0, "1,2,3 4\n", "", "the second run, from the cache");
+  same(`${fishc(dir, ["run", "-e", "let x: i64 = 'no'"]).code}`, "1", "a snippet that doesn't check");
+  same(`${fishc(dir, ["run", "-e", "1", "--release"]).code}`, "2", "a build flag the snippet's script build doesn't take");
+  removed(dir);
+}, { timeout: 120_000 });

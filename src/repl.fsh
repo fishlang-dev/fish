@@ -161,6 +161,24 @@ export function program(kept: Ref<ReplState>, above: string, body: string, bound
   return { source, at };
 }
 
+// The program `fishc run -e` builds from a snippet: as written when it declares its own `main`,
+// otherwise its declarations at the top level and every other statement, in order, inside a `main`
+// that is async when one of them awaits.
+/** @throws {CompileError} */
+export function evalProgram(code: string): string {
+  const list = entries(code);
+  if (list.some((e) => isMain(e))) return code;
+  let top: string[] = [];
+  let body: string[] = [];
+  let awaits = false;
+  for (const e of list) {
+    if (e.kind === "declaration") top.push(e.text);
+    else body.push(e.kind === "expression" ? e.text + ";" : e.text);
+    if (e.awaits) awaits = true;
+  }
+  return program({ top, bindings: [], awaits: false, throws: [] }, "", body.join("\n"), false, awaits).source;
+}
+
 // The errors a check asks `main` to declare, from its message, or none when it asks for nothing.
 export function thrownBy(message: string): string[] {
   const head = "'main' must declare 'throws ";
