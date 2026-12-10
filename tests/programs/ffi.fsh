@@ -28,14 +28,36 @@ function main() {
 // case: ffi_c_string_in_generator
 declare function strlen(s: Ptr<u8>): usize;
 
-function* lengths(): Generator<usize> {
+function* lengths(words: string[]): Generator<usize> {
   yield unsafe { strlen(cString("abc")) };
+  for (const w of words) {
+    const n = unsafe { strlen(cString(w + "!")) };
+    yield n;
+    yield unsafe { strlen(cString(w)) } * 10;
+  }
+}
+
+function main() {
+  for (const n of lengths(["a", "bcd"])) console.log(n);
+}
+// expect: 3
+// expect: 2
+// expect: 10
+// expect: 4
+// expect: 30
+// case: ffi_c_string_in_generator_kept
+declare function strlen(s: Ptr<u8>): usize;
+
+function* lengths(): Generator<usize> {
+  const p = cString("abc");
+  yield 1;
+  yield unsafe { strlen(p) };
 }
 
 function main() {
   for (const n of lengths()) console.log(n);
 }
-// error: 'cString' inside generators are not supported yet
+// error: in an async function or a generator, 'cString' is given straight to a C function
 // case: ffi_c_string_loop_exits
 declare function strlen(s: Ptr<u8>): usize;
 

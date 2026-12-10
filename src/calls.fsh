@@ -393,6 +393,7 @@ export class Calls<C extends Context> {
     const query = target.name.replace(/-fsh\d+$/, "") === "sql" && stdModuleAt(this.ctx.tables().files, target.start) === "std:query";
     if (query && !this.ctx.view().tagCalls.has(e)) throw catalogued("E1109", "expr.sqlTagged", [], e.start, e.end);
     if (target.foreign === true && target.rust === undefined) {
+      for (const a of e.args) if (a.kind === "call" && a.callee.kind === "ident" && a.callee.name === "cString") this.ctx.st.cArgs.add(cloneExpr(a));
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
     }

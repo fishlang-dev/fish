@@ -538,7 +538,49 @@ async function main() {
   const n = unsafe { strlen(p) };
   console.log(n);
 }
-// error: 'cString' inside async functions are not supported yet
+// error: in an async function or a generator, 'cString' is given straight to a C function
+// case: async_cstring_c_calls
+declare function strlen(s: Ptr<u8>): usize;
+declare function atoi(s: Ptr<u8>): i32;
+
+async function twice(n: usize): Promise<usize> {
+  await yieldNow();
+  return n * 2;
+}
+
+async function main() {
+  const n = unsafe { strlen(cString("hello" + 1)) };
+  await yieldNow();
+  console.log(n);
+  const m = await twice(unsafe { strlen(cString("abc")) });
+  console.log(m);
+  let i = 0;
+  while (unsafe { atoi(cString(String(i))) } < 3) {
+    await yieldNow();
+    i++;
+  }
+  console.log(i);
+  if (unsafe { strlen(cString("ab")) } === 2) {
+    await yieldNow();
+    console.log("two");
+  }
+}
+// expect: 6
+// expect: 6
+// expect: 3
+// expect: two
+// case: async_cstring_awaited_call
+declare function strlen(s: Ptr<u8>): usize;
+
+async function measure(p: Ptr<u8>): Promise<usize> {
+  await yieldNow();
+  return unsafe { strlen(p) };
+}
+
+async function main() {
+  console.log(await measure(cString("abc")));
+}
+// error: in an async function or a generator, 'cString' is given straight to a C function
 // case: async_deep_recursion
 // expect: 100000
 function depth(n: i64): i64 {
