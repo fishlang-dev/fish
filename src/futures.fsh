@@ -1534,7 +1534,7 @@ export class Futures<H extends CodegenHost> {
   // loaded; `fishc dev` restarts the host when a shape, read from the IR's `fsh.devstate` lines,
   // changes, so no load reads a block laid out for another.
   devKept(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
-    const type = this.host.cur().types.get(e)!;
+    const type = this.host.typeAt(e)!;
     const ty = this.host.llvm(type);
     const shape = this.devShape(type, new Set<string>());
     this.host.globals.push(`; fsh.devstate ${shape}`);

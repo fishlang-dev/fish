@@ -89,15 +89,15 @@ export class Evaluation<H extends CodegenHost> {
     }
     switch (e.kind) {
       case "int": {
-        const type = this.host.cur().types.get(e)!;
+        const type = this.host.typeAt(e)!;
         return isFloat(type) ? floatConstant(toFloat(e.value), type as "f32" | "f64") : literalText(e.value);
       }
       case "float":
-        return floatConstant(e.value, this.host.cur().types.get(e) as "f32" | "f64");
+        return floatConstant(e.value, this.host.typeAt(e) as "f32" | "f64");
       case "bigint":
         return this.constants().bigConstant(e.value);
       case "regex":
-        const get2 = this.host.cur().types.get(e) as RegexType;
+        const get2 = this.host.typeAt(e) as RegexType;
         return this.constants().regex(get2);
       // The operand's value, which whoever asked for the wrapper's drops when it is fresh.
       case "satisfies":
@@ -105,7 +105,7 @@ export class Evaluation<H extends CodegenHost> {
       case "as": {
         const refined = this.host.tables.refinedAs.has(e) ? this.host.cur().spelled?.get(e) : undefined;
         if (refined !== undefined) return this.numbers().refinedAs(e, refined);
-        const [from, to] = [this.host.cur().coercions.get(e.expr) ?? this.host.cur().types.get(e.expr)!, this.host.cur().types.get(e)!];
+        const [from, to] = [this.host.coercionAt(e.expr) ?? this.host.typeAt(e.expr)!, this.host.typeAt(e)!];
         // A widening 'as' is its operand, converted by the coercion the checker gave it.
         if (this.numbers().widens(e)) return this.host.value(e.expr, true);
         if (this.host.kindOf(from) === "union" && this.host.tables.numericAs.has(e) && isNumeric(to) && this.host.tables.typing.rec(from as UnionType).members.every((m) => this.host.numberBase(m) !== undefined)) {
@@ -153,14 +153,14 @@ export class Evaluation<H extends CodegenHost> {
       case "bool":
         return String(e.value);
       case "comptime":
-        const get3 = this.host.cur().types.get(e)!;
+        const get3 = this.host.typeAt(e)!;
         this.host.bakeable(get3, { start: e.start, end: e.end }, false);
         if (this.host.fault !== undefined) return "undef";
         const part2 = this.host.current;
         try {
           this.host.ranComptime.add(this.host.current);
           const comptimeValue2 = comptimeValue(this.host, part2, e);
-          const get4 = this.host.cur().types.get(e)!;
+          const get4 = this.host.typeAt(e)!;
           return this.constants().bake(comptimeValue2, get4);
         } catch (err) {
           this.host.deferred(err as CompileError);
@@ -184,7 +184,7 @@ export class Evaluation<H extends CodegenHost> {
       }
       // The elements run first, then fill a buffer just long enough.
       case "array": {
-        const made = this.host.cur().types.get(e)!;
+        const made = this.host.typeAt(e)!;
         const fixed = this.host.recOf(made);
         // A fixed array's literal is its elements in place.
         if (fixed?.kind === "fixed") {
@@ -250,7 +250,7 @@ export class Evaluation<H extends CodegenHost> {
       case "nonNull": {
         // An overload's body narrows the implementation's value to the signature's return type.
         if (e.narrows !== undefined) {
-          const [from, to] = [this.host.valueType(e.expr), this.host.cur().types.get(e)!];
+          const [from, to] = [this.host.valueType(e.expr), this.host.typeAt(e)!];
           const taken = this.host.fresh(e.expr);
           const v = this.host.value(e.expr, taken);
           if (from === to) return v;
@@ -278,7 +278,7 @@ export class Evaluation<H extends CodegenHost> {
         const none: Type[] = ["null"];
         const holds4 = new Conversions(this.host).holds(v, option, none);
         new Lowering(this.host).panicIf(holds4, e.reason ?? "called `Option::unwrap()` on a `None` value", { start: e.start, end: e.end });
-        const get6 = this.host.cur().types.get(e)!;
+        const get6 = this.host.typeAt(e)!;
         return this.host.convert(v, option, get6);
       }
       case "ident": {
@@ -287,14 +287,14 @@ export class Evaluation<H extends CodegenHost> {
         const read = this.host.callOf(e);
         if (read !== undefined && this.host.bodyAt(read).name.startsWith("lazy ") && this.host.bodyAt(read).comptime === undefined) {
           const at = this.host.lazyRead(read);
-          const get18 = this.host.cur().types.get(e)!;
+          const get18 = this.host.typeAt(e)!;
           if (this.host.isRef(get18)) return at;
           const v = this.host.temp();
           this.host.emit(`${v} = load ${this.host.llvm(get18)}, ptr ${at}`);
           return v;
         }
         if (read !== undefined && this.host.bodyAt(read).comptime === "const") {
-          const get17 = this.host.cur().types.get(e)!;
+          const get17 = this.host.typeAt(e)!;
           if (this.host.isRef(get17)) return this.host.constantGlobal(read);
           // Made at start-up: read from its global, as a local is, the global keeping it.
           if (this.host.startUpConsts.has(read)) {
@@ -307,7 +307,7 @@ export class Evaluation<H extends CodegenHost> {
           try {
             this.host.ranComptime.add(this.host.current);
             const baked = comptimeBody(this.host, read);
-            const get7 = this.host.cur().types.get(e)!;
+            const get7 = this.host.typeAt(e)!;
             return this.constants().bake(baked, get7);
           } catch (err) {
             this.host.deferred(err as CompileError);
@@ -331,11 +331,11 @@ export class Evaluation<H extends CodegenHost> {
         const exported = this.host.tables.jsExports.get(e);
         if (exported !== undefined) {
           const jsExport2 = this.jsValues().jsExport(exported, { start: e.start, end: e.end });
-          const get8 = this.host.cur().types.get(e)!;
+          const get8 = this.host.typeAt(e)!;
           return this.host.fromJs(jsExport2, get8, `'${exported.name}' from '${exported.module}' is`, { start: e.start, end: e.end });
         }
         // `undefined` is the empty value, unless a variable takes the name.
-        if (!this.host.cur().locals.has(e)) return "zeroinitializer";
+        if (this.host.localAt(e) === undefined) return "zeroinitializer";
         const local = this.host.resolved(e);
         const t = this.host.temp();
         const part4 = this.host.loc(local).type;
@@ -352,12 +352,12 @@ export class Evaluation<H extends CodegenHost> {
           }
           const union = this.host.recOf(type);
           if (union?.kind === "union") held = this.host.convert(held, type, union.members.find((t) => this.host.tables.typing.isPlainJs(t))!);
-          const get9 = this.host.cur().types.get(e)!;
+          const get9 = this.host.typeAt(e)!;
           return this.jsValues().jsRead(held, get9);
         }
         // Where a check narrowed the variable, its value comes out of the union.
         const part3 = this.host.loc(local).type;
-        const get10 = this.host.cur().types.get(e)!;
+        const get10 = this.host.typeAt(e)!;
         return this.host.convert(t, part3, get10);
       }
       case "member":
@@ -368,7 +368,7 @@ export class Evaluation<H extends CodegenHost> {
           this.host.emit(`${finished} = icmp ne i32 ${done}, 0`);
           return finished;
         }
-        const held = this.host.cur().types.has(e.object) ? this.host.tables.typing.lower(this.host.valueType(e.object)) : undefined;
+        const held = this.host.typed(e.object) ? this.host.tables.typing.lower(this.host.valueType(e.object)) : undefined;
         const pattern = this.host.recOf(held);
         if (pattern?.kind === "regex") {
           const t = pattern;
@@ -384,7 +384,7 @@ export class Evaluation<H extends CodegenHost> {
         return this.invocation().environment(inner, list);
       }
       case "object": {
-        const type = this.host.cur().types.get(e) as ObjectType;
+        const type = this.host.typeAt(e) as ObjectType;
         if (e.props.some((p) => p.kind === "spread")) return this.spreadObject(e, type);
         // Properties run in source order, then fill the fields in their sorted order.
         const values = this.transfers().delivered((cg) => new Map(e.props.map((p): [string, string] => {
@@ -405,14 +405,14 @@ export class Evaluation<H extends CodegenHost> {
       }
       case "this": {
         const result = this.host.temp();
-        const get18 = this.host.cur().types.get(e)!;
+        const get18 = this.host.typeAt(e)!;
         const line9 = `${result} = load ${this.host.llvm(get18)}, ptr %this`;
         this.host.emit(line9);
         return result;
       }
       case "new": {
         if (this.host.tables.regexNews.has(e)) {
-          const get11 = this.host.cur().types.get(e) as RegexType;
+          const get11 = this.host.typeAt(e) as RegexType;
           return this.constants().regex(get11);
         }
         const made = this.host.tables.jsNews.get(e);
@@ -422,25 +422,25 @@ export class Evaluation<H extends CodegenHost> {
           const [argv, box] = [this.jsValues().jsArgv(e.args !== undefined ? e.args : none, this.host.optionalAt(e)), this.host.temp()];
           const line6 = `call ptr @fsh_rt_js_new(ptr ${c}, i64 ${e.args !== undefined ? e.args.length : 0}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
           this.transfers().unwinding(line6, box);
-          const get12 = this.host.cur().types.get(e)!;
+          const get12 = this.host.typeAt(e)!;
           return this.host.fromJs(box, get12, `'new ${made.name}' from '${made.module}' gave`, { start: e.start, end: e.end });
         }
-        const get19 = this.host.cur().types.get(e);
+        const get19 = this.host.typeAt(e);
         const newed = this.host.recOf(get19);
         if (newed?.kind === "interior") {
-          const get13 = this.host.cur().types.get(e) as InteriorType;
+          const get13 = this.host.typeAt(e) as InteriorType;
           return this.cells().interiorNew(e, get13);
         }
         if (newed?.kind === "block") {
-          const get14 = this.host.cur().types.get(e) as BlockType;
+          const get14 = this.host.typeAt(e) as BlockType;
           return this.cells().blockNew(e, get14);
         }
         if (newed?.kind === "map") {
-          const get15 = this.host.cur().types.get(e) as MapType;
+          const get15 = this.host.typeAt(e) as MapType;
           return this.cells().mapNew(get15, e.args !== undefined && e.args.length > 0 ? e.args[0] : undefined);
         }
         if (newed?.kind === "shared") {
-          const get16 = this.host.cur().types.get(e) as SharedType;
+          const get16 = this.host.typeAt(e) as SharedType;
           return this.dynamic().sharedNew(e, get16);
         }
         // A Rust type's constructor gives the handle to the value it boxed.
@@ -451,7 +451,7 @@ export class Evaluation<H extends CodegenHost> {
         }
         // The constructor fills in a slot, which then holds the new instance. The slot starts
         // empty, so a field's first assignment has nothing to drop.
-        const type = this.host.cur().types.get(e) as ClassType;
+        const type = this.host.typeAt(e) as ClassType;
         const instance = this.host.alloca(this.host.llvm(type));
         this.host.emit(`store ${this.host.llvm(type)} zeroinitializer, ptr ${instance}`);
         // A panic in the constructor drops the fields it has set. One that throws has set none.
@@ -487,7 +487,7 @@ export class Evaluation<H extends CodegenHost> {
       }
       case "unary": {
         if (e.op === "await") return this.futures().awaitFuture(e)!;
-        const type = this.host.cur().types.get(e)!;
+        const type = this.host.typeAt(e)!;
         // A negative literal is a constant, which may be the type's minimum.
         if (e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float")) {
           const written = e.operand.value;
@@ -525,7 +525,7 @@ export class Evaluation<H extends CodegenHost> {
       case "update":
         return this.invocation().fixing(e.operand, (cg) => {
           const old = cg.value(e.operand, false);
-          const type = cg.cur().types.get(e)!;
+          const type = cg.typeAt(e)!;
           if (type === "bigint") {
             const bigConstant2 = new Constants(cg).bigConstant(1n);
             const result = new Numbers(cg).bigOperate(e.op === "++" ? "+" : "-", old, bigConstant2, { start: e.start, end: e.end });
@@ -542,10 +542,10 @@ export class Evaluation<H extends CodegenHost> {
         });
       case "conditional": {
         const cond = this.host.value(e.cond, false);
-        const get20 = this.host.cur().types.get(e)!;
+        const get20 = this.host.typeAt(e)!;
         const lent = this.host.tables.typing.holdsRef(get20);
-        if (!this.host.cur().types.has(e.then) || !this.host.cur().types.has(e.else)) {
-          const live: Ref<Expr> = this.host.cur().types.has(e.then) ? e.then : e.else;
+        if (!this.host.typed(e.then) || !this.host.typed(e.else)) {
+          const live: Ref<Expr> = this.host.typed(e.then) ? e.then : e.else;
           const mark = this.host.pending.length;
           const v = this.host.needsDrop(get20) ? this.transfers().owned(live) : this.host.value(live, false);
           if (!lent) this.transfers().settle(mark);
@@ -555,7 +555,7 @@ export class Evaluation<H extends CodegenHost> {
         // Each side gives a value of its own when the result owns memory.
         const side = (cg: Mut<H>, x: Ref<Expr>) => {
           const mark = cg.pending.length;
-          const get21 = cg.cur().types.get(e);
+          const get21 = cg.typeAt(e);
           const v = cg.needsDrop(get21) ? new Transfers(cg).owned(x) : cg.value(x, false);
           // A side lent out of the conditional lends what it made, which lasts the statement.
           if (lent) new Transfers(cg).hoistPending(mark, kept);
@@ -574,7 +574,7 @@ export class Evaluation<H extends CodegenHost> {
         this.host.emit(`br label %${end}`);
         this.host.startBlock(end);
         const result = this.host.temp();
-        const get22 = this.host.cur().types.get(e)!;
+        const get22 = this.host.typeAt(e)!;
         const line10 = `${result} = phi ${this.host.llvm(get22)} [ ${a}, %${thenEnd} ], [ ${b}, %${otherwiseEnd} ]`;
         this.host.emit(line10);
         // Only the side that ran filled its slot; the other's reads as nothing to drop. Each is
@@ -593,7 +593,7 @@ export class Evaluation<H extends CodegenHost> {
           if (!this.host.tables.typing.isOption(lowered)) return this.transfers().owned(e.left);
         }
         if (e.op === "??") return this.orElse(e);
-        if (e.op === "+" && this.host.cur().types.get(e) === "string") {
+        if (e.op === "+" && this.host.typeAt(e) === "string") {
           const operand7 = this.transfers().operandBefore(e.left, e.right);
           const written2 = this.written(operand7, this.host.valueType(e.left));
           const operand8 = this.host.value(e.right, false);
@@ -601,7 +601,7 @@ export class Evaluation<H extends CodegenHost> {
           return this.concat(written2, written3);
         }
         // Some operands, as `in`'s key, have no type of their own.
-        const vectorType = this.host.cur().coercions.get(e.left) ?? this.host.cur().types.get(e.left);
+        const vectorType = this.host.coercionAt(e.left) ?? this.host.typeAt(e.left);
         if (vectorType !== undefined && this.host.tables.typing.simd(vectorType) !== undefined) {
           const a = this.transfers().operandBefore(e.left, e.right);
           const b = this.host.value(e.right, false);
@@ -697,7 +697,7 @@ export class Evaluation<H extends CodegenHost> {
         assert(false, "internal error: unchecked property");
         continue;
       }
-      const held = this.host.cur().types.get(p.value)!;
+      const held = this.host.typeAt(p.value)!;
       // The source's own type in this instance, its fields laid out as this instance has them.
       const source = this.host.tables.typing.lower(this.host.referent(held)) as ObjectType | ClassType;
       const taken = this.host.fresh(p.value);
@@ -786,7 +786,7 @@ export class Evaluation<H extends CodegenHost> {
       return result;
     }
     if (target.kind === "ident" && this.host.tables.cGlobalUses.has(target)) {
-      const type = this.host.cur().types.get(target)!;
+      const type = this.host.typeAt(target)!;
       const global = this.stdCalls().cGlobal(target.name, type);
       const line = `store volatile ${this.host.llvm(type)} ${result}, ptr ${global}`;
       this.host.emit(line);
@@ -794,7 +794,7 @@ export class Evaluation<H extends CodegenHost> {
     }
     const setter = this.host.setterOf(target);
     if (setter !== undefined && target.kind === "member") {
-      const type = this.host.cur().types.get(target)!;
+      const type = this.host.typeAt(target)!;
       // A Rust value goes to the setter alone: the checker refuses such an assignment's value.
       if (this.host.moveOnly(type)) {
         const held = this.holding(result, type);
@@ -812,8 +812,8 @@ export class Evaluation<H extends CodegenHost> {
       return kept;
     }
     // A whole value written through a mutable reference goes where it points.
-    const type = this.host.cur().types.get(target)!;
-    if (this.host.isRef(type) && this.host.cur().coercions.has(target)) {
+    const type = this.host.typeAt(target)!;
+    if (this.host.isRef(type) && this.host.coerced(target)) {
       // Through the reference as stored, unless an update keeps the member it was narrowed to.
       const whole = target.kind === "ident" && type === this.host.loc(this.host.resolved(target)).type;
       const held3 = this.holding(result, this.host.referent(type));
@@ -959,11 +959,11 @@ export class Evaluation<H extends CodegenHost> {
   // interpreter and baked when it gives a number, boolean or string within FOLD_STEPS.
   folded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
     if (!this.host.release || e.callee.kind !== "ident" || e.args.length === 0 || !e.args.every(literal)) return undefined;
-    const target = this.host.cur().calls.get(e);
+    const target = this.host.callOf(e);
     if (target === undefined) return undefined;
     const b = this.host.bodyAt(target);
     if (b.foreign === true || b.comptime !== undefined || b.async === true || b.generator === true) return undefined;
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     if (type === undefined || !(isNumeric(type) || type === "boolean" || type === "string")) return undefined;
     // What the call gives now depends on the callee's body, as a comptime expression's does.
     const here = this.host.current;
@@ -974,7 +974,7 @@ export class Evaluation<H extends CodegenHost> {
 
   indexed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
     const object = this.host.valueType(e.object);
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     if (this.host.indexes(object)) {
       const held = this.host.referent(object) as ArrayType | FixedType;
       const v = this.host.temp();
@@ -997,10 +997,10 @@ export class Evaluation<H extends CodegenHost> {
       if (redundantBang(e) || e.narrows !== undefined) return false;
     } else if (e.kind !== "as" || !this.host.narrowsUnion(e)) return false;
     const operand = consumeChild(e);
-    if (this.host.cur().coercions.has(operand) || !this.lendable(operand, true)) return false;
+    if (this.host.coerced(operand) || !this.lendable(operand, true)) return false;
     const held = this.stored(operand);
     const whole = this.host.referent(held);
-    const want = this.host.cur().types.get(e)!;
+    const want = this.host.typeAt(e)!;
     return this.holdsMember(whole, want);
   }
 
@@ -1019,7 +1019,7 @@ export class Evaluation<H extends CodegenHost> {
       whole = r.of;
     }
     const union = whole as UnionType;
-    const want = this.host.cur().types.get(e)!;
+    const want = this.host.typeAt(e)!;
     const v = this.host.temp();
     this.host.emit(`${v} = load ${this.host.llvm(union)}, ptr ${at}`);
     const span = { start: e.start, end: e.end };
@@ -1048,10 +1048,10 @@ export class Evaluation<H extends CodegenHost> {
       const local = this.host.resolved(target);
       const slot2 = this.host.slot(local);
       const part = this.host.loc(local).type;
-      const get2 = this.host.cur().types.get(target)!;
+      const get2 = this.host.typeAt(target)!;
       return this.narrowedPlace(slot2, part, get2);
     }
-    const get4 = this.host.cur().types.get(target.object)!;
+    const get4 = this.host.typeAt(target.object)!;
     const referent2 = this.host.referent(get4);
     if (this.host.kindOf(referent2) === "shared") return this.invocation().sharedField(target)[2];
     const holder = this.stored(target.object);
@@ -1084,7 +1084,7 @@ export class Evaluation<H extends CodegenHost> {
     const path = this.host.tables.typing.fieldPath(object, target.name).map((i) => `i32 ${i}`).join(", ");
     this.host.emit(`${result} = getelementptr ${this.host.llvm(object)}, ptr ${base}, i32 0, ${path}`);
     if (this.inPayload(target)) {
-      const get3 = this.host.cur().types.get(target)!;
+      const get3 = this.host.typeAt(target)!;
       return this.narrowedPlace(result, this.host.tables.typing.field(object, target.name)!.type, get3);
     }
     return result;
@@ -1116,7 +1116,7 @@ export class Evaluation<H extends CodegenHost> {
   // What the left Option holds, or the right side, run only when the left is empty.
   orElse(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>): string {
     const option = this.host.valueType(e.left) as UnionType;
-    const type = this.host.cur().types.get(e)!;
+    const type = this.host.typeAt(e)!;
     const nonNullMembers = this.host.tables.typing.rec(option).members.filter((m) => m !== "null");
     const nonNullType = nonNullMembers.length === 1 ? nonNullMembers[0]! : this.host.tables.typing.unionType(nonNullMembers);
     // Taking ownership of `e.left` via `owned` handles moves, `Dyn`/union widening, structural

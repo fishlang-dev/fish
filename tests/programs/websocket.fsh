@@ -347,3 +347,111 @@ async function main(): Promise<void> {
     socket.send({ kind: "pang", at: 1 });
   });
 }
+// case: websocket_deflate_offer
+// expect: 101 permessage-deflate; server_no_context_takeover; client_no_context_takeover
+// expect: 101 permessage-deflate; server_no_context_takeover; client_no_context_takeover; server_max_window_bits=10
+// expect: 101 permessage-deflate; server_no_context_takeover; client_no_context_takeover
+// expect: 101 null
+// expect: 101 null
+// expect: 101 null
+// expect: 101 null
+// A client offering permessage-deflate is answered with no context takeover either way, and the
+// first offer whose parameters RFC 7692 allows wins. An offer naming an unknown parameter, one
+// named twice, a bad window, or a server window of 8 bits zlib can't make, is declined.
+function offering(extensions: string): Headers {
+  let h = new Headers();
+  h.set("upgrade", "websocket");
+  h.set("connection", "Upgrade");
+  h.set("sec-websocket-version", "13");
+  h.set("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+  if (extensions.length > 0) h.set("sec-websocket-extensions", extensions);
+  return h;
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.ws("/chat", async (ws, _req) => {
+    for await (const m of ws) ws.send(m);
+  });
+  for (const offered of ["permessage-deflate; client_max_window_bits", "x-webkit-deflate-frame, permessage-deflate; server_max_window_bits=10", "permessage-deflate; server_max_window_bits=8, permessage-deflate; client_max_window_bits=\"12\"", "permessage-deflate; server_no_context_takeover; server_no_context_takeover", "permessage-deflate; mystery", "permessage-deflate; client_max_window_bits=16", ""]) {
+    const res = await app.handle(new Request("http://h/chat", { headers: offering(offered) }));
+    console.log(res.status, res.headers.get("sec-websocket-extensions"));
+  }
+}
+// case: websocket_deflate_messages
+// expect: permessage-deflate; server_no_context_takeover; client_no_context_takeover
+// expect: deflated true deflated and flushed, flushed and deflated
+// expect: deflated true finished in one final block, finished in one final block
+// expect: deflated false hi
+// expect: close 1000
+// A client that agreed to permessage-deflate sends a message flushed as RFC 7692 has it, one ended
+// with a final block, and one left uncompressed; the server inflates each, and deflates its echo
+// when that makes it smaller, setting RSV1 to say so.
+import { deflateRawSync, inflateRawSync, ZlibError } from "std:zlib";
+
+// A masked client frame, final, with RSV1 set when deflated.
+function frame(opcode: i64, deflated: boolean, payload: Ref<u8[]>): u8[] {
+  const mask: u8[] = [1, 2, 3, 4];
+  let out: u8[] = [(128 | (deflated ? 64 : 0) | opcode) as u8, (128 | (payload.length as i64)) as u8];
+  for (const b of mask) out.push(b);
+  for (let i: usize = 0; i < payload.length; i++) out.push(payload[i] ^ mask[i % 4]);
+  return out;
+}
+
+// Reads one server frame, of under 126 bytes: whether RSV1 was set, and its payload, inflated
+// when it was.
+async function next(conn: Ref<TcpStream>, buffer: Mut<u8[]>): Promise<{ deflated: boolean; payload: u8[] }> throws IoError | AbortError | ZlibError {
+  while (buffer.length < 2 || (buffer.length as i64) < 2 + ((buffer[1] as i64) & 127)) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) throw new IoError("the server closed early");
+    for (const b of got) buffer.push(b);
+  }
+  const deflated = ((buffer[0] as i64) & 64) !== 0;
+  const end = 2 + ((buffer[1] as i64) & 127);
+  let payload = buffer.slice(2, end);
+  buffer.splice(0, end);
+  if (deflated) payload = inflated(payload);
+  return { deflated, payload };
+}
+
+// A message's payload as RFC 7692 has a receiver read it: the flush's 4 bytes put back, inflated.
+function inflated(payload: u8[]): u8[] throws ZlibError {
+  let whole = payload;
+  for (const b of [0, 0, 255, 255]) whole.push(b as u8);
+  return inflateRawSync(whole);
+}
+
+async function main(): Promise<void> throws IoError | AbortError | ZlibError {
+  let app = new Router();
+  app.ws("/echo", async (ws, _req) => {
+    for await (const m of ws) ws.send(m);
+  });
+  const server = await serve({ port: 0, hostname: "127.0.0.1" }, app.handler());
+  const conn = await TcpStream.connect("127.0.0.1", server.port);
+  await conn.write(new TextEncoder().encode("GET /echo HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\n\r\n"));
+  let buffer: u8[] = [];
+  let head = "";
+  while (!head.includes("\r\n\r\n")) {
+    const got = await conn.read(4096, AbortSignal.timeout(5000));
+    if (got.length === 0) throw new IoError("the server closed early");
+    for (const b of got) buffer.push(b);
+    head = new TextDecoder().decode(buffer);
+  }
+  const ends = head.indexOf("\r\n\r\n") + 4;
+  buffer.splice(0, ends);
+  for (const line of head.slice(0, ends).split("\r\n")) if (line.toLowerCase().startsWith("sec-websocket-extensions:")) console.log(line.slice(line.indexOf(":") + 1).trim());
+  const flushed: u8[] = [74, 73, 77, 203, 73, 44, 73, 77, 81, 72, 204, 75, 81, 72, 203, 41, 45, 206, 72, 77, 209, 129, 49, 192, 130, 41, 80, 21, 0, 0];
+  await conn.write(frame(1, true, flushed));
+  const one = await next(conn, buffer);
+  console.log("deflated", one.deflated, new TextDecoder().decode(one.payload));
+  await conn.write(frame(1, true, deflateRawSync("finished in one final block, finished in one final block")));
+  const two = await next(conn, buffer);
+  console.log("deflated", two.deflated, new TextDecoder().decode(two.payload));
+  await conn.write(frame(1, false, new TextEncoder().encode("hi")));
+  const three = await next(conn, buffer);
+  console.log("deflated", three.deflated, new TextDecoder().decode(three.payload));
+  const bye: u8[] = [3, 232];
+  await conn.write(frame(8, false, bye));
+  const closing = await next(conn, buffer);
+  console.log("close", ((closing.payload[0] as i64) << 8) | (closing.payload[1] as i64));
+  server.stop();
+}

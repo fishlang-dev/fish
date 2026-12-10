@@ -1,5 +1,5 @@
 import assert from "node:assert";
-import { type InstanceId, type LocalId, type JumpTarget } from "./arenas.fsh";
+import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { dropSymbol, rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";
 import type { Expr, MatchArm, Pattern, Stmt, SwitchCase } from "./parser.fsh";
@@ -83,12 +83,12 @@ export class Statements<H extends CodegenHost> {
     if (kept !== undefined) {
       lent = this.host.isRef(kept);
     } else {
-      const get2 = this.host.cur().types.get(s.right)!;
+      const get2 = this.host.typeAt(s.right)!;
       lent = this.host.isRef(get2) || this.host.lendable(s.right, false);
     }
     const held = this.loopSlot(s, 0, lent ? "ptr" : this.host.llvm(type));
     if (lent) {
-      const get3 = this.host.cur().types.get(s.right)!;
+      const get3 = this.host.typeAt(s.right)!;
       const line = `store ptr ${this.host.isRef(get3) ? this.host.evaluate(s.right) : this.host.address(s.right)}, ptr ${held}`;
       this.host.emit(line);
     }
@@ -762,11 +762,11 @@ export class Statements<H extends CodegenHost> {
       case "forOf": {
         const via = this.host.cur().iterators?.get(s);
         if (via !== undefined) {
-          const get2 = this.host.cur().types.get(via)!;
+          const get2 = this.host.typeAt(via)!;
           this.generatorLoop(s, get2, via);
           return;
         }
-        const iterated = this.host.cur().types.get(s.right)!;
+        const iterated = this.host.typeAt(s.right)!;
         if (s.await) {
           this.awaitLoop(s, iterated);
           return;
@@ -780,7 +780,7 @@ export class Statements<H extends CodegenHost> {
           this.stringLoop(s);
           return;
         }
-        const get4 = this.host.cur().types.get(s.right)!;
+        const get4 = this.host.typeAt(s.right)!;
         const inline = this.host.referent(get4);
         const ir = this.host.recOf(inline);
         if (ir?.kind === "fixed") {
@@ -962,16 +962,15 @@ export class Statements<H extends CodegenHost> {
       }
       case "break":
       case "continue": {
-        const target = this.host.exits.getById(this.host.cur().jumps.get(s)!.id)!;
+        const target = this.host.exits.getById(this.host.jumpAt(s)!)!;
         this.futures().jump(s.kind === "break" ? target.exit : target.next!, target.depth);
         const label2 = this.host.label();
         this.host.startBlock(label2);
         return;
       }
       case "return":
-        if (this.host.cur().jumps.has(s)) {
-          const get3 = this.host.cur().jumps.get(s)!;
-          this.given(s, get3);
+        if (this.host.jumpAt(s) !== undefined) {
+          this.given(s, this.host.jumpAt(s)!);
         } else if (s.value !== undefined && this.givesNothing()) {
           // An arrow's expression body may be a call returning nothing.
           this.host.effect(s.value);
@@ -1124,7 +1123,7 @@ export class Statements<H extends CodegenHost> {
   // a usize, or an i64 counted up from a literal 0 or more, which reaches the length long before it
   // could overflow.
   proveIndexes(this: Mut<this>, s: Ref<Stmt>): void {
-    const loop = counting(s, this.host.cur().locals);
+    const loop = counting(s, this.host.tree());
     if (loop === undefined) return;
     const type = this.host.loc(loop.i).type;
     const natural = type === "usize" || (type === "i64" && loop.from !== undefined && loop.from! >= 0n);
@@ -1132,7 +1131,7 @@ export class Statements<H extends CodegenHost> {
     const held = this.host.referent(array);
     if (!natural || this.host.recOf(held)?.kind !== "array") return;
     if (captured(this.host.bodyAt(this.host.current).body, loop.name)) return;
-    const found = proven(s, this.host.cur().locals, loop);
+    const found = proven(s, this.host.tree(), loop);
     for (const id of found) this.host.proven.add(id);
   }
 
@@ -1189,9 +1188,9 @@ export class Statements<H extends CodegenHost> {
       if (kept !== undefined) this.transfers().settle();
     } else {
       subject = this.host.value(e.subject, false);
-      at = this.host.lendable(e.subject, false) && !this.host.cur().coercions.has(e.subject) && this.host.stored(e.subject) === type ? this.host.address(e.subject) : undefined;
+      at = this.host.lendable(e.subject, false) && !this.host.coerced(e.subject) && this.host.stored(e.subject) === type ? this.host.address(e.subject) : undefined;
     }
-    const result = wanted ? this.host.cur().types.get(e) : undefined;
+    const result = wanted ? this.host.typeAt(e) : undefined;
     const keptSlot = kept !== undefined && result !== undefined && result !== "void" && result !== "never" ? `%match${kept + 1}` : undefined;
     const slot = (result !== undefined ? (keptSlot ?? this.host.alloca(this.host.llvm(result))) : undefined);
     const end = this.host.label();
@@ -1294,7 +1293,7 @@ export class Statements<H extends CodegenHost> {
     if (e.kind !== "matchesPattern") return;
     const subject = this.host.value(e.expr, false);
     const type = this.host.valueType(e.expr);
-    const at = this.host.lendable(e.expr, false) && !this.host.cur().coercions.has(e.expr) && this.host.stored(e.expr) === type ? this.host.address(e.expr) : undefined;
+    const at = this.host.lendable(e.expr, false) && !this.host.coerced(e.expr) && this.host.stored(e.expr) === type ? this.host.address(e.expr) : undefined;
     const [then, end] = [this.host.label(), this.host.label()];
     const otherwise = s.else !== undefined ? this.host.label() : end;
     this.tested(e.pattern, subject, otherwise);
@@ -1328,7 +1327,7 @@ export class Statements<H extends CodegenHost> {
     const line = `store ${this.host.llvm(part2)} ${this.transfers().owned(e.value)}, ptr ${this.slot(local)}`;
     this.host.emit(line);
     const mark = this.host.pending.length;
-    const type = this.host.cur().types.get(e);
+    const type = this.host.typeAt(e);
     let v: string | undefined = undefined;
     if (wanted && type !== undefined) v = this.host.needsDrop(type) ? this.transfers().owned(e.body) : this.host.value(e.body, false);
     else this.host.effect(e.body);
@@ -1340,15 +1339,15 @@ export class Statements<H extends CodegenHost> {
 
   // A `return` in a match arm's block: its value goes where the match keeps what it gives, and
   // control leaves the arm, dropping what the scopes inside it own.
-  given(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "return" }>>, arm: Ref<JumpTarget>) {
-    const into = this.host.arms.getById(arm.id);
+  given(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "return" }>>, arm: usize) {
+    const into = this.host.arms.getById(arm);
     if (s.value !== undefined && into !== undefined) {
       const line = `store ${this.host.llvm(into.type)} ${this.host.needsDrop(into.type) ? this.transfers().owned(s.value) : this.host.value(s.value, false)}, ptr ${into.slot}`;
       this.host.emit(line);
     }
     else if (s.value !== undefined) this.host.effect(s.value);
     this.transfers().settle();
-    const target = this.host.exits.getById(arm.id)!;
+    const target = this.host.exits.getById(arm)!;
     this.futures().jump(target.exit, target.depth);
   }
 
@@ -1821,7 +1820,7 @@ export class Statements<H extends CodegenHost> {
     const result = this.transfers().call(e);
     // A call whose value goes unused has no type of its own recorded.
     const called = this.host.callOf(e);
-    const type = this.host.cur().types.get(e) ?? (called !== undefined ? this.host.inst(called).returns : undefined);
+    const type = this.host.typeAt(e) ?? (called !== undefined ? this.host.inst(called).returns : undefined);
     if (result !== undefined && type !== undefined) this.dispose(result, type);
   }
 

@@ -233,7 +233,7 @@ export class StdCalls<H extends CodegenHost> {
     const list2: Type[] = ["i64", "i64", "i64", this.host.tables.typing.arrayType("u8"), this.host.tables.typing.arrayType("u8")];
     const spawned = this.host.tables.typing.tupleType(list2);
     const gives: Record<string, Type> = { processSpawn: spawned, processFinish: spawned, fileReadSync: this.host.tables.typing.arrayType("u8"), dirRead: this.host.tables.typing.arrayType("string"), pathReal: "string", pathRealNative: "string", pathReadLink: "string", dirTemp: "string", dirMake: this.host.tables.typing.unionType(["string", "null"]) };
-    if (!this.host.cur().types.has(e) && gives[name] !== undefined) this.host.pending.push({ v: result, type: gives[name]! });
+    if (!this.host.typed(e) && gives[name] !== undefined) this.host.pending.push({ v: result, type: gives[name]! });
     return result;
   }
 
@@ -246,7 +246,7 @@ export class StdCalls<H extends CodegenHost> {
     }
     if (read.how === "stat") {
       const [numbers, mtime] = [read.slots[0]!, read.slots[1]!];
-      const tuple = this.host.cur().types.get(e) as ObjectType;
+      const tuple = this.host.typeAt(e) as ObjectType;
       const number = (cg: Mut<H>, i: usize) => {
         const [at, v] = [cg.temp(), cg.temp()];
         cg.emit(`${at} = getelementptr [3 x i64], ptr ${numbers}, i32 0, i32 ${i}`);
@@ -332,7 +332,7 @@ export class StdCalls<H extends CodegenHost> {
       const line = `call ptr @fsh_rt_str_from_points(ptr ${data}, i64 ${length}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
       this.transfers().unwinding(line, result);
     }
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -341,7 +341,7 @@ export class StdCalls<H extends CodegenHost> {
   // or dropped: each value only moves.
   memCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, swapping: boolean): string | undefined {
     const lent: Ref<Expr> = e.args[0]!;
-    const lentType = this.host.cur().coercions.get(lent) ?? this.host.cur().types.get(lent)!;
+    const lentType = this.host.coercionAt(lent) ?? this.host.typeAt(lent)!;
     const held = this.host.llvm(this.host.tables.typing.rec(lentType as RefType).to);
     const mark = this.host.pending.length;
     const place = this.host.value(lent, false);
@@ -383,9 +383,9 @@ export class StdCalls<H extends CodegenHost> {
       const part4 = this.host.bodyAt(target).params.length;
       const values = this.argValues(e.args, target, part4);
       const result = this.transfers().invoke(target, env, values, exprKey(e), undefined, code);
-      if ((result !== undefined && result !== "") && this.host.cur().types.has(e)) {
+      if ((result !== undefined && result !== "") && this.host.typed(e)) {
         const part5 = this.host.inst(target).returns;
-        const get2 = this.host.cur().types.get(e)!;
+        const get2 = this.host.typeAt(e)!;
         return this.host.convert(result!, part5, get2);
       }
       return result;
@@ -402,7 +402,7 @@ export class StdCalls<H extends CodegenHost> {
         const chosen = a.kind === "string" ? this.host.text(a.value) : this.host.value(a, false);
         this.host.describe(slot, chosen, this.host.printedType(a), { text: false, depth: 2 });
         this.host.emit(`${result} = call ptr @fsh_rt_inspect(ptr ${slot})`);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
         return result;
       }
       if (this.host.tables.printCalls.has(e)) {
@@ -416,7 +416,7 @@ export class StdCalls<H extends CodegenHost> {
       }
       // `Shape.Circle(1.5)`: a variant built from its payload, each value handed to it. Used as a
       // statement, it is dropped after it.
-      const get7 = this.host.cur().types.get(e.callee);
+      const get7 = this.host.typeAt(e.callee);
       const built = this.host.recOf(get7);
       if (built?.kind === "variant") {
         const values = this.transfers().delivered((cg) => e.args.map((a, i) => {
@@ -429,19 +429,19 @@ export class StdCalls<H extends CodegenHost> {
           const i = iAt;
           iAt++;
           const next = this.host.temp();
-          const get8 = this.host.cur().types.get(e.callee) as VariantType;
+          const get8 = this.host.typeAt(e.callee) as VariantType;
           const line25 = `${next} = insertvalue ${this.host.llvm(get8)} ${result === "zeroinitializer" ? "undef" : result}, ${this.host.llvm(built.fields[i]!.type)} ${v}, ${i}`;
           this.host.emit(line25);
           result = next;
         }
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: this.host.cur().types.get(e.callee)! });
+        if (!this.host.typed(e)) this.host.pending.push({ v: result, type: this.host.typeAt(e.callee)! });
         return result;
       }
       // `ptrOf(r)` and `mutPtrOf(m)`: the address its argument is lent at.
       if (e.callee.kind === "ident" && (e.callee.name === "ptrOf" || e.callee.name === "mutPtrOf" || (e.callee.name === "__blackBoxAddress" && e.start >= STD_BASE))) return this.host.value(e.args[0]!, false);
       if (e.callee.kind === "ident" && e.callee.name === "nullPtr") return "null";
-      if (e.callee.kind === "ident" && (e.callee.name === "sizeOf" || e.callee.name === "alignOf") && this.host.callOf(e) === undefined && this.host.cur().types.has(e.callee)) {
-        const measured = this.host.tables.typing.lower(this.host.cur().types.get(e.callee)!);
+      if (e.callee.kind === "ident" && (e.callee.name === "sizeOf" || e.callee.name === "alignOf") && this.host.callOf(e) === undefined && this.host.typed(e.callee)) {
+        const measured = this.host.tables.typing.lower(this.host.typeAt(e.callee)!);
         const [size, align] = sizeOf(this.host.tables.typing, measured);
         return `${e.callee.name === "sizeOf" ? size : align}`;
       }
@@ -450,7 +450,7 @@ export class StdCalls<H extends CodegenHost> {
       if (this.host.tables.syncFileCalls.has(e)) return this.syncFile(e, this.host.tables.syncFileCalls.get(e)!);
       // `Promise.all` and `Promise.race`: their futures moved into the combined one's frame.
       if (this.host.tables.combinedCalls.has(e)) {
-        const t = this.host.cur().types.get(e) as FutureType;
+        const t = this.host.typeAt(e) as FutureType;
         if (e.args[0]!.kind !== "array") {
           const made = this.host.temp();
           const line2 = `${made} = insertvalue ${this.host.llvm(t)} zeroinitializer, ${ARRAY} ${this.transfers().owned(e.args[0]!)}, 1`;
@@ -482,7 +482,7 @@ export class StdCalls<H extends CodegenHost> {
       const timer = this.host.tables.timerCalls.get(e);
       if (timer === "timerNext") {
         const frame = this.host.temp();
-        const get9 = this.host.cur().types.get(e)!;
+        const get9 = this.host.typeAt(e)!;
         const line26 = `${frame} = insertvalue ${this.host.llvm(get9)} zeroinitializer, i32 0, 0`;
         this.host.emit(line26);
         return frame;
@@ -522,7 +522,7 @@ export class StdCalls<H extends CodegenHost> {
       }
       // A file's future: the path, and a write's bytes, in its frame for the pool to take.
       if (this.host.tables.fileCalls.has(e)) {
-        const future = this.host.cur().types.get(e) as FutureType;
+        const future = this.host.typeAt(e) as FutureType;
         let frame = this.host.temp();
         const line5 = `${frame} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${this.transfers().owned(e.args[0]!)}, 1`;
         this.host.emit(line5);
@@ -603,7 +603,7 @@ export class StdCalls<H extends CodegenHost> {
       // `taskGroup(...)`: its closure's future moves into the group's, with the awaiter's handle
       // to the group the closure was called with, which its frame holds first after its captures.
       if (this.host.tables.groupCalls.has(e)) {
-        const t = this.host.cur().types.get(e) as FutureType;
+        const t = this.host.typeAt(e) as FutureType;
         const body = this.host.tables.typing.groupOf.get(t)!.body;
         const thrown = this.host.tables.typing.rec(t).throws;
         const held = this.transfers().owned(e.args[0]!);
@@ -627,7 +627,7 @@ export class StdCalls<H extends CodegenHost> {
         const spawning = how === "spawn" ? "fsh_rt_spawn" : how === "timer spawn" ? "fsh_rt_spawn_now" : how === "blocking spawn" ? "fsh_rt_spawn_blocking" : undefined;
         const [taskName, taskSite] = [this.host.taskName(future), this.host.taskSite({ start: e.start, end: e.end })];
         this.transfers().unwinding(`call ptr @${spawning!}(ptr ${poll}, ptr ${drop}, ptr ${dropOutput}, ptr ${frame}, i64 ${this.host.sizeOf(this.host.llvm(future))}, i64 ${this.host.sizeOf(this.host.pollType(future))}, ptr ${taskName}, ptr ${taskSite})`, task);
-        if (!this.host.cur().types.has(e)) {
+        if (!this.host.typed(e)) {
           const part = { v: task, type: this.host.tables.typing.handleType(this.host.tables.typing.rec(future).gives, this.host.tables.typing.rec(future).throws) };
           this.host.pending.push(part);
         }
@@ -635,7 +635,7 @@ export class StdCalls<H extends CodegenHost> {
       }
       // `sleep(ms)`'s future holds the delay until its first poll makes it a deadline.
       if (e.callee.kind === "ident" && e.callee.name === "sleep") {
-        const future = (this.host.cur().types.get(e) ?? SLEEP) as FutureType;
+        const future = (this.host.typeAt(e) ?? SLEEP) as FutureType;
         const made = this.host.temp();
         const line10 = `${made} = insertvalue ${this.host.llvm(future)} zeroinitializer, i64 ${this.host.value(e.args[0]!, false)}, 1`;
         this.host.emit(line10);
@@ -648,15 +648,15 @@ export class StdCalls<H extends CodegenHost> {
         return this.host.forC(operand2, e);
       }
       if (e.callee.kind === "ident" && (e.callee.name === "copyFrom" || e.callee.name === "viewFrom")) return this.fromPointer(e, e.callee.name === "viewFrom");
-      if (e.callee.kind === "ident" && e.callee.name === "shared" && !this.host.cur().locals.has(e.callee)) {
+      if (e.callee.kind === "ident" && e.callee.name === "shared" && this.host.localAt(e.callee) === undefined) {
         const made = this.dynamic().sharedNew(e, this.host.valueType(e) as SharedType);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: this.host.valueType(e) });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: this.host.valueType(e) });
         return made;
       }
       // `TcpListener.bind` and `TcpStream.connect` make a future holding the address, and the Unix
       // ones the path in the host's place; connect's frame also keeps the socket while it connects.
-      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && ["TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket"].includes(e.callee.object.name) && !this.host.cur().types.has(e.callee.object)) {
-        const future = this.host.cur().types.get(e) as FutureType;
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && ["TcpListener", "TcpStream", "UnixListener", "UnixStream", "UdpSocket"].includes(e.callee.object.name) && !this.host.typed(e.callee.object)) {
+        const future = this.host.typeAt(e) as FutureType;
         const first = this.host.tables.typing.leafOf.get(future)!.method === "connect" ? 2 : 1;
         const [host, made] = [this.transfers().owned(e.args[0]!), this.host.temp()];
         this.host.emit(`${made} = insertvalue ${this.host.llvm(future)} zeroinitializer, ptr ${host}, ${first}`);
@@ -665,8 +665,8 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(`${frame} = insertvalue ${this.host.llvm(future)} ${made}, i64 ${port}, ${first + 1}`);
         return this.host.signalled(e, future, frame);
       }
-      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "JsValue" && e.callee.name === "from" && !this.host.cur().types.has(e.callee.object)) return this.jsValues().jsFrom(e);
-      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "AbortSignal" && !this.host.cur().types.has(e.callee.object)) {
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "JsValue" && e.callee.name === "from" && !this.host.typed(e.callee.object)) return this.jsValues().jsFrom(e);
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "AbortSignal" && !this.host.typed(e.callee.object)) {
         const made = this.host.temp();
         if (e.callee.name === "any") {
           const line11 = `${made} = call ptr @fsh_rt_signal_any(${this.cells().signalList(e.args[0]!)})`;
@@ -678,13 +678,13 @@ export class StdCalls<H extends CodegenHost> {
           const line12 = `${made} = call ptr @fsh_rt_signal_timeout(i64 ${this.host.value(e.args[0]!, false)})`;
           this.host.emit(line12);
         }
-        if (!this.host.cur().types.has(e)) {
+        if (!this.host.typed(e)) {
           const part2 = { v: made, type: this.host.tables.typing.blockType("AbortSignal") };
           this.host.pending.push(part2);
         }
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "__keyHash" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "__keyHash" && !this.host.called(e)) {
         const arg: Ref<Expr> = e.args[0]!;
         const t = this.host.valueType(arg);
         const key = this.host.referent(t);
@@ -704,50 +704,50 @@ export class StdCalls<H extends CodegenHost> {
         }
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "nowMs" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "nowMs" && !this.host.called(e)) {
         const made = this.host.temp();
         this.host.emit(`${made} = call i64 @fsh_rt_now_ms()`);
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "shutdownSignal" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "shutdownSignal" && !this.host.called(e)) {
         const made = this.host.temp();
         this.host.emit(`${made} = call ptr @fsh_rt_signal_shutdown()`);
-        if (!this.host.cur().types.has(e)) {
+        if (!this.host.typed(e)) {
           const part3 = { v: made, type: this.host.tables.typing.blockType("AbortSignal") };
           this.host.pending.push(part3);
         }
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "__htmlStylesheet" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "__htmlStylesheet" && !this.host.called(e)) {
         const sheet = this.host.stylesheet();
         return this.host.text(sheet);
       }
-      if (e.callee.kind === "ident" && e.callee.name === "__budgetSignal" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "__budgetSignal" && !this.host.called(e)) {
         const budget = this.host.value(e.args[0]!, false);
         const made = this.host.temp();
         this.host.emit(`${made} = call ptr @fsh_rt_budget_signal(i64 ${budget})`);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: this.host.tables.typing.blockType("AbortSignal") });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: this.host.tables.typing.blockType("AbortSignal") });
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "unixUnlink" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "unixUnlink" && !this.host.called(e)) {
         const line13 = `call void @fsh_rt_unix_unlink(ptr ${this.host.value(e.args[0]!, false)})`;
         this.host.emit(line13);
         return undefined;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "httpDate" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "httpDate" && !this.host.called(e)) {
         const made = this.host.temp();
         this.host.emit(`${made} = call ptr @fsh_rt_http_date()`);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: "string" });
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "utf8Encode" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "utf8Encode" && !this.host.called(e)) {
         const [bytes, made] = [this.host.alloca(ARRAY), this.host.temp()];
         const line14 = `call void @fsh_rt_utf8_encode(ptr ${bytes}, ptr ${this.host.value(e.args[0]!, false)})`;
         this.host.emit(line14);
         this.host.emit(`${made} = load ${ARRAY}, ptr ${bytes}`);
         return made;
       }
-      if (e.callee.kind === "ident" && e.callee.name === "utf8Decode" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "utf8Decode" && !this.host.called(e)) {
         const made = this.host.temp();
         const line15 = `${made} = call ptr @fsh_rt_utf8_decode(ptr ${this.host.value(e.args[0]!, false)})`;
         this.host.emit(line15);
@@ -757,11 +757,11 @@ export class StdCalls<H extends CodegenHost> {
         const made = this.host.temp();
         const line16 = `call ptr @fsh_rt_str_from_cstring(ptr ${this.host.value(e.args[0]!, false)})`;
         this.transfers().unwinding(line16, made);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: "string" });
         return made;
       }
       // `Rc.ptrEq(a, b)` is given each Rc borrowed, a pointer to its handle.
-      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "Rc" && !this.host.cur().types.has(e.callee.object)) {
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "Rc" && !this.host.typed(e.callee.object)) {
         const [a, b, result] = [this.host.temp(), this.host.temp(), this.host.temp()];
         const line17 = `${a} = load ptr, ptr ${this.host.value(e.args[0]!, false)}`;
         this.host.emit(line17);
@@ -781,7 +781,7 @@ export class StdCalls<H extends CodegenHost> {
         const made = this.host.temp();
         const line = `call ptr @fsh_rt_big_as_n(ptr ${big}, i64 ${bits}, i32 ${e.callee.name === "asIntN" ? 1 : 0}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
         this.transfers().unwinding(line, made);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "bigint" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: "bigint" });
         return made;
       }
       if (e.callee.kind === "member" && this.host.kindOf(this.host.valueType(e.callee.object)) === "pointer") return this.cells().pointerCall(e, e.callee);
@@ -802,7 +802,7 @@ export class StdCalls<H extends CodegenHost> {
         return this.dynamic().lockUpdate(e, interiorType2, lock, this.host.tables.typing.rec(t).which === "Rc");
       }
       // `BigInt(x)`: a new bigint of an integer, extended to 128 bits by its sign.
-      if (e.callee.kind === "ident" && e.callee.name === "BigInt" && !this.host.cur().calls.has(e)) {
+      if (e.callee.kind === "ident" && e.callee.name === "BigInt" && !this.host.called(e)) {
         const from = this.host.valueType(e.args[0]!);
         const v = this.host.value(e.args[0]!, false);
         if (from === "bigint") return this.host.copied(v, from);
@@ -814,7 +814,7 @@ export class StdCalls<H extends CodegenHost> {
         }
         const made = this.host.temp();
         this.host.emit(signed ? `${made} = call ptr @fsh_rt_big_from_i128(i128 ${wide})` : `${made} = call ptr @fsh_rt_big_from_u128(i128 ${wide}, i32 0)`);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "bigint" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: "bigint" });
         return made;
       }
       if (e.callee.kind === "member" && e.callee.name === "toString" && isNumeric(this.host.tables.typing.lower(this.host.valueType(e.callee.object)))) return this.numbers().numberText(e);
@@ -829,7 +829,7 @@ export class StdCalls<H extends CodegenHost> {
         }
         const line21 = `call ptr @fsh_rt_big_to_string(ptr ${big}, i64 ${radix}, ptr ${this.panicAt({ start: e.start, end: e.end })})`;
         this.transfers().unwinding(line21, made);
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: "string" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: made, type: "string" });
         return made;
       }
       // `String(x)`: a number's new string, or another reference to a string. Used as a
@@ -839,7 +839,7 @@ export class StdCalls<H extends CodegenHost> {
         const v = this.host.written(operand3, this.host.valueType(e.args[0]!));
         const made = this.host.pending.at(-1)?.v === v ? this.host.pending.pop() : undefined;
         const result = made !== undefined ? v : this.host.copied(v, "string");
-        if (!this.host.cur().types.has(e)) this.host.pending.push({ v: result, type: "string" });
+        if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
         return result;
       }
       if (e.callee.kind === "member" && e.callee.name !== "clone" && this.host.valueType(e.callee.object) === "string") return this.stringCall(e, e.callee);
@@ -848,7 +848,7 @@ export class StdCalls<H extends CodegenHost> {
       const receiver = e.callee.kind === "member" ? this.host.recOf(this.host.valueType(e.callee.object)) : undefined;
       if (e.callee.kind === "member" && receiver !== undefined && receiver.kind === "generator" && receiver.async === true) {
         const made = this.host.temp();
-        const get10 = this.host.cur().types.get(e)!;
+        const get10 = this.host.typeAt(e)!;
         const line22 = `${made} = insertvalue ${this.host.llvm(get10)} zeroinitializer, ptr ${this.host.receiver(e.callee.object, false)}, 1`;
         this.host.emit(line22);
         return made;
@@ -862,18 +862,18 @@ export class StdCalls<H extends CodegenHost> {
           : e.callee.name === "throw" ? this.statements().throwGenerator(resumed, receiver2, e, sent!)
           : this.statements().resume(resumed, receiver2, e, sent);
         const type = this.host.tables.typing.nextResult(generator.yields, generator.returns);
-        if (!this.host.cur().types.has(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
+        if (!this.host.typed(e) && this.host.needsDrop(type)) this.host.pending.push({ v: result, type });
         return this.transfers().chained(e, result, type);
       }
       // The compiler's `clone()`: a copy holding another reference to what the value owns.
       const object: Ref<Expr> = (e.callee as Extract<Expr, { kind: "member" }>).object;
-      const get11 = this.host.cur().types.get(e)!;
+      const get11 = this.host.typeAt(e)!;
       if (isDyn(this.host.tables.typing, get11)) return this.dynamic().dynCloned({ start: e.start, end: e.end }, object);
       const operand4 = this.host.value(object, false);
-      const get3 = this.host.cur().types.get(object)!;
-      const get4 = this.host.cur().types.get(e)!;
+      const get3 = this.host.typeAt(object)!;
+      const get4 = this.host.typeAt(e)!;
       const convert2 = this.host.convert(operand4, get3, get4);
-      const get5 = this.host.cur().types.get(e)!;
+      const get5 = this.host.typeAt(e)!;
       return this.host.copied(convert2, get5);
     }
     const before = this.host.spills.length;
@@ -937,8 +937,8 @@ export class StdCalls<H extends CodegenHost> {
         field++;
       }
       // An async nested function calling itself gives its new frame boxed, as the checker typed it.
-      if (this.host.tables.selfCalls.has(e) && generator === undefined) return this.dynamic().box(frame, machine, this.host.cur().types.get(e)! as DynType);
-      if (!this.host.cur().types.has(e)) this.host.pending.push({ v: frame, type: machine });
+      if (this.host.tables.selfCalls.has(e) && generator === undefined) return this.dynamic().box(frame, machine, this.host.typeAt(e)! as DynType);
+      if (!this.host.typed(e)) this.host.pending.push({ v: frame, type: machine });
       return frame;
     }
     // The call takes the copy; what it leaves, the parts of a derived instance its base's
@@ -984,9 +984,9 @@ export class StdCalls<H extends CodegenHost> {
     const chosen2 = (share !== undefined ? this.host.valueSymbol(share.template) : undefined);
     const result = this.transfers().invoke(target, pointer, values, exprKey(e), new Hooks<H>(leftovers, undefined), chosen2, lends);
     // A call through a type parameter returns what its bound's method declares.
-    if ((result !== undefined && result !== "") && this.host.cur().types.has(e)) {
+    if ((result !== undefined && result !== "") && this.host.typed(e)) {
       const part8 = this.host.inst(target).returns;
-      const get6 = this.host.cur().types.get(e)!;
+      const get6 = this.host.typeAt(e)!;
       return this.host.convert(result, part8, get6);
     }
     return result;
@@ -1033,7 +1033,7 @@ export class StdCalls<H extends CodegenHost> {
     this.host.intrinsics.add("declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)");
     this.host.emit(`call void @llvm.memcpy.p0.p0.i64(ptr ${data}, ptr ${from}, i64 ${size}, i1 false)`);
     const made = this.arrays().built(data, n, n);
-    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: made, type: array });
+    if (!this.host.typed(e)) this.host.pending.push({ v: made, type: array });
     return made;
   }
 
@@ -1119,7 +1119,7 @@ export class StdCalls<H extends CodegenHost> {
   // returns: a local of this function's own, not lent as `Mut` or assigned by a closure or nested
   // function anywhere in it, which no later argument may write.
   steady(this: Mut<this>, a: Ref<Expr>, args: Ref<Expr[]>, i: usize): boolean {
-    if (a.kind !== "ident" || !this.host.cur().locals.has(a) || this.host.callOf(a) !== undefined || this.host.known.has(a) || this.host.cur().copiesOut.has(a) || this.host.tables.jsExports.has(a) || this.host.cur().envs?.has(a) === true || this.host.pairOf(a) !== undefined) return false;
+    if (a.kind !== "ident" || this.host.localAt(a) === undefined || this.host.callOf(a) !== undefined || this.host.known.has(a) || this.host.cur().copiesOut.has(a) || this.host.tables.jsExports.has(a) || this.host.cur().envs?.has(a) === true || this.host.pairOf(a) !== undefined) return false;
     const local = this.host.localAt(a)!;
     const name = this.host.loc(local).name;
     const type = this.host.loc(local).type;
@@ -1138,8 +1138,8 @@ export class StdCalls<H extends CodegenHost> {
     // A call used as a statement has no type of its own; a string it makes is released when the
     // statement ends.
     const given = (cg: Mut<H>, v: string, type: Type) => {
-      if (cg.cur().types.has(e)) {
-        const get2 = cg.cur().types.get(e)!;
+      if (cg.typed(e)) {
+        const get2 = cg.typeAt(e)!;
         return cg.convert(v, type, get2);
       }
       if (cg.needsDrop(type)) cg.pending.push({ v, type });
