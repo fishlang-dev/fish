@@ -15,6 +15,7 @@ import { parseExpression, type ClassMember, type Expr, type Stmt } from "./parse
 import { format, printOnce } from "./printer.fsh";
 import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts } from "./rebuild.fsh";
 import { stripTests } from "./tests.fsh";
+import { topologyFileOf } from "./topology.fsh";
 
 // The entry file `file`, whose text is `src`, expanded as a build expands it before checking, its
 // test, fuzz and bench blocks left out as a build leaves them. Comments aren't kept.
@@ -23,6 +24,7 @@ export function expandFile(session: Session, file: string, src: string): string 
   let compilation = newCompilation(session);
   compilation.sql = sqlSchemaOf(file);
   compilation.css = stylesheetOf(file);
+  compilation.topology = topologyFileOf(file);
   let loaded = load(compilation, file, src);
   try {
     stripTests(loaded);

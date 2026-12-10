@@ -24,7 +24,7 @@ import { allWords, byteSize } from "./sizes.fsh";
 import { isWasm } from "./target.fsh";
 import { dtraceSymbols, probeKind, semaphoreGlobal } from "./probes.fsh";
 import { isDyn } from "./context.fsh";
-import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, CLOSING, THROWING, declared, definesIn, escaped, lazyState, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
+import { BUILT_IN, BY_POINTER, type CodegenHost, DECLARED, Emission, Emitted, FRAME, Item, JsonField, Made, Options, PAIR, Pad, Placed, Pointers, QUIET, Recording, Region, RustGiven, STRIDE, Scope, Share, TYPED_HELPERS, UNWINDS, breadcrumbs, byName, cShimText, calleeOf, crossed, crossing, CLOSING, THROWING, declared, definesIn, escaped, lazyState, exprKey, itemName, namesIn, newlinesOf, plain, pointerSymbol, quoted, rustGiven, shimGives, shimParams, shimmed, shortened, symbolIn, symbolNames, wtf8 } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Futures } from "./futures.fsh";
 import { Dynamic } from "./dynamic.fsh";
@@ -92,6 +92,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  recording: Map<usize, Recording>;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
   exits: NodeMap<Stmt, { exit: string; next?: string; depth: usize; }>;
@@ -288,6 +289,9 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The value of an Option an optional chain's link has already evaluated, to read through.
     this.known = new NodeMap<Expr, string>();
+
+    // The parts of an assertion's condition being emitted whose values its failure shows.
+    this.recording = new Map<usize, Recording>();
 
     // The catch blocks enclosing the code being emitted, innermost last: where each starts, and
     // the slot its error goes in.
@@ -2491,6 +2495,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.site = { start: e.start, end: e.end };
     const v = this.evaluation().evaluated(e);
     this.site = outer;
+    const kept = this.recording.get(e.id);
+    if (kept !== undefined && v !== "undef") {
+      this.emit(`store ${this.llvm(kept.type)} ${v}, ptr ${kept.slot}`);
+      this.emit(`store i1 true, ptr ${kept.ran}`);
+    }
     return v;
   }
 

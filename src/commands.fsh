@@ -17,7 +17,7 @@ export const COMMANDS: Command[] = [
       "fishc build --mobile ios|android|react-native <file.fsh> [-o <dir>] [--release] [-g] [--sysroot <ndk>]",
     ],
   },
-  { name: "check", summary: "check a program without building it", usage: ["fishc check [<file.fsh>] [-p <member>] [--portable] [--offline] [--timings] [--timings-json <path>] [--no-check-cache] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]..."] },
+  { name: "check", summary: "check a program without building it, or each file of a package against a baseline", usage: ["fishc check [<file.fsh>] [-p <member>] [--portable] [--offline] [--timings] [--timings-json <path>] [--no-check-cache] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]...", "fishc check --files [<dir>] [--update]"] },
   { name: "run", summary: "build a program and run it", usage: ["fishc run [<file.fsh>] [--release] [--overflow-checks] [-g] [--offline] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--linker system|lld|mold] [--backend native|llvm] [--timings] [--timings-json <path>] [--all-errors] [--comptime-steps <n>] [--comptime-depth <n>] [--flag <name>[=<value>]]... [-- <args>...]"] },
   { name: "watch", summary: "rebuild and rerun a program whenever its files change", usage: ["fishc watch [<file.fsh>] [--release] [-g] [--leaks] [--profile] [--heap-profile] [--trace-runtime] [--timings] [--clear] [--debounce <ms>] [--verify] [--watch <path>]... [--flag <name>[=<value>]]... [-- <args>...]", "fishc watch [<file.fsh>] --check [--timings]"] },
   { name: "dev", summary: "serve a program, swapping in its changed handlers while connections and state stay", usage: ["fishc dev [<file.fsh>] [--locked]"] },

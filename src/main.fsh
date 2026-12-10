@@ -57,7 +57,7 @@ import { directive, fix, migrations, type Hit, type Imported, type TsOptions } f
 import { tsOptions } from "./tsconfig.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
 import { needless, withEdits } from "./needless.fsh";
-import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type TestKey } from "./testcache.fsh";
+import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, slowestFirst, type TestKey } from "./testcache.fsh";
 import { dependencies, expectedErrorsIn, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, withoutExpected, type ExpectedError, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
@@ -70,6 +70,7 @@ import { dependencyApis, formatDependencyApis } from "./depapi.fsh";
 import { compareRuns } from "./compare.fsh";
 import { compare, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, readiness, readReport, sources, survey, worse, type Report as SurveyReport } from "./survey.fsh";
 import { explain } from "./codes.fsh";
+import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
@@ -132,7 +133,24 @@ const ALL_ERRORS = new Atomic(false);
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
   const shown = formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load());
-  return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
+  if (kind !== "error") return shown;
+  return HINTED.exchange(true) ? `${shown}${liftHints(e)}` : `${shown}${liftHints(e)}${explainHint(e)}`;
+}
+
+// A help line per form an error refuses as not supported yet: the feature that lifts it and what
+// to write until then, apart from the message so nothing matching messages sees it.
+function liftHints(e: Ref<CompileError>): string {
+  let seen = new Set<string>();
+  let out = "";
+  for (const x of e.errors) {
+    if (x.code !== "E0801" || seen.has(x.key)) continue;
+    seen.add(x.key);
+    const help = liftHelp(x.key);
+    if (help !== undefined) out += `\n\n${help}`;
+  }
+  if (e.errors.length > 0 || e.code !== "E0801") return out;
+  const help = liftHelp(e.key);
+  return help === undefined ? "" : `\n\n${help}`;
 }
 
 // The line naming `fishc explain` for an error's first code, or "" for a code it doesn't know.
@@ -170,7 +188,7 @@ function daemonBuild(r: Ref<DaemonRequest>, kept: Kept | undefined): Served {
     for (const w of warnings) shown += formatError(w, r.file, textOf(r.file), "warning", r.colour) + "\n";
     return { reply: { code: 0, stderr: shown, stale: false }, kept: next };
   } catch (e) {
-    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + explainHint(e) + "\n";
+    if (e instanceof CompileError) shown += formatError(e, r.file, textOf(r.file), "error", r.colour) + liftHints(e) + explainHint(e) + "\n";
     else shown += `${(e as { message: string }).message}\n`;
     return { reply: { code: 1, stderr: shown, stale: false }, kept: undefined };
   }
@@ -256,6 +274,64 @@ function portableReported(entry: string): boolean {
     if (f.errors.length > 0) clean = false;
   }
   return clean;
+}
+
+// The baseline `fishc check --files --update` writes in a package's directory: each file that
+// failed to check, by its path from there, with its first error's message.
+export const FILES_BASELINE = "check-files.json";
+type FilesBaseline = { failing: { file: string; error: string }[] };
+
+// `fishc check --files`: checks each `.fsh` file under `dir` as an entry of its own, needing no
+// `main`, and prints whether it checks or its first error. A file failing that the baseline doesn't
+// list as failing has regressed, and fails the command; `update` writes the baseline instead.
+/** @throws {IoError} */
+function checkedFiles(fresh: () => BuildSession, dir: string, update: boolean): i64 {
+  let problems: string[] = [];
+  const files = fishFiles(dir, problems);
+  for (const p of problems) console.error(p);
+  const manifest = findManifest(dir);
+  let names: string[] = [];
+  let failing: { file: string; error: string }[] = [];
+  for (const path of files) {
+    const name = relative(dir, path).split(sep).join("/");
+    names.push(name);
+    try {
+      let looked: string[] = [];
+      new Queries(path, manifest, new Map<string, string>(), true).checked(plain(fresh()), looked, undefined);
+      console.log(`ok    ${name}`);
+    } catch (e) {
+      // A checker failing on a file counts as the file failing, so one can't stop the report.
+      const error = e instanceof CompileError ? e.message : `internal error: ${(e as { message: string }).message}`;
+      const shown = e instanceof CompileError ? formatError(e, relative(process.cwd(), path), readFileSync(path, "utf8")).split("\n")[0]! : error;
+      console.log(`fail  ${name}  ${shown}`);
+      failing.push({ file: name, error });
+    }
+  }
+  console.log(`\n${files.length - failing.length} of ${files.length} files check`);
+  const at = join(dir, FILES_BASELINE);
+  if (update) {
+    const kept: FilesBaseline = { failing };
+    writeFileSync(at, `${indented(JSON.stringify(kept))}\n`);
+    console.log(`wrote ${relative(process.cwd(), at)}`);
+    return 0;
+  }
+  let before = new Set<string>();
+  if (existsSync(at)) {
+    try {
+      const kept = JSON.parse<FilesBaseline>(readFileSync(at, "utf8"));
+      for (const f of kept.failing) before.add(f.file);
+    } catch (e) {
+      console.error(`fishc check --files: '${relative(process.cwd(), at)}' isn't a baseline this command wrote (${(e as { message: string }).message}); write it again with --update`);
+      return 1;
+    }
+  }
+  const now = new Set<string>(failing.map((f) => f.file));
+  const fixed = names.filter((n) => before.has(n) && !now.has(n));
+  if (fixed.length > 0) console.log(`${fixed.length} file(s) the baseline lists as failing now check: ${fixed.join(", ")}; record them with 'fishc check --files --update'`);
+  const regressed = failing.filter((f) => !before.has(f.file)).map((f) => f.file);
+  if (regressed.length === 0) return 0;
+  console.error(`fishc check --files: ${regressed.length} file(s) failed that the baseline doesn't list as failing: ${regressed.join(", ")}; fix them, or record them with 'fishc check --files --update'`);
+  return 1;
 }
 
 // The program checked and turned into IR, timed as the codegen stage, its packages bundled in and,
@@ -1548,7 +1624,8 @@ async function mutantRun(session: BuildSession, dir: string, out: string, files:
   let running = new Set<i32>();
   let times = new Map<string, f64>();
   let failing = new Set<usize>();
-  const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+  const order = startOrder(dir, chosen);
+  const code = await Promise.race([runTests(running, out, chosen, order, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
   stopTests(running);
   return code;
 }
@@ -1721,7 +1798,8 @@ async function testsBuilt(session: BuildSession, dir: string, out: string, files
       let times = new Map<string, f64>();
       let failing = new Set<usize>();
       stageSnapshots(snapshotsOf(out), chosen);
-      const code = await Promise.race([runTests(running, out, chosen, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
+      const order = startOrder(dir, chosen);
+      const code = await Promise.race([runTests(running, out, chosen, order, dir, options, built.ran, times, failing), signalled("SIGINT", 130), signalled("SIGTERM", 143)]);
       // Interrupted, the tests still running and what they started end.
       stopTests(running);
       if (code < 2) {
@@ -1749,6 +1827,13 @@ async function testsBuilt(session: BuildSession, dir: string, out: string, files
     console.error(painted(e, relative(process.cwd(), join(dir, MANIFEST)), ""));
     return 1;
   }
+}
+
+// The order to start `chosen` in: the slowest files of the package's last full run first.
+function startOrder(dir: string, chosen: Ref<Test[]>): usize[] {
+  let keys: string[] = [];
+  for (const t of chosen) keys.push(packageKey(dir, t.module.path));
+  return slowestFirst(keys, readTimes(dir));
 }
 
 // `times` keyed by each file's path relative to the package at `dir`.
@@ -5174,6 +5259,14 @@ async function main(): Promise<void> {
     return;
   }
   throughWorkspace(command, values.package, command === "fmt" ? positionals.length > 1 : (command === "build" || command === "check") && file !== undefined, values.out !== undefined);
+  if (command === "check" && (values.files === true || values.update === true)) {
+    const allowed = ["files", "update", "panic", "locked", "offline", "no-check-cache", "comptime-steps", "comptime-depth", "flag"];
+    if (values.files !== true || positionals.length > 2 || flags.some((k) => !allowed.includes(k))) fail("fishc check --files [<dir>] [--update]: checks each file of a package on its own against its baseline; '--update' writes the baseline, and neither takes a file or a build's flags");
+    const found = findManifest(process.cwd());
+    const dir = named ?? (found !== undefined ? dirname(found!) : fail(`fishc check --files: no ${MANIFEST} here or in any directory above; give the directory whose files to check`));
+    if (statSync(dir, { throwIfNoEntry: false })?.isDirectory() !== true) fail(`fishc check --files: '${dir}' isn't a directory; give the directory whose files to check`);
+    process.exit(checkedFiles(sessionFor, dir, values.update === true));
+  }
   if (command === "repl") {
     if (positionals.length !== 1 || flags.some((k) => k !== "panic")) fail(usageOf("repl"));
     runRepl(locked, timed, checking);

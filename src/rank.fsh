@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { roleOf, roles, targeted } from "./roles.fsh";
 import { featureOf, featuresOf, scanFiles, type FileScan } from "./survey.fsh";
 import { trial, type Tried } from "./trial.fsh";
 
@@ -17,7 +18,8 @@ export type Step = {
 // A file that can't be read stays out of the steps, since what else it waits on is unknown, but
 // its lines stay in every share, and `unread` lists them by what they are known to wait on.
 export type Curve = { start: Share; steps: Step[]; unread: { feature: string; files: usize; lines: usize }[] };
-export type Repo = { dir: string; files: usize; lines: usize; unread: { files: usize; lines: usize } };
+// `apart` counts the files a port doesn't target, which no step covers.
+export type Repo = { dir: string; files: usize; lines: usize; unread: { files: usize; lines: usize }; apart: { files: usize; lines: usize } };
 export type Ranking = { repos: Repo[]; curve: Curve; self?: { dir: string; curve: Curve } };
 
 export type Unit = { lines: usize; waits: Set<string>; rules: [string, string][] };
@@ -36,14 +38,22 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, tried: boo
     let total: usize = 0;
     for (const dir of dirs) {
       const t = trial(dir);
+      let placing = roles(dir);
       let lines: usize = 0;
+      let apart = new Set<string>();
+      let apartLines: usize = 0;
       for (const f of t.tried) {
+        if (!targeted(roleOf(placing, f.file).role)) {
+          apart.add(f.file);
+          apartLines += f.lines;
+          continue;
+        }
         if (f.result === "untried") continue;
         lines += f.lines;
         units.push(triedUnit(f));
       }
       total += lines;
-      repos.push({ dir, files: t.files - t.unparsed, lines, unread: { files: t.unparsed, lines: 0 } });
+      repos.push({ dir, files: t.files - t.unparsed - apart.size, lines, unread: { files: t.unparsed, lines: 0 }, apart: { files: apart.size, lines: apartLines } });
     }
     const { start, steps } = stepsOf(units, total, plan);
     let ranking: Ranking = { repos, curve: { start, steps, unread: [] } };
@@ -54,8 +64,12 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, tried: boo
     let scans = scanFiles(dir);
     let read: { files: usize; lines: usize } = { files: 0, lines: 0 };
     let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
+    let apart: { files: usize; lines: usize } = { files: 0, lines: 0 };
     for (const f of scans) {
-      if (f.read) {
+      if (!targeted(f.role)) {
+        apart.files++;
+        apart.lines += f.lines;
+      } else if (f.read) {
         read.files++;
         read.lines += f.lines;
       } else {
@@ -63,8 +77,11 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, tried: boo
         unread.lines += f.lines;
       }
     }
-    repos.push({ dir, files: read.files, lines: read.lines, unread });
-    while (scans.length > 0) all.push(scans.shift()!);
+    repos.push({ dir, files: read.files, lines: read.lines, unread, apart });
+    while (scans.length > 0) {
+      const f = scans.shift()!;
+      if (targeted(f.role)) all.push(f);
+    }
   }
   let ranking: Ranking = { repos, curve: curveOf(all, plan) };
   if (self !== undefined) ranking.self = { dir: self, curve: curveOf(scanFiles(self, true), plan) };
@@ -285,7 +302,7 @@ export function formatRanking(r: Ref<Ranking>, planned: boolean = false): string
     lines += x.lines;
   }
   let out = [`fishc survey --rank: ${plural(r.repos.length, "repo")}, ${sized(files, lines)} read`];
-  for (const x of r.repos) out.push(`  ${x.dir}: ${sized(x.files, x.lines)}${x.unread.files > 0 ? `; ${sized(x.unread.files, x.unread.lines)} unread` : ""}`);
+  for (const x of r.repos) out.push(`  ${x.dir}: ${sized(x.files, x.lines)}${x.unread.files > 0 ? `; ${sized(x.unread.files, x.unread.lines)} unread` : ""}${x.apart.files > 0 ? `; ${sized(x.apart.files, x.apart.lines)} a port doesn't target` : ""}`);
   out.push("");
   for (const l of formatCurve(r.curve, planned)) out.push(l);
   const self: Ref<{ dir: string; curve: Curve } | undefined> = r.self;

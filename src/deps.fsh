@@ -178,11 +178,11 @@ const PLATFORMS = /(^|[-/@])(darwin|linux|win32|freebsd|android)-(x64|arm64|ia32
 
 // A dependency list's versions as written: one that isn't a string, as in `"odd": 1`, is passed
 // over where the list is read, rather than failing the whole parse.
-type Versions = { [name: string]: string | f64 | boolean | null };
+export type Versions = { [name: string]: string | f64 | boolean | null };
 
 // The fields of a package.json read here. Fish checks them as it parses; TypeScript doesn't, so
 // each is still checked where it is read.
-type PackageFields = {
+export type PackageFields = {
   dependencies?: Versions; devDependencies?: Versions; optionalDependencies?: Versions; gypfile?: boolean;
 };
 
@@ -197,7 +197,7 @@ function messageOf(e: Ref<unknown>, otherwise: string): string {
 // A package.json's fields, or why it can't be read. A file whose fields have other types than
 // these reads as having none of them.
 /** @throws {IoError} */
-function readPackage(path: string): PackageFields | string {
+export function readPackage(path: string): PackageFields | string {
   const text = readFileSync(path, "utf8").replace(/^\uFEFF/, "");
   try {
     const v: unknown = JSON.parse(text);

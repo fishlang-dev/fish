@@ -7,6 +7,7 @@ import { NODE_MODULES } from "./noderesolve.fsh";
 import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
+import { roleOf, roles, ROLES, targeted, type Placed, type Role } from "./roles.fsh";
 import { routeSites } from "./routes.fsh";
 import { TEST_RUNNERS } from "./suites.fsh";
 import { BUFFER_REFUSED, BUFFER_STATICS, STD_MODULES, stdModule } from "./std.fsh";
@@ -23,7 +24,14 @@ type Rule = { id: string; action: Action; title: string; feature?: string };
 // `module` names the Node built-in an import of one brings in.
 type Example = { file: string; line: usize; col: usize; note?: string; module?: string };
 export type RuleCount = { id: string; action: Action; title: string; feature?: string; count: usize; examples: Example[] };
+// Files and lines of one role, every file counted whether a port targets it or not.
+export type RoleCount = { files: usize; lines: usize };
+// Files a port doesn't target, by the role and the rule that placed them there.
+export type Apart = { role: Role; rule: string; files: string[]; lines: usize };
+// `version` is raised whenever the JSON report's shape changes; 2 added `roles` and `apart`.
+export const REPORT_VERSION: usize = 2;
 export type Report = {
+  version: usize;
   files: usize; lines: usize; unread: { files: usize; lines: usize }; score: f64;
   // None when less than half the lines could be read, since the score wouldn't speak for them.
   grade: string | null;
@@ -32,6 +40,8 @@ export type Report = {
   dependencies?: Dependencies;
   // The Node built-ins the project imports, the most used first, when it imports any.
   builtins?: Builtin[];
+  // Every file by role, and the files the grade leaves out because a port doesn't target them.
+  roles: Record<Role, RoleCount>; apart: Apart[];
 };
 // `files` counts the files where the module still waits, `used` every file using it: by import,
 // `require`, or the `Buffer` and `process` globals; `functions` what those files use of it, the
@@ -162,14 +172,24 @@ export function sources(dir: string, fish: boolean = false): string[] {
 
 // One file as surveyed: its non-blank lines, whether it could be read, and what it shows, in
 // source order.
-export type FileScan = { file: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[] };
+// `role` and `rule` say what part of the project it is and why.
+export type FileScan = { file: string; role: Role; rule: string; lines: usize; read: boolean; findings: [string, Example][]; uses: BuiltinUse[] };
 
 export function scanFiles(dir: string, fish: boolean = false): FileScan[] {
   let paths = sources(dir, fish);
   paths.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let scans: FileScan[] = [];
-  for (const path of paths) scans.push(scanFile(path, relative(dir, path)));
+  let placing = roles(dir);
+  for (const path of paths) {
+    const file = relative(dir, path);
+    scans.push(scanFile(path, file, roleOf(placing, file)));
+  }
   return scans;
+}
+
+// The files a port targets, the rest left out.
+export function targetedFiles(dir: string): FileScan[] {
+  return scanFiles(dir).filter((f) => targeted(f.role));
 }
 
 // What a failed read or parse says, or `otherwise` for what isn't an Error, as Fish's IoError isn't.
@@ -184,12 +204,14 @@ function example(file: string, src: string, offset: usize, module: string | unde
   return e;
 }
 
-function scanFile(path: string, file: string): FileScan {
+function scanFile(path: string, file: string, placed: Placed): FileScan {
+  const role = placed.role;
+  const rule = placed.rule;
   let src = "";
   try {
     src = readFileSync(path, "utf8").replace(/^﻿/, "");
   } catch (e) {
-    return { file, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]], uses: [] };
+    return { file, role, rule, lines: 0, read: false, findings: [["unreadable", { file, line: 1, col: 1, note: messageOf(e, "it can't be opened") }]], uses: [] };
   }
   let lines: usize = 0;
   for (const l of src.split("\n")) if (l.trim() !== "") lines++;
@@ -219,13 +241,13 @@ function scanFile(path: string, file: string): FileScan {
       col = at.col;
     }
     const note = e instanceof Error && e.name === "RangeError" ? "too deeply nested to read" : messageOf(e, "it can't be read");
-    return { file, lines, read: false, findings: [["parse", { file, line, col, note }]], uses: [] };
+    return { file, role, rule, lines, read: false, findings: [["parse", { file, line, col, note }]], uses: [] };
   }
   findings.sort((a, b) => {
     const byLine = (a[1].line as i64) - (b[1].line as i64);
     return byLine !== 0 ? byLine : (a[1].col as i64) - (b[1].col as i64);
   });
-  return { file, lines, read: true, findings, uses };
+  return { file, role, rule, lines, read: true, findings, uses };
 }
 
 // The planned Fish features a file waits on, by title; a file the parser can't read waits on
@@ -268,7 +290,7 @@ const BUILTINS = new Map<string, Equivalent>([
   // as `http`, and `tls` Node's own connect and its sockets with events.
   ["https", PLANNED("node:http server shim")], ["tls", PLANNED("node:tls")], ["http2", PLANNED("node:http server shim")], ["child_process", STD("std:child_process, for spawnSync, execFileSync and execSync")],
   ["events", PLANNED("EventTarget and EventEmitter")], ["url", STD("std:url, for fileURLToPath, pathToFileURL, domainToASCII and domainToUnicode")], ["punycode", STD("std:text's domainToASCII and domainToUnicode")], ["querystring", PLANNED("node:querystring")],
-  ["os", STD("std:os, for hostname, tmpdir, homedir, platform, arch, type, release, availableParallelism, cpus, totalmem, freemem, uptime, userInfo, constants, devNull, EOL, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, as globals")],
+  ["os", STD("std:os, for hostname, tmpdir, homedir, platform, arch, type, release, availableParallelism, cpus, totalmem, freemem, uptime, userInfo, constants, devNull, EOL, endianness and loadavg")], ["zlib", STD("std:zlib, for gzipSync, gunzipSync, deflateSync, inflateSync, deflateRawSync, inflateRawSync, unzipSync, brotliCompressSync and brotliDecompressSync, and those nine as promises, and crc32")], ["stream", STD("ReadableStream and WritableStream, and CompressionStream, DecompressionStream, TextEncoderStream and TextDecoderStream through pipeThrough, as globals")],
   ["buffer", STD("Buffer, for from, alloc, allocUnsafe, concat, byteLength, compare, equals, toString, indexOf and includes of text, write, copy, swap16, swap32 and swap64, and the fixed-width read and write methods")], ["assert", STD("std:assert, for the default export and ok")], ["timers", STD("the setTimeout and setInterval globals")],
   // `dns` isn't here: connect and fetch look host names up, but no plan item gives `dns.lookup`.
   // `buffer` is the Buffer global; its methods std lacks, such as `readUIntBE`, are found by name.
@@ -302,7 +324,24 @@ function features(): Map<string, string> {
 type Found = { count: usize; examples: Example[] };
 
 export function survey(dir: string): Report {
-  const scans = scanFiles(dir);
+  let scans: FileScan[] = [];
+  let counted = noRoles();
+  let apart = new Map<string, Apart>();
+  let every = scanFiles(dir);
+  while (every.length > 0) {
+    const f = every.shift()!;
+    tallyRole(counted, f.role, f.lines);
+    if (targeted(f.role)) {
+      scans.push(f);
+      continue;
+    }
+    const key = `${f.role} ${f.rule}`;
+    const had = apart.get(key);
+    let a: Apart = had !== undefined ? had : { role: f.role, rule: f.rule, files: [], lines: 0 };
+    a.files.push(f.file);
+    a.lines += f.lines;
+    apart.set(key, a);
+  }
   let found = new Map<string, Found>();
   let lines: usize = 0;
   let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
@@ -328,7 +367,19 @@ export function survey(dir: string): Report {
   let result = report(scans.length, lines, unread, all);
   if (deps !== undefined) result.dependencies = deps;
   if (builtins.length > 0) result.builtins = builtins;
+  result.roles = counted;
+  for (const a of apart.values()) result.apart.push(a.clone());
+  result.apart.sort((a, b) => (a.lines !== b.lines ? (b.lines as i64) - (a.lines as i64) : a.rule < b.rule ? -1 : 1));
   return result;
+}
+
+function tallyRole(counted: Mut<Record<Role, RoleCount>>, role: Role, lines: usize) {
+  switch (role) {
+    case "backend": counted.backend.files++; counted.backend.lines += lines; break;
+    case "frontend": counted.frontend.files++; counted.frontend.lines += lines; break;
+    case "tests": counted.tests.files++; counted.tests.lines += lines; break;
+    case "scripts": counted.scripts.files++; counted.scripts.lines += lines; break;
+  }
 }
 
 // Each Node built-in used, with how many files use it, in how many it waits, what of it they use
@@ -390,11 +441,11 @@ function builtinsOf(scans: Ref<FileScan[]>): Builtin[] {
 export type Blocker = { name: string; count: usize };
 export type Readiness = { file: string; lines: usize; read: boolean; rewrites: usize; blockers: Blocker[] };
 
-// Every file under `dir` by where to start a port: those waiting on nothing first, fewest rewrites
+// Every file under `dir` a port targets, by where to start: those waiting on nothing first, fewest rewrites
 // first, then those with fewest things to wait on, and of those the fewest found.
 export function readiness(dir: string): Readiness[] {
   let out: Readiness[] = [];
-  for (const f of scanFiles(dir)) {
+  for (const f of targetedFiles(dir)) {
     let counts = new Map<string, usize>();
     let rewrites: usize = 0;
     for (const [id, example] of f.findings) {
@@ -484,7 +535,11 @@ function report(files: usize, lines: usize, unread: { files: usize; lines: usize
   }
   rules.sort(byCount);
   waiting.sort(byCount);
-  return { files, lines, unread, score, grade: graded ? grade(score) : null, counts, rules, waiting };
+  return { version: REPORT_VERSION, files, lines, unread, score, grade: graded ? grade(score) : null, counts, rules, waiting, roles: noRoles(), apart: [] };
+}
+
+function noRoles(): Record<Role, RoleCount> {
+  return { backend: { files: 0, lines: 0 }, frontend: { files: 0, lines: 0 }, tests: { files: 0, lines: 0 }, scripts: { files: 0, lines: 0 } };
 }
 
 function byCount(a: Ref<RuleCount>, b: Ref<RuleCount>): i64 {
@@ -1304,6 +1359,14 @@ export function formatReport(r: Ref<Report>): string {
     `  auto-fix: ${r.counts.auto}`,
   ];
   if (r.unread.files > 0) lines.push(`  unread:   ${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")}), not in the score`);
+  const byRole = rolesText(r);
+  if (byRole !== "") lines.push(`  roles:    ${byRole}`);
+  if (r.apart.length > 0) {
+    lines.push("");
+    lines.push("not graded, since a port doesn't target them");
+    for (const a of r.apart) lines.push(`  ${a.role.padEnd(9)}${plural(a.files.length, "file").padStart(10)} (${plural(a.lines, "line")})  ${a.rule}
+         e.g. ${a.files[0]!}`);
+  }
   const deps: Ref<Dependencies | undefined> = r.dependencies;
   if (deps !== undefined) for (const l of formatDependencies(deps)) lines.push(l);
   const builtins: Ref<Builtin[] | undefined> = r.builtins;
@@ -1326,6 +1389,23 @@ export function formatReport(r: Ref<Report>): string {
     for (const l of waiting) lines.push(l);
   }
   return lines.join("\n");
+}
+
+// Each role holding files, as in "backend 12 files, tests 3 files".
+function rolesText(r: Ref<Report>): string {
+  let parts: string[] = [];
+  for (const role of ROLES) {
+    const n = roleCount(r, role);
+    if (n.files > 0) parts.push(`${role} ${plural(n.files, "file")}`);
+  }
+  return parts.join(", ");
+}
+
+function roleCount(r: Ref<Report>, role: Role): RoleCount {
+  if (role === "backend") return { files: r.roles.backend.files, lines: r.roles.backend.lines };
+  if (role === "frontend") return { files: r.roles.frontend.files, lines: r.roles.frontend.lines };
+  if (role === "tests") return { files: r.roles.tests.files, lines: r.roles.tests.lines };
+  return { files: r.roles.scripts.files, lines: r.roles.scripts.lines };
 }
 
 // Text safe in a Markdown table cell: a pipe would end the cell, a line break the row, and `<`
@@ -1368,8 +1448,14 @@ export function formatReportMarkdown(r: Ref<Report>): string {
     : `**No grade**: only ${share}% of the lines could be read`;
   let counts = [["rejected", `${r.counts.reject}`], ["guided", `${r.counts.guided}`], ["auto-fix", `${r.counts.auto}`]];
   if (r.unread.files > 0) counts.push(["unread, not in the score", `${plural(r.unread.files, "file")} (${plural(r.unread.lines, "line")})`]);
+  const byRole = rolesText(r);
+  if (byRole !== "") counts.push(["files by role", byRole]);
   let lines = [`### fishc survey: ${plural(r.files, "file")}, ${plural(r.lines, "line")} read`, "", verdict, ""];
   for (const l of table("construct| count", counts)) lines.push(l);
+  if (r.apart.length > 0) {
+    const rows = r.apart.map((a) => [`${a.role}`, `${a.files.length}`, `${a.lines}`, cell(a.rule), `\`${cell(a.files[0]!)}\``]);
+    section(lines, "Not graded, since a port doesn't target them", table("role| files| lines|rule|e.g.", rows));
+  }
   const deps: Ref<Dependencies | undefined> = r.dependencies;
   if (deps !== undefined) {
     let body: string[] = [];

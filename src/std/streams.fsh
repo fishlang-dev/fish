@@ -10,9 +10,9 @@ type ReadableStreamReadResult<T> = { done: true } | { done: false; value: T };
 // argument inside an alias or a shared inside a shared isn't carried into a generic class's
 // instances.
 class ReadableStream<T> {
-  // For a branch tee() made, the error its source failed with, which a read of the branch throws
-  // too: kept beside the state, not in it, so the branch's generator holds no handle to its own
-  // stream.
+  // For a branch tee() made, or the stream pipeThrough gave, the error its source failed with,
+  // which a read of this stream throws too: kept beside the state, not in it, so the generator
+  // holds no handle to its own stream.
   private teeFailure: shared<{ failed: Lock<string[]> }>[] = [];
   private state: shared<{ source: Lock<Dyn<AsyncGenerator<T>>[]>; locked: Atomic<i64>; items: Lock<T[]>; closed: Atomic<i64>; failure: Lock<Error[]>; cancel: Lock<((reason: string) => void)[]>; wake: Lock<Channel<boolean>[]>; unread: Atomic<i64> }>;
 
@@ -104,6 +104,12 @@ class ReadableStream<T> {
     this.state.locked.store(0);
   }
 
+  // A controller of the stream, which a transform stream's writable side feeds it through: only
+  // for a stream made from an underlying source, whose generator reads what is queued.
+  __controller(): ReadableStreamDefaultController<T> {
+    return new ReadableStreamDefaultController<T>(this.state.clone());
+  }
+
   // What 'for await' over the stream reads, which locks it for good: the generator itself. A
   // loop can't catch, so reading a locked stream this way panics, where JavaScript throws.
   __values(): Dyn<AsyncGenerator<T>> {
@@ -139,17 +145,33 @@ class ReadableStream<T> {
   pipeThrough<U>(pair: { writable: WritableStream<T>; readable: ReadableStream<U> }): ReadableStream<U> {
     const writable = pair.writable;
     const readable = pair.readable;
-    return ReadableStream.from<U>(__streamThrough<T, U>(this.__handle(), writable, readable));
+    const failure = shared<{ failed: Lock<string[]> }>({ failed: new Lock<string[]>([]) });
+    let through = ReadableStream.from<U>(__streamThrough<T, U>(this.__handle(), writable, readable, failure.clone()));
+    through.teeFailure.push(failure);
+    return through;
   }
 }
 
 async function* __streamNone<T>(): AsyncGenerator<T> {}
 
 // The readable side of a pair, with the pipe into its writable side started on the first read,
-// where a task can be spawned.
-async function* __streamThrough<T, U>(from: ReadableStream<T>, to: WritableStream<T>, out: ReadableStream<U>): AsyncGenerator<U> {
+// where a task can be spawned. A generator a stream holds can't throw, so the error the readable
+// side fails with is kept where a read of the stream pipeThrough gave looks for it.
+async function* __streamThrough<T, U>(from: ReadableStream<T>, to: WritableStream<T>, out: ReadableStream<U>, failure: shared<{ failed: Lock<string[]> }>): AsyncGenerator<U> {
   const _piping = spawn(__streamPiped<T>(from, to));
-  for await (const x of out) yield x;
+  while (true) {
+    try {
+      const r = await __streamRead<U>(out);
+      if (r.done === true) return;
+      yield r.value;
+    } catch (e) {
+      const message = e.message.clone();
+      failure.failed.update((f) => {
+        if (f.length === 0) f.push(message);
+      });
+      return;
+    }
+  }
 }
 
 // A pipe run for its effect: its failure has already aborted the destination.

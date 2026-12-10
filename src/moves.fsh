@@ -207,6 +207,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   arms = new Map<usize, [Consumer | undefined, boolean]>();
   // The pass each enclosing loop is on.
   passes = new Map<usize, usize>();
+  // Each loop checked so far, by id: its span and the keyword a message names it by.
+  loopHeads = new Map<usize, { start: usize; end: usize; shown: string }>();
   last: Map<LocalId, f64>;
   byId = new Map<usize, LocalId>();
   // What `this` keeps stays held to the end of the body, and after it.
@@ -770,6 +772,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     const bodyFirst = s.kind === "doWhile";
     const entry = join(this.state, null);
     let back: State = null;
+    const shown = s.kind === "forOf" ? "for...of" : s.kind === "doWhile" ? "do...while" : s.kind === "while" ? "while" : "for";
+    this.loopHeads.set(s.id, { start: s.start, end: s.end, shown });
     for (let pass: usize = 0; ; pass++) {
       this.passes.set(s.id, pass);
       this.state = join(entry, back);
@@ -1103,7 +1107,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (consume !== undefined && this.element(cx, e) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) throw this.elementMove(cx, e, cx.instance.types.get(e)!);
         // An element read through '?.' is moved out only as a plain index moves one: by a clone.
         if (consume !== undefined && base !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
-          throw new CompileError("E0801", `moving '${this.text(cx, e)}' out through '?.' is not supported yet, since an element is moved out of an array only as a clone; check for null first, then clone the element`, e.start, e.end);
+          throw catalogued("E0801", "moves.optionalChainElement", [this.text(cx, e)], e.start, e.end);
         }
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
@@ -2222,6 +2226,19 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       if (keeper !== undefined) {
         const end = keeper.at as usize;
         out.notes.push(noted("moves.stillUsedHere", [cx.tables.arenas.localOf(keeper.id).name, lent], end - 1, end));
+      }
+    }
+    // A loan made on an earlier pass names the innermost loop that brought it round again.
+    if (earlier !== "") {
+      let around: { start: usize; end: usize; shown: string } | undefined = undefined;
+      for (const [id, p] of this.passes) {
+        const head = this.loopHeads.get(id);
+        if (p === 0 || head === undefined || head.start > loan.start || head.end < loan.end || head.start > use.start) continue;
+        if (around === undefined || head.start > around.start) around = { start: head.start, end: head.end, shown: head.shown };
+      }
+      if (around !== undefined) {
+        const keyword: usize = around.shown === "do...while" ? 2 : around.shown === "while" ? 5 : 3;
+        out.notes.push(noted("moves.lentIntoNextIteration", [around.shown, lent], around.start, around.start + keyword));
       }
     }
     throw out;

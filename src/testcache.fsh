@@ -85,11 +85,9 @@ export function parseShard(text: string): { index: usize; count: usize } | undef
   return index <= count ? { index, count } : undefined;
 }
 
-// The files of shard `index` of `count`, in their given order. `keys` names each file as `times`
-// does. Heaviest first, each file goes to the lightest shard, the lowest on a tie; a file's weight
-// is its stored time, the mean of the stored ones when it has none, or 1 for all when none has one.
-// Every job given the same files and times picks the same slices.
-export function shardOf(files: Ref<string[]>, keys: Ref<string[]>, index: usize, count: usize, times: Ref<Map<string, f64>>): string[] {
+// Each of `keys`' weight: its stored time, the mean of the stored ones when it has none, or 1 for
+// all when none has one.
+function weightsOf(keys: Ref<string[]>, times: Ref<Map<string, f64>>): f64[] {
   let sum: f64 = 0;
   let known: usize = 0;
   for (const k of keys) {
@@ -101,16 +99,36 @@ export function shardOf(files: Ref<string[]>, keys: Ref<string[]>, index: usize,
   }
   const fallback: f64 = known === 0 ? 1 : sum / (known as f64);
   let weights: f64[] = [];
+  for (const k of keys) weights.push(known === 0 ? 1 : times.get(k) ?? fallback);
+  return weights;
+}
+
+// The indexes of `keys` heaviest first by `weights`, by key on a tie, then in their given order.
+function heaviestFirst(keys: Ref<string[]>, weights: Ref<f64[]>): usize[] {
   let order: usize[] = [];
-  for (let i: usize = 0; i < keys.length; i++) {
-    weights.push(known === 0 ? 1 : times.get(keys[i]!) ?? fallback);
-    order.push(i);
-  }
-  order.sort((a, b) => (weights[a]! !== weights[b]! ? (weights[b]! > weights[a]! ? 1 : -1) : keys[a]! < keys[b]! ? -1 : keys[a]! > keys[b]! ? 1 : 0));
+  for (let i: usize = 0; i < keys.length; i++) order.push(i);
+  order.sort((a, b) => (weights[a]! !== weights[b]! ? (weights[b]! > weights[a]! ? 1 : -1) : keys[a]! !== keys[b]! ? (keys[a]! < keys[b]! ? -1 : 1) : a < b ? -1 : a > b ? 1 : 0));
+  return order;
+}
+
+// The order to start a run's tests in, by index, `keys` naming each test's file as `times` does:
+// the tests of the file that took longest in the last full run first, so a slow file doesn't start
+// last and run alone at the end, each file's tests in their given order. A file is weighed as
+// `shardOf` weighs it.
+export function slowestFirst(keys: Ref<string[]>, times: Ref<Map<string, f64>>): usize[] {
+  return heaviestFirst(keys, weightsOf(keys, times));
+}
+
+// The files of shard `index` of `count`, in their given order. `keys` names each file as `times`
+// does. Heaviest first, each file goes to the lightest shard, the lowest on a tie; a file's weight
+// is its stored time, the mean of the stored ones when it has none, or 1 for all when none has one.
+// Every job given the same files and times picks the same slices.
+export function shardOf(files: Ref<string[]>, keys: Ref<string[]>, index: usize, count: usize, times: Ref<Map<string, f64>>): string[] {
+  const weights = weightsOf(keys, times);
   let loads: f64[] = [];
   for (let s: usize = 0; s < count; s++) loads.push(0);
   let picked = new Set<usize>();
-  for (const i of order) {
+  for (const i of heaviestFirst(keys, weights)) {
     let lightest: usize = 0;
     for (let s: usize = 1; s < count; s++) if (loads[s]! < loads[lightest]!) lightest = s;
     loads[lightest] = loads[lightest]! + weights[i]!;

@@ -488,7 +488,7 @@ export class Destructuring<X extends CheckerHost, H extends BodyHost<X>> {
         const index: Expr = { id: nextId(this.host.cx.tables.ids), kind: "int", value: BigInt(i), ...at };
         const object = this.partFrom(source, indexes, held, at);
         // With a default, a missing element is the default rather than a panic.
-        if (p.kind === "default" && !copies) throw new CompileError("E0801", "defaults in array patterns over borrowed elements that don't copy are not supported yet", p.start, p.end);
+        if (p.kind === "default" && !copies) throw unsupported("unsupported.defaultsInArrayPatternsOverBorrowed", p);
         if (p.kind === "default") {
           const read: Expr = { id: nextId(this.host.cx.tables.ids), kind: "binary", op: "??", left: { id: nextId(this.host.cx.tables.ids), kind: "call", callee: { id: nextId(this.host.cx.tables.ids), kind: "member", object, name: "at", optional: false, ...at }, args: [index], typeArgs: [], optional: false, ...at }, right: cloneExpr(p.value), ...at };
           parts.push([clonePattern(p.target), read, element]);

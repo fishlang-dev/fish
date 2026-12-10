@@ -10,6 +10,7 @@ import type { Stmt } from "./parser.fsh";
 import { liftBenches, stripBenches } from "./benches.fsh";
 import { liftFuzz, stripFuzz } from "./fuzz.fsh";
 import { liftTests, stripTests } from "./tests.fsh";
+import { topologyFileOf } from "./topology.fsh";
 
 // Checks the program whose entry is `file`, with text `src`, without building it, its package's
 // tests included. The file may be one another imports, so it needs no `main`. `read` reads the
@@ -19,6 +20,7 @@ export function analyze(session: Session, src: string, file: string, read?: (pat
   let compilation = newCompilation(session);
   compilation.sql = sqlSchemaOf(file);
   compilation.css = stylesheetOf(file);
+  compilation.topology = topologyFileOf(file);
   let loaded = load(compilation, file, src, read);
   let program: Stmt[] = [];
   try {

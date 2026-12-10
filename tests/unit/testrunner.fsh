@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { usageOf } from "../../src/commands.fsh";
-import { parseShard, shardOf } from "../../src/testcache.fsh";
+import { parseShard, shardOf, slowestFirst } from "../../src/testcache.fsh";
 import { expectedErrorsIn, withoutExpected } from "../../src/tests.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
@@ -743,6 +743,17 @@ test("--shard slices files by stored time where known and by file otherwise, eac
   same(JSON.stringify([shardOf(files, files, 1, 2, times), shardOf(files, files, 2, 2, times)]), '[["a.fsh"],["b.fsh","c.fsh","d.fsh","e.fsh"]]', "by time, e.fsh at the mean");
   same(JSON.stringify(shardOf(files, files, 6, 6, none)), "[]", "a shard past the files");
   same(JSON.stringify([parseShard("2/4"), parseShard("0/4"), parseShard("5/4"), parseShard("2"), parseShard("a/b")]), '[{"count":4,"index":2},null,null,null,null]', "parsed");
+});
+
+test("a run starts the tests of its slowest files first, each file's tests in order", () => {
+  const keys = ["a.fsh", "a.fsh", "b.fsh", "c.fsh", "c.fsh", "d.fsh"];
+  let none = new Map<string, f64>();
+  same(JSON.stringify(slowestFirst(keys, none)), "[0,1,2,3,4,5]", "no times kept");
+  let times = new Map<string, f64>();
+  times.set("a.fsh", 10);
+  times.set("b.fsh", 5);
+  times.set("c.fsh", 300);
+  same(JSON.stringify(slowestFirst(keys, times)), "[3,4,5,0,1,2]", "by time, d.fsh at the mean");
 });
 
 test("fishc test --shard runs one slice of the test files and refuses a malformed one", () => {

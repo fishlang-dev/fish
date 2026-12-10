@@ -479,6 +479,7 @@ function main() {
 }
 // expect: b
 // panic: index out of bounds: the len is 2 but the index is 2
+// spec: errors.panic normative
 // case: string_index_type
 function main() {
   const s = "ab";

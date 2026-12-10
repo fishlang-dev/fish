@@ -111,6 +111,7 @@ export const RUNTIME = [
   "declare void @fsh_rt_panic_bounds(ptr, i64, i64) noreturn cold",
   "declare void @fsh_rt_panic_index(ptr, i64, i64) noreturn cold",
   "declare void @fsh_rt_panic_assert(ptr, ptr) noreturn cold",
+  "declare void @fsh_rt_panic_power(ptr, ptr, i64, ptr, ptr) noreturn cold",
   "declare void @fsh_rt_panic_rust(ptr, ptr) noreturn cold",
   "declare void @fsh_rt_rust_dropped(ptr, ptr)",
   "declare i32 @__gcc_personality_v0(...)",

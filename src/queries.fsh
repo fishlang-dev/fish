@@ -23,6 +23,7 @@ import { liftBenches } from "./benches.fsh";
 import { liftFuzz } from "./fuzz.fsh";
 import { liftTests } from "./tests.fsh";
 import { FILE_SPAN } from "./program.fsh";
+import { topologyFileOf } from "./topology.fsh";
 
 // What one program is checked with: everything a check of it needs that is not the check itself.
 // A kept check is passed in and handed back rather than held here, since it is an owned value
@@ -132,6 +133,7 @@ function preparedFrom(session: Session, file: string, looked: Mut<string[]>, man
   // So does the schema `sql` templates are checked against.
   if (compilation.sql !== undefined) contents.set(compilation.sql!.path, textIn(open, compilation.sql!.path));
   if (compilation.css !== undefined) contents.set(compilation.css!.path, textIn(open, compilation.css!.path));
+  if (compilation.topology !== undefined) contents.set(compilation.topology!.path, compilation.topology!.text);
   // std:build's text is made from the build's target and flags rather than read, and std:i18n's
   // from whichever locale files there are, so each keys too.
   let entry = file;
@@ -336,6 +338,7 @@ function loadedFrom(compilation: Mut<Compilation>, file: string, src: string, lo
   compilation.reads = readsOf(file);
   compilation.sql = schemaFile(file, held);
   compilation.css = schemaFile(file, held, true);
+  compilation.topology = topologyFileOf(file);
   try {
     return load(compilation, file, src, move (path): string | undefined => {
       let out = held.get(resolve(path));

@@ -1455,3 +1455,49 @@ test("route registrations on Hono, Express and Fastify apps are counted", () => 
   countsAre(`import Fastify from "fastify";\nfunction make() {\n  const f = Fastify({ logger: true });\n  f.get("/", async () => ({ ok: true }));\n}\n`, ["routes: 1"]);
   countsAre(`function make(app: App) {\n  app.get("/", h);\n}\n`, []);
 });
+
+test("each file is sorted by role, and the grade and the ranking leave out what a port doesn't target", () => {
+  const dir = project([
+    ["package.json", `{"dependencies":{"express":"^4.0.0","react":"^18.0.0"}}`],
+    ["src/app.ts", "export function main(): void {\n  console.log(1);\n}\n"],
+    ["src/view.tsx", "export const v = 1;\n"],
+    ["src/app.test.ts", "var t = 1;\n"],
+    ["scripts/seed.ts", "var s = 1;\n"],
+    ["vite.config.ts", "export const c = 1;\n"],
+    ["client/main.ts", "var a = 1;\nvar b = 2;\n"],
+    ["web/package.json", `{"dependencies":{"vue":"^3.0.0"}}`],
+    ["web/src/page.ts", "var p = 1;\n"],
+  ]);
+  list(scanFiles(dir).map((f) => `${f.file} ${f.role}: ${f.rule}`), [
+    "client/main.ts frontend: the folder 'client/'",
+    "scripts/seed.ts scripts: the folder 'scripts/'",
+    "src/app.test.ts tests: the name 'app.test.ts'",
+    "src/app.ts backend: package.json depends on 'express'",
+    "src/view.tsx frontend: a .tsx file in a package depending on 'react'",
+    "vite.config.ts scripts: the name 'vite.config.ts', a tool's configuration",
+    "web/src/page.ts frontend: web/package.json depends on 'vue'",
+  ], "the roles");
+  const r = survey(dir);
+  same(`${r.version} ${r.files}`, "2 4", "the version and the files graded");
+  same(`${r.roles.backend.files} ${r.roles.frontend.files} ${r.roles.tests.files} ${r.roles.scripts.files}`, "1 3 1 2", "the files by role");
+  list(r.apart.map((a) => `${a.role} ${a.files.join(",")} ${a.lines}: ${a.rule}`), [
+    "frontend client/main.ts 2: the folder 'client/'",
+    "frontend src/view.tsx 1: a .tsx file in a package depending on 'react'",
+    "frontend web/src/page.ts 1: web/package.json depends on 'vue'",
+  ], "the files apart");
+  const text = formatReport(r);
+  assert(text.includes("  roles:    backend 1 file, frontend 3 files, tests 1 file, scripts 2 files"), text);
+  assert(text.includes("not graded, since a port doesn't target them\n  frontend    1 file (2 lines)  the folder 'client/'\n         e.g. client/main.ts"), text);
+  assert(formatReportMarkdown(r).includes("#### Not graded, since a port doesn't target them"), formatReportMarkdown(r));
+  assert(!readiness(dir).some((f) => f.file.startsWith("client/")), "--files lists a frontend file");
+  const ranked = rank([dir]);
+  same(`${ranked.repos[0]!.files} ${ranked.repos[0]!.apart.files} ${ranked.repos[0]!.apart.lines}`, "4 3 4", "the ranking's files and those apart");
+  done(dir);
+  const browser = project([["tsconfig.json", `{ "compilerOptions": { "lib": ["ES2022", "DOM"] } }`], ["a.ts", "var a = 1;\n"]]);
+  same(scanFiles(browser)[0]!.rule, "tsconfig.json gives lib 'dom'", "a browser tsconfig");
+  same(`${survey(browser).files}`, "0", "the files graded");
+  done(browser);
+  const node = project([["tsconfig.json", `{ "compilerOptions": { "lib": ["ES2022"] } }`], ["a.ts", "var a = 1;\n"]]);
+  same(`${scanFiles(node)[0]!.role}: ${scanFiles(node)[0]!.rule}`, "backend: tsconfig.json gives a lib without 'dom'", "a Node tsconfig");
+  done(node);
+});

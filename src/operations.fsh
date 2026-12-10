@@ -607,7 +607,7 @@ export class Operations<C extends Context> {
       return this.ctx.typeOf(made);
     }
     if (op === "=" && this.shrinking(e)) {
-      if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "setting an array's 'length' gives no value to use, so write it as a statement of its own", e.start, e.end);
+      if (this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E0801", "expr.lengthWriteStatement", [], e.start, e.end);
       const place = this.expecting().bare(e.target) as Extract<Expr, { kind: "member" }>;
       const call = this.builtins().typedCall("array truncate", [cloneExpr(place.object), cloneExpr(e.value)], { start: e.start, end: e.end });
       const made = this.expecting().become(e, call);

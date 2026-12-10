@@ -2,7 +2,7 @@
 // checks it against the expectations its comments state.
 //   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>]
 //                               [--fail-fast] [--no-retry] [--slowest [<n>]] [--no-cache]
-//                               [--update] [<pattern>]
+//                               [--update] [--spec] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -70,6 +70,12 @@
 // program that no longer hold from what it printed, writes them back, a case in its place in its
 // file, and prints each change; a program it can't update says why (`tests/goldenupdate.fsh`).
 // Nothing is run a second time.
+//
+// `--spec` runs only the programs with a `// spec:` line, the conformance cases of the language
+// specification under docs/spec, and checks what any compiler must give: a stated error means the
+// build fails, a stated panic means exit 101 (or SIGABRT under `mode: abort`), and stdout and the
+// exit status are as stated. The wording of messages, warnings, notes, leak reports and allocation
+// counts are fishc's own and go unchecked. `scripts/spec.fsh` runs this and scores it.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -263,7 +269,7 @@ function notesVerdict(src: string, notes: Ref<string[]>): string {
 }
 
 // Why a program's outcome doesn't meet what its comments state, or "" when it does.
-function verdict(p: Program, run: Outcome): string {
+function verdict(p: Program, run: Outcome, spec: boolean): string {
   const src = p.src;
   const errors = directive(src, "error");
   const panics = directive(src, "panic");
@@ -272,6 +278,7 @@ function verdict(p: Program, run: Outcome): string {
   const warned = directive(src, "warning");
   if (run.failed) {
     if (errors.length === 0) return run.printed;
+    if (spec) return "";
     const stated = directive(src, "errors");
     const counted = stated.length > 0 ? (parseInt(stated[0]!) ?? 1) : 1;
     const got = errorCount(run.printed);
@@ -282,6 +289,7 @@ function verdict(p: Program, run: Outcome): string {
   }
   if (errors.length > 0) return `expected an error containing '${errors[0]!}', but it built`;
   if (src.includes("// mode: parse")) return "";
+  if (spec) return outcomeVerdict(p, run);
   const all = run.warnings.join("\n");
   for (const text of warned) if (!all.includes(text)) return `expected a warning containing '${text}', got:\n${all}`;
   if (warned.length > 0) for (const w of run.warnings) if (!warned.some((text) => w.includes(text))) return `an unexpected warning:\n${w}`;
@@ -309,8 +317,25 @@ function verdict(p: Program, run: Outcome): string {
   return counted === stated ? "" : counted < 0 ? `expected ${stated} allocation(s) from main, but the runtime reported none:\n${run.stderr}` : `expected ${stated} allocation(s) from main, got ${counted}`;
 }
 
+// What `--spec` checks of a program that built: whether it finished in time, its stdout, and how
+// it exited.
+function outcomeVerdict(p: Ref<Program>, run: Ref<Outcome>): string {
+  const src = p.src;
+  if (src.includes("// mode: llvm")) return "";
+  if (run.timedOut) return `it ran past ${limit(p) / 1000} seconds and was killed`;
+  let expected = "";
+  for (const line of directive(src, "expect")) expected += line + "\n";
+  if (run.stdout !== expected) return `stdout differs:\n--- expected\n${expected}--- got\n${run.stdout}--- stderr\n${run.stderr}`;
+  const panics = directive(src, "panic").length > 0;
+  if (panics && src.includes("// mode: abort")) return run.signal === "SIGABRT" ? "" : `expected SIGABRT, got ${run.signal === "" ? `exit ${run.exitCode}` : run.signal}`;
+  const exit = directive(src, "exit");
+  const want = exit.length > 0 ? (parseInt(exit[0]!) ?? 0) : panics ? 101 : directive(src, "fails").length > 0 ? 1 : 0;
+  if (run.signal !== "") return `expected exit ${want}, got ${run.signal}:\n${run.stderr}`;
+  return run.exitCode === want ? "" : `expected exit ${want}, got ${run.exitCode}:\n${run.stderr}`;
+}
+
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; update: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; update: boolean; spec: boolean; stop: Atomic<i64>; started: Atomic<i64> };
 
 // A program's place in the queue and how long it took, in milliseconds.
 type Timed = { at: i64; ms: f64 };
@@ -337,13 +362,13 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     q.started.add(1);
     const p = q.programs[i as usize]!.clone();
     const began = performance.now();
-    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache);
+    const seen = await checked(q.fishc, q.tmp, p.clone(), q.wine, q.cache, q.spec);
     let why = seen.why;
     times.push({ at: i, ms: performance.now() - began });
     if (why !== "" && q.update && p.problem === "") {
       const r = rewritten(p.src, seen.run);
       if (r.problem === "" && r.changes.length > 0) {
-        const still = verdict({ ...p.clone(), src: r.src.clone() }, seen.run.clone());
+        const still = verdict({ ...p.clone(), src: r.src.clone() }, seen.run.clone(), false);
         updates.push({ at: i, src: r.src, changes: r.changes, still });
         if (still !== "") failed.push(i);
         continue;
@@ -361,7 +386,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
 // Why a program fails, or "" when it passes, and what its run gave.
 type Checked = { why: string; run: Outcome };
 
-async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string): Promise<Checked> {
+async function checked(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<Checked> {
   if (p.problem !== "") return { why: p.problem, run: nothing() };
   const timing = timeoutProblem(p.src);
   if (timing !== "") return { why: timing, run: nothing() };
@@ -370,12 +395,12 @@ async function checked(fishc: string, tmp: string, p: Program, wine: string, cac
   const allocs = allocsProblem(p.src);
   if (allocs !== "") return { why: allocs, run: nothing() };
   const run = await outcome(fishc, tmp, p.clone(), wine, cache);
-  return { why: verdict(p.clone(), run.clone()), run };
+  return { why: verdict(p.clone(), run.clone(), spec), run };
 }
 
 // Why a program fails, or "" when it passes.
-async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string): Promise<string> {
-  const seen = await checked(fishc, tmp, p, wine, cache);
+async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string, spec: boolean): Promise<string> {
+  const seen = await checked(fishc, tmp, p, wine, cache, spec);
   return seen.why;
 }
 
@@ -401,6 +426,7 @@ async function main(): Promise<void> throws IoError {
   let slowest = 0;
   let caching = true;
   let update = false;
+  let spec = false;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -412,6 +438,7 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--no-retry") retry = false;
     else if (a === "--no-cache") caching = false;
     else if (a === "--update") update = true;
+    else if (a === "--spec") spec = true;
     else if (a === "--slowest") {
       slowest = 10;
       if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
@@ -428,7 +455,7 @@ async function main(): Promise<void> throws IoError {
   let programs: Program[] = [];
   let entries = readdirSync(dir).filter((f) => f.endsWith(".fsh") || existsSync(join(dir, f, "main.fsh")));
   entries.sort();
-  for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern)) programs.push(p.clone());
+  for (const entry of entries) for (const p of programsOf(dir, tmp, entry)) if (p.name.includes(pattern) && (!spec || directive(p.src, "spec").length > 0)) programs.push(p.clone());
   if (list) {
     for (const p of programs) console.log(p.name);
     return;
@@ -452,7 +479,7 @@ async function main(): Promise<void> throws IoError {
   }
   const started = performance.now();
   const total = programs.length as i64;
-  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, stop: new Atomic(0), started: new Atomic(0) });
+  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, update, spec, stop: new Atomic(0), started: new Atomic(0) });
   let workers: JoinHandle<Seen>[] = [];
   for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
   let again: i64[] = [];
@@ -480,7 +507,7 @@ async function main(): Promise<void> throws IoError {
     for (const i of again) {
       const p = programs[i as usize]!.clone();
       if (p.problem !== "") continue;
-      const why = await failure(fishc, tmp, p.clone(), wine, cache);
+      const why = await failure(fishc, tmp, p.clone(), wine, cache, spec);
       if (why === "") {
         failed--;
         second++;

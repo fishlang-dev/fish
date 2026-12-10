@@ -1,3 +1,5 @@
+import { liftsExplained } from "./lifts.fsh";
+
 // Every diagnostic's code, as 'fishc explain' looks it up. A code names a kind of error, not one
 // place that raises it, and keeps its meaning once given: new kinds take new numbers. Numbered
 // by area:
@@ -746,6 +748,7 @@ function main() {
     },
   },
   E0515: { title: "an API version whose response changed with no converter" },
+  E0516: { title: "an invalid topology file" },
 
   E0601: {
     title: "a path that ends without giving a value",
@@ -895,7 +898,7 @@ function main() {
 
 In TypeScript, the form is valid.
 
-To fix it, rewrite it with what the message suggests. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
+To fix it, rewrite it with what the message suggests. The help line under the error names the feature that will lift the form and what to write until then, as the list below does for every form. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
       example: `function main() {
   const last = (1, 2);
   console.log(last);
@@ -1307,5 +1310,6 @@ export function explain(code: string): string | undefined {
   if (found.long === undefined) return `${head}\n\nThis code has no longer explanation yet; its message says what went wrong and what to change.`;
   const indent = (text: string) => text.split("\n").map((line) => `    ${line}`).join("\n");
   const fails = name.startsWith("W") ? "warns" : "fails";
-  return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}`;
+  const lifts = name === "E0801" ? `\n\n${liftsExplained()}` : "";
+  return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}${lifts}`;
 }
