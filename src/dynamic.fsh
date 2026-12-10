@@ -376,6 +376,9 @@ export class Dynamic<H extends CodegenHost> {
     // An error-like value boxed as a cause keeps how it prints, so an Error prints its cause
     // chain as Node does.
     if (this.host.tables.typing.rec(this.host.tables.typing.rec(to).of).name === "ErrorLike") slots.push(this.inspectThunk(type, n));
+    // A stored callable's prints the function it holds, so every callable's vtable has one and
+    // callables of one signature keep one shape.
+    if (this.host.tables.typing.callableOf.has(this.host.tables.typing.rec(to).of)) slots.push(this.functionThunk(type, n));
     this.host.globals.push(`${name} = internal constant [${slots.length} x ptr] [${slots.map((s) => `ptr ${s}`).join(", ")}]`);
     this.host.vtableSlots.set(name, slots);
     return name;
@@ -404,6 +407,21 @@ export class Dynamic<H extends CodegenHost> {
       cg.emit(`${v} = load ${cg.llvm(type)}, ptr %p`);
       const line = `ret ptr ${cg.inspectTree(v, type, "%d")}`;
       cg.emit(line);
+    }, ["i64 %d"]);
+    return name;
+  }
+
+  // A boxed callable's inspect tree: a closure's or another callable's as they print, any other
+  // value's as an anonymous function.
+  functionThunk(this: Mut<this>, type: Type, n: string): string {
+    const kind = this.host.kindOf(type);
+    if (kind === "closure" || kind === "dyn") return this.inspectThunk(type, n);
+    const name = `@fsh.dyn.inspect.${n}`;
+    this.thunk(name, "ptr", (cg) => {
+      const node = cg.temp();
+      const line = `${node} = call ptr @fsh_rt_insp_text(ptr ${cg.cString("[Function (anonymous)]")})`;
+      cg.emit(line);
+      cg.emit(`ret ptr ${node}`);
     }, ["i64 %d"]);
     return name;
   }

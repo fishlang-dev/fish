@@ -416,6 +416,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (s.throws !== undefined) lowered.throws = cloneTypeNode(s.throws);
         const arrow: Expr = lowered;
         this.host.cx.tables.nestedFunctions.set(cloneExpr(arrow), s.name);
+        this.host.cx.tables.arrowNames.setId(arrowId, s.name);
         // The body is the arrow's now; the statement holds nothing else, or walks over it would find
         // the body twice, as an async function's frame did, taking the function's loops and awaits
         // for its own.

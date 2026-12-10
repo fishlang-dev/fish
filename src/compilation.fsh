@@ -322,6 +322,9 @@ export type Tables = {
   // The arrows the checker writes around a function given as a value or a timer's callback, which
   // keep no frame in a backtrace, since nobody wrote them.
   madeArrows: NodeSet<Expr>;
+  // The name JavaScript gives each arrow, from where it is written or the function it stands for,
+  // which `console.log` prints it under.
+  arrowNames: NodeMap<Expr, string>;
   // The arrows written as the callback of an array's `map` or `reduce`, which may give references.
   elementArrows: NodeSet<Expr>;
   // The `fill length` checks that panic on a negative length.
@@ -617,6 +620,7 @@ export function newTables({ session, names, enumInits, fileNames, published, edi
     namedParams: new NodeMap<Param, { fn: string; names: string[]; clones: boolean[] }>(),
     presetParams: new NodeMap<Param, Type>(),
     madeArrows: new NodeSet<Expr>(),
+    arrowNames: new NodeMap<Expr, string>(),
     elementArrows: new NodeSet<Expr>(),
     lengthChecks: new NodeSet<Expr>(),
     fileCalls: new NodeSet<Expr>(),

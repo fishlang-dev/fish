@@ -1246,6 +1246,7 @@ export class Expecting<C extends Context> {
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replace(e, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, ...at });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    this.ctx.tables().arrowNames.setId(arrow.id, e.name);
     return arrow;
   }
 

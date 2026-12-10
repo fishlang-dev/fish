@@ -619,6 +619,7 @@ export const ENGLISH: Record<string, string> = {
   "expr.positionI64": "a position is an 'i64', not '{0}'",
   "expr.powerOperands": "operator '**' cannot be applied to types '{0}' and '{1}'",
   "expr.printFunction": "printing a function isn't supported yet",
+  "expr.formatFunction": "a function formatted with '%{0}' isn't printed as JavaScript prints it; use '%O', or pass it on its own",
   "expr.printRust": "printing a '{0}' isn't supported, since it holds a Rust value; print what its methods give",
   "expr.printType": "printing a '{0}' isn't supported yet",
   "expr.privateFieldName": "'{0}' names no field: a private field is read as '{1}.{0}'",

@@ -22,7 +22,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { type Call, type Context, arity, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { type Call, type Context, arity, formatPlan, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -1320,7 +1320,16 @@ export class Calls<C extends Context> {
       if (printable(this.typing(), type)) continue;
       this.ctx.tables().printed.addId(a.id);
       const part = this.typing().uninspectable(type);
-      if ((part === undefined)) continue;
+      if ((part === undefined)) {
+        // Node formats a function given to '%s' or a number's specifier from its source text,
+        // which a native binary doesn't keep, and '%o' shows its hidden properties.
+        const first: Ref<Expr> = args[from]!;
+        const lowered = this.ctx.tables().typing.lower(type);
+        const kind = this.typing().kindOf(lowered);
+        const spec = i > from && first.kind === "string" && (kind === "closure" || kind === "dyn") ? formatPlan(first.value, args.length - from).specs[(i - from - 1) as usize] : undefined;
+        if (spec !== undefined && spec !== "O") throw catalogued("E0510", "expr.formatFunction", [spec], a.start, a.end);
+        continue;
+      }
       const fn = typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn");
       throw fn ? catalogued("E0510", "expr.printFunction", [], a.start, a.end) : catalogued("E0510", "expr.printType", [this.typing().show(part)], a.start, a.end);
     }
