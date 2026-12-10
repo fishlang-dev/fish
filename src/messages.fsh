@@ -1827,6 +1827,7 @@ export const ENGLISH: Record<string, string> = {
   "modules.openapiYaml": "an OpenAPI document is read as JSON; convert '{0}' to JSON to import it",
   "modules.packageNoDefault": "'{0}' has no export a default export; its declarations in '{2}' export {3}{4}",
   "modules.packageNoExport": "'{0}' has no export '{1}'; its declarations in '{2}' export {3}{4}",
+  "modules.pathWin32": "'path.win32' isn't supported: Fish's path module follows POSIX on every target; use 'path' or 'path.posix'",
   "modules.privateToPackage": "'{0}' is private to the package '{1}'; only what its lib {2} exports is public",
   "modules.readByKey": "'{0}' is read by key, as in '{0}.HOME' or '{0}[name]'",
   "modules.reexportAllPackage": "re-exporting all of a package isn't supported yet; re-export the names it has by name",
