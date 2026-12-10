@@ -7,11 +7,12 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, docAt, frames } from "../../src/lsp.fsh";
+import { diagnose, docAt, frames, links } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -435,7 +436,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"hoverProvider":true,"implementationProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1,"typeDefinitionProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"callHierarchyProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentHighlightProvider":true,"documentLinkProvider":{"resolveProvider":false},"documentRangeFormattingProvider":true,"hoverProvider":true,"implementationProvider":true,"inlayHintProvider":true,"referencesProvider":true,"textDocumentSync":1,"typeDefinitionProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -601,6 +602,49 @@ facts.set("exit", code);`);
   exited(r, 0);
   removed(dir);
 }, { timeout: 20_000 });
+
+test("each relative import specifier links to the file it resolves to, and nothing else links", () => {
+  const dir = scratch("fishc-lsp-");
+  made(join(dir, "links/lib"));
+  file(dir, "links/a.fsh", "export const a = 1;\n");
+  file(dir, "links/lib/index.fsh", "export const b = 2;\n");
+  const src = 'import { a } from "./a";\nexport * from "./lib";\nimport { readFileSync } from "node:fs";\nimport { gone } from "./missing.fsh";\nfunction main() {}\n';
+  const path = file(dir, "links/main.fsh", src);
+  const found = links(path, src);
+  same(`${found.length}`, "2", "the links found");
+  same(found[0]!.target, pathToFileURL(join(dir, "links/a.fsh")).href, "the first link's target");
+  same(`${found[0]!.range.start.line}:${found[0]!.range.start.character}-${found[0]!.range.end.line}:${found[0]!.range.end.character}`, "0:19-0:22", "the first specifier's range");
+  same(found[1]!.target, pathToFileURL(join(dir, "links/lib/index.fsh")).href, "a directory links to its index");
+  same(`${found[1]!.range.start.line}:${found[1]!.range.start.character}-${found[1]!.range.end.line}:${found[1]!.range.end.character}`, "1:15-1:20", "the re-export's specifier's range");
+  same(`${links(path, "import {").length}`, "0", "a document that doesn't parse links nowhere");
+  removed(dir);
+});
+
+test("the uses of a name are highlighted in its own document only", () => {
+  const dir = scratch("fishc-lsp-");
+  made(join(dir, "marks"));
+  file(dir, "marks/a.fsh", "export function twice(n: i64): i64 {\n  return n * 2;\n}\n");
+  const src = 'import { twice } from "./a.fsh";\nfunction main() {\n  let total = twice(1);\n  total = total + twice(2);\n  console.log(total);\n}\n';
+  file(dir, "marks/main.fsh", src);
+  let driver = `const uri = uriOf(join(dir, "marks/main.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const _first = await s.next(published(uri));
+const total = await asked(s, "textDocument/documentHighlight", uri, ${JSON.stringify(spot(src, "total =", 1))});
+facts.set("total", starts(total));
+const twice = await asked(s, "textDocument/documentHighlight", uri, ${JSON.stringify(spot(src, "twice(1", 1))});
+facts.set("twice", starts(twice));
+const linked = await asked(s, "textDocument/documentLink", uri, ${JSON.stringify(spot(src, "twice"))});
+facts.set("links", String(items(linked).length));
+const code = await finish(s);
+facts.set("exit", code);`;
+  const r = run(dir, driver);
+  same(fact(r, "total"), `[${spot(src, "total =")},${spot(src, "total = total")},${spot(src, "total + ")},${spot(src, "total);")}]`, "total's uses");
+  same(fact(r, "twice"), `[${spot(src, "twice(1")},${spot(src, "twice(2")}]`, "the imported function's uses here, not its declaration in a.fsh");
+  same(fact(r, "links"), "1", "the document's one import links");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
 
 test("a written type, a class's heritage and a re-exported import go to their declarations", () => {
   const dir = scratch("fishc-lsp-");
