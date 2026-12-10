@@ -626,8 +626,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           const holder = this.loopHolder(cx, s);
           if (this.key(cx, s.right) !== undefined) this.inherit(cx, holder, s.right);
           else this.hold(cx, holder, s.right);
+          // A reference it yields borrows what the generator does, as long as the loop's holder.
+          const eachLocal = cx.instance.locals.getById(s.left.id)!;
+          if (cx.tables.typing.holdsRef(cx.tables.arenas.localOf(eachLocal).type)) this.inheritFrom(cx, eachLocal, holder);
           // Each pass gives the variable a new value, which it owns.
-          const each = String(cx.tables.arenas.localOf(cx.instance.locals.getById(s.left.id)!).id);
+          const each = String(cx.tables.arenas.localOf(eachLocal).id);
           this.loop(cx, s, each);
           return;
         }
@@ -1207,6 +1210,7 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // A yielded value is handed to whoever called `next()`.
       case "yield":
         if (e.value !== undefined) this.expr(cx, e.value, consumer("moves.movedYield", [PLACE]));
+        if (e.value !== undefined) this.yielded(cx, e.value);
         this.suspended(cx, e, "yield");
         this.stillBorrowed(cx, e);
         if (cx.instance.raises.has(e)) this.raising(cx);
@@ -2348,6 +2352,11 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       // lends what it borrows mutably until it is done.
       const mutable = this.isRef(cx, result) ? cx.tables.typing.rec(result).mutable : cx.tables.typing.holdsMut(result) || cx.tables.dynCalls.get(e)?.mutable === true;
       for (const s of from) {
+        // What a generator yields borrows what the generator does, not the generator.
+        if (e.kind === "call" && e.callee.kind === "member" && this.generator(cx, s)) {
+          this.inherit(cx, holder, s);
+          continue;
+        }
         if (this.sourceTemporary(cx, s)) throw this.outlived(cx, s, cx.tables.arenas.localOf(holder).name);
         const t = this.coercionOf(cx, s) ?? cx.instance.types.get(s)!;
         if (cx.tables.typing.holdsRef(t) && (this.isRef(cx, t) || this.key(cx, s) === undefined)) this.hold(cx, holder, s);
@@ -2844,6 +2853,15 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
     this.outlives(cx, e, origins, true);
   }
 
+  // A yielded reference outlives the `yield`, kept by the caller while the generator moves on, so
+  // it may point only into what the generator borrows: its reference parameters, or `this`.
+  /** @throws {CompileError} */
+  yielded(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
+    let origins: Origin[] = [];
+    for (const o of this.origins) origins.push(o);
+    this.outlives(cx, e, origins, true, true);
+  }
+
   // What a body stores into `this` outlives the call, so it may point only into parameters.
   /** @throws {CompileError} */
   stored(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>): void {
@@ -2855,12 +2873,12 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
   // A value leaving the body, returned or else stored in `this`, may point only into what
   // `allowed` says outlives it.
   /** @throws {CompileError} */
-  outlives(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, allowed: Origin[], returning: boolean): void {
+  outlives(this: Mut<this>, cx: Mut<MoveCx<T, B, I>>, e: Ref<Expr>, allowed: Origin[], returning: boolean, yielding = false): void {
     const type = this.coercions.get(e.id) ?? cx.instance.types.get(e)!;
     if (!cx.tables.typing.holdsRef(type)) return;
     for (const place of this.pointsInto(cx, e)) {
       if (place === TEMPORARY || place.startsWith(MATCH_TEMP) || place.startsWith(COPY)) {
-        throw catalogued("E0204", returning ? "moves.returnTemporary" : "moves.storeTemporary", [], e.start, e.end);
+        throw catalogued("E0204", yielding ? "moves.yieldTemporary" : returning ? "moves.returnTemporary" : "moves.storeTemporary", [], e.start, e.end);
       }
       let param: usize | undefined = undefined;
       if (place.startsWith("param ")) {
@@ -2871,8 +2889,8 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
       let shown: string[] = [];
       for (const o of allowed) shown.push(o === "this" ? "'this'" : `'${this.paramName(cx, o)}'`);
       const what = param !== undefined ? this.paramName(cx, param) : place.startsWith("this") ? this.pathOf(cx, place) : undefined;
-      if (what === undefined) throw catalogued("E0209", returning ? "moves.returnLocal" : "moves.storeLocal", [this.pathOf(cx, place)], e.start, e.end);
-      const key = `${returning ? "moves.returnedPointsInto" : "moves.storedPointsInto"}${shown.length > 0 ? "" : "Nothing"}`;
+      if (what === undefined) throw catalogued("E0209", yielding ? "moves.yieldLocal" : returning ? "moves.returnLocal" : "moves.storeLocal", [this.pathOf(cx, place)], e.start, e.end);
+      const key = `${yielding ? "moves.yieldedPointsInto" : returning ? "moves.returnedPointsInto" : "moves.storedPointsInto"}${shown.length > 0 ? "" : "Nothing"}`;
       throw catalogued("E0209", key, [what!, shown.join(" or ")], e.start, e.end);
     }
   }
