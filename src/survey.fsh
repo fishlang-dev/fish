@@ -290,7 +290,7 @@ const REPLACED = new Map<string, string>([
 ]);
 const BUILTINS = new Map<string, Equivalent>([
   ["net", STD("std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")], ["string_decoder", STD("TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream")],
-  ["timers/promises", STD("sleep")],
+  ["timers/promises", STD("std:timers/promises, for setTimeout and setInterval with a value and a signal")],
   // `fetch` and `serve` are the client and the server, but importing `http` itself needs its shim.
   ["http", PLANNED("node:http server shim")], ["console", PLANNED("The rest of console")],
   ["test", PLANNED("Jest-style test API")], ["sqlite", STD("std:sqlite's Database, each call awaited")],
