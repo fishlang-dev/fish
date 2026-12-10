@@ -115,6 +115,8 @@ export interface CodegenHost extends PrintHost {
   callbacks: Map<string, string>;
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
+  // Where the package declaration a value being read out of JS came from, which a mismatch names.
+  jsDeclared: string | undefined;
   vtables: Map<string, string>;
   // Each vtable's slots by its name, so a call through a Dyn whose vtable is known calls its slot.
   vtableSlots: Map<string, string[]>;

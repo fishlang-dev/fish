@@ -1,6 +1,7 @@
 import { inherited, instantiated, selfTyped } from "./classes.fsh";
 import { catalogued, CompileError, named } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
+import { stdModuleAt } from "./program.fsh";
 import type { Declarator, Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { bindings } from "./match.fsh";
 import { nextId, renumberExpr, someNode } from "./nodes.fsh";
@@ -602,6 +603,15 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return this.host.statement(messages);
         }
         // std's ReadableStream gives its values through the generator it holds.
+        // node:readline's Interface gives the lines of standard input.
+        const declaredAt = o?.kind === "class" ? new Registry<X>(this.host.cx).classOf(object as ClassType).node.start : 0;
+        if (s.await && o?.kind === "class" && o.name.replace(/-fsh\d+$/, "") === "Interface" && stdModuleAt(this.host.cx.tables.files, declaredAt) === "std:readline") {
+          const at = { start: s.right.start, end: s.right.end };
+          const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__lines", optional: false, ...at };
+          const callId = nextId(this.host.cx.tables.ids);
+          const lines = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: { id: callId, kind: "call", callee, typeArgs: [], args: [], optional: false, ...at } });
+          return this.host.statement(lines);
+        }
         if (s.await && o?.kind === "class" && (o.generic?.name ?? o.name) === "ReadableStream" && new Registry<X>(this.host.cx).classOf(object as ClassType).node.start >= STD_BASE) {
           const at = { start: s.right.start, end: s.right.end };
           const callee: Expr = { id: nextId(this.host.cx.tables.ids), kind: "member", object: cloneExpr(s.right), name: "__values", optional: false, ...at };

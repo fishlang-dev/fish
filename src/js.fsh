@@ -1,4 +1,5 @@
-import { catalogued, CompileError } from "./diag.fsh";
+import { relative } from "node:path";
+import { catalogued, CompileError, locate } from "./diag.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func, Interface, JsName, Param, PropertyName, Span, Stmt, TypeMember, TypeNode } from "./parser.fsh";
 import type { Declared } from "./typings.fsh";
 import { nextId, renumberStmt, Rewrites, walk, type Ids } from "./nodes.fsh";
@@ -18,7 +19,7 @@ const LOWERED = new Map<string, string>([["number", "f64"], ["any", "JsValue"], 
 /** @throws {CompileError} */
 export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<Stmt[]>, name: string, specifier: string, pkg: usize, at: Ref<Span>, exported: string = name): Stmt {
   const d = lowerTypes(copied(ids, declared.at));
-  const js: JsName = { module: specifier, package: pkg, name: exported };
+  const js: JsName = { module: specifier, package: pkg, name: exported, declared: declarationAt(declared.file, declared.src, declared.at.start) };
   switch (d.kind) {
     case "function":
       return { ...d, name, body: undefined, js };
@@ -32,7 +33,7 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
         return { id: nextId(ids), kind: "function", name, async: init.async, generator: init.kind === "function" ? init.generator : false, macro: false, typeParams: init.typeParams.map((t) => cloneTypeParam(t)), params: init.params.map((p) => cloneParam(p)), returnType: returns !== undefined ? cloneTypeNode(returns) : undefined, body: undefined, js, start: one.start, end: one.end };
       }
       const type: TypeNode = one.type !== undefined ? cloneTypeNode(one.type) : { id: nextId(ids), kind: "ref", name: "JsValue", args: [], start: d.start, end: d.end };
-      const read: JsName = { module: specifier, package: pkg, name: exported, const: true };
+      const read: JsName = { module: specifier, package: pkg, name: exported, const: true, declared: js.declared };
       return { id: nextId(ids), kind: "function", name, async: false, generator: false, macro: false, typeParams: [], params: [], returnType: type, body: undefined, js: read, start: one.start, end: one.end };
     }
     case "interface": {
@@ -62,6 +63,15 @@ export function jsDeclaration(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref
   }
 }
 
+// Where a declaration is, as `file:line:col`: a package's file from its `node_modules`, which
+// reads the same wherever the project is, and another file from the working directory.
+function declarationAt(file: string, src: string, start: usize): string {
+  const inPackages = file.lastIndexOf("/node_modules/");
+  const shown = inPackages >= 0 ? file.slice(inPackages + 1) : relative(process.cwd(), file);
+  const { line, col } = locate(src, start);
+  return `${shown}:${line}:${col}`;
+}
+
 // The other signatures of a function declared more than once, each as a function of its own,
 // named apart; the first declared is `name`'s, which lists them, as a call tries them in order.
 export function jsOverloads(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<Stmt[]>, made: Ref<Stmt>, name: string, specifier: string, pkg: usize, exported: string): Func[] {
@@ -76,7 +86,7 @@ export function jsOverloads(ids: Mut<Ids>, declared: Ref<Declared>, scope: Ref<S
     if (u.id === firstId || u.kind !== "function" || u.name !== firstName || u.body !== undefined) continue;
     const d = lowerTypes(copied(ids, s));
     if (d.kind !== "function") continue;
-    signatures.push({ ...d, name: `${name} signature ${signatures.length + 2}`, body: undefined, js: { module: specifier, package: pkg, name: exported } });
+    signatures.push({ ...d, name: `${name} signature ${signatures.length + 2}`, body: undefined, js: { module: specifier, package: pkg, name: exported, declared: declarationAt(declared.file, declared.src, s.start) } });
   }
   return signatures;
 }

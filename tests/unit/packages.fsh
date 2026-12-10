@@ -156,6 +156,8 @@ export declare class Box {
   static make(): Box;
   static MAX: number;
 }
+export declare function gone(): string;
+export declare class Vanished { constructor(); }
 `],
     ["node_modules/cjs/package.json", "{\"name\":\"cjs\",\"main\":\"lib.js\",\"types\":\"lib.d.ts\"}"],
     ["node_modules/cjs/lib.js", "exports.n = 3;\nexports.name = 'cjs';\n"],
@@ -281,7 +283,7 @@ test("a const that isn't what its declaration says panics where it is read", () 
 function main() {
   const w = WRONG;
 }
-`), { stdout: "", stderr: "panicked at main.fsh:3:13:\n'WRONG' from 'esm' is a number, where its declaration says 'string'\nstack backtrace:\n   0: main at main.fsh:3:13\n", exitCode: 101 }, "the program");
+`), { stdout: "", stderr: "panicked at main.fsh:3:13:\n'WRONG' from 'esm' is a number, where its declaration at node_modules/esm/index.d.ts:4:1 says 'string'\nstack backtrace:\n   0: main at main.fsh:3:13\n", exitCode: 101 }, "the program");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -323,9 +325,19 @@ function main() {
 test("a JS throw, or a result that isn't what its declaration says, panics at the call", () => {
   const root = scratch("fish-packages-");
   sameOut(run(root, "p0", `import { boom } from "esm";\nfunction main() {\n  boom();\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:3:\nuncaught exception in JS: RangeError: too far\nstack backtrace:\n   0: main at main.fsh:3:3\n", exitCode: 101 }, "a throw");
-  sameOut(run(root, "p1", `import { liar } from "esm";\nfunction main() {\n  console.log(liar());\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:15:\n'liar' from 'esm' gave a number, where its declaration says 'string'\nstack backtrace:\n   0: main at main.fsh:3:15\n", exitCode: 101 }, "a wrong result");
+  sameOut(run(root, "p1", `import { liar } from "esm";\nfunction main() {\n  console.log(liar());\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:15:\n'liar' from 'esm' gave a number, where its declaration at node_modules/esm/index.d.ts:13:1 says 'string'\nstack backtrace:\n   0: main at main.fsh:3:15\n", exitCode: 101 }, "a wrong result");
   removed(root);
 }, { timeout: 30_000 });
+
+test("a debug build checks an export is the function or class its declaration says before calling it", () => {
+  const root = scratch("fish-packages-");
+  sameOut(run(root, "p0", `import { gone } from "esm";\nfunction main() {\n  console.log(gone());\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:15:\n'gone' from 'esm' is undefined, where its declaration at node_modules/esm/index.d.ts:77:1 says it is a function\nstack backtrace:\n   0: main at main.fsh:3:15\n", exitCode: 101 }, "a missing function");
+  panicked(run(root, "p1", `import { Vanished } from "esm";\nfunction main() {\n  const v = new Vanished();\n}\n`), "panicked at main.fsh:3:13:\n'Vanished' from 'esm' is undefined, where its declaration at node_modules/esm/index.d.ts:78:1 says it is a class\n", "a missing class");
+  // A release build leaves the check to the engine, and names no declaration.
+  const dir = project(root, "p2", `import { liar } from "esm";\nfunction main() {\n  console.log(liar());\n}\n`);
+  panicked(execute(dir, builtIn(dir, ["--release"]), [], []), "panicked at main.fsh:3:15:\n'liar' from 'esm' gave a number, where its declaration says 'string'\n", "a release build");
+  removed(root);
+}, { timeout: 60_000 });
 
 test("an overload's signature is the one called", () => {
   const root = scratch("fish-packages-");
@@ -371,7 +383,7 @@ function main() {
 
 test("an array whose elements aren't what the declaration says panics naming them", () => {
   const root = scratch("fish-packages-");
-  panicked(run(root, "p", `import { strings } from "esm";\nfunction main() {\n  console.log(strings());\n}\n`), "panicked at main.fsh:3:15:\n'strings' from 'esm' gave an array holding a number, where its declaration says 'string'\n", "the program");
+  panicked(run(root, "p", `import { strings } from "esm";\nfunction main() {\n  console.log(strings());\n}\n`), "panicked at main.fsh:3:15:\n'strings' from 'esm' gave an array holding a number, where its declaration at node_modules/esm/index.d.ts:25:1 says 'string'\n", "the program");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -444,7 +456,7 @@ function main() {
 
 test("a result no member of its declared union takes panics", () => {
   const root = scratch("fish-packages-");
-  sameOut(run(root, "p", `import { rb } from "esm";\nfunction main() {\n  const r = rb();\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:13:\n'rb' from 'esm' gave a number, where its declaration says 'boolean | Result'\nstack backtrace:\n   0: main at main.fsh:3:13\n", exitCode: 101 }, "the program");
+  sameOut(run(root, "p", `import { rb } from "esm";\nfunction main() {\n  const r = rb();\n}\n`), { stdout: "", stderr: "panicked at main.fsh:3:13:\n'rb' from 'esm' gave a number, where its declaration at node_modules/esm/index.d.ts:28:1 says 'boolean | Result'\nstack backtrace:\n   0: main at main.fsh:3:13\n", exitCode: 101 }, "the program");
   removed(root);
 }, { timeout: 30_000 });
 

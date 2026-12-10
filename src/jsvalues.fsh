@@ -56,6 +56,7 @@ export class JsValues<H extends CodegenHost> {
   // read back as its declaration says.
   jsCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: Ref<JsName>, target: InstanceId): string | undefined {
     const fn = this.jsExport(name, { start: e.start, end: e.end });
+    this.jsCallable(fn, name, "a function", { start: e.start, end: e.end });
     const map2 = this.host.bodyAt(target).params.map((p) => p.optional);
     const argv = this.jsArgv(e.args, map2);
     const result = this.host.temp();
@@ -66,8 +67,21 @@ export class JsValues<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_js_release(ptr ${result})`);
       return undefined;
     }
-    return this.fromJs(result, gives, `'${name.name}' from '${name.module}' gave`, { start: e.start, end: e.end });
+    this.host.jsDeclared = name.declared;
+    const v = this.fromJs(result, gives, `'${name.name}' from '${name.module}' gave`, { start: e.start, end: e.end });
+    this.host.jsDeclared = undefined;
+    return v;
   }
+
+  // A debug build's check that an export its declaration says is a function or a class is one,
+  // before it is called, so a declaration that lied is named rather than failing in the engine.
+  jsCallable(this: Mut<this>, fn: string, name: Ref<JsName>, kind: string, at: Ref<Span>): void {
+    if (this.host.release) return;
+    const says = `${declaration(this.host.release, name.declared)} it is ${kind}`;
+    const line = `call void @fsh_rt_js_callable(ptr ${fn}, ptr ${this.host.cString(`'${name.name}' from '${name.module}' is`)}, ptr ${this.host.cString(says)}, ptr ${this.host.panicAt(at)})`;
+    this.transfers().unwinding(line);
+  }
+
 
   // Arguments going to JS, each a new JS value in a buffer of boxes the call gives up; `optional`
   // says which parameters JS may leave out, so an empty value is undefined there.
@@ -174,10 +188,13 @@ export class JsValues<H extends CodegenHost> {
   // A package's class's static member, read or called on the class itself.
   jsStatic(this: Mut<this>, e: Ref<Expr>, name: Ref<JsName>): string | undefined {
     const c = this.jsExport(name, { start: e.start, end: e.end });
+    this.jsCallable(c, name, "a class", { start: e.start, end: e.end });
     let result: string | undefined = undefined;
     if (e.kind === "member") {
       const get2 = this.host.typeAt(e)!;
+      this.host.jsDeclared = name.declared;
       result = this.jsGet(c, e.name, get2, `'${name.name}.${e.name}' is`, { start: e.start, end: e.end });
+      this.host.jsDeclared = undefined;
     }
     else if (e.kind === "call" && e.callee.kind === "member") {
       const method = e.callee.name;
@@ -440,7 +457,7 @@ export class JsValues<H extends CodegenHost> {
     const r = this.host.recOf(type);
     if (r?.kind === "param") return this.fromJs(box, r.concrete!, what, at);
     if (this.host.tables.typing.isPlainJs(type)) return box;
-    const checked = (cg: Mut<H>, call: string) => `${call}(ptr ${box}, ptr ${cg.cString(what)}, ptr ${cg.cString(cg.tables.typing.show(type))}, ptr ${cg.panicAt(at)})`;
+    const checked = (cg: Mut<H>, call: string) => `${call}(ptr ${box}, ptr ${cg.cString(what)}, ptr ${cg.cString(promised(cg.release, cg.jsDeclared, cg.tables.typing.show(type)))}, ptr ${cg.panicAt(at)})`;
     // Panics unless the JS value is what the declaration says, by the test `jsMatches` makes.
     const expect = (cg: Mut<H>, test: string) => {
       const [yes, no] = [cg.label(), cg.label()];
@@ -488,7 +505,7 @@ export class JsValues<H extends CodegenHost> {
       const half = Math.pow(2, (bits - 1) as f64);
       const min = signed ? -half : 0;
       const past = signed ? half : half * 2;
-      const line = `call double @fsh_rt_js_as_integer(ptr ${box}, double ${floatConstant(min, "f64")}, double ${floatConstant(past, "f64")}, ptr ${this.host.cString(what)}, ptr ${this.host.cString(this.host.tables.typing.show(type))}, ptr ${this.host.panicAt(at)})`;
+      const line = `call double @fsh_rt_js_as_integer(ptr ${box}, double ${floatConstant(min, "f64")}, double ${floatConstant(past, "f64")}, ptr ${this.host.cString(what)}, ptr ${this.host.cString(promised(this.host.release, this.host.jsDeclared, this.host.tables.typing.show(type)))}, ptr ${this.host.panicAt(at)})`;
       this.transfers().unwinding(line, d);
       this.host.emit(`${v} = ${signed ? "fptosi" : "fptoui"} double ${d} to ${this.host.llvm(type)}`);
       return v;
@@ -579,7 +596,7 @@ export class JsValues<H extends CodegenHost> {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(no);
     }
-    const line3 = `call void @fsh_rt_js_mismatch(ptr ${box}, ptr ${this.host.cString(what)}, ptr ${this.host.cString(this.host.tables.typing.show(type))}, ptr ${this.host.panicAt(at)})`;
+    const line3 = `call void @fsh_rt_js_mismatch(ptr ${box}, ptr ${this.host.cString(what)}, ptr ${this.host.cString(promised(this.host.release, this.host.jsDeclared, this.host.tables.typing.show(type)))}, ptr ${this.host.panicAt(at)})`;
     this.transfers().unwinding(line3);
     this.host.emit("unreachable");
     this.host.startBlock(done);
@@ -749,4 +766,15 @@ export class JsValues<H extends CodegenHost> {
     this.host.emit(`${v} = icmp ne i32 ${read}, 0`);
     return v;
   }
+}
+
+// How a panic names the declaration a JS value didn't match, `its declaration says`, with where
+// it is in a debug build.
+function declaration(release: boolean, at: string | undefined): string {
+  return at !== undefined && !release ? `its declaration at ${at} says` : "its declaration says";
+}
+
+// What a panic says the declaration promised, as `its declaration says 'string'`.
+function promised(release: boolean, at: string | undefined, type: string): string {
+  return `${declaration(release, at)} '${type}'`;
 }

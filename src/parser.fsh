@@ -312,7 +312,10 @@ export type Interface = Span & Id & { kind: "interface"; name: string; typeParam
 // `package` is the specifier's index among the program's, naming it in the bundle.
 export type JsName = { module: string; package: usize; name: string; const?: true;
   // A function declared with several signatures: its other signatures, in the order declared.
-  overloads?: Func[] };
+  overloads?: Func[];
+  // Where the declaration is, as `file:line:col`, which a debug build names when the JS doesn't
+  // match it.
+  declared?: string };
 
 export type Func = Span & Id & {
   // `macro` marks `macro function`, a comptime function over syntax trees, and `lint function`

@@ -2331,7 +2331,8 @@ class Router {
   // 1000 unless it was closed already. The route runs inside middleware as any route does, so
   // middleware can refuse a request with an ordinary response before anything is upgraded.
   // A client offering subprotocols is answered with the first of them the route's protocols
-  // option lists; the handler reads what was offered from the request.
+  // option lists, which the handler reads as ws.protocol. The options may also come before the
+  // handler, as `app.ws(path, { protocols }, handler)`.
   ws(this: Mut<this>, path: string, handler: (ws: ServerWebSocket, req: Request) => Promise<void>, options?: WebSocketOptions) {
     const protocols = __wsProtocolsOf(options);
     this.add("GET", path, Router.upgrading(handler, __wsLimitsOf(options), protocols, ""));
@@ -2362,8 +2363,9 @@ class Router {
       if (agreed !== null) res.headers.set("sec-websocket-extensions", agreed.answer.clone());
       const run = handler.clone();
       const kept = limits.clone();
+      const chosen: string = res.headers.get("sec-websocket-protocol") ?? "";
       const session: __wsUpgrade = async (conn: TcpStream, start: u8[], stop: AbortSignal) => {
-        await __wsSession(conn, start, stop, kept.clone(), run.clone(), req.clone(), deflate);
+        await __wsSession(conn, start, stop, kept.clone(), run.clone(), req.clone(), deflate, chosen.clone());
       };
       res.__upgradeWith(session);
       return res;
@@ -3208,11 +3210,16 @@ function __wsLimitsOf(options: WebSocketOptions | null): __wsLimits {
 class ServerWebSocket {
   #socket: WebSocketSender;
   #incoming: Channel<string | u8[]>;
+  #protocol: string;
 
-  constructor(socket: WebSocketSender, incoming: Channel<string | u8[]>) {
+  constructor(socket: WebSocketSender, incoming: Channel<string | u8[]>, protocol: string) {
     this.#socket = socket;
     this.#incoming = incoming;
+    this.#protocol = protocol;
   }
+
+  // The subprotocol agreed at the handshake, or "" for none, as a browser's WebSocket gives it.
+  get protocol(): string { return this.#protocol.clone(); }
 
   // Queues a message, text for a string and binary for bytes; one sent after the connection
   // closed is dropped.
@@ -3594,14 +3601,14 @@ async function __wsFlush(state: shared<__wsState>): Promise<void> {
 // frames, and closes the connection once the handler returns: with 1000, 1011 when it panicked,
 // or 1001 when the server stops and it hasn't returned a second later. The client's own close
 // is waited for 5 seconds, then the connection ends.
-async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limits: __wsLimits, handler: __wsHandler, req: Request, deflate: i64): Promise<void> {
+async function __wsSession(conn: TcpStream, start: u8[], stop: AbortSignal, limits: __wsLimits, handler: __wsHandler, req: Request, deflate: i64, protocol: string): Promise<void> {
   const incoming = new Channel<string | u8[]>(16);
   const ending = new AbortController();
   const streams: TcpStream[] = [conn.clone()];
   const socket = new WebSocketSender(shared<__wsState>({ conn: new Lock(streams), out: new Lock<__wsOut>({ bytes: [], closing: false, bell: new AbortController(), heard: 0 }), writing: new Semaphore(1), ending: ending.clone(), returned: new AbortController(), maxBuffered: limits.maxBuffered, id: __wsIds.add(1) + 1, deflate: deflate }));
   spawn(__wsWriter(socket.__wsState()));
   const reader = spawn(__wsRead(conn, start, socket.clone(), incoming.clone(), stop.clone(), ending.signal, limits));
-  const ws = new ServerWebSocket(socket.clone(), incoming);
+  const ws = new ServerWebSocket(socket.clone(), incoming, protocol);
   const code = await Promise.race([__wsRun(handler, ws, req), __wsGraced(stop)]);
   socket.__wsFinish(code);
   await socket.flush();

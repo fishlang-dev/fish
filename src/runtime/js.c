@@ -372,7 +372,7 @@ static const char *fsh_js_kind(JSContext *cx, JSValue v) {
 }
 
 // Panics, leaving the engine, when a JS value isn't what its declaration says: what gave it, as
-// "'f' from 'pkg' gave", and the declared type.
+// "'f' from 'pkg' gave", and what the declaration says, as "its declaration says 'string'".
 static _Noreturn void fsh_js_unexpected(JSContext *cx, const char *kind, const char *what, const char *declared, const char *where) {
   size_t size = strlen(where) + strlen(what) + strlen(kind) + strlen(declared) + 64;
   char *message = malloc(size);
@@ -380,7 +380,7 @@ static _Noreturn void fsh_js_unexpected(JSContext *cx, const char *kind, const c
     fputs("out of memory\n", stderr);
     exit(101);
   }
-  snprintf(message, size, "%s%s %s, where its declaration says '%s'\n", where, what, kind, declared);
+  snprintf(message, size, "%s%s %s, where %s\n", where, what, kind, declared);
   fsh_js_leave();
   fsh_rt_panic(message);
 }
@@ -393,6 +393,14 @@ static void fsh_js_expect(JSContext *cx, fsh_js *b, bool fits, const char *what,
   const char *kind = fsh_js_kind(cx, v);
   JS_FreeValue(cx, v);
   fsh_js_unexpected(cx, kind, what, declared, where);
+}
+
+// Panics unless an export is a function, which a class is too, keeping its box: a debug build's
+// check before calling it.
+void fsh_rt_js_callable(fsh_js *b, const char *what, const char *declared, const char *where) {
+  JSContext *cx = fsh_js_enter_at(where);
+  if (!JS_IsFunction(cx, b->value)) fsh_js_unexpected(cx, fsh_js_kind(cx, b->value), what, declared, where);
+  fsh_js_leave();
 }
 
 // A JS value read as the string, number or boolean its declaration says it is, its box given up.
