@@ -216,7 +216,7 @@ function main(): void {
 // case: timers_comptime
 // expect: main number
 // expect: top
-// A const setting a timer sets it on its first read, as comptime can't.
+// A const setting a timer sets it as the program starts, as comptime can't.
 const t = setTimeout(() => { console.log("top"); }, 1);
 async function main(): Promise<void> { console.log("main", typeof t); }
 // case: timeout_async_arrow_forms

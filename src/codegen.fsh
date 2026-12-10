@@ -43,6 +43,12 @@ import { Evaluation } from "./evaluation.fsh";
 // a value only the run knows, a disposer, and a run too long, deep or large to finish while building.
 const RUN_TIME = new Set(["comptime.randomMath", "comptime.randomCrypto", "comptime.runtimeValue", "comptime.runtimeTarget", "comptime.disposable", "comptime.steps", "comptime.depth", "comptime.tooLarge", "comptime.longString", "comptime.stillChecking"]);
 
+// The expressions a const's initializer may hold and still only compute, as `pureInitializer` reads them.
+const PURE_KINDS = new Set(["int", "float", "string", "bigint", "bool", "null", "regex", "ident", "member", "index", "unary", "binary", "conditional", "as", "nonNull", "array", "object", "spread", "template"]);
+
+// The function the C entry point calls to run the consts that start with the program.
+const EAGER = '@"fsh.constants.eager"';
+
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
@@ -1489,6 +1495,39 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return RUN_TIME.has(e.key) || e.key.startsWith("comptime.refused") || e.key.startsWith("comptime.unsupported");
   }
 
+  // The consts made at run time that run as the program starts, in source order, as JavaScript
+  // runs a module's top level: every one whose initializer may do more than compute.
+  private eagerConsts(): InstanceId[] {
+    return [...this.runtimeConsts].filter((c) => this.bodyAt(c).comptime === "const" && !this.pureInitializer(c)).toSorted((a, b) => (this.bodyAt(a).start as i64) - (this.bodyAt(b).start as i64));
+  }
+
+  // Whether a const's initializer only reads and computes: literals, names, fields and elements
+  // read through no getter, operators, and arrays, objects and templates of those. Anything else,
+  // a call included, may have an effect, so it is not.
+  private pureInitializer(c: InstanceId): boolean {
+    const body = this.bodyAt(c).body;
+    const given = body.at(0);
+    if (body.length !== 1 || given === undefined || given.kind !== "return" || given.value === undefined) return false;
+    const calls = this.inst(c).calls;
+    let pure = true;
+    walkWhile({ of: "expr", node: given.value }, (n) => {
+      if (!pure || n.of === "typeNode") return false;
+      if (n.of !== "expr" || calls.has(n.node) || !PURE_KINDS.has(n.node.kind) || (n.node.kind === "unary" && (n.node.op === "await" || n.node.op === "delete"))) pure = false;
+      return pure;
+    });
+    return pure;
+  }
+
+  // Runs the consts that start with the program, each as its first read would.
+  private startUp(this: Mut<this>): string[] {
+    const eager = this.eagerConsts();
+    if (eager.length === 0) return [];
+    this.current = this.main;
+    const saved = this.setAside();
+    for (const c of eager) this.lazyRead(c);
+    return this.helperLines(EAGER, saved);
+  }
+
   // A const's value as data the global starts with, when all of it can be; computing it again
   // gives the value comptime kept, and a failure is reported where the filler computes it.
   private constantData(this: Mut<this>, c: InstanceId): string | undefined {
@@ -2011,7 +2050,17 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return `define i32 @${symbol}(i32 %argc, ptr %argv) ${this.unwinds} {`;
   }
 
+  // The C entry point, which runs the consts that start with the program once the runtime holds
+  // its arguments, then `main`.
   entry(this: Mut<this>): string[] {
+    const started = this.startUp();
+    const lines = this.entered();
+    if (started.length === 0) return lines;
+    const at = lines.findIndex((l) => l.includes("@fsh_rt_args("));
+    return [...started, ...lines.slice(0, at + 1), `  call void ${EAGER}()`, ...lines.slice(at + 1)];
+  }
+
+  private entered(this: Mut<this>): string[] {
     if (this.inst(this.main).future !== undefined) {
       const part = this.inst(this.main).future!;
       return this.driver(part);
