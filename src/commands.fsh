@@ -29,6 +29,7 @@ export const COMMANDS: Command[] = [
   { name: "update", summary: "move dependencies to the newest versions their ranges allow, saying what changed", usage: ["fishc update [<name>] [--dry-run]"] },
   { name: "audit", summary: "list the security advisories the registry has on the packages fish.lock holds", usage: ["fishc audit [--offline]"] },
   { name: "audit-unsafe", summary: "list the unsafe code, C calls and capabilities in a program and its dependencies, and what changed since the last fish.lock", usage: ["fishc audit-unsafe [<file.fsh>] [--since <fish.lock>] [--offline] [--locked]"] },
+  { name: "capabilities", summary: "list the network, file, FFI, unsafe and process capabilities a program and each dependency reach, or what changed since a saved report", usage: ["fishc capabilities [<file.fsh>] [--json] [--since <report.json>]"] },
   { name: "publish", summary: "pack a package and submit it to the registry", usage: ["fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]"] },
   { name: "fmt", summary: "format Fish source", usage: ["fishc fmt [<path>...] [-p <member>] [--check] [--exclude <glob>]...", "fishc fmt - [--check]", "fishc fmt <file>|- --range <start>:<end> [--check]"] },
   { name: "lint", summary: "report TypeScript habits that mean something else in Fish, and needless clones and borrows", usage: ["fishc lint [<path>...] [--fix] [--rule <id>]... [--json]"] },

@@ -17,7 +17,8 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `edition`: "ts-compat" marks TypeScript not yet migrated, which a build refuses and `fishc lint`
 // reads; "rc" holds objects reference-counted, as `src/refcounted.fsh` lowers them.
 // `rustDependencies` is the `[rust-dependencies]` table, when the manifest has one.
-// `capabilities` is what the package says it uses of what a dependency must be granted.
+// `capabilities` is what the package says it uses of what a dependency must be granted, and
+// `capabilitiesStated` says it gives that list: without one, what it uses is computed from its code.
 // `reads`: the globs `[comptime] reads` lists, the package's files comptime may read.
 // `include` and `exclude`: globs choosing which of its tracked files `fishc publish` packs.
 // `sqlSchema`: the file of CREATE TABLE statements `[sql] schema` names, relative to the package,
@@ -27,7 +28,7 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`. `frontend`: the browser
 // entry `[frontend] entry` names, relative to the package, which `router.frontend` bundles and serves.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; frontend?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; capabilitiesStated?: true; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; frontend?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; dir: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -134,6 +135,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const fmt = tables.get("fmt");
   const fmtExclude = fmt === undefined || Array.isArray(fmt) ? undefined : globList(fmt.keys, "exclude");
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
+  if (pkg.keys.has("capabilities")) made.capabilitiesStated = true;
   if (reads !== undefined) made.reads = reads;
   const schema = packagePath(tables.get("sql"), "schema");
   if (schema !== undefined) made.sqlSchema = schema;

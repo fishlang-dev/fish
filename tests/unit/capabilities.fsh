@@ -51,31 +51,59 @@ test("a dependency stating and granted what it uses is checked, and the program 
   removed(root);
 }, { timeout: 60_000 });
 
-test("a dependency using what its fish.toml doesn't state is refused at the use, naming the package", () => {
+test("a dependency stating a list is refused for using what it leaves out, at the use, naming the package", () => {
   const root = scratch("fish-caps-");
-  pkg(root, "files", "", "", "lib.fsh", READS);
+  pkg(root, "files", `capabilities = []`, "", "lib.fsh", READS);
   const app = pkg(root, "app", "", `files = { path = "../files", capabilities = ["fs"] }\n`, "main.fsh", MAIN);
-  refuses(check(app), `files/src/lib.fsh:1:1: error[E0910]: the package 'files' uses fs here, by importing 'node:fs', which its fish.toml doesn't state; a package lists what it uses under [package], as in capabilities = ["fs"]`, "an unstated fs");
+  refuses(check(app), `files/src/lib.fsh:2:65: error[E0910]: the package 'files' uses fs here, by 'readFileSync', which its fish.toml doesn't state; a package lists what it uses under [package], as in capabilities = ["fs"]`, "an unstated fs");
+  pkg(root, "files", "", "", "lib.fsh", READS);
+  passes(check(app), "no list stated: what it reaches is computed");
   pkg(root, "files", `capabilities = ["fs"]`, "", "lib.fsh", `${READS}export function raw(): i64 { return unsafe { 1 }; }\n`);
-  refuses(check(app), "error[E0910]: the package 'files' uses unsafe here, by an unsafe expression", "an unstated unsafe");
-  pkg(root, "files", `capabilities = ["fs"]`, "", "lib.fsh", `${READS}declare function abs(n: i32): i32;\n`);
-  refuses(check(app), "error[E0910]: the package 'files' uses ffi here, by a C function's declaration", "an unstated C function");
+  passes(check(app), "an unsafe function the program never reaches");
+  const calls = `import { load, raw } from "files";\nfunction main(): void throws IoError { console.log(load("x")); console.log(raw()); }\n`;
+  pkg(root, "app", "", `files = { path = "../files", capabilities = ["fs"] }\n`, "main.fsh", calls);
+  refuses(check(app), "error[E0910]: the package 'files' uses unsafe here, by an unsafe expression", "an unstated unsafe, reached");
+  pkg(root, "app", "", `files = { path = "../files", capabilities = ["fs"] }\n`, "main.fsh", MAIN);
+  pkg(root, "files", "", "", "lib.fsh", `declare function abs(n: i32): i32;\nexport function load(p: string): string { return \`\${abs(1)}\${p}\`; }\n`);
+  refuses(check(app), "error[E0910]: this program doesn't grant the dependency 'files' ffi, which it uses here, by a C function's declaration", "a C function reached through a call");
   pkg(root, "files", `capabilities = ["fs"]`, "", "lib.fsh", `${READS}export async function get(): Promise<string> { return await (await fetch("http://x")).text(); }\n`);
-  refuses(check(app), "error[E0910]: the package 'files' uses net here, by 'fetch'", "an unstated fetch");
+  passes(check(app), "a fetch in a function nothing calls");
   removed(root);
 }, { timeout: 60_000 });
 
-test("a dependency the program doesn't grant what it uses is refused, and a use through its own dependency counts", () => {
+test("a dependency the program doesn't grant what it reaches is refused, and a use through its own dependency counts", () => {
   const root = scratch("fish-caps-");
-  pkg(root, "files", `capabilities = ["fs"]`, "", "lib.fsh", READS);
+  pkg(root, "files", "", "", "lib.fsh", READS);
   const app = pkg(root, "app", "", `files = { path = "../files" }\n`, "main.fsh", MAIN);
-  refuses(check(app), `files/src/lib.fsh:1:1: error[E0910]: this program doesn't grant the dependency 'files' fs, which it uses here, by importing 'node:fs'; grant it in fish.toml with capabilities = ["fs"] under [dependencies.files]`, "no grant");
-  pkg(root, "wrap", "", `files = { path = "../files" }\n`, "lib.fsh", `import { load } from "files";\nexport function wrapped(p: string): string throws IoError { return load(p); }\n`);
-  const outer = pkg(root, "outer", "", `wrap = { path = "../wrap", capabilities = ["fs"] }\n`, "main.fsh", `import { wrapped } from "wrap";\nfunction main(): void throws IoError { console.log(wrapped("x")); }\n`);
-  refuses(check(outer), "error[E0910]: the package 'wrap' uses fs here, through its dependency 'files', by importing 'node:fs', which its fish.toml doesn't state", "an inherited use not stated");
-  pkg(root, "wrap", `capabilities = ["fs"]`, `files = { path = "../files" }\n`, "lib.fsh", `import { load } from "files";\nexport function wrapped(p: string): string throws IoError { return load(p); }\n`);
-  passes(check(outer), "an inherited use stated and granted");
+  refuses(check(app), `files/src/lib.fsh:2:65: error[E0910]: this program doesn't grant the dependency 'files' fs, which it uses here, by 'readFileSync'; grant it in fish.toml with capabilities = ["fs"] under [dependencies.files]`, "no grant");
+  const wrapped = `import { load } from "files";\nexport function wrapped(p: string): string throws IoError { return load(p); }\nexport function plain(): string { return "x"; }\n`;
+  pkg(root, "wrap", "", `files = { path = "../files" }\n`, "lib.fsh", wrapped);
+  const outer = pkg(root, "outer", "", `wrap = { path = "../wrap" }\n`, "main.fsh", `import { wrapped } from "wrap";\nfunction main(): void throws IoError { console.log(wrapped("x")); }\n`);
+  refuses(check(outer), "error[E0910]: this program doesn't grant the dependency 'wrap' fs, which it uses here, through its dependency 'files', by 'readFileSync'", "an inherited use not granted");
+  write(join(outer, "fish.toml"), `[package]\nname = "outer"\nversion = "0.1.0"\n[dependencies]\nwrap = { path = "../wrap", capabilities = ["fs"] }\n`);
+  passes(check(outer), "an inherited use granted");
+  write(join(outer, "src", "main.fsh"), `import { plain } from "wrap";\nfunction main(): void { console.log(plain()); }\n`);
   write(join(outer, "fish.toml"), `[package]\nname = "outer"\nversion = "0.1.0"\n[dependencies]\nwrap = { path = "../wrap" }\n`);
-  refuses(check(outer), "error[E0910]: this program doesn't grant the dependency 'wrap' fs, which it uses here, through its dependency 'files'", "an inherited use not granted");
+  passes(check(outer), "only the part of the dependency that reaches nothing");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("fishc capabilities lists what the program and each dependency reach, and what changed since a saved report", () => {
+  const root = scratch("fish-caps-");
+  pkg(root, "files", "", "", "lib.fsh", READS);
+  const app = pkg(root, "app", "", `files = { path = "../files", capabilities = ["fs"] }\n`, "main.fsh", MAIN);
+  const listed = spawnSync(fishcPath(), ["capabilities"], { cwd: app });
+  const lines = text(listed.stdout).trim().split("\n");
+  assert(listed.status === 0, `exited with ${listed.status ?? -1}: ${text(listed.stderr)}`);
+  assert(lines.length === 2 && lines[0].startsWith("app 0.1.0: fs (") && lines[1].startsWith("files 0.1.0: fs (") && lines[1].includes("by 'readFileSync'"), `got\n${lines.join("\n")}`);
+  const saved = spawnSync(fishcPath(), ["capabilities", "--json"], { cwd: app });
+  write(join(app, "caps.json"), text(saved.stdout));
+  const same = spawnSync(fishcPath(), ["capabilities", "--since", "caps.json"], { cwd: app });
+  assert(text(same.stdout).trim() === "no capability changed since caps.json", `got ${text(same.stdout)}`);
+  pkg(root, "files", "", "", "lib.fsh", `${READS}export function raw(): i64 { return unsafe { 1 }; }\n`);
+  write(join(app, "src", "main.fsh"), `import { load, raw } from "files";\nfunction main(): void throws IoError { console.log(load("x")); console.log(raw()); }\n`);
+  const changed = spawnSync(fishcPath(), ["capabilities", "--since", "caps.json"], { cwd: app });
+  const diff = text(changed.stdout).trim().split("\n");
+  assert(diff.length === 2 && diff[0].startsWith("+ app: unsafe (") && diff[1].startsWith("+ files: unsafe ("), `got\n${diff.join("\n")}`);
   removed(root);
 }, { timeout: 60_000 });
