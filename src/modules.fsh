@@ -27,6 +27,7 @@ import { FILE_SPAN } from "./program.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
+import { lowerStaticEmbeds } from "./embeds.fsh";
 
 // A program spread over files: the entry and every file it imports, each parsed once with its own
 // offset range, so a position anywhere in the program says which file it is in.
@@ -206,6 +207,7 @@ class Loader {
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    if (!std && !memory) lowerStaticEmbeds(cx.ids, parsed, key);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.

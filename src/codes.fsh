@@ -958,6 +958,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1108: { title: "invalid @durable function" },
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
+  E1111: { title: "a directory Router.static can't embed: one not named in place, outside the package, not listed under [comptime] reads, or too large" },
   E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
 
   W0001: {

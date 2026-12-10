@@ -2303,6 +2303,29 @@ class Router {
     });
   }
 
+  // Router.static with `{ embed: true }`, which compiling lowers to this: the files read from the
+  // directory while compiling, served from memory below prefix as Router.static serves a
+  // directory's, each with the ETag of its contents.
+  __staticEmbedded(this: Mut<this>, prefix: string, files: __staticFile[], options?: StaticOptions) {
+    const settings = __staticOptionsOf(options);
+    let split = (prefix.startsWith("/") ? prefix : "/" + prefix).split("/");
+    if (split.length > 1 && split[split.length - 1] === "") split.pop();
+    const skip = split.length;
+    const none: __routerMiddleware[] = [];
+    // Shared, so a clone of the route, for each version or mount, doesn't copy every file.
+    const held = shared({ files: files });
+    const handler: ServeHandler = async (req: Request) => __staticEmbeddedResponse(req, skip, held.files, settings);
+    this.table.routes.update((t) => {
+      t.methods.push("GET");
+      t.paths.push(split);
+      t.handlers.push(handler);
+      t.prefixes.push(true);
+      t.groups.push(none);
+      t.hosts.push("");
+      Router.index(t);
+    });
+  }
+
   // A WebSocket route at a path, for GET: a request asking to upgrade gets a 101, and the handler
   // then has the connection's messages and sends on it until it returns, which closes it with
   // 1000 unless it was closed already. The route runs inside middleware as any route does, so
@@ -2704,6 +2727,8 @@ class StateRouter<S> {
 
   static(this: Mut<this>, prefix: string, root: string, options?: StaticOptions) { this.router.static(prefix, root, options); }
 
+  __staticEmbedded(this: Mut<this>, prefix: string, files: __staticFile[], options?: StaticOptions) { this.router.__staticEmbedded(prefix, files, options); }
+
   openapi(this: Mut<this>, path: string) { this.router.openapi(path); }
 
   docs(this: Mut<this>, path: string) { this.router.docs(path); }
@@ -2870,6 +2895,47 @@ async function __staticResponse(req: Request, skip: usize, root: string, options
   } catch (e) {
     return __staticMissing();
   }
+}
+
+// A file Router.static embeds: its path below the directory, its ETag, and its contents.
+type __staticFile = { path: string; tag: string; bytes: u8[] };
+
+// The response an embedded directory gives a request, found as __staticResponse finds a file on
+// disk: the file its path names, a directory's index file, the fallback, or a 404.
+function __staticEmbeddedResponse(req: Ref<Request>, skip: usize, files: Ref<__staticFile[]>, options: Ref<__staticOptions>): Response {
+  const parts = __staticParts(req.path, skip);
+  let found: i64 = parts === null ? -1 : __staticEmbeddedFind(files, parts.join("/"), options.index);
+  const fallback = options.fallback;
+  if (found < 0 && fallback !== null) {
+    let named: string[] = [];
+    for (const part of fallback.split("/")) {
+      if (part !== "") named.push(part);
+    }
+    found = __staticEmbeddedFind(files, named.join("/"), options.index);
+  }
+  if (found < 0) return __staticMissing();
+  const file: Ref<__staticFile> = files[found as usize];
+  let headers = new Headers();
+  headers.set("etag", file.tag);
+  const cache = options.cacheControl;
+  if (cache !== null) headers.set("cache-control", cache);
+  const asked = req.headers.get("if-none-match");
+  if (asked !== null && __staticMatches(asked, file.tag)) return new Response(null, { status: 304, headers: headers });
+  headers.set("content-type", __staticType(file.path));
+  headers.set("accept-ranges", "bytes");
+  return new Response(file.bytes.clone(), { headers: headers });
+}
+
+// Where among the files the path names one, itself or, for a directory, its index file; a path
+// ending in '/' names only a directory. -1 when there is none.
+function __staticEmbeddedFind(files: Ref<__staticFile[]>, path: string, index: string): i64 {
+  if (path !== "" && !path.endsWith("/")) {
+    for (let i: usize = 0; i < files.length; i++) if (files[i].path === path) return i as i64;
+  }
+  const dir = path === "" || path.endsWith("/") ? path : path + "/";
+  const wanted = dir + index;
+  for (let i: usize = 0; i < files.length; i++) if (files[i].path === wanted) return i as i64;
+  return -1;
 }
 
 // The segments of a path past skip, each percent-decoded before it is checked, so an encoded
