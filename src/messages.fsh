@@ -2923,6 +2923,8 @@ export const ENGLISH: Record<string, string> = {
   "states.arguments": "'@states' takes no arguments, since each state's methods are its transitions; write it as '@states' above the type alias",
   "states.generic": "a '@states' union takes no type parameters, since its members are the classes this file declares; name those classes in it",
   "states.member": "each member of '{0}' is a class this file declares, since its methods returning a state are the transitions; declare this class here, or leave it out of the union",
+  "startup.readBeforeMade": "'{0}' is read here before the start-up code makes it, since its value comes from running its initializer where it is declared; move this read after that declaration, or into main()",
+  "startup.madeHere": "it is made here",
   "embeds.flag": "'embed' is written in place as true or false, since the directory is read while compiling",
   "embeds.literal": "a directory embedded with '{ embed: true }' is read while compiling, so name it with a string written in place, as in router.static(\"/\", \"public\", { embed: true })",
   "embeds.noFiles": "no file under '{0}' is listed under [comptime] reads in fish.toml; add a glob that matches them, as in reads = [\"{0}/**\"]",

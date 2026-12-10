@@ -96,6 +96,7 @@ export interface CodegenHost extends PrintHost {
   wheres: Map<InstanceId, Placed[]>;
   reads: Map<InstanceId, InstanceId[]>;
   ranComptime: Set<InstanceId>;
+  startUpConsts: Set<InstanceId>;
   rechecked: Set<InstanceId>;
   reemitted: usize;
   takenNames: string[];
