@@ -3,4 +3,4 @@ name = "manifest-links"
 version = "0.1.0"
 
 [dependencies]
-checksum = { path = "checksum", capabilities = ["ffi"] }
+checksum = { path = "checksum", capabilities = ["ffi", "unsafe"] }

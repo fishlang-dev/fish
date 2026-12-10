@@ -525,10 +525,12 @@ function main() {
 // expect: a_b true true false
 // expect: ABC true
 function main() {
-  console.log("x👍🏽y🇫🇷1️⃣z👨‍👩‍👧".match(/\p{RGI_Emoji}/gv)?.join(" ") ?? "none");
+  const emoji = "x👍🏽y🇫🇷1️⃣z👨‍👩‍👧".match(/\p{RGI_Emoji}/gv);
+  console.log(emoji === null ? "none" : emoji.join(" "));
   console.log(/^\p{RGI_Emoji_Flag_Sequence}+$/v.test("🇫🇷🇩🇪"), /^[\p{RGI_Emoji}--\q{🇫🇷}]$/v.test("🇫🇷"), /^\p{Emoji_Keycap_Sequence}$/v.test("#️⃣"), /\p{RGI_Emoji_Tag_Sequence}/v.test("🏴"));
   console.log("a👨‍💻b".replace(/\p{RGI_Emoji_ZWJ_Sequence}/v, "_"), /^\p{Basic_Emoji}$/v.test("😀"), /^\p{RGI_Emoji_Modifier_Sequence}$/v.test("👍🏿"), /^[\p{Basic_Emoji}&&\p{Emoji_Presentation}]$/v.test("☺️"));
-  console.log(/[\q{ab|Abc}]/vi.exec("xABC")?.[0] ?? "none", /[^a&&\p{RGI_Emoji}]/v.test("a"));
+  const q = /[\q{ab|Abc}]/vi.exec("xABC");
+  console.log(q === null ? "none" : q[0], /[^a&&\p{RGI_Emoji}]/v.test("a"));
 }
 // case: regex_emoji_property_negated
 // error: invalid property expression

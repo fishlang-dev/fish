@@ -1100,7 +1100,10 @@ export type Place =
 // it is at and how many the allocation holds; the serial of the call the place lives in, as a
 // returned call's frame index is used again; the array's storage stamp; and the size and alignment
 // of what it points at, which an address made from it counts bytes by.
-export type Pointer = { kind: "pointer"; to: Place | undefined; inArray: boolean; index: bigint; length: bigint; serial: usize; storage: usize; size: bigint; align: bigint };
+export type PointerAt = { to: Place | undefined; inArray: boolean; index: bigint; length: bigint; serial: usize; storage: usize; size: bigint; align: bigint };
+// Held in a one-element array, so a Value is no larger than its other members: the interpreter's
+// frames hold many, and how deep comptime calls can nest depends on their size.
+export type Pointer = { kind: "pointer"; at: PointerAt[] };
 
 // A value while compiling: an integer as a bigint, a float as a number, a boolean, a string,
 // null for an empty Option, or an aggregate. Objects are values in Fish, moved rather than shared,

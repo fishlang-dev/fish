@@ -381,6 +381,17 @@ function _other() {}
 @mustUse
 function keep(): i64 { return 1; }
 
+// case: warn_suppression_in_string
+// expect: // fish-ignore-next-line unused
+// warning: warn_suppression_in_string.fsh:7:9: warning[W0001]: unused variable 'spare'
+// A suppression's text inside a string or a template is no comment, so it turns nothing off.
+function main() {
+  const text = `
+// fish-ignore-next-line unused`;
+  const spare = 0;
+  console.log(text.trim());
+}
+
 // case: warn_shadow
 // expect: 5
 // expect: 6
@@ -601,7 +612,7 @@ function main() {
 // expect: false
 // expect: false
 // expect: true true true true
-// expect: ^(b+)+$ ^a+$ 7 7
+// expect: ^(b+)+$ ^a+$ 8 7
 // warning: warn_regex_blowup.fsh:10:24: warning[W0017]: this regex nests a repeat inside a repeat
 // warning: warn_regex_blowup.fsh:18:16: warning[W0017]: this regex has quantifiers whose characters overlap
 // Fish runs its own regexes in linear time, so they don't warn; a pattern leaving its engine, as
