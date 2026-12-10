@@ -519,3 +519,24 @@ function main() {
 function main() {
   console.log(/a/y.test("a"));
 }
+// case: regex_emoji_properties
+// expect: 👍🏽 🇫🇷 1️⃣ 👨‍👩‍👧
+// expect: true false true false
+// expect: a_b true true false
+// expect: ABC true
+function main() {
+  console.log("x👍🏽y🇫🇷1️⃣z👨‍👩‍👧".match(/\p{RGI_Emoji}/gv)?.join(" ") ?? "none");
+  console.log(/^\p{RGI_Emoji_Flag_Sequence}+$/v.test("🇫🇷🇩🇪"), /^[\p{RGI_Emoji}--\q{🇫🇷}]$/v.test("🇫🇷"), /^\p{Emoji_Keycap_Sequence}$/v.test("#️⃣"), /\p{RGI_Emoji_Tag_Sequence}/v.test("🏴"));
+  console.log("a👨‍💻b".replace(/\p{RGI_Emoji_ZWJ_Sequence}/v, "_"), /^\p{Basic_Emoji}$/v.test("😀"), /^\p{RGI_Emoji_Modifier_Sequence}$/v.test("👍🏿"), /^[\p{Basic_Emoji}&&\p{Emoji_Presentation}]$/v.test("☺️"));
+  console.log(/[\q{ab|Abc}]/vi.exec("xABC")?.[0] ?? "none", /[^a&&\p{RGI_Emoji}]/v.test("a"));
+}
+// case: regex_emoji_property_negated
+// error: invalid property expression
+function main() {
+  console.log(/\P{RGI_Emoji}/v.test("a"));
+}
+// case: regex_emoji_property_in_negated_class
+// error: negated class set may contain strings
+function main() {
+  console.log(/[^\p{RGI_Emoji_Flag_Sequence}&&\p{RGI_Emoji}]/v.test("a"));
+}
