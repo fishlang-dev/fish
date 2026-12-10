@@ -464,6 +464,21 @@ function lockedVersions(rootDir: string, url: string): Map<string, { version: st
   return found;
 }
 
+// Every registry package `fish.lock` in `rootDir` records, by name, with its version and the
+// index it came from; none when there is no lock.
+/** @throws {CompileError | IoError} */
+export function lockedRegistry(rootDir: string): { name: string; version: string; url: string }[] {
+  const file = join(rootDir, LOCKFILE);
+  let found: { name: string; version: string; url: string }[] = [];
+  if (!existsSync(file)) return found;
+  for (const [name, t] of locked(file, readFileSync(file, "utf8"))) {
+    const version = stringAt(t, "version");
+    const source = stringAt(t, "source");
+    if (version !== undefined && source !== undefined && source.startsWith("registry+")) found.push({ name, version, url: source.slice(9) });
+  }
+  return found;
+}
+
 // The registry packages, straight from the lock and the cache, when the locked versions still fit
 // every range and each is already unpacked; undefined when the index has to be asked.
 /** @throws {CompileError | IoError} */

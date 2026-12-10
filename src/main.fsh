@@ -15,6 +15,7 @@ import { catalogued, CompileError, copyNames, diagnosticsJson, formatError, gith
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
+import { advisoryWarnings, auditLock, auditReport as auditAdvisories, lockDirFor } from "./advisories.fsh";
 import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
@@ -5419,6 +5420,27 @@ async function main(): Promise<void> {
     }
     process.exit(0);
   }
+  if (command === "audit") {
+    if (positionals.length > 1 || flags.some((k) => k !== "panic" && k !== "offline")) fail(usageOf("audit"));
+    const found = findManifest(process.cwd()) ?? fail(`fishc audit: no ${MANIFEST} here or in any directory above; run it inside a package`);
+    let lockFile = join(dirname(found!), "fish.lock");
+    let affected = false;
+    try {
+      const lockDir = lockDirFor(found!);
+      lockFile = join(lockDir, "fish.lock");
+      if (!existsSync(lockFile)) fail(`fishc audit: there is no ${fromHere(lockFile)}; build the package once to write it`);
+      const audit = auditLock(lockDir, values.offline === true);
+      for (const line of auditAdvisories(audit, fromHere(lockFile))) console.log(line);
+      affected = audit.affected.length > 0;
+    } catch (e) {
+      if (e instanceof CompileError) {
+        console.error(painted(e, fromHere(lockFile), existsSync(lockFile) ? readFileSync(lockFile, "utf8") : ""));
+        process.exit(1);
+      }
+      fail(`fishc audit: ${(e as { message: string }).message}`);
+    }
+    process.exit(affected ? 1 : 0);
+  }
   if (command === "audit-unsafe") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "since" && k !== "offline" && k !== "locked")) fail(usageOf("audit-unsafe"));
     const manifestFile = file === undefined ? findManifest(process.cwd()) ?? fail(`fishc audit-unsafe: no ${MANIFEST} here or in any directory above; give a file, or run it inside a package`) : undefined;
@@ -5636,6 +5658,7 @@ async function main(): Promise<void> {
     const reply = await viaDaemon(request);
     if (reply !== undefined) {
       process.stderr.write(reply.stderr);
+      if (command === "build" && reply.code === 0) for (const w of advisoryWarnings(target!)) console.error(w);
       process.exit(reply.code);
     }
   }
@@ -5876,6 +5899,7 @@ async function main(): Promise<void> {
         if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
         if (asJson) console.log(diagnosticsJson(warnings, "warning", target!, readFileSync(target!, "utf8")));
         else for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
+        for (const w of advisoryWarnings(target!)) console.error(w);
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (e instanceof Error && platform.compile.includes("-target") && e.message.startsWith("clang failed")) throw new Error(`${e.message}\nfishc build: building for ${platform.triple} needs its headers and libraries; check that --sysroot or FISH_SYSROOT names a complete sysroot for it`);
