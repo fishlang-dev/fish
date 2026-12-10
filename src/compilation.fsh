@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { Arenas, type BodyId, type InstanceId, type LocalId, type DynTable } from "./arenas.fsh";
 import { copyNames, type BorrowEvent, type CompileError, type Names } from "./diag.fsh";
-import { Rewrites, NodeMap, NodeSet, type Id, type Ids } from "./nodes.fsh";
+import { Generated, Rewrites, NodeMap, NodeSet, type Ids } from "./nodes.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Interface, JsName, ObjectProp, Param, Span, Stmt, TypeAlias, TypeNode, TypeParam } from "./parser.fsh";
 import type { RegexTables } from "./regex.fsh";
 import type { RustName, RustTables } from "./rust.fsh";
@@ -29,7 +29,7 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 // `fileNames`: for the program `flatten` linked, each file's top-level names by its base offset:
 // the name each declaration it reaches takes in the program, to the name the file writes for it.
 // Checking that program reads them; checking macros, linked from copies, doesn't.
-// `generated`: the nodes a macro made, which no warning points into: their author can't change them.
+// `generated`: the nodes a macro made, which no warning points into, and where each macro was applied.
 // `rewrites`: the nodes lowering replaced, by id, until each body's rebuild puts them in place.
 // `looked`: every source file loading read or looked for, as an absolute path, missing ones included.
 // `published`: the program-wide names of the functions a Fish package's lib exports to other
@@ -46,7 +46,7 @@ import { TypeMap, Typing, type ClassType, type DynType, type LiteralType, type T
 export type SqlSchemaFile = { written: string; path: string; text?: string };
 export type Compilation = {
   session: Session; ids: Ids; rewrites: Rewrites; names: Names; regex: RegexTables; typing: Typing; arenas: Arenas; counts: Counts; upcasts: Set<string>; files: SourceFile[]; rust: RustTables;
-  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: NodeSet<Id>; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile;
+  enumInits: [usize, usize, string][]; fileNames?: Map<usize, Map<string, string>>; generated: Generated; looked: string[]; published?: Set<string>; editionWarnings?: CompileError[]; reads?: Reads; readsAt?: ReadsAt; sql?: SqlSchemaFile; css?: SqlSchemaFile;
 };
 export type ReadsAt = { base: usize; reads?: Reads }[];
 
@@ -142,7 +142,7 @@ export function newSession(): Session {
 }
 
 export function newCompilation(session: Session): Compilation {
-  return { session, ids: { last: 0 }, rewrites: new Rewrites(), names: { local: new Set(), madeUp: new Map() }, regex: { properties: new Map(), folds: new Map() }, typing: new Typing(), arenas: new Arenas(), counts: { enums: 0, expansions: 0, constants: 0, checks: 0 }, upcasts: new Set(), files: [], rust: { names: new NodeMap<Declared | ClassMember, RustName>(), classNodes: new NodeMap<ClassNode, RustClass>() }, enumInits: [], generated: new NodeSet<Id>(), looked: [] };
+  return { session, ids: { last: 0 }, rewrites: new Rewrites(), names: { local: new Set(), madeUp: new Map() }, regex: { properties: new Map(), folds: new Map() }, typing: new Typing(), arenas: new Arenas(), counts: { enums: 0, expansions: 0, constants: 0, checks: 0 }, upcasts: new Set(), files: [], rust: { names: new NodeMap<Declared | ClassMember, RustName>(), classNodes: new NodeMap<ClassNode, RustClass>() }, enumInits: [], generated: new Generated(), looked: [] };
 }
 
 // A compilation to check one round's macros with, so the check doesn't use up the compilation
