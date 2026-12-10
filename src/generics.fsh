@@ -1,6 +1,7 @@
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, emptyTables, type Instance, type Body, type ClassInfo } from "./arenas.fsh";
 import { cloneSignature, declareClass, inherited, isApart, isLifetime } from "./classes.fsh";
-import { catalogued, CompileError } from "./diag.fsh";
+import { catalogued, CompileError, noted, type Note } from "./diag.fsh";
+import { message } from "./messages.fsh";
 import type { Declarations, Tables } from "./compilation.fsh";
 import { literalValue } from "./narrow.fsh";
 import { unsupported } from "./unsupported.fsh";
@@ -49,6 +50,72 @@ function instanceSymbol<H extends InstancingHost>(host: Mut<H>, name: string, bi
   let symbol = stem;
   for (let n = 1; symbols.has(symbol); n++) symbol = `${stem}.${n}`;
   return symbol;
+}
+
+// The call that first asked for an instance, and the instance being checked when it did.
+type Cause = { from: InstanceId; start: usize; end: usize };
+
+// How many instances an unending chain keeps at each end when it is longer than twice this.
+const KEPT: usize = 5;
+
+// An instance's type arguments as `T = i64`, only those changed from `before`'s when it has
+// one, each then with the value it had there.
+/** @throws {CompileError} */
+function argumentsShown<H extends InstancingHost>(host: Mut<H>, id: InstanceId, before: InstanceId | undefined): string {
+  const f = cloneSignature(bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id)));
+  const bindings = merged(host.tables.arenas.instanceOf(id).bindings, undefined);
+  const earlier = before !== undefined ? merged(host.tables.arenas.instanceOf(before!).bindings, undefined) : new Map<string, Type>();
+  let all: string[] = [];
+  let changed: string[] = [];
+  for (const [k, t] of bindings) {
+    if (isApart(k)) continue;
+    let name = k.startsWith("comptime ") ? k.slice(9) : k;
+    for (let i: usize = 0; i < f.params.length; i++) if (k === `#${i}`) name = paramName(f.params[i]!);
+    const shown = host.tables.typing.show(t);
+    all.push(message("generics.argument", [name, shown]));
+    const old = earlier.get(k);
+    if (old !== undefined && old !== t) changed.push(message("generics.argumentWas", [name, shown, host.tables.typing.show(old!)]));
+  }
+  if (changed.length > 0) return changed.join(", ");
+  return all.length > 0 ? all.join(", ") : message("generics.noArguments", []);
+}
+
+// The instances that led to `id`, innermost first, each as a note at the call that asked for
+// it with its type arguments, diffed against the next instance of the same body out, so the
+// argument that grows shows. A chain longer than twice KEPT keeps its ends and counts the rest.
+/** @throws {CompileError} */
+function instanceChain<H extends InstancingHost>(host: Mut<H>, id: InstanceId): Note[] {
+  let steps: InstanceId[] = [];
+  let starts: usize[] = [];
+  let ends: usize[] = [];
+  let cur: InstanceId | undefined = id;
+  // Bounded, as a cause recorded for an instance made earlier could point back along the chain.
+  while (cur !== undefined && steps.length < 1000) {
+    const cause = host.instancingState.causes.get(cur!);
+    if (cause !== undefined) {
+      steps.push(cur!);
+      starts.push(cause.start);
+      ends.push(cause.end);
+      cur = cause.from;
+      continue;
+    }
+    // A closure is checked inside the instance it is written in, which asked for nothing itself.
+    const closure = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(cur!)).closure;
+    cur = closure !== undefined ? closure.parent : undefined;
+  }
+  const deep = steps.length > 2 * KEPT;
+  let out: Note[] = [];
+  for (let i: usize = 0; i < steps.length; i++) {
+    if (deep && i >= KEPT && i < steps.length - KEPT) continue;
+    const body = host.tables.arenas.instanceOf(steps[i]!).body;
+    let before: InstanceId | undefined = undefined;
+    for (let j = i + 1; j < steps.length && before === undefined; j++) if (host.tables.arenas.instanceOf(steps[j]!).body === body) before = steps[j]!;
+    const shown = argumentsShown(host, steps[i]!, before);
+    const name = host.tables.arenas.bodyOf(body).name;
+    if (deep && i === steps.length - KEPT) out.push(noted("generics.instanceAfter", [name, shown, `${steps.length - 2 * KEPT}`], starts[i]!, ends[i]!));
+    else out.push(noted("generics.instance", [name, shown], starts[i]!, ends[i]!));
+  }
+  return out;
 }
 
 // A copy of a body's scope, empty when it has none.
@@ -650,6 +717,8 @@ export class InstancingState {
   // instances a program has are those its roots reach through these.
   requestFrom: usize[] = [];
   requestTo: usize[] = [];
+  // Why each instance a generic's call made exists, which an instantiation that never ends lists.
+  causes = new Map<InstanceId, Cause>();
 
   constructor() {
     this.concreteness = new Concreteness();
@@ -1051,10 +1120,14 @@ export class Instancing<H extends InstancingHost> {
     if ([...own].some(([name, t]) => lowered.get(name) !== t)) this.host.instancingState.sites.set({ id: at.id, start: at.start, end: at.end }, own);
     else this.host.instancingState.sites.delete(at);
     const id = this.instanceOf(f, merged(scopeCopy(f), lowered)).id;
+    const checking = this.host.checking();
+    if (checking !== undefined && this.host.tables.arenas.instanceOf(id).depth > 0 && !this.host.instancingState.causes.has(id)) this.host.instancingState.causes.set(id, { from: checking!, start: at.start, end: at.end });
     if (this.host.tables.arenas.instanceOf(id).depth > 64) {
       const comptime = f.params.some((p) => p.comptime);
       const why = comptime && typeParamsOf(f).length === 0 && this.implicitOf(f.bodyId).size === 0 ? "generics.neverEndsComptime" : comptime ? "generics.neverEndsComptimeOrLarger" : "generics.neverEnds";
-      throw catalogued("E0113", why, [f.name], at.start, at.end);
+      let error = catalogued("E0113", why, [f.name], at.start, at.end);
+      error.notes = error.notes.concat(instanceChain(this.host, id));
+      throw error;
     }
     return this.host.tables.arenas.instanceOf(id);
   }
