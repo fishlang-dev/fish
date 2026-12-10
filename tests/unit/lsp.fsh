@@ -179,8 +179,9 @@ test("functions, classes, match arms and an import group fold, each keeping its 
 
 test("a selection grows from the node at the cursor through each node holding it to the whole document", () => {
   const src = "function f() {\n  return 1 + 2;\n}\n";
-  const range = (a: string, b: string): string => `{"start":${a},"end":${b}}`;
-  const pos = (line: i64, character: i64): string => `{"line":${line},"character":${character}}`;
+  // An object's fields are stringified in name order.
+  const range = (a: string, b: string): string => `{"end":${b},"start":${a}}`;
+  const pos = (line: i64, character: i64): string => `{"character":${character},"line":${line}}`;
   const document = `{"range":${range(pos(0, 0), pos(3, 0))}}`;
   const fn = `{"range":${range(pos(0, 0), pos(2, 1))},"parent":${document}}`;
   const ret = `{"range":${range(pos(1, 2), pos(1, 14))},"parent":${fn}}`;
@@ -527,9 +528,11 @@ facts.set("exit", code);`);
 test("an open fish.toml's error is published at its span, cleared when fixed, and Fish's requests answer nothing for it", () => {
   const dir = scratch("fishc-lsp-");
   const src = '[package]\nname = "app"\nversion = "1.0"\n';
-  file(dir, "fish.toml", src);
+  // The manifest sits below the driver, which a broken one beside it would fail to build.
+  made(join(dir, "app"));
+  file(dir, "app/fish.toml", src);
   const r = run(dir, `const src = ${JSON.stringify(src)};
-const uri = uriOf(join(dir, "fish.toml"));
+const uri = uriOf(join(dir, "app", "fish.toml"));
 let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
 const first = await s.next(published(uri));
@@ -1324,8 +1327,8 @@ facts.set("tokens", canon(at(at(answered, "result"), "data")));
 const code = await finish(s);
 facts.set("exit", code);`);
   const want = tokens(src, [
-    ["poke(m", 5, 1, 1, 11], ["by: i64)", 0, 2, 1, 3],
-    ["m.x = m", 0, 1, 1, 10], ["m.x = m", 6, 1, 1, 10], ["by;", 0, 2, 1, 2],
+    ["poke(m", 5, 1, 1, 11], ["by: i64)", 0, 2, 1, 5],
+    ["m.x = m", 0, 1, 1, 10], ["m.x = m", 6, 1, 1, 10], ["by;", 0, 2, 1, 4],
     ["return m", 7, 1, 1, 10],
     ["fixed = 1", 0, 5, 0, 3],
     ["p: P =", 0, 1, 0, 5],

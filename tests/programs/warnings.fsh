@@ -381,6 +381,17 @@ function _other() {}
 @mustUse
 function keep(): i64 { return 1; }
 
+// case: warn_suppression_in_string
+// expect: // fish-ignore-next-line unused
+// warning: warn_suppression_in_string.fsh:7:9: warning[W0001]: unused variable 'spare'
+// A suppression's text inside a string or a template is no comment, so it turns nothing off.
+function main() {
+  const text = `
+// fish-ignore-next-line unused`;
+  const spare = 0;
+  console.log(text.trim());
+}
+
 // case: warn_shadow
 // expect: 5
 // expect: 6
