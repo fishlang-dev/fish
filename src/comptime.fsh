@@ -426,6 +426,9 @@ class Interpreter<H extends ComptimeHost> {
   // refused: how the playground runs `main()`.
   printing = false;
   printed: [Value, Type][][] = [];
+  // How many top-level consts this run is inside, outside a `comptime` within them: such a const
+  // that prints runs as the program starts instead, so printing there stops the run.
+  private inConst: usize = 0;
   // When the run started, for the compilation's timings.
   private started: Started;
   // Whether `--trace-comptime` records this run's calls.
@@ -527,12 +530,15 @@ class Interpreter<H extends ComptimeHost> {
       throw stopped("comptime.needsItself", [constName(this.host.tables.arenas, c), this.cycle(computing.slice(computing.indexOf(c)))], span(at));
     }
     this.host.tables.computing.add(c);
+    const plain = this.body(c).comptime === "const";
+    if (plain) this.inConst++;
     try {
       const v = this.call(c, [], undefined, at);
       this.host.tables.constants.set(c, copyValue(v));
       return v;
     } finally {
       this.host.tables.computing.delete(c);
+      if (plain) this.inConst--;
     }
   }
 
@@ -933,9 +939,18 @@ class Interpreter<H extends ComptimeHost> {
         else if (s.else !== undefined) this.statements(f, s.else);
         return;
       case "block":
-      case "comptime":
         this.statements(f, s.body);
         return;
+      case "comptime": {
+        const outer = this.inConst;
+        this.inConst = 0;
+        try {
+          this.statements(f, s.body);
+        } finally {
+          this.inConst = outer;
+        }
+        return;
+      }
       case "unsafe":
         if (!this.checkingUnsafe) return this.refuse("comptime.refusedUnsafe", s);
         this.statements(f, s.body);
@@ -1187,8 +1202,15 @@ class Interpreter<H extends ComptimeHost> {
         const self = copyPlace(this.frames[f]!.self!);
         return this.read(self);
       }
-      case "comptime":
-        return this.expr(f, e.expr);
+      case "comptime": {
+        const outer = this.inConst;
+        this.inConst = 0;
+        try {
+          return this.expr(f, e.expr);
+        } finally {
+          this.inConst = outer;
+        }
+      }
       case "conditional":
         return this.valueOf(f, e.cond) === true ? this.expr(f, e.then) : this.expr(f, e.else);
       case "unary":
@@ -1408,6 +1430,7 @@ class Interpreter<H extends ComptimeHost> {
   private callExpr(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "call" }>>, type: Type): Value | Short {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console") {
+      if (!this.printing && this.inConst > 0) this.refuse("comptime.refusedPrint", e, [callee.name]);
       // Printed while compiling, a line is a note at the call, as the build reports a warning.
       if (!this.printing) {
         let parts: string[] = [];

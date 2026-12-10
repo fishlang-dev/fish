@@ -1558,6 +1558,7 @@ export const ENGLISH: Record<string, string> = {
   "comptime.refusedNamed": "'{0}' can't run while compiling: comptime code only computes values",
   "comptime.refusedNew": "'new {0}' can't run while compiling: comptime code only computes values",
   "comptime.refusedPackage": "'{0}' from the package '{1}' can't run while compiling: comptime code only computes values",
+  "comptime.refusedPrint": "'console.{0}' in a top-level const prints as the program starts, so the const's value isn't known while compiling",
   "comptime.refusedPointerCast": "reading memory as '{0}' through a cast pointer can't be checked while interpreting unsafe code",
   "comptime.refusedRust": "the Rust function '{0}' can't run while compiling: comptime code only computes values",
   "comptime.refusedThisCall": "'this call' can't run while compiling: comptime code only computes values",

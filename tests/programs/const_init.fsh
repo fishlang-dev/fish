@@ -48,7 +48,7 @@ function main() {
 // expect: hello, world 2
 // expect: fallback
 // A const comptime can't compute, as one reading the environment, is made on its first read,
-// and a const reading it is made then too.
+// or as the program starts when its initializer calls something, as PARTS's does.
 const GREETING = process.env["GREETING"] ?? "none";
 const LINE = GREETING + ", world";
 const PARTS = LINE.split(" ");
@@ -98,4 +98,33 @@ const BIG: i64 = 9223372036854775807;
 const OVER = BIG + 1;
 function main() {
   console.log(OVER);
+}
+// case: const_init_effects
+// expect: one
+// expect: two
+// expect: three
+// expect: main 1
+// A const whose initializer may do more than compute runs as the program starts, in source order,
+// read or not, as JavaScript runs a module's top level; a destructuring one too.
+function loud(text: string): i64 {
+  console.log(text);
+  return 1;
+}
+const FIRST = loud("one");
+const UNREAD = loud("two");
+const { left, right } = { left: loud("three"), right: 2 };
+function main() {
+  console.log("main", FIRST);
+}
+// case: const_init_pure_lazy
+// mode: llvm
+// ir: @"fsh.lazy.STAMPED" = internal global
+// ir: call void @"fsh.constants.eager"()
+// ir-not: @"fsh.lazy.HOME"
+// A const that only reads and computes stays unmade until read, so one never read is never made;
+// one calling something is made as the program starts.
+const HOME = process.env["HOME"] ?? "/";
+const STAMPED = Date.now();
+function main() {
+  console.log("main");
 }
