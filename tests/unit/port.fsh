@@ -1,7 +1,9 @@
-// `fishc port --skeleton` over a small project in a fresh directory, removed at the test's end.
+// `fishc port --skeleton` and `--tests` over a small project in a fresh directory, removed at the
+// test's end.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { formatPort, skeleton } from "../../src/port.fsh";
+import { formatPort, portTests, skeleton } from "../../src/port.fsh";
+import { isTestFile, portSuite } from "../../src/suites.fsh";
 import { fishc, removed, root, scratch, type Ran } from "./support.fsh";
 
 // A skeleton checked as a program, since fishc check wants a main and a skeleton is a module.
@@ -133,6 +135,108 @@ test("fishc port --skeleton writes Hono, Express and Fastify routes as Router ha
       const checked = checkedAsProgram(dir, name);
       assert(checked.code === 0, checked.err);
     }
+  } catch (e) {
+    assert(false, `port throws ${e.message}`);
+  } finally {
+    removed(dir);
+  }
+});
+
+const MATH = `export function add(a: number, b: number): number {
+  return a + b;
+}
+`;
+
+const SUITE = `import { describe, it, test, expect, vi, beforeEach } from "vitest";
+import { add } from "./math";
+
+describe("math", () => {
+  let total = 0;
+  beforeEach(() => {
+    total = 0;
+  }, 1000);
+  it("adds", () => {
+    expect(add(1, 2)).toBe(3);
+    expect(add(1, 1) === 2).toBeTruthy();
+  });
+  it.skip("later", () => {
+    expect(add(0, 0)).toBe(0);
+  });
+  it.todo("subtracts");
+  it("calls back", () => {
+    const fn = vi.fn();
+    fn(1);
+    expect(fn).toHaveBeenCalledWith(1);
+  });
+  test("waits", async () => {
+    await expect(Promise.resolve(add(2, 2))).resolves.toBe(4);
+  }, 5000);
+});
+`;
+
+test("a Vitest file is rewritten as Fish tests, with guides where it mocks", () => {
+  try {
+    const s = portSuite(SUITE);
+    const t = s.text;
+    assert(!t.includes("vitest") && t.startsWith(`import { expect } from "std:test";\n`), t);
+    assert(t.indexOf("let total = 0;") < t.indexOf(`describe("math"`) && t.includes("// port: moved out of describe()"), t);
+    assert(t.includes("beforeEach(() => {\n    total = 0;\n  });"), t);
+    assert(t.includes("expect(add(1, 1) === 2).toBe(true);"), t);
+    assert(t.includes(`it("later", () => {\n    skip("skipped in the suite this was ported from");\n    expect(add(0, 0)).toBe(0);`), t);
+    assert(t.includes(`test("subtracts", () => skip(`), t);
+    assert(t.includes("// port: a mock function:") && t.includes("// port: a mock's calls:"), t);
+    assert(t.includes("    expect(await Promise.resolve(add(2, 2))).toBe(4);"), t);
+    assert(t.includes("}, { timeout: 5000 });"), t);
+    assert(s.guided >= 3 && s.rewritten >= 8, `${s.guided} guides, ${s.rewritten} rewrites`);
+  } catch (e) {
+    assert(false, `portSuite throws ${e.message}`);
+  }
+});
+
+test("Jest's skipped, focused and renamed forms and matchers become std:test's", () => {
+  const jest = `xit("a", () => expect(1).toBe(1));
+fit("b", () => {
+  expect(Number("x")).toBeNaN();
+  expect(() => { throw new Error("no"); }).toThrowError("no");
+});
+describe.only("g", () => {
+  test.concurrent("c", () => {
+    jest.useFakeTimers();
+    expect([1]).toMatchObject([1]);
+  });
+});
+`;
+  try {
+    const t = portSuite(jest).text;
+    assert(t.includes(`it("a", () => { skip("skipped in the suite this was ported from"); expect(1).toBe(1); });`), t);
+    assert(t.includes(`it("b", () => {`) && t.includes(`expect(Number.isNaN(Number("x"))).toBe(true);`) && t.includes(`.toThrow("no");`), t);
+    assert(t.includes(`describe("g", () => {`) && t.includes(`test("c", () => {`), t);
+    assert(t.includes("// port: fake timers:") && t.includes("// port: toMatchObject:"), t);
+    assert(isTestFile("src/a.test.ts") && isTestFile("src/__tests__/a.ts") && isTestFile("b.spec.tsx") && !isTestFile("src/a.ts"), "isTestFile");
+  } catch (e) {
+    assert(false, `portSuite throws ${e.message}`);
+  }
+});
+
+test("fishc port --tests writes a project's suites as Fish tests that check, beside its skeleton", () => {
+  const dir = scratch("port-tests-");
+  try {
+    writeFileSync(join(dir, "math.ts"), MATH);
+    writeFileSync(join(dir, "math.test.ts"), SUITE);
+    const s = skeleton(dir, undefined);
+    assert(s.skeletons.length === 1 && s.skeletons[0]!.file === "math.ts", formatPort(s));
+    const p = portTests(dir, undefined);
+    const report = formatPort(p);
+    assert(p.unparsed.length === 0 && p.skeletons.length === 1 && p.skeletons[0]!.unchecked === undefined, report);
+    assert(report.startsWith("fishc port --tests: wrote 1 file with ") && report.includes("guides;"), report);
+    const t = readFileSync(join(dir, "math.test.fsh"), "utf8");
+    assert(t.includes(`from "std:test"`) && t.includes(`from "./math.fsh"`), t);
+    // The mocking test can't check, so its body is todo() with the original kept under it.
+    assert(t.includes("todo(") && t.includes("// const fn = vi.fn();"), t);
+    const checked = checkedAsProgram(dir, "math.test.fsh");
+    assert(checked.code === 0, checked.err);
+    const again = fishc(root(), ["port", "--tests", dir]);
+    assert(again.code !== 0 && again.err.includes("is already there"), again.err);
   } catch (e) {
     assert(false, `port throws ${e.message}`);
   } finally {
