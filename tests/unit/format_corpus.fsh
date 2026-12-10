@@ -254,6 +254,7 @@ const SOURCES: string[] = [
   "src/statements.fsh",
   "src/std.fsh",
   "src/stdcalls.fsh",
+  "src/stuck.fsh",
   "src/suggest.fsh",
   "src/suppress.fsh",
   "src/survey.fsh",
@@ -664,6 +665,7 @@ test("src/sql.fsh formats keeping its comments, parses back to the same tree and
 test("src/statements.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/statements.fsh"));
 test("src/std.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/std.fsh"));
 test("src/stdcalls.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/stdcalls.fsh"));
+test("src/stuck.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/stuck.fsh"));
 test("src/suggest.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/suggest.fsh"));
 test("src/suppress.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/suppress.fsh"));
 test("src/survey.fsh formats keeping its comments, parses back to the same tree and formats the same again", () => roundTrips("src/survey.fsh"));

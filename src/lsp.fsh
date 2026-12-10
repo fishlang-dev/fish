@@ -17,6 +17,7 @@ import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, formatError, Lines, NOTE, said, shown, sourceOf, written, type BorrowEvent, type Source } from "./diag.fsh";
 import { STD_BASE } from "./std.fsh";
+import { Stuck, stuckFile } from "./stuck.fsh";
 import { formatLayouts, layoutsOf } from "./typelayout.fsh";
 import type { Type } from "./typing.fsh";
 import { compiledOf } from "./emit.fsh";
@@ -641,6 +642,8 @@ class Server {
   refreshes: i64;
   // Whether the client resolves a code action's edit once it is picked.
   resolvesEdits: boolean;
+  // Which errors outlive edit after edit, recorded on this machine only.
+  stuck: Stuck;
 
   constructor() {
     this.shutdown = false;
@@ -655,6 +658,7 @@ class Server {
     this.refreshLenses = false;
     this.refreshes = 0;
     this.resolvesEdits = false;
+    this.stuck = new Stuck(stuckFile());
   }
 
   // Applies what the client turned on or off, asking it to fetch hints and lenses again when they
@@ -720,7 +724,8 @@ class Server {
       if (settling && last !== undefined && last!.text === now && unchanged(last!.contents, open)) return;
       this.settled.delete(uri);
       let kept = this.taken(uri);
-      const found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
+      let found = diagnose(cachedSession(), fileURLToPath(uri), now, open, kept);
+      this.noteStuck(uri, now, found.diagnostics);
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: found.diagnostics }));
       if (found.kept !== undefined) {
         this.settled.set(uri, { text: now, contents: found.kept!.contents.clone() });
@@ -729,6 +734,19 @@ class Server {
       }
     } catch (e) {
       failed(`fishc couldn't check ${uri}: ${(e as { message: string }).message}`);
+    }
+  }
+
+  // Records which errors the document at `uri` shows as it reads `text`, and adds to each error
+  // among the costliest its note saying where it is explained or fixed.
+  noteStuck(this: Mut<this>, uri: string, text: string, diagnostics: Mut<Diagnostic[]>) {
+    let codes: string[] = [];
+    for (const d of diagnostics) if (d.severity === 1) codes.push(d.code);
+    this.stuck.seen(uri, text, codes);
+    for (let i: usize = 0; i < diagnostics.length; i++) {
+      if (diagnostics[i]!.severity !== 1) continue;
+      const note = this.stuck.note(diagnostics[i]!.code);
+      if (note !== undefined) diagnostics[i]!.message = `${diagnostics[i]!.message}\n\n${note!}`;
     }
   }
 
@@ -760,6 +778,7 @@ class Server {
       this.documents.delete(uri);
       const _dropped = this.taken(uri);
       this.settled.delete(uri);
+      this.stuck.closed(uri);
       const none: Diagnostic[] = [];
       notify("textDocument/publishDiagnostics", JSON.stringify({ uri, diagnostics: none }));
       // Its importers now read it from disk.

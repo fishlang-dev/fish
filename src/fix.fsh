@@ -34,7 +34,7 @@ function isNonProjectSource(file: string): boolean {
   return file === "<std>" || file === "bun" || file.startsWith("std:") || file.startsWith("node:") || file.startsWith("fish:");
 }
 
-function isOwnershipCode(code: string): boolean {
+export function isOwnershipCode(code: string): boolean {
   return code === "E0201" || code === "E0202" || code === "E0206" || code === "E0207" || code === "E0214" || code === "E0215";
 }
 
