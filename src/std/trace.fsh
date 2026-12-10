@@ -21,8 +21,9 @@ type __traceSettings = { endpoint: string; service: string; delay: i64; armed: b
 // Where an endpoint's spans are posted.
 type __traceTarget = { host: string; port: i64; authority: string; path: string };
 
-// 0 until the settings are first read, then 1 while tracing is off, 2 while spans go to a collector
-// and 3 while they are printed, so a span site in a program that doesn't trace costs one load.
+// 0 until the settings are first read, then 1 while tracing is off, 2 while spans go to a collector,
+// 3 while they are printed and 4 while they are kept for takeSpans, so a span site in a program that
+// doesn't trace costs one load.
 const __traceMode = new Atomic(0);
 // The delay is the OpenTelemetry batch processor's default, five seconds.
 const __traceHeld = new Lock<__traceSettings>({ endpoint: "", service: "", delay: 5000, armed: false, timer: 0, spans: [], logs: [], logsOn: true, metricsOn: true, metricsEvery: 60000, started: 0 });
@@ -235,11 +236,11 @@ function __traceTargetOf(endpoint: string): __traceTarget | null {
 }
 
 // Takes the settings, tracing on when they name an endpoint spans can be posted to, or the console
-// exporter, as OTEL_TRACES_EXPORTER does: "console" prints spans, "none" turns tracing off and
-// anything else is "otlp". The first read of the environment gives way to a configureTracing that
+// exporter, as OTEL_TRACES_EXPORTER does: "console" prints spans, "none" turns tracing off,
+// "memory" keeps them for std:trace's takeSpans, and anything else is "otlp". The first read of the environment gives way to a configureTracing that
 // got there before it.
 function __traceApply(endpoint: string, service: string, delay: i64, exporter: string, first: boolean): void {
-  const otlp = exporter !== "console" && exporter !== "none";
+  const otlp = exporter !== "console" && exporter !== "none" && exporter !== "memory";
   const usable = !otlp || endpoint.length === 0 || __traceTargetOf(endpoint) !== null;
   if (!usable) console.error("tracing is off: its endpoint '" + endpoint + "' isn't an http:// URL of a collector; give one like 'http://localhost:4318' in OTEL_EXPORTER_OTLP_ENDPOINT or configureTracing's 'endpoint'");
   const logs = __traceEnv("OTEL_LOGS_EXPORTER") !== "none";
@@ -254,7 +255,7 @@ function __traceApply(endpoint: string, service: string, delay: i64, exporter: s
     s.endpoint = usable && otlp ? endpoint : "";
     s.service = service;
     if (delay >= 0) s.delay = delay;
-    __traceMode.store(exporter === "console" ? 3 : s.endpoint.length > 0 ? 2 : 1);
+    __traceMode.store(exporter === "console" ? 3 : exporter === "memory" ? 4 : s.endpoint.length > 0 ? 2 : 1);
   });
 }
 
@@ -298,7 +299,8 @@ function __traceFinish(record: __traceRecord): void {
     // send early when it fills if a busy server loses spans between timers.
     if (s.spans.length >= 2048) return -1;
     s.spans.push(done);
-    return __traceArmed(s);
+    // Kept spans wait for takeSpans, not a timer.
+    return __traceMode.load() === 4 ? -1 : __traceArmed(s);
   });
   __traceArm(delay);
 }
@@ -339,6 +341,11 @@ function __traceLog(level: i64, module: string, message: string, request: string
     return __traceArmed(s);
   });
   __traceArm(delay);
+}
+
+// The spans the "memory" exporter kept since the last take, in the order they ended.
+function __traceTake(): __traceRecord[] {
+  return __traceHeld.update((s): __traceRecord[] => s.spans.splice(0));
 }
 
 // Sends std:metrics' families every metricsEvery milliseconds while a server runs, until it stops,

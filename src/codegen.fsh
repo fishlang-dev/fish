@@ -236,7 +236,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     this.instances = checked.instances;
 
-    this.overflowWraps = options.release && checked.tables.session.build?.overflowChecks !== true;
+    const checks = checked.tables.session.build?.overflowChecks;
+    this.overflowWraps = checks === false || (options.release && checks !== true);
     this.tables = checked.tables;
 
     this.unwinds = options.panic === "abort" ? "uwtable" : UNWINDS;

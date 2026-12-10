@@ -954,6 +954,28 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
+test("a name being typed completes to the names in scope and to another file's export, with its import", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "function main() {\n  const size = 3;\n  print(sc);\n}\n";
+  file(dir, "lib.fsh", "export function scale(x: i64): i64 {\n  return x * 2;\n}\n");
+  file(dir, "main.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "main.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const typed = await asked(s, "textDocument/completion", uri, ${JSON.stringify(spot(src, "sc)", 2))});
+facts.set("typed", canon(typed));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const got = fact(r, "typed");
+  const edit = JSON.stringify('import { scale } from "./lib.fsh";\n');
+  const scale = `{"additionalTextEdits":[{"newText":${edit},"range":{"end":{"character":0,"line":0},"start":{"character":0,"line":0}}}],"detail":${JSON.stringify('import from "./lib.fsh"')},"kind":3,"label":"scale","sortText":"~scale"}`;
+  same(String(got.includes(`{"kind":3,"label":"main"}`)), "true", `main in scope in ${got}`);
+  same(String(got.includes(`{"kind":6,"label":"size"}`)), "true", `size in scope in ${got}`);
+  same(String(got.includes(scale)), "true", `scale with its import in ${got}`);
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
 test("an enum's members and a class's static fields are completed, defined and referenced", () => {
   const dir = scratch("fishc-lsp-");
   const src = "enum Color {\n  Red,\n  Green,\n}\nclass Counter {\n  static readonly limit: i64 = 10;\n}\nfunction main() {\n  const c = Color.Green;\n  console.log(c === Color.Red, Counter.limit, Color.Green);\n}\n";

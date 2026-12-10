@@ -28,7 +28,12 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // messages `[i18n] source` names, relative to the package, which std:i18n's catalog is made from.
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`. `frontend`: the browser
 // entry `[frontend] entry` names, relative to the package, which `router.frontend` bundles and serves.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; capabilitiesStated?: true; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; frontend?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; dir: string };
+// `devProfile` and `releaseProfile`: what `[profile.dev]` and `[profile.release]` set for a build
+// without and with `--release`, each flag given on the command line overriding its key.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; capabilitiesStated?: true; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; frontend?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; devProfile?: BuildProfile; releaseProfile?: BuildProfile; dir: string };
+// A build profile's keys, named as the flags they stand for: `opt` as `--opt`, `debug` as `-g`,
+// `overflow-checks` as `--overflow-checks` (false wraps a dev build's arithmetic) and `panic` as `--panic`.
+export type BuildProfile = { opt?: string; debug?: boolean; overflowChecks?: boolean; panic?: "unwind" | "abort" };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -45,6 +50,11 @@ export type Capability = "net" | "fs" | "ffi" | "unsafe" | "spawn";
 export const CAPABILITIES: Capability[] = ["net", "fs", "ffi", "unsafe", "spawn"];
 
 export const MANIFEST = "fish.toml";
+
+// Whether `text` is written as [package]'s version is: semver with no build metadata.
+export function versionForm(text: string): boolean {
+  return /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/.test(text);
+}
 
 // A package name: lowercase letters, digits and '-', starting with a letter, as npm's and cargo's.
 export const NAME_RULE = "a package name is lowercase letters, digits and '-', starting with a letter, at most 64 characters";
@@ -69,7 +79,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "toolchain"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["frontend", ["entry"]], ["paths", []], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "toolchain"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["frontend", ["entry"]], ["paths", []], ["workspace", ["members"]], ["profile", []], ["profile.dev", PROFILE_KEYS.clone()], ["profile.release", PROFILE_KEYS.clone()]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -82,6 +92,7 @@ export function readManifest(src: string, dir: string): Manifest {
     if (keys === undefined) throw catalogued("E0905", "manifest.noTable", [name], found.start, found.end);
     for (const { key } of found.keys.values()) {
       if (name !== "dependencies" && name !== "rust-dependencies" && name !== "paths" && !keys.includes(key.value)) {
+        if (name === "profile") throw catalogued("E0905", "manifest.profileTables", [key.value], key.start, key.end);
         if (name === "") throw catalogued("E0905", "manifest.keyOutsideTable", [key.value], key.start, key.end);
         throw catalogued("E0905", "manifest.noKey", [name, key.value, keys.join(", ")], key.start, key.end);
       }
@@ -92,7 +103,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const name = required(pkg, "name");
   if (!validName(name.value)) throw catalogued("E0905", "manifest.nameRule", [], name.start, name.end);
   const version = required(pkg, "version");
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/.test(version.value)) {
+  if (!versionForm(version.value)) {
     throw catalogued("E0905", "manifest.versionForm", [], version.start, version.end);
   }
   if (parseVersion(version.value) === undefined) throw catalogued("E0905", "manifest.versionTooLarge", [], version.start, version.end);
@@ -160,6 +171,45 @@ export function readManifest(src: string, dir: string): Manifest {
   if (unstable !== undefined) made.unstable = unstable;
   const toolchain = toolchainIn(pkg);
   if (toolchain !== undefined) made.toolchain = toolchain;
+  const dev = profileIn(tables.get("profile.dev"));
+  if (dev !== undefined) made.devProfile = dev;
+  const release = profileIn(tables.get("profile.release"));
+  if (release !== undefined) made.releaseProfile = release;
+  return made;
+}
+
+const PROFILE_KEYS = ["opt", "debug", "overflow-checks", "panic"];
+
+// `[profile.dev]` or `[profile.release]`: `opt` 0 to 3, "s" or "z", `debug` and `overflow-checks`
+// true or false, `panic` "unwind" or "abort".
+/** @throws {CompileError} */
+function profileIn(table: Ref<Table | Table[] | undefined>): BuildProfile | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let made: BuildProfile = {};
+  const opt = table.keys.get("opt");
+  if (opt !== undefined) {
+    const written: Ref<TomlValue> = opt.value.value;
+    const level = typeof written === "string" ? written : typeof written === "number" ? `${written}` : "";
+    if (!["0", "1", "2", "3", "s", "z"].includes(level)) throw catalogued("E0905", "manifest.profileOpt", [], opt.value.start, opt.value.end);
+    made.opt = level;
+  }
+  const debug = table.keys.get("debug");
+  if (debug !== undefined) {
+    const written: Ref<TomlValue> = debug.value.value;
+    if (typeof written !== "boolean") throw catalogued("E0905", "manifest.profileBoolean", ["debug"], debug.value.start, debug.value.end);
+    made.debug = written;
+  }
+  const checks = table.keys.get("overflow-checks");
+  if (checks !== undefined) {
+    const written: Ref<TomlValue> = checks.value.value;
+    if (typeof written !== "boolean") throw catalogued("E0905", "manifest.profileBoolean", ["overflow-checks"], checks.value.start, checks.value.end);
+    made.overflowChecks = written;
+  }
+  const panic = textIn(table.keys, "panic", false);
+  if (panic !== undefined) {
+    if (panic.value !== "unwind" && panic.value !== "abort") throw catalogued("E0905", "manifest.profilePanic", [panic.value], panic.start, panic.end);
+    made.panic = panic.value === "abort" ? "abort" : "unwind";
+  }
   return made;
 }
 
@@ -611,14 +661,14 @@ export function inManifest(e: CompileError, file: string, given?: string): Compi
 // [dependencies], and its `.gitignore`.
 export type PackageTemplate = { files: { path: string; text: string }[]; manifest: string; ignore: string };
 
-// A new package named `name` in `dir`: its manifest, and the template's files, or else a greeting
-// entry, and a `.gitignore`, each only where there is none, so a directory already holding code
-// keeps it.
+// A new package named `name` in `dir`: its manifest, with `notes` under its [dependencies], and
+// the template's files, or else a greeting entry, and a `.gitignore`, each only where there is
+// none, so a directory already holding code keeps it.
 /** @throws {IoError} */
-export function createPackage(dir: string, name: string, template?: PackageTemplate): void {
+export function createPackage(dir: string, name: string, template?: PackageTemplate, version: string = "0.1.0", notes: string = ""): void {
   mkdirSync(join(dir, "src"), { recursive: true });
   const tables = template !== undefined ? template.manifest : "";
-  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "0.1.0"\n${tables}\n[dependencies]\n`);
+  writeFileSync(join(dir, MANIFEST), `[package]\nname = "${name}"\nversion = "${version}"\n${tables}\n[dependencies]\n${notes}`);
   if (template !== undefined) {
     for (const f of template.files) {
       const at = join(dir, f.path);
