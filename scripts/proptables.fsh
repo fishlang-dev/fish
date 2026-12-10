@@ -53,6 +53,28 @@ console.log(JSON.stringify({ unicode: process.versions.unicode ?? "unknown", pro
 `;
 }
 
+// What is asked of Bun for the properties of strings scripts/emoji.fsh makes: for each, the code
+// points it matches as ranges, and which of the sequences in the JSON file its argument names.
+export function emojiScript(): string {
+  return `const candidates = JSON.parse(require("fs").readFileSync(process.argv[2], "utf8"));
+const out = [];
+for (const name of ["Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence", "RGI_Emoji"]) {
+  const re = new RegExp("^" + String.fromCharCode(92) + "p{" + name + "}$", "v");
+  const ranges = [];
+  for (let cp = 0; cp <= 0x10ffff; cp++) {
+    if (!re.test(String.fromCodePoint(cp))) continue;
+    const last = ranges[ranges.length - 1];
+    if (last !== undefined && last[1] === cp - 1) last[1] = cp;
+    else ranges.push([cp, cp]);
+  }
+  const matched = [];
+  candidates.forEach((s, i) => { if (re.test(s)) matched.push(i); });
+  out.push({ name, ranges, matched });
+}
+console.log(JSON.stringify(out));
+`;
+}
+
 // The recorded properties, read from the answer kept under `root`'s tests.
 export function recordedProperties(root: string): Recorded throws IoError | JsonError | Error {
   const file = join(root, "tests", "unit", "references", "regex-properties.txt");
