@@ -11,7 +11,7 @@ export class TestClient {
   // A path is sent to http://localhost; a full URL or a Request is sent as it is.
   async fetch(input: string | Request, init?: RequestInit): Promise<Response> {
     const req = input instanceof Request ? input : new Request(TestClient.url(input), init);
-    const res = await this.router.handle(req);
+    const res = await this.run(req);
     return res;
   }
 
@@ -44,7 +44,24 @@ export class TestClient {
   private async send(method: string, path: string, init?: RequestInit): Promise<Response> {
     let req = new Request(TestClient.url(path), init);
     req.method = method;
+    const res = await this.run(req);
+    return res;
+  }
+
+  // While tracing is on, the request runs under a server span as serve's requests do, so a test
+  // sees the spans a served request would make.
+  private async run(req: Request): Promise<Response> {
+    let traced: __traceRecord[] = [];
+    let outer: i64[] = [];
+    if (__traceOn()) {
+      outer = __traceWords();
+      traced.push(__traceRequest(req));
+    }
     const res = await this.router.handle(req);
+    if (traced.length > 0) {
+      __traceEnter(outer);
+      __traceServed(traced, res.status);
+    }
     return res;
   }
 
