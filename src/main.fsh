@@ -2426,6 +2426,19 @@ function runBenches(session: BuildSession, dir: string, files: Ref<string[]>, fi
   }
 }
 
+// The lines `fishc fmt --range <start>:<end>` formats, from 1, in the one file it names.
+/** @throws {IoError} */
+function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
+  const m = /^(\d+):(\d+)$/.exec(range);
+  if (m === null) fail(`fishc fmt: '--range ${range}' isn't a range of lines; write it as <start>:<end>, as in '--range 3:7'`);
+  const first = (parseInt(m![1]!) ?? 0) as i64;
+  const last = (parseInt(m![2]!) ?? 0) as i64;
+  if (first < 1 || last < first) fail(`fishc fmt: '--range ${range}' covers no lines; lines count from 1 and the end comes at or after the start`);
+  if (paths.length !== 1) fail("fishc fmt: '--range' formats lines of one file; name a single file, or '-' for standard input");
+  if (paths[0] !== "-" && statSync(paths[0]!, { throwIfNoEntry: false })?.isDirectory() === true) fail(`fishc fmt: '--range' formats lines of one file, and '${paths[0]!}' is a directory`);
+  return [first, last];
+}
+
 // Lints the files among `paths`, a directory standing for its `.fsh` files as for `fishc fmt`, and
 // a `.ts` file named itself being TS-compat: the migration rules over TS-compat files and the
 // ownership rules over native ones, which must check. Each rule's hit is printed as an error is,
@@ -5128,6 +5141,7 @@ async function main(): Promise<void> {
           yes: { type: "boolean" },
           check: { type: "boolean" },
           exclude: { type: "string", multiple: true },
+          range: { type: "string" },
           fix: { type: "boolean" },
           leaks: { type: "boolean" },
           profile: { type: "boolean" },
@@ -5580,9 +5594,10 @@ async function main(): Promise<void> {
   if (command === "fmt") {
     const usage = usageOf("fmt");
     let paths = positionals.slice(1);
-    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude") || (paths.includes("-") && paths.length > 1)) fail(usage);
+    if (flags.some((k) => k !== "check" && k !== "panic" && k !== "exclude" && k !== "range") || (paths.includes("-") && paths.length > 1)) fail(usage);
     const check = values.check === true;
-    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check));
+    const lines = values.range === undefined ? undefined : rangeOf(values.range!, paths);
+    if (paths.length > 0 && paths[0] === "-") process.exit(formatStdin(check, lines));
     const found = findManifest(process.cwd());
     if (paths.length === 0) {
       if (found === undefined) fail(`fishc fmt: no ${MANIFEST} here or in any directory above; name the files to format, or run it inside a package`);
@@ -5601,7 +5616,7 @@ async function main(): Promise<void> {
         process.exit(1);
       }
     }
-    process.exit(formatPaths(paths, check, skip));
+    process.exit(formatPaths(paths, check, skip, lines));
   }
   if (command === "lint") {
     let paths = positionals.slice(1);

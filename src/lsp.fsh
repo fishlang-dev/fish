@@ -11,6 +11,7 @@ import { here, Index, membersOf, staticsOf, type Declared, type Member, type Typ
 import type { Ids } from "./ids.fsh";
 import { parse, type Stmt } from "./parser.fsh";
 import { format } from "./printer.fsh";
+import { formatRange } from "./fmt.fsh";
 import { testOf } from "./tests.fsh";
 import { Queries } from "./queries.fsh";
 import { cachedSession } from "./mathlib.fsh";
@@ -402,11 +403,11 @@ function sameFiles(a: Ref<Map<string, string>>, b: Ref<Map<string, string>>): bo
 }
 
 // The edit formatting `text` makes: the whole document replaced, or none when it is formatted
-// already or doesn't parse.
-export function formatting(text: string): string {
+// already or doesn't parse. Given `selected`, lines from 1, only the statements they touch are formatted.
+export function formatting(text: string, selected?: [i64, i64]): string {
   let formatted = "";
   try {
-    formatted = format(text);
+    formatted = selected === undefined ? format(text) : formatRange(text, selected[0], selected[1]);
   } catch (e) {
     return "null";
   }
@@ -550,7 +551,8 @@ type Reply = { result: string } | { code: i64; message: string };
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
-  completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, codeLensProvider: { resolveProvider: false },
+  completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, documentRangeFormattingProvider: true,
+  codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
 };
 
@@ -772,6 +774,13 @@ class Server {
     try {
       const path = resolve(fileURLToPath(uri));
       if (method === "textDocument/formatting") return formatting(text!);
+      if (method === "textDocument/rangeFormatting") {
+        const range: Ref<Range | undefined> = params.range;
+        if (range === undefined) return "null";
+        // A selection ending at the start of a line leaves that line out.
+        const end = range.end.character === 0 && range.end.line > range.start.line ? range.end.line - 1 : range.end.line;
+        return formatting(text!, [(range.start.line + 1) as i64, (end + 1) as i64]);
+      }
       if (method === "textDocument/codeLens") return this.codeLens ? lenses(path, text!) : "[]";
       const at: Ref<Position | undefined> = params.position;
       if (at === undefined) return "null";
@@ -873,7 +882,7 @@ class Server {
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references") return { result: this.navigate(method, params) };
-    if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
+    if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/rangeFormatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);

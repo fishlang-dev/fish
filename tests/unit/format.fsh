@@ -3,7 +3,8 @@
 import { CompileError } from "../../src/diag.fsh";
 import { parse, parseWithComments } from "../../src/parser.fsh";
 import { assertSameProgram, format, programShape } from "../../src/printer.fsh";
-import { linear } from "./support.fsh";
+import { formatRange } from "../../src/fmt.fsh";
+import { linear, same } from "./support.fsh";
 
 function check(failed: Ref<string[]>): void {
   assert(failed.length === 0, failed.join("\n\n"));
@@ -1468,4 +1469,45 @@ test("a declared C function's macros print before declare, its parameters' in pl
     ["@owns declare function f(): MutPtr<T>;", "@owns declare function f(): MutPtr<T>;\n", "std:ffi's annotations on a C declaration"],
     ["@borrows declare function g(@owns p: MutPtr<T>): i32;", "@borrows declare function g(@owns p: MutPtr<T>): i32;\n", "std:ffi's annotations on a C declaration"],
   ]);
+});
+
+// A file mixing formatted and unformatted lines, for range formatting: line 4 is inside `f`.
+function ranged(): string {
+  return "const   a=1\nfunction f(){\nlet x=1\n  let   y=2\nreturn x+y\n}\nconst b=2\n";
+}
+
+// `src` formatted over lines `first` to `last`, or what formatting threw.
+function inRange(src: string, first: i64, last: i64): string {
+  try {
+    return formatRange(src, first, last);
+  } catch (e) {
+    return `<formatRange threw: ${e.message}>`;
+  }
+}
+
+test("a range formats the statements its lines touch and leaves every other line as written", () => {
+  same(inRange(ranged(), 1, 1), "const a = 1;\nfunction f(){\nlet x=1\n  let   y=2\nreturn x+y\n}\nconst b=2\n", "line 1");
+  same(inRange(ranged(), 2, 6), "const   a=1\nfunction f() {\n  let x = 1;\n  let y = 2;\n  return x + y;\n}\nconst b=2\n", "the whole function");
+  same(inRange(ranged(), 5, 7), "const   a=1\nfunction f() {\n  let x = 1;\n  let y = 2;\n  return x + y;\n}\nconst b = 2;\n", "the function's end and the next statement");
+});
+
+test("a range inside a function formats just the statements it touches there, indented as the whole file would be", () => {
+  same(inRange(ranged(), 4, 4), "const   a=1\nfunction f(){\nlet x=1\n  let y = 2;\nreturn x+y\n}\nconst b=2\n", "line 4");
+  same(inRange(ranged(), 3, 4), "const   a=1\nfunction f(){\n  let x = 1;\n  let y = 2;\nreturn x+y\n}\nconst b=2\n", "lines 3 and 4");
+});
+
+test("a range touching no statement leaves the file as it is, and a broken file is still an error", () => {
+  same(inRange(ranged(), 40, 50), ranged(), "lines past the end");
+  same(inRange("let a=1\n\n\nlet b=2\n", 2, 3), "let a=1\n\n\nlet b=2\n", "blank lines");
+  let threw = false;
+  try {
+    formatRange("const = 1\n", 1, 1);
+  } catch (e) {
+    threw = e instanceof CompileError;
+  }
+  assert(threw, "a file that doesn't parse throws its CompileError");
+});
+
+test("a range keeps a file's CRLF line endings, on the lines it formats too", () => {
+  same(inRange("let a=1\r\nlet b=[1,\r\n2]\r\n", 2, 3), "let a=1\r\nlet b = [1, 2];\r\n", "CRLF");
 });
