@@ -1034,7 +1034,7 @@ test("generators, async generators, their methods and for await are portable", (
   done(dir);
 });
 
-test("for await over an array of promises is a guided rewrite, counted as Fish refuses it", () => {
+test("for await over an array of promises is portable", () => {
   countsAre([
     "async function f(urls: string[], ps: Promise<number>[]) {",
     "  for await (const x of [Promise.resolve(1)]) {}",
@@ -1046,7 +1046,7 @@ test("for await over an array of promises is a guided rewrite, counted as Fish r
     "  for await (const t of ticks()) {}",
     "}",
     "",
-  ].join("\n"), ["forAwaitArrays: 5"]);
+  ].join("\n"), []);
 });
 
 test("std's random functions and hash make Math.random, crypto imports of them, and uuid and nanoid portable", () => {
