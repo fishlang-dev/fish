@@ -965,6 +965,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1122: { title: "a '// fish-expect-error' comment whose error doesn't happen, or that names no error code" },
   E1123: { title: "a frontend router.frontend can't bundle or serve: an entry that can't be read, one of Node's own modules imported, or too large" },
   E1124: { title: "a 'fishc eval' file whose default export isn't a value a configuration format can write" },
+  E1125: { title: "an invalid @memo function: one that isn't a plain top-level function with typed parameters, or that does I/O, reads the clock or randomness, or uses state other code shares" },
 
   W0001: {
     title: "unused binding",

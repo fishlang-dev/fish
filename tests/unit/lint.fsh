@@ -505,6 +505,76 @@ test("--rule picks among the ownership rules, and --json carries their hits", ()
   done(top);
 });
 
+// Awaits in a row: an independent pair, one reading a name the pair binds, a bare await, a pair
+// a comment suppresses, and a pair whose calls can't hold their borrows at once.
+function awaiting(): string {
+  return [
+    "async function user(id: i64): Promise<i64> {",
+    "  return id + 1;",
+    "}",
+    "",
+    "async function posts(id: i64): Promise<i64> {",
+    "  return id * 2;",
+    "}",
+    "",
+    "async function note(n: i64): Promise<void> {",
+    "  console.log(n);",
+    "}",
+    "",
+    "async function bump(xs: Mut<i64[]>): Promise<i64> {",
+    "  xs.push(1);",
+    "  return xs.length as i64;",
+    "}",
+    "",
+    "async function both(id: i64): Promise<i64> {",
+    "  const u = await user(id);",
+    "  const p = await posts(id);",
+    "  const q = await posts(u);",
+    "  await note(q);",
+    "  await note(p);",
+    "  return u + p + q;",
+    "}",
+    "",
+    "async function ordered(): Promise<i64> {",
+    "  // fish-ignore-next-line C1",
+    "  const a = await user(1);",
+    "  const b = await posts(2);",
+    "  return a + b;",
+    "}",
+    "",
+    "async function growing(): Promise<i64> {",
+    "  let xs: i64[] = [];",
+    "  const m = await bump(xs);",
+    "  const n = await bump(xs);",
+    "  return m + n;",
+    "}",
+    "",
+    "async function main() {",
+    "  console.log(await both(1));",
+    "  console.log(await ordered());",
+    "  console.log(await growing());",
+    "}",
+    "",
+  ].join("\n");
+}
+
+test("awaits in a row that don't depend on one another get a guided hint toward Promise.all, which --fix leaves", () => {
+  const top = fresh();
+  const at = dir(top, "awaiting", [["main.fsh", awaiting()]]);
+  const hint = "main.fsh:19:3: guided C1: " + message("needless.concurrentAwaits", ["2", "const [u, p] = await Promise.all([...])"]);
+  const run = lint(at, ["main.fsh"]);
+  assert(run.code === 1, `exit code ${run.code}: ${run.err}`);
+  same(run.err, "", "stderr");
+  same(linesOf(run.out, (l) => l.startsWith("main.fsh:")), hint, "the hits");
+  assert(run.out.endsWith("1 to change in 1 file\n"), `stdout: ${run.out}`);
+  ran(lint(at, ["main.fsh", "--rule", "O1"]), 0, "0 to change in 0 files\n", "", "lint --rule O1");
+  const fixing = lint(at, ["main.fsh", "--fix"]);
+  assert(fixing.code === 1, `--fix: exit code ${fixing.code}`);
+  same(linesOf(fixing.out, (l) => l.startsWith("main.fsh:")), hint, "the hits after --fix");
+  same(read(join(at, "main.fsh")), awaiting(), "main.fsh after --fix");
+  done(top);
+});
+
 test("a native file that doesn't check is reported as a build reports it, and nothing is fixed", () => {
   const top = fresh();
   const text = "function main() {\n  const a = [1];\n  const b = a;\n  console.log(a.length);\n}\n";

@@ -9,6 +9,7 @@ import { closureAssigned, patternNames } from "./flow.fsh";
 import { type Facts } from "./narrow.fsh";
 import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
+import { lowerThisParams } from "./thisparams.fsh";
 import { TypeMap, type InterfaceType, type ObjectType, type FutureType, type GeneratorType, type ClosureType, type FunctionType, type Integer, type Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { hoistLocals, lowerClassExpressions, lowerObjectMethods } from "./locals.fsh";
@@ -817,6 +818,7 @@ export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): S
   });
   lowerFunctionExpressions(tables, written);
   lowerSequenceStatements(tables, written);
+  lowerThisParams(tables, written);
   lowerDefaults(tables, written);
   if (!library) timersRunAsync(tables.ids, written, tables.timerMains);
   let std = stdFor(tables, written);

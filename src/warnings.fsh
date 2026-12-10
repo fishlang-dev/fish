@@ -4,7 +4,7 @@ import type { Type } from "./typing.fsh";
 import { cancelHazards } from "./cancels.fsh";
 import { catalogued, CompileError, noted } from "./diag.fsh";
 import { isTrue } from "./flow.fsh";
-import { walk, type AnyNode, type NodeSet } from "./nodes.fsh";
+import { walk, type AnyNode, type MacroSite, type NodeSet } from "./nodes.fsh";
 import { forEachChild, nodeIdOf } from "./walk.fsh";
 import type { Declarator, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { stdModuleAt, textAt } from "./program.fsh";
@@ -17,12 +17,36 @@ import { isQueryCall } from "./taint.fsh";
 // half-changed.
 
 // Marks every node of a tree a macro made as `generated`, which no warning points into: their
-// author can't change them.
-export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode) {
+// author can't change them. Given the site that applied the macro and the span of the declaration
+// it was applied to, each span a node has outside that declaration, or the site's own, is held
+// with the site, so an error raised there can name the macro and where it was applied.
+export function markGenerated(generated: Mut<Tables["generated"]>, root: AnyNode, from?: { site: MacroSite; own: Span }) {
+  const site: i64 = from !== undefined ? generated.site(from!.site) as i64 : -1;
+  const own: Span = from !== undefined ? { start: from!.own.start, end: from!.own.end } : { start: 0, end: 0 };
+  const at: Span = from !== undefined ? { start: from!.site.start, end: from!.site.end } : { start: 0, end: 0 };
   walk(root, (n) => {
     const id = nodeIdOf(n);
-    if (id >= 0) generated.add({ id: id as usize });
+    if (id >= 0) generated.addId(id as usize);
+    if (site < 0) return;
+    const span = spanOfNode(n);
+    if (span === undefined) return;
+    const atSite = span.start === at.start && span.end === at.end;
+    if (atSite || span.start < own.start || span.end > own.end) generated.at(span.start, span.end, site as usize);
   });
+}
+
+// The span of a node an error can point at.
+function spanOfNode(n: Ref<AnyNode>): Span | undefined {
+  if (n.of === "expr") return { start: n.node.start, end: n.node.end };
+  if (n.of === "stmt") return { start: n.node.start, end: n.node.end };
+  if (n.of === "typeNode") return { start: n.node.start, end: n.node.end };
+  if (n.of === "classMember") return { start: n.node.start, end: n.node.end };
+  if (n.of === "func") return { start: n.node.start, end: n.node.end };
+  if (n.of === "param") return { start: n.node.start, end: n.node.end };
+  if (n.of === "pattern") return { start: n.node.start, end: n.node.end };
+  if (n.of === "declarator") return { start: n.node.start, end: n.node.end };
+  if (n.of === "objectProp") return { start: n.node.start, end: n.node.end };
+  return undefined;
 }
 
 // The warnings for a checked program, in source order. `required` says whether a body's parameters
