@@ -1,5 +1,5 @@
 import { readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { catalogued, CompileError, locate } from "./diag.fsh";
 import { eraseTypes } from "./erase.fsh";
 import { scanJs, type JsScan } from "./jsimports.fsh";
@@ -20,12 +20,14 @@ type Package = { specifier: string; dir: string; at: Span };
 // modules import from it, whether a CommonJS file requires it, and the program's package whose
 // import first reached it.
 type Unit = { id: string; file: string; source: string; kind: "esm" | "cjs" | "json"; scan: JsScan; links: [string, string][]; requested: string[]; required: boolean; owner: usize };
-type Bundler = { base: string; units: Unit[]; queue: usize[]; shims: string[] };
+// `browser` marks a frontend's bundle, resolved under the browser's conditions, and blames its
+// refusals at `at`.
+type Bundler = { base: string; units: Unit[]; queue: usize[]; shims: string[]; browser: boolean; at: Span };
 
 // Bundles the packages at `used`, the indexes of those the program's code reaches.
 /** @throws {CompileError} */
 export function bundle(packages: Ref<Package[]>, used: Ref<usize[]>): string {
-  let b: Bundler = { base: realDir(packages[used[0]!]!.dir), units: [], queue: [], shims: [] };
+  let b: Bundler = { base: realDir(packages[used[0]!]!.dir), units: [], queue: [], shims: [], browser: false, at: { start: 0, end: 0 } };
   let entries: [usize, usize][] = [];
   for (const index of used) {
     const p: Ref<Package> = packages[index]!;
@@ -102,9 +104,11 @@ function link(b: Mut<Bundler>, u: usize, packages: Ref<Package[]>): void {
   const imports = b.units[u]!.scan.imports.slice();
   for (const imp of imports) {
     if (b.units[u]!.kind === "json" || (esm && imp.kind === "require") || (!esm && imp.kind === "import")) continue;
-    const r = resolveJs(file, imp.specifier, imp.kind === "require");
+    const r = resolveJs(file, imp.specifier, imp.kind === "require", b.browser);
     if (r.kind === "builtin") {
-      if (SHIMS.some(([name, _source]) => name === r.name)) {
+      if (b.browser) {
+        if (imp.kind !== "dynamic") throw catalogued("E1123", "frontend.builtin", [b.units[u]!.id, imp.specifier], b.at.start, b.at.end);
+      } else if (SHIMS.some(([name, _source]) => name === r.name)) {
         if (!b.shims.includes(r.name)) b.shims.push(r.name);
         b.units[u]!.links.push([imp.specifier, `node:${r.name}`]);
       } else if (imp.kind !== "dynamic") {
@@ -162,11 +166,11 @@ const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
 // The ES module an ES module importing a CommonJS or JSON unit reads: `default` is its
 // `module.exports`, as in Node, and each name is read from that once it has run.
-function facade(b: Ref<Bundler>, u: usize): string {
+function facade(b: Ref<Bundler>, u: usize, registryAt: string): string {
   let names: string[] = [];
   let seen: usize[] = [];
   facadeNames(b, u, seen, names);
-  let out = `import { load } from "fish:cjs";\nconst m = load(${JSON.stringify(b.units[u]!.id)});\nexport default m;\n`;
+  let out = `import { load } from ${JSON.stringify(registryAt)};\nconst m = load(${JSON.stringify(b.units[u]!.id)});\nexport default m;\n`;
   let n: usize = 0;
   for (const name of names) {
     if (name === "default" || name === "*" || !IDENTIFIER.test(name)) continue;
@@ -178,7 +182,7 @@ function facade(b: Ref<Bundler>, u: usize): string {
 
 // The registry CommonJS files run in. Everything in it is a hoisted function or `var`, so a cycle
 // of imports reaching it before it has run still finds `load`.
-function registry(b: Ref<Bundler>): string {
+function registry(b: Ref<Bundler>, urls: Ref<string[]>): string {
   let out = "";
   let builtins = "";
   for (let i: usize = 0; i < b.shims.length; i++) {
@@ -190,11 +194,12 @@ function registry(b: Ref<Bundler>): string {
   let factories = "";
   let links = "";
   let e: usize = 0;
-  for (const unit of b.units) {
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const unit: Ref<Unit> = b.units[u]!;
     const id = JSON.stringify(unit.id);
     if (unit.kind === "esm") {
       if (!unit.required) continue;
-      out += `import * as e${e} from ${id};\n`;
+      out += `import * as e${e} from ${urls.length > 0 ? JSON.stringify(urls[u]!) : id};\n`;
       esm += `    case ${id}: return e${e};\n`;
       e++;
       continue;
@@ -278,14 +283,81 @@ function written(b: Ref<Bundler>, entries: Ref<[usize, usize][]>): string {
   }
   modules.push(member("fish:packages", entry));
   modules.push(member("fish:globals", GLOBALS));
-  modules.push(member("fish:cjs", registry(b)));
+  modules.push(member("fish:cjs", registry(b, [])));
   for (const [name, source] of SHIMS) if (b.shims.includes(name)) modules.push(member(`node:${name}`, source));
   for (let u: usize = 0; u < b.units.length; u++) {
     const unit: Ref<Unit> = b.units[u]!;
-    modules.push(member(unit.id, unit.kind === "esm" ? unit.source : facade(b, u)));
+    modules.push(member(unit.id, unit.kind === "esm" ? unit.source : facade(b, u, "fish:cjs")));
     if (unit.links.length > 0) links.push(`${JSON.stringify(unit.id)}:{${unit.links.map(([from, to]) => `${JSON.stringify(from)}:${JSON.stringify(to)}`).join(",")}}`);
   }
   return `{"modules":{${modules.join(",")}},"links":{${links.join(",")}}}`;
+}
+
+// A frontend's browser code bundled as native ES modules: each a file to serve by its path below
+// the route, the entry as `<name>.js` and every other module as `_fish/<n>.js`, with each import's
+// specifier rewritten to the module it resolves to, by a URL relative to the importer. CommonJS
+// runs through the registry at `_fish/cjs.js`, and `_fish/globals.js`, imported first, gives the
+// `process.env.NODE_ENV` browser bundlers define. `read` is every file the bundle read.
+/** @throws {CompileError} */
+export function browserBundle(entry: string, written: string, at: Span): { files: [string, string][]; read: string[] } {
+  const real = realDir(entry);
+  let b: Bundler = { base: dirname(real), units: [], queue: [], shims: [], browser: true, at: at.clone() };
+  const packages: Package[] = [{ specifier: written, dir: b.base, at }];
+  unitOf(b, real, 0);
+  while (b.queue.length > 0) {
+    const u = b.queue.shift()!;
+    read(b, u, packages);
+    link(b, u, packages);
+  }
+  let urls: string[] = [];
+  for (let u: usize = 0; u < b.units.length; u++) urls.push(u === 0 ? `${basename(real).replace(/\.[^.]*$/, "")}.js` : `_fish/${u}.js`);
+  let files: [string, string][] = [];
+  let sources: string[] = [];
+  let commonJs = false;
+  for (let u: usize = 0; u < b.units.length; u++) {
+    const unit: Ref<Unit> = b.units[u]!;
+    sources.push(unit.file);
+    let source = "";
+    if (unit.kind === "esm") source = withUrls(b, u, urls);
+    else {
+      commonJs = true;
+      source = facade(b, u, relativeUrl(urls[u]!, "_fish/cjs.js"));
+    }
+    if (u === 0) source = `import ${JSON.stringify(relativeUrl(urls[0]!, "_fish/globals.js"))};\n${source}`;
+    files.push([urls[u]!, source]);
+  }
+  if (commonJs) files.push(["_fish/cjs.js", registry(b, urls.map((url) => relativeUrl("_fish/cjs.js", url)))]);
+  files.push(["_fish/globals.js", `globalThis.process ??= { env: { NODE_ENV: "production" } };\n`]);
+  return { files, read: sources };
+}
+
+// The URL a module served at `from` imports the one at `to` by, both paths below the route.
+function relativeUrl(from: string, to: string): string {
+  const inFish = from.startsWith("_fish/");
+  if (!inFish) return `./${to}`;
+  return to.startsWith("_fish/") ? `./${to.slice(6)}` : `../${to}`;
+}
+
+// An ES module's source with each specifier that leads to a module of the bundle replaced by that
+// module's URL. The scan gives each specifier's byte range, in source order.
+function withUrls(b: Ref<Bundler>, u: usize, urls: Ref<string[]>): string {
+  const unit: Ref<Unit> = b.units[u]!;
+  const bytes = new TextEncoder().encode(unit.source);
+  const decoder = new TextDecoder();
+  let out = "";
+  let from: usize = 0;
+  for (const imp of unit.scan.imports) {
+    if (imp.kind === "require" || imp.start < from) continue;
+    let to: string | undefined = undefined;
+    for (const [specifier, id] of unit.links) {
+      if (specifier !== imp.specifier) continue;
+      for (let t: usize = 0; t < b.units.length; t++) if (b.units[t]!.id === id) to = urls[t]!;
+    }
+    if (to === undefined) continue;
+    out += decoder.decode(bytes.slice(from as i64, imp.start as i64)) + JSON.stringify(relativeUrl(urls[u]!, to!));
+    from = imp.end;
+  }
+  return out + decoder.decode(bytes.slice(from as i64, bytes.length as i64));
 }
 
 // The Node modules Fish's std has, as bundled JS sees them: `path` as Node's POSIX path written
