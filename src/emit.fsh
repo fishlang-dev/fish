@@ -337,6 +337,10 @@ export interface CodegenHost extends PrintHost {
   // A JsValue read as the type its declaration gives it, checked, giving up its box: `what` says
   // what gave it, as "'f' from 'pkg' gave". A union takes the first member the JS value is.
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string;
+  // A Fish callback's error as the JS value JS throws for it, in a box of its own.
+  thrownToJs(this: Mut<this>, v: string, type: Type): string;
+  // JavaScript's String(x) of a value, a new string.
+  jsText(this: Mut<this>, v: string, type: Type): string;
   // A value moved into a new Dyn's block, with the vtable of its type for the Dyn's interface.
   box(this: Mut<this>, v: string, type: Type, to: DynType): string;
   // A slot of a socket task's frame, and a name for what is read from it.

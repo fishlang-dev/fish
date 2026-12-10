@@ -678,6 +678,16 @@ export class Dynamic<H extends CodegenHost> {
         const part2 = cg.inst(target).returns;
         const part3 = cg.inst(target).throws!;
         result = new Dynamic(cg).failedOut(shape, raw, part2, part3, m);
+      } else if (cg.inst(target).throws !== undefined && cg.bodyAt(target).closure !== undefined) {
+        // A closure that throws stored as a callable that doesn't is one given to JS, whose error
+        // goes to JS as an exception.
+        const shape = cg.resultType(target);
+        const raw = cg.temp();
+        const line = `call ${shape} ${cg.valueSymbol(target)}(${[`ptr ${self}`, ...args].join(", ")})`;
+        new Transfers(cg).unwinding(line, raw);
+        const part8 = cg.inst(target).returns;
+        const part9 = cg.inst(target).throws!;
+        result = new Dynamic(cg).raisedIntoJs(shape, raw, part8, part9, returns);
       } else {
         const chosen2 = owning ? (cg: Mut<H>) => new Dynamic(cg).giveUp(target, type, upcasts, owner) : undefined;
         result = new Transfers(cg).invoke(target, self, args, undefined, new Hooks<H>(chosen2, undefined));
@@ -707,6 +717,26 @@ export class Dynamic<H extends CodegenHost> {
       give(cg, convert3);
     }, m.params.map((p, i) => `${this.host.llvm(p)} %a${i}`));
     return name;
+  }
+
+  // A slot's call of a closure given to JS that throws, once it gave `raw`, of `shape`: a failure
+  // leaves its error pending as a JS value, which JS throws once the slot returns nothing; otherwise
+  // its value is left for the slot to give.
+  raisedIntoJs(this: Mut<this>, shape: string, raw: string, gives: Type, thrown: Type, returns: string): string | undefined {
+    const [failed, bad, ok, error] = [this.host.temp(), this.host.label(), this.host.label(), this.host.temp()];
+    this.host.emit(`${failed} = extractvalue ${shape} ${raw}, 0`);
+    this.host.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
+    this.host.startBlock(bad);
+    this.host.emit(`${error} = extractvalue ${shape} ${raw}, 2`);
+    const box = this.host.thrownToJs(error, thrown);
+    this.host.emit(`call void @fsh_rt_js_raise(ptr ${box})`);
+    this.host.dispose(error, thrown);
+    this.host.emit(returns === "void" ? "ret void" : `ret ${returns} zeroinitializer`);
+    this.host.startBlock(ok);
+    if (gives === "void") return undefined;
+    const got = this.host.temp();
+    this.host.emit(`${got} = extractvalue ${shape} ${raw}, 1`);
+    return got;
   }
 
   // A throwing slot's result once its call gave `raw`, of `shape`: a failure returns at once,
