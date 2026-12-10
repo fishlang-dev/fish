@@ -12,7 +12,7 @@ import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
 import type { ClassMember, ClassNode, Declarator, Expr, Func as Declared, Id, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
-import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed } from "./suppress.fsh";
+import { allowsOf, commentOptIns, commentSuppressions, optedIn, RULES, suppressed, type Suppression } from "./suppress.fsh";
 import { lowerPattern } from "./match.fsh";
 import { inferable, inferModes, lendable, modesText, plainParam, slotKey, type Candidate, type Mode, type Slot } from "./ownership.fsh";
 import { nextId, NodeMap, NodeSet, walk, walkWhile, type AnyNode, type Ids, type Site, holdsNode } from "./nodes.fsh";
@@ -2284,7 +2284,10 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     }
     let found = warnings(this.tables, compiledIds, (b) => required.has(b.bodyId), (b) => required.has(b.bodyId) || overridden.has(b.bodyId) || (b.copyOf !== undefined && overridden.has(b.copyOf!)), (t) => mustUse.get(t), this.broken, this.continued, this.exhaustive);
     if (this.tables.editionWarnings !== undefined) for (const w of this.tables.editionWarnings!) found.push(w.clone());
-    let shadows = this.shadowWarnings();
+    const regions = this.optIns();
+    // A style warning is the program's to turn on.
+    found = found.filter((w) => w.code !== "W0014" || optedIn(regions, "W0014", w.start));
+    let shadows = this.shadowWarnings(regions);
     while (shadows.length > 0) found.push(shadows.pop()!);
     found = this.unsuppressed(found);
     tookNotes(this.tables, found);
@@ -2439,14 +2442,19 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     return [...kept, ...unused];
   }
 
-  // W0010 for each binding shadowing an outer one of the same name, where the program turned it on.
-  private shadowWarnings(this: Ref<this>): CompileError[] {
+  // Where the program turns warnings on, with `@warn` and `// fish-warn`.
+  private optIns(this: Ref<this>): Suppression[] {
     let regions = allowsOf(this.program, "warn");
     for (const f of this.tables.files) {
       if (f.std) continue;
       let found = commentOptIns(f.src, f.base);
       while (found.length > 0) regions.push(found.pop()!);
     }
+    return regions;
+  }
+
+  // W0010 for each binding shadowing an outer one of the same name, where the program turned it on.
+  private shadowWarnings(this: Ref<this>, regions: Ref<Suppression[]>): CompileError[] {
     let out: CompileError[] = [];
     if (regions.length === 0) return out;
     // A generic body is checked once per instance, so the same binding can be met more than once.

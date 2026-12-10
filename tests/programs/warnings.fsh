@@ -442,9 +442,10 @@ function main() {
 
 // case: warn_could_be_const
 // expect: 3 4 hi 2 1 5 7
-// warning: warn_could_be_const.fsh:15:7: warning[W0014]: 'total' is never reassigned or changed; declare it with 'const'
-// A 'let' nothing assigns, writes a field of, lends mutably or changes through a method warns;
-// one 'const' would give a narrower type, as a string literal, doesn't.
+// warning: warn_could_be_const.fsh:16:7: warning[W0014]: 'total' is never reassigned or changed; declare it with 'const'
+// Where the file turns it on, a 'let' nothing assigns, writes a field of, lends mutably or changes
+// through a method warns; one 'const' would give a narrower type, as a string literal, doesn't.
+// fish-warn prefer-const
 class Counter {
   n: i64 = 0;
   bump(this: Mut<this>): void {
@@ -468,6 +469,16 @@ function main() {
   // fish-ignore-next-line prefer-const
   let kept = 7;
   console.log(total, reassigned, word, xs.length, c.n, p.x, kept);
+}
+
+// case: warn_could_be_const_off
+// expect: 3
+// warning: warn_could_be_const_off.fsh:6:7: warning[W0001]: unused variable 'spare'
+// A 'let' that could be a 'const' doesn't warn where nothing turns it on.
+function main() {
+  let total = 1 + 2;
+  let spare = 0;
+  console.log(total);
 }
 
 // case: warn_dead_code
@@ -590,21 +601,25 @@ function main() {
 // expect: false
 // expect: false
 // expect: true true true true
-// warning: warn_regex_blowup.fsh:11:18: warning[W0017]: this regex nests a repeat inside a repeat
-// warning: warn_regex_blowup.fsh:12:19: warning[W0017]: this regex has quantifiers whose characters overlap
-// warning: warn_regex_blowup.fsh:13:20: warning[W0017]: this regex has quantifiers whose characters overlap
-// A repeat inside a repeat, two options of a repeat matching the same character and two repeats
-// in a row matching the same characters warn; a fixed part between passes, options and repeats
-// of distinct characters and a suppressed literal don't.
+// expect: ^(b+)+$ ^a+$ 7 7
+// warning: warn_regex_blowup.fsh:10:24: warning[W0017]: this regex nests a repeat inside a repeat
+// warning: warn_regex_blowup.fsh:18:16: warning[W0017]: this regex has quantifiers whose characters overlap
+// Fish runs its own regexes in linear time, so they don't warn; a pattern leaving its engine, as
+// a string a file exports or a regex's '.source', does, unless each character matches one way or
+// it is suppressed.
+export const PATTERN = "^(b+)+$";
+export const PLAIN = "^a+$";
 function main() {
   const nested = /^(a+)+$/;
   const options = /^(\w|\d)+$/;
   const adjacent = /^\d+\d+$/;
   const split = /^(ab+)*$/;
   const distinct = /^(a|b)+\s*\d+$/;
+  const sent = /^\d+\d+$/;
   // fish-ignore-next-line regex-blowup
   const allowed = /^(x+)+$/;
   console.log(nested.test("aaab"));
   console.log(options.test("ab1!"));
   console.log(adjacent.test("12"), split.test("abbab"), distinct.test("ab 12"), allowed.test("xx"));
+  console.log(PATTERN, PLAIN, sent.source.length, allowed.source.length);
 }

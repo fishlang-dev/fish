@@ -1,29 +1,115 @@
-// Regex literals a backtracking matcher can take exponential or polynomial time on: quantifiers
+// Regex patterns a backtracking matcher can take exponential or polynomial time on: quantifiers
 // that nest, as `(a+)+`, or overlap, as `(\w|\d)+` and `\d+\d+`, so the same text has many ways to
-// match and a failing match tries them all. Fish's own engine only backtracks for backreferences
-// and lookaround, but JavaScript's always does, and the literal reads the same in both.
+// match and a failing match tries them all. Fish's own engine runs in linear time but for
+// backreferences and lookaround, so only a pattern that leaves it is judged: a regex's `.source`,
+// and a pattern string given to a JS package or exported, which a backtracking engine may run.
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
+import type { Expr } from "./parser.fsh";
 import { complement, intersect, normalize, parsePattern, type Ranges, type RegexNode, type RegexTables } from "./regex.fsh";
 import { forEachChild, type AnyNode } from "./walk.fsh";
 
 const TOP: u32 = 0x10ffff;
 
-// The W0017 warnings for the regex literals of one of the program's own files.
+// A regex or string literal whose text may be a pattern; a string's has no flags.
+type Literal = { pattern: string; flags: string; start: usize; end: usize };
+// `js`: names bound to a JS package's values; `consts`: the `const`s a literal initializes, by
+// name; `names`: the names whose pattern leaves; `leaving`: the literals that leave, by start.
+type Seen = { js: Set<string>; consts: Map<string, Literal>; names: Set<string>; leaving: Map<usize, Literal> };
+
+// The W0017 warnings for the patterns of one of the program's own files that leave Fish's engine.
+// ponytail: names are matched within the file, not by scope, so a shadowing name can be taken for
+// the const it shadows; resolve through the checker's locals if that misleads.
 export function blowupsIn(m: Ref<Module>, tables: Mut<RegexTables>): CompileError[] {
+  let seen: Seen = { js: jsImports(m), consts: new Map<string, Literal>(), names: new Set<string>(), leaving: new Map<usize, Literal>() };
+  patternsIn({ of: "stmts", node: m.statements }, seen);
+  for (const n of seen.names) {
+    const l = seen.consts.get(n);
+    if (l !== undefined) seen.leaving.set(l.start, { pattern: l.pattern, flags: l.flags, start: l.start, end: l.end });
+  }
   let out: CompileError[] = [];
-  literalsIn({ of: "stmts", node: m.statements }, tables, out);
+  for (const l of seen.leaving.values()) {
+    const key = judge(l.pattern, l.flags, tables);
+    if (key !== undefined) out.push(catalogued("W0017", key, [], l.start, l.end));
+  }
+  out.sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
   return out;
 }
 
-function literalsIn(n: AnyNode, tables: Mut<RegexTables>, out: Mut<CompileError[]>): void {
-  if (n.of === "expr" && n.node.kind === "regex") {
-    const e = n.node;
-    const key = judge(e.pattern, e.flags, tables);
-    if (key !== undefined) out.push(catalogued("W0017", key, [], e.start, e.end));
-    return;
+// The names a file imports from JS packages.
+function jsImports(m: Ref<Module>): Set<string> {
+  let out = new Set<string>();
+  for (const s of m.statements) {
+    if (s.kind !== "import" || s.typeOnly) continue;
+    const t = m.targets.get(s);
+    if (t === undefined || !t.path.startsWith("pkg:")) continue;
+    if (s.default !== undefined) out.add(s.default!);
+    if (s.namespace !== undefined) out.add(s.namespace!);
+    if (s.named !== undefined) for (const n of s.named!) if (!n.typeOnly) out.add(n.alias ?? n.name);
   }
-  forEachChild(n, (c) => literalsIn(c, tables, out));
+  return out;
+}
+
+function patternsIn(n: AnyNode, seen: Mut<Seen>): void {
+  if (n.of === "stmt") {
+    const s = n.node;
+    if (s.kind === "export" && s.body.kind === "let") {
+      for (const d of s.body.declarations) if (d.init !== undefined && d.init.kind === "string") given(d.init!, seen);
+    }
+    if (s.kind === "let" && s.keyword === "const") {
+      for (const d of s.declarations) {
+        if (d.target.kind !== "ident" || d.init === undefined) continue;
+        const init: Ref<Expr> = d.init!;
+        const l = literal(init);
+        if (l !== undefined) seen.consts.set(d.target.name, l!);
+        const root = rootName(init);
+        if (root !== undefined && seen.js.has(root!)) seen.js.add(d.target.name);
+      }
+    }
+  } else if (n.of === "expr") {
+    const e = n.node;
+    if (e.kind === "member" && e.name === "source") given(e.object, seen);
+    if (e.kind === "call" || e.kind === "new") {
+      const root = rootName(e.callee);
+      if (root !== undefined && seen.js.has(root!)) {
+        if (e.kind === "call") for (const a of e.args) given(a, seen);
+        else if (e.args !== undefined) for (const a of e.args!) given(a, seen);
+      }
+    }
+  }
+  forEachChild(n, (c) => patternsIn(c, seen));
+}
+
+// Notes that the pattern an expression is, or names, leaves Fish's engine.
+function given(e: Ref<Expr>, seen: Mut<Seen>): void {
+  const l = literal(e);
+  if (l !== undefined) seen.leaving.set(l.start, l!);
+  else if (e.kind === "ident") seen.names.add(e.name);
+}
+
+function literal(e: Ref<Expr>): Literal | undefined {
+  if (e.kind === "regex") return { pattern: e.pattern, flags: e.flags, start: e.start, end: e.end };
+  if (e.kind === "string") return { pattern: e.value, flags: "", start: e.start, end: e.end };
+  return undefined;
+}
+
+// The name a call, member read, `new` or `await` chain starts from, as `lib` in `lib.a.b()`.
+function rootName(e: Ref<Expr>): string | undefined {
+  switch (e.kind) {
+    case "ident":
+      return e.name;
+    case "member":
+      return rootName(e.object);
+    case "call":
+    case "new":
+      return rootName(e.callee);
+    case "unary":
+      return e.op === "await" ? rootName(e.operand) : undefined;
+    case "nonNull":
+      return rootName(e.expr);
+    default:
+      return undefined;
+  }
 }
 
 // The message key for what is wrong with a pattern, or undefined when nothing is. A pattern that
