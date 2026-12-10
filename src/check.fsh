@@ -7,6 +7,7 @@ import { catalogued, copyNames, copyNote, copyNotes, CompileError, compileErrors
 import { taint } from "./taint.fsh";
 import { refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
+import { checkMemos } from "./memo.fsh";
 import { STD_BASE, STD_INTERNAL } from "./std.fsh";
 import { FILE_SPAN, stdModuleAt } from "./program.fsh";
 import { comptimeArgument, comptimeBody, stringsType, untagged } from "./comptime.fsh";
@@ -2250,6 +2251,7 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.unknownJson();
     this.tables.typing.layOutForCodegen();
     checkNoPanic(this.tables, compiledIds);
+    checkMemos(this.tables, compiledIds);
     taint(this.tables, compiledIds);
     refuseUnstable(this.tables, compiledIds);
     // The classes `@mustUse` marks, a dropped value of which warns.
