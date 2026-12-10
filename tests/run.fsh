@@ -1,7 +1,7 @@
 // The golden runner: builds and runs every program in tests/programs with a fishc binary and
 // checks it against the expectations its comments state.
 //   fishc run tests/run.fsh -- [--fishc <path>] [--jobs <n>] [--list] [--wine <llvm-mingw>]
-//                               [--fail-fast] [--no-retry] [--slowest [<n>]] [<pattern>]
+//                               [--fail-fast] [--no-retry] [--slowest [<n>]] [--no-cache] [<pattern>]
 //
 // Each program states its expectations in comments:
 //   // expect: <line>   the next line of stdout, in order
@@ -60,10 +60,15 @@
 // `--no-retry` runs none again. `--fail-fast` starts no program once one has failed, and counts
 // those it didn't start. `--slowest` lists the <n> programs, 10 by default, that took longest to
 // build and run. The run exits 1 if any failed.
+//
+// Each build is kept, by the fishc, the clang, its arguments and the program's files, under the
+// cache directory's `goldens`, and a later run with the same fishc runs the kept binary instead of
+// building again (`tests/goldencache.fsh`). `--no-cache` builds everything; `--wine` keeps nothing.
 import { existsSync, mkdtempSync, readdirSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { binaryName, directive, environment, noteProblem, programsOf, ran, type Outcome, type Program } from "./harness.fsh";
+import { buildKey, cacheable, generation, keep, keptBinary, keptBuild } from "./goldencache.fsh";
 
 // How many errors a build's printed output names.
 function errorCount(text: string): i64 {
@@ -153,15 +158,16 @@ function runner(wine: string, tmp: string, binary: string, vars: string[]): stri
   return [...cmd, "-v", `${tmp}:${tmp}`, "-v", `${process.cwd()}:${process.cwd()}`, "-w", process.cwd(), "fish-wine", "wine", binary];
 }
 
-async function outcome(fishc: string, tmp: string, p: Program, wine: string): Promise<Outcome> {
+async function outcome(fishc: string, tmp: string, p: Program, wine: string, cache: string): Promise<Outcome> {
   const empty: Outcome = { failed: false, printed: "", warnings: [], notes: [], stdout: "", stderr: "", exitCode: 0, signal: "", timedOut: false };
   const buildEnv = environment("NO_COLOR");
   try {
     let args = [fishc];
     const llvm = p.src.includes("// mode: llvm");
+    const out = p.src.includes("// mode: parse") || llvm ? "" : join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"));
     if (p.src.includes("// mode: parse")) args = [fishc, "parse", basename(p.file)];
     else {
-      args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe"))];
+      args = llvm ? [fishc, "build", basename(p.file), "--emit-llvm"] : [fishc, "build", basename(p.file), "-o", out];
       if (wine !== "") for (const a of ["--target", "x86_64-w64-windows-gnu", "--sysroot", wine]) args.push(a);
       if (p.src.includes("// mode: release")) args.push("--release");
       if (p.src.includes("// mode: overflow-checks")) args.push("--overflow-checks");
@@ -176,7 +182,15 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
         args.push(f.split(" ")[0]!);
       }
     }
-    const built = await ran(args, dirname(p.file), buildEnv, null, 300000);
+    const entry = cache === "" || !cacheable(p.src) ? "" : join(cache, buildKey(args.filter((a) => a !== fishc && a !== out), p));
+    const hit = entry === "" ? undefined : keptBuild(entry);
+    let binary = hit === undefined || out === "" ? out : keptBinary(entry, p);
+    const missed = hit === undefined;
+    let built = hit ?? empty.clone();
+    if (missed) {
+      built = await ran(args, dirname(p.file), buildEnv, null, 300000);
+      if (entry !== "") binary = keep(entry, built, out, p);
+    }
     if (built.exitCode !== 0 || built.timedOut) {
       const text = `${built.stderr}${built.stdout}`;
       return { ...empty, failed: true, printed: text === "" ? `fishc exited with ${built.signal === "" ? String(built.exitCode) : built.signal}` : text };
@@ -191,7 +205,7 @@ async function outcome(fishc: string, tmp: string, p: Program, wine: string): Pr
     // runs where the runner does, so its paths to fixtures are relative to the repository.
     let vars = directive(p.src, "env");
     if (directive(p.src, "allocs").length > 0) vars.push("FISH_ALLOCS=1");
-    let cmd = runner(wine, tmp, join(tmp, binaryName(p.name) + (wine === "" ? "" : ".exe")), vars.clone());
+    let cmd = runner(wine, tmp, binary, vars.clone());
     for (const a of directive(p.src, "args")) cmd.push(JSON.parse<string>(a));
     let env = environment("FISH_LEAKS");
     // A release build's panic writes a crash report; the scratch directory takes it.
@@ -285,7 +299,7 @@ function verdict(p: Program, run: Outcome): string {
 }
 
 // `stop` is set once a program fails under `--fail-fast`, `started` counts the programs taken.
-type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; failFast: boolean; stop: Atomic<i64>; started: Atomic<i64> };
+type Queue = { programs: Program[]; next: Atomic<i64>; fishc: string; tmp: string; wine: string; cache: string; failFast: boolean; stop: Atomic<i64>; started: Atomic<i64> };
 
 // A program's place in the queue and how long it took, in milliseconds.
 type Timed = { at: i64; ms: f64 };
@@ -307,7 +321,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
     q.started.add(1);
     const p = q.programs[i as usize]!.clone();
     const began = performance.now();
-    const why = await failure(q.fishc, q.tmp, p.clone(), q.wine);
+    const why = await failure(q.fishc, q.tmp, p.clone(), q.wine, q.cache);
     times.push({ at: i, ms: performance.now() - began });
     if (why !== "") {
       failed.push(i);
@@ -318,7 +332,7 @@ async function worker(q: shared<Queue>): Promise<Seen> {
 }
 
 // Why a program fails, or "" when it passes.
-async function failure(fishc: string, tmp: string, p: Program, wine: string): Promise<string> {
+async function failure(fishc: string, tmp: string, p: Program, wine: string, cache: string): Promise<string> {
   if (p.problem !== "") return p.problem;
   const timing = timeoutProblem(p.src);
   if (timing !== "") return timing;
@@ -326,7 +340,7 @@ async function failure(fishc: string, tmp: string, p: Program, wine: string): Pr
   if (os !== "") return os;
   const allocs = allocsProblem(p.src);
   if (allocs !== "") return allocs;
-  const run = await outcome(fishc, tmp, p.clone(), wine);
+  const run = await outcome(fishc, tmp, p.clone(), wine, cache);
   return verdict(p.clone(), run);
 }
 
@@ -339,6 +353,7 @@ async function main(): Promise<void> throws IoError {
   let failFast = false;
   let retry = true;
   let slowest = 0;
+  let caching = true;
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
@@ -348,6 +363,7 @@ async function main(): Promise<void> throws IoError {
     else if (a === "--wine" && i + 1 < args.length) wine = args[++i]!;
     else if (a === "--fail-fast") failFast = true;
     else if (a === "--no-retry") retry = false;
+    else if (a === "--no-cache") caching = false;
     else if (a === "--slowest") {
       slowest = 10;
       if (i + 1 < args.length && /^[1-9][0-9]*$/.test(args[i + 1]!)) slowest = parseInt(args[++i]!) ?? slowest;
@@ -373,9 +389,17 @@ async function main(): Promise<void> throws IoError {
     else kept.push(p.clone());
   }
   programs = kept;
+  // A kept build can't stand in for one when the compiler or clang can't be named; then nothing is kept.
+  let cache = "";
+  if (caching && wine === "") {
+    try {
+      const clang = await ran(["clang", "--version"], process.cwd(), environment("NO_COLOR"), null, 30000);
+      if (clang.exitCode === 0) cache = generation(fishc, clang.stdout);
+    } catch (_e) {}
+  }
   const started = performance.now();
   const total = programs.length as i64;
-  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, failFast, stop: new Atomic(0), started: new Atomic(0) });
+  const q = shared<Queue>({ programs: programs.clone(), next: new Atomic(0), fishc, tmp, wine, cache, failFast, stop: new Atomic(0), started: new Atomic(0) });
   let workers: JoinHandle<Seen>[] = [];
   for (let w = 0; w < jobs; w++) workers.push(spawn(worker(q.clone())));
   let again: i64[] = [];
@@ -393,7 +417,7 @@ async function main(): Promise<void> throws IoError {
     for (const i of again) {
       const p = programs[i as usize]!.clone();
       if (p.problem !== "") continue;
-      const why = await failure(fishc, tmp, p.clone(), wine);
+      const why = await failure(fishc, tmp, p.clone(), wine, cache);
       if (why === "") {
         failed--;
         second++;
