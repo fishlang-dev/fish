@@ -150,6 +150,7 @@ function main() {
 }
 // error: cannot change 'p.x' while 'r' borrows 'p' and is used later
 // error: note: 'p' is lent here, so it can't change or move until the borrow's last use
+// spec: memory.borrow normative
 // case: borrow_change_inside_array
 type Box = { s: string };
 function main() {

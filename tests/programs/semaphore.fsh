@@ -32,6 +32,7 @@ async function main() {
   }
   console.log(state.done.load(), state.most.load(), state.gate.available());
 }
+// spec: memory.waiting normative
 // case: semaphore_negative
 // panic: a semaphore's number of slots can't be negative
 function main() {

@@ -104,6 +104,7 @@ function main() throws i64 {
 // expect: thrown 5
 // expect: relay caught -3
 // fails: Error: -30
+// spec: errors.catch normative
 // case: try_enclosing_loop_lent
 // A loop around the try still reads its array in the catch.
 function main() {
@@ -220,6 +221,7 @@ function f(c: boolean) {
 function main() { f(false) }
 // expect: done
 // expect: 1
+// spec: errors.catch normative
 // case: try_finally_moved
 // A value moved on a way out is gone in the finally.
 class O { constructor(public n: i64) {} }
