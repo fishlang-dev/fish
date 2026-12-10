@@ -841,9 +841,13 @@ export class Calls<C extends Context> {
       const want = this.ctx.tables().typing.jsTakes(param);
       this.ctx.expect(a, want);
     }
-    // An arrow for an optional callback is stored as the callable the Option holds.
-    const optional = param !== undefined && !js ? recOf(this.typing(), param) : undefined;
-    if (a.kind === "arrow" && optional !== undefined && optional.kind === "union" && optional.members.some((m) => this.expecting().isCallable(m))) this.ctx.expect(a, param!);
+    // An arrow for an optional callback, or a union holding one callable, is stored as that
+    // callable. A function generic only through other parameters still writes this one's type.
+    const callee = this.ctx.view().arenas.bodyOf(target);
+    const plain = !isKnown && a.kind === "arrow" && !bounds.has(i) && i < callee.params.length && callee.params[i]!.type !== undefined && (callee.typeParams?.length ?? 0) === 0 && (callee.scope?.size ?? 0) === 0 && callee.self === undefined && !callee.params.some((p) => p.comptime);
+    const callback = param !== undefined ? param : plain ? this.ctx.writtenParamType(target, i) : undefined;
+    const optional = callback !== undefined && !js ? recOf(this.typing(), callback) : undefined;
+    if (a.kind === "arrow" && optional !== undefined && optional.kind === "union" && optional.members.some((m) => this.expecting().isCallable(m))) this.ctx.expect(a, callback!);
     // In a generic function, an arrow for a parameter written as an optional function is stored,
     // so it owns what it captures.
     if (!isKnown && a.kind === "arrow") {
@@ -1037,6 +1041,8 @@ export class Calls<C extends Context> {
     if (error !== undefined) this.ctx.raise(e, error, name);
     // Where the signature says `Promise<T>`, the call gives the future of the closure it was given.
     const returns = run?.kind === "closure" && this.typing().promiseElement(declaredReturns) !== undefined ? run.returns : declaredReturns;
+    const promised = this.typing().promiseThrows(declaredReturns);
+    if (promised !== undefined && returns !== declaredReturns) this.ctx.exprsState.promisedThrows.set(cloneExpr(e), promised);
     // An async arrow's future holds a copy of what it captured, references too.
     if (kindOf(this.typing(), returns) === "future" && this.typing().holdsRef(returns)) this.expecting().borrowsAt(e, [cloneExpr(callee)]);
     return { type: returns, what: name };

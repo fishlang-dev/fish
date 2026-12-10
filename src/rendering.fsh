@@ -479,7 +479,7 @@ export class Rendering<H extends CodegenHost> {
     const next = this.host.temp();
     this.host.emit(`${next} = add i64 %d, 1`);
     if (r.kind === "array" || r.kind === "fixed") {
-      const part2 = this.glueCode().writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as ArrayType).element) ?? r.element;
+      const part2 = this.glueCode().writtenPart(written, t, (cg, x) => { const held = cg.tables.typing.rec(x); return held.kind === "array" || held.kind === "fixed" ? held.element : undefined; }) ?? r.element;
       const inspectElements2 = this.inspectElements(v, t as ArrayType | FixedType, part2, next, typed === "Float32Array");
       return named(this.host, inspectElements2);
     }

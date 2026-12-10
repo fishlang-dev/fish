@@ -300,6 +300,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_spawn_now(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare ptr @fsh_rt_spawn_blocking(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr)",
   "declare i32 @fsh_rt_run(ptr, ptr, ptr, ptr, i64, i64, ptr, ptr, ptr)",
+  "declare void @fsh_rt_on_start(ptr)",
   "declare ptr @fsh_rt_str_from_cstring(ptr)",
   "declare ptr @fsh_rt_str_from_u64(i64)",
   "declare ptr @fsh_rt_str_from_i128(i128)",

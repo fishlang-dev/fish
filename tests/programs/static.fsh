@@ -420,6 +420,7 @@ function main() {
   console.log(Loud.n);
   console.log(Loud.n + 1);
 }
+// expect: computing n
 // expect: 1
 // expect: 2
 // case: static_block_generic

@@ -119,7 +119,7 @@ function main() {
 // case: const_init_pure_lazy
 // mode: llvm
 // ir: @"fsh.lazy.STAMPED" = internal global
-// ir: call void @"fsh.constants.eager"()
+// ir: call void @fsh_rt_on_start(ptr @"fsh.constants.eager")
 // ir-not: @"fsh.lazy.HOME"
 // A const that only reads and computes stays unmade until read, so one never read is never made;
 // one calling something is made as the program starts.

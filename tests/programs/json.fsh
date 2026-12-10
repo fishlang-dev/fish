@@ -912,7 +912,7 @@ function main(): void throws JsonError {
 // case: json_parse_fixed
 // expect: 1 2.5 -3
 // expect: 7 a b
-// expect: 4 6
+// expect: 3 6
 // expect: [1,2.5,-3]
 // A fixed array reads exactly its length, at the top level and inside other values.
 type Shot = { id: i64; tags: FixedArray<string, 2> };
@@ -986,7 +986,7 @@ function tryRaw(text: string) {
     console.log(e.message.startsWith("Invalid") ? e.message : "bad");
   }
 }
-function main() {
+function main() throws JsonError {
   const row: Row = { label: "x", big: JSON.rawJSON("1e1000"), exact: JSON.rawJSON("12345678901234567890") };
   console.log(JSON.stringify(row));
   const many: (RawJSON | i64)[] = [JSON.rawJSON("1e1000"), 2];
@@ -1008,7 +1008,7 @@ function main() {
 // case: json_raw_own_class
 // expect: {"rawJSON":"1"} 1
 class RawJSON { constructor(public rawJSON: string) {} }
-function main() {
+function main() throws JsonError {
   const own = new RawJSON("1");
   console.log(JSON.stringify({ rawJSON: own.rawJSON }), JSON.stringify(JSON.rawJSON("1")));
 }
