@@ -636,12 +636,12 @@ function main() {
   }
 }
 // case: json_untyped_parse_own_json
-// error: property 'v' does not exist on type 'Json'
+// expect: 3 null
 type Json = { v: i64 };
 function main() {
   try {
     const x = JSON.parse("{\"v\": 3}");
-    console.log(x.v);
+    console.log(JSON.stringify(x.v), JSON.stringify(x.w));
   } catch (e) {}
 }
 // case: json_instanceof_primitive

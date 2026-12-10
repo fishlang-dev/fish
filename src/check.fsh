@@ -2961,13 +2961,15 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
       seenLocals.add(l);
       localIds.push(l);
     }
+    // A closure's signature becomes its type, which keeps pattern types as a function type does.
+    const patterns = this.tables.arenas.bodyOf(this.tables.arenas.instanceOf(id).body).closure !== undefined;
     let params = new Map<LocalId, Type>();
     for (const l of localIds) {
       const local = this.tables.arenas.localOf(l);
-      if (local.param) params.set(l, this.tables.typing.lowerKeepingBrands(local.type));
+      if (local.param) params.set(l, this.tables.typing.lowerKeepingBrands(local.type, patterns));
     }
     // A caller reads these returns, so they take the counterparts' generators as the lowered ones do.
-    const keptBrands = this.tables.typing.lowerKeepingBrands(this.tables.arenas.instanceOf(id).returns);
+    const keptBrands = this.tables.typing.lowerKeepingBrands(this.tables.arenas.instanceOf(id).returns, patterns);
     const brandedReturns = made.size > 0 ? this.replaced(keptBrands, made) : keptBrands;
     {
       let made = this.tables.arenas.instanceMut(id);

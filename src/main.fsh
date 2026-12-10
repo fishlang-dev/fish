@@ -10,7 +10,7 @@ import { demangled, helperName, namesFrom, namesText, plainName } from "./demang
 import { analyze, expanded, sourced } from "./analysis.fsh";
 import { buildFor, fileCosts, formatFiles, formatMemory, formatTimings, formatUsage, FRONT_END, NATIVE_STAGES, newCompilation, newSession, newTimings, objectsNote, partEnd, partStart, stageEnd, stageStart, STOP_STAGES, stopAfter, type BuildFlag, type BuildInfo, type Compilation, type Peaks, type Reading, type Session, type Tables, type Timings } from "./compilation.fsh";
 import { expandFile } from "./expand.fsh";
-import { cachedSession } from "./mathlib.fsh";
+import { cachedSession, scriptedSession } from "./mathlib.fsh";
 import { CompileError, copyNames, diagnosticsJson, formatError, githubAnnotations, locate, movedOffset, type Names, type Source } from "./diag.fsh";
 import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock } from "./dependencies.fsh";
@@ -174,11 +174,11 @@ type Compiled = { ir: string[]; checked: Checked; loaded: Loaded; emitted: Emitt
 type Caches = { clang?: string; clangCc?: string; cc?: string; digests: Map<string, string>; mathUnits?: Unit[]; backend?: string };
 
 function apart(session: BuildSession): { core: Session; caches: Caches } {
-  return { core: { locking: session.locking, engineHook: session.engineHook, std: session.std, timings: session.timings, failed: session.failed, checkCache: session.checkCache, build: session.build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth }, caches: { clang: session.clang, clangCc: session.clangCc, cc: session.cc, digests: session.digests, mathUnits: session.mathUnits, backend: session.backend } };
+  return { core: { locking: session.locking, engineHook: session.engineHook, std: session.std, timings: session.timings, failed: session.failed, checkCache: session.checkCache, build: session.build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth, buildScripts: session.buildScripts }, caches: { clang: session.clang, clangCc: session.clangCc, cc: session.cc, digests: session.digests, mathUnits: session.mathUnits, backend: session.backend } };
 }
 
 function together(core: Session, caches: Caches): BuildSession {
-  return { locking: core.locking, engineHook: core.engineHook, std: core.std, timings: core.timings, failed: core.failed, checkCache: core.checkCache, build: core.build, comptimeSteps: core.comptimeSteps, comptimeDepth: core.comptimeDepth, clang: caches.clang, clangCc: caches.clangCc, cc: caches.cc, digests: caches.digests, mathUnits: caches.mathUnits, backend: caches.backend };
+  return { locking: core.locking, engineHook: core.engineHook, std: core.std, timings: core.timings, failed: core.failed, checkCache: core.checkCache, build: core.build, comptimeSteps: core.comptimeSteps, comptimeDepth: core.comptimeDepth, buildScripts: core.buildScripts, clang: caches.clang, clangCc: caches.clangCc, cc: caches.cc, digests: caches.digests, mathUnits: caches.mathUnits, backend: caches.backend };
 }
 
 // `session` for a build that keeps nothing of its check once its program is emitted.
@@ -745,7 +745,7 @@ export function builtKept(session: BuildSession, file: string, out: string, rele
   let { instances, tables, warnings } = checked;
   let building = together(tables.session, caches);
   // The next build gives the kept tables its own session.
-  tables.session = newSession();
+  tables.session = scriptedSession();
   let known = new Map<string, string[]>();
   if (units !== undefined) known = units;
   linked(building, nativesOf(ir, release, target, leaks, profile), split, out, release, links, shim, target, leaks, debug, known);

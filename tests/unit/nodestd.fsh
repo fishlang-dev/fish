@@ -55,7 +55,7 @@ function moduleOf(dir: string, name: string): NodeModuleCoverage {
     return { module: name, present: 0, differing: 0, missing: 0, names: [], problems: [] };
   }
   same(`${c.modules.length}`, "1", "modules read");
-  return c.modules[0]!;
+  return c.modules[0]!.clone();
 }
 
 function listed(m: Ref<NodeModuleCoverage>): string {
@@ -100,7 +100,7 @@ test("the text names what isn't present, and every module @types/node declares",
 test("fishc survey --node-std says why it has nothing to read", () => {
   const dir = scratch("fish-nodestd-");
   const run = fishc(dir, ["survey", "--node-std", "--module", "fs"]);
-  same(`${run.code}`, "1", "exit code");
+  same(`${run.code}`, "2", "exit code");
   assert(run.err.includes("@types/node"), run.err);
   const named = fishc(dir, ["survey", "--node-std", "--module", "nope"]);
   assert(named.code !== 0, "an unknown module is refused");

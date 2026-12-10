@@ -33,14 +33,15 @@ reads = ["VERSION", "data/*.txt"]
 const SCRIPT = `import { readText } from "std:comptime";
 
 function quoted(s: string): string {
-  return JSON.stringify(s.trim());
+  return \`"\${s.trim()}"\`;
 }
 
 export function build(): string {
   const version = readText("VERSION");
-  const names = readText("data/names.txt").trim().split("\\n");
+  let names = "";
+  for (const name of readText("data/names.txt").trim().split("\\n")) names += names === "" ? quoted(name) : \`, \${quoted(name)}\`;
   return \`export const VERSION = \${quoted(version)};
-export const NAMES: string[] = [\${names.map(quoted).join(", ")}];
+export const NAMES: string[] = [\${names}];
 export function greet(name: string): string {
   return "hello " + name;
 }

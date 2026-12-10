@@ -18,8 +18,13 @@ test("streams that match are same, and the first differing line is shown quoted"
 });
 
 function compareIn(dir: string, args: string[], path: string, stdin: string): [i64, string, string] {
-  const run = Bun.spawnSync([fishcPath(), "compare", ...args], { cwd: dir, env: { PATH: path, HOME: process.env.HOME ?? "" }, stdin: new TextEncoder().encode(stdin) });
-  return [run.exitCode ?? -1, text(run.stdout), text(run.stderr)];
+  try {
+    const run = Bun.spawnSync([fishcPath(), "compare", ...args], { cwd: dir, env: { PATH: path, HOME: process.env.HOME ?? "" }, stdin: new TextEncoder().encode(stdin) });
+    return [run.exitCode ?? -1, text(run.stdout), text(run.stderr)];
+  } catch (e) {
+    assert(false, `can't run ${fishcPath()}: ${e.message}`);
+    return [-1, "", ""];
+  }
 }
 
 test("fishc compare runs both with the same arguments and stdin", () => {
@@ -31,7 +36,7 @@ test("fishc compare runs both with the same arguments and stdin", () => {
     Bun.spawnSync(["chmod", "+x", join(bin, "bun")]);
     writeFileSync(join(dir, "same.ts"), "printf '%s\\n' \"$@\"\ncat\n");
     writeFileSync(join(dir, "other.ts"), "echo nope >&2\nexit 3\n");
-    writeFileSync(join(dir, "port.fsh"), 'import { readFileSync } from "node:fs";\nfunction main() {\n  for (const a of process.argv.slice(2)) console.log(a);\n  process.stdout.write(new TextDecoder().decode(readFileSync(0)));\n}\n');
+    writeFileSync(join(dir, "port.fsh"), 'import { readFileSync } from "node:fs";\nfunction main(): void throws IoError {\n  for (const a of process.argv.slice(2)) console.log(a);\n  process.stdout.write(new TextDecoder().decode(readFileSync(0)));\n}\n');
   } catch (e) {
     assert(false, `can't write the programs: ${e.message}`);
   }

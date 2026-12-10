@@ -593,15 +593,27 @@ test("A11 gives a dictionary read '!' with noUncheckedIndexedAccess off, but not
   const src = 'type Scores = { [name: string]: number };\nfunction f(k: string): number {\n  let d: Scores = {};\n  let r: Record<string, number> = {};\n  d[k] = 1;\n  const a = d[k];\n  const b = d[k] ?? 0;\n  if (d[k] === undefined) return 0;\n  const c = r["x"]?.toFixed();\n  delete d[k];\n  return a + b + d["x"]! + r[k];\n}\n';
   list(configuredHits(src, tsOf(false, false, [])), ["auto A11 d[k]", "auto A11 r[k]"], "off");
   list(configuredHits(src, tsOf(true, false, [])), [], "on");
-  same(fix(src, undefined, ["A11"], tsOf(false, false, [])).text.split("\n").slice(5, 6).join("\n"), "  const a = d[k]!;", "fixed");
+  let text = "";
+  try {
+    text = fix(src, undefined, ["A11"], tsOf(false, false, [])).text;
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(text.split("\n").slice(5, 6).join("\n"), "  const a = d[k]!;", "fixed");
   list(found(src).filter((h) => h.includes("A11")), [], "without a tsconfig");
 });
 
 test("A12 makes an import through a tsconfig alias the relative path it names", () => {
   const src = 'import { db } from "@/lib/db";\nexport * from "~/util";\nimport { x } from "react";\nimport { y } from "./y.ts";\n';
   const ts = tsOf(true, false, [["@/lib/db", "./lib/db"], ["~/util", "../shared/util.ts"]]);
-  list(configuredHits(src, ts), ['auto A12 "@/lib/db"', 'auto A12 "~/util"'], "hits");
-  same(fix(src, (_s: string): "rename" => "rename", undefined, ts).text, 'import { db } from "./lib/db";\nexport * from "../shared/util.fsh";\nimport { x } from "react";\nimport { y } from "./y.fsh";\n', "fixed, A10 renaming what A12 made");
+  list(configuredHits(src, ts.clone()), ['auto A12 "@/lib/db"', 'auto A12 "~/util"'], "hits");
+  let text = "";
+  try {
+    text = fix(src, (_s: string): "rename" => "rename", undefined, ts).text;
+  } catch (e) {
+    assert(false, e.message);
+  }
+  same(text, 'import { db } from "./lib/db";\nexport * from "../shared/util.fsh";\nimport { x } from "react";\nimport { y } from "./y.fsh";\n', "fixed, A10 renaming what A12 made");
 });
 
 test("G13 finds untyped parameters with noImplicitAny off, except where a callback's are typed from their use", () => {

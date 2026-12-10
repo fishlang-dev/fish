@@ -292,7 +292,7 @@ function main() {
 // expect: a,bc,d,e bc
 // expect: 1,2,3
 // case: array_concat_wrong_value
-// error: 'concat' takes arrays and single values of the element type, 'i64'
+// error: type '"a"' is not assignable to type 'i64'
 function main() { const xs = [1]; console.log(xs.concat("a").length); }
 // case: array_const
 function main() {
@@ -1150,7 +1150,7 @@ function main() {
   console.log([...xs].sort().join(), xs.slice().sort((a, b) => b - a).join(), xs.join());
   const ws = ["c" + 3, "a" + 1, "b" + 2];
   console.log([...ws].sort().reverse().join(), ws.slice().sort().join(), ws.join());
-  const m = new Map<string, i64>();
+  let m = new Map<string, i64>();
   m.set("b", 2);
   m.set("c", 3);
   m.set("a", 1);

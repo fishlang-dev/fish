@@ -678,7 +678,9 @@ class P { n: i64 = 1; }
 function one(): P[] { return [new P()]; }
 function main() { const [a, b] = one(); console.log(a.n, b.n); }
 // case: destructure_array_loop_owned_moves
-// error: a loop's array pattern reads each element as 'row[i]', and a 'P' would be moved out of an array the loop owns
+// error: can't move a value out of a reference to it, which only borrows it
+// A loop over a temporary array of arrays lends each row, so its parts are borrowed, not taken.
 class P { n: i64 = 1; }
+export function eat(_p: P) {}
 function mk(): P[][] { return [[new P()]]; }
-function main() { for (const [p] of mk()) console.log(p.n); }
+function main() { for (const [p] of mk()) { console.log(p.n); eat(p); } }

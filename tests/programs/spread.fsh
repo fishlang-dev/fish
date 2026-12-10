@@ -1,5 +1,5 @@
 // case: spread_argument
-// error: '...' spreads into an array literal, or as an argument into a rest parameter
+// error: a spread argument fills only a rest parameter
 function f(a: i64, b: i64): i64 { return a + b; }
 function main() {
   const xs = [1, 2];
@@ -106,7 +106,7 @@ function main() {
   console.log(more.length);
 }
 // case: spread_push_wrong_type
-// error: 'push' takes 'i64' values
+// error: type 'string' is not assignable to type 'i64'
 function main() { let xs = [1]; const ys = ["a"]; xs.push(...ys); }
 // case: spread_push_const
 // error: cannot push to 'xs' because it is a constant
@@ -121,7 +121,7 @@ function main() {
   const none: f64[] = [];
   console.log(Math.max(...xs), Math.min(...xs), Math.max(...fs), Math.min(...fs));
   console.log(Math.max(...xs.slice(1, 1), 7), Math.max(...none), Math.min(...none));
-  const odd: f64[] = [1, NaN, 3];
+  const odd: f64[] = [1, Number.NaN, 3];
   console.log(Math.max(...odd), Math.max(...[3]));
 }
 // case: spread_math_empty

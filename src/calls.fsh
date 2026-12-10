@@ -10,6 +10,7 @@ import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
 import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
+import { typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -643,6 +644,7 @@ export class Calls<C extends Context> {
   /** @throws {CompileError} */
   private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.expectFrom(targetId, e.args);
+    this.expectWritten(targetId, e);
     // An arrow given to a generic body is checked once the other arguments decide its types.
     const consts: usize[] = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
     let given: (Type | undefined)[] = [];
@@ -791,6 +793,28 @@ export class Calls<C extends Context> {
       known = this.ctx.paramTypes(instance);
     }
     for (let i: usize = 0; i < list.length; i++) this.expectArg(target, list[i]!, i, bounds, known, !generic);
+  }
+
+  // A `Promise.resolve(...)` or `new Promise` given for a `Promise<T>` parameter of a call that
+  // writes T, as `id<string>(Promise.resolve("hi"))`, takes that T rather than its own argument's.
+  /** @throws {CompileError} */
+  private expectWritten(this: Mut<this>, target: BodyId, e: Ref<Call>): void {
+    if (e.typeArgs.length === 0) return;
+    const params = typeParamsOf(this.ctx.view().arenas.bodyOf(target));
+    if (e.typeArgs.length !== params.length) return;
+    const bounds = this.ctx.implicitOf(target);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const t = bounds.get(i);
+      if (!makesPromise(e.args[i]!) || recOf(this.typing(), t)?.kind !== "interface") continue;
+      const p = recOf(this.typing(), this.typing().promiseElement(t as InterfaceType));
+      const name = p?.kind === "param" ? p.name : "";
+      let k: i64 = -1;
+      for (let j: usize = 0; j < params.length; j++) if (params[j]!.name === name) k = j as i64;
+      if (k < 0) continue;
+      const given = this.ctx.resolveType(cloneTypeNode(e.typeArgs[k as usize]!));
+      const want = this.ctx.tables().typing.promiseInterface(given);
+      this.ctx.expect(e.args[i]!, want);
+    }
   }
 
   // What `expectFrom` expects of the argument at `i`.

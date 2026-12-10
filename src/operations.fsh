@@ -12,7 +12,7 @@ import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { Local } from "./arenas.fsh";
-import { holdsArgument, unionField } from "./unions.fsh";
+import { holdsArgument, literalShape, unionField } from "./unions.fsh";
 import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
@@ -344,7 +344,7 @@ export class Operations<C extends Context> {
       const lowered = this.ctx.tables().typing.lower(object);
       return this.library().regexMember(e, rx, lowered !== rx);
     }
-    if (orKind === "union" && !this.receivers().linked(e) && this.library().jsonValue(through)) return this.library().jsonField(e);
+    if (orKind === "union" && !this.receivers().linked(e) && this.expecting().jsonValue(through)) return this.library().jsonField(e);
     const shared = orKind === "union" ? unionField(this.ctx.tables().typing, object as UnionType, e.name, e) : undefined;
     if (shared !== undefined) {
       this.loadThrough(e, object, through);
@@ -807,15 +807,25 @@ export class Operations<C extends Context> {
       return to;
     }
     const fallback = this.ctx.value(e.right);
-    // An Option of a reference takes a place to lend as its fallback.
-    const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
+    // An Option of a reference takes a place to lend as its fallback, and an array or object
+    // literal, `[]` among them, takes the shape of what the Option holds.
+    const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || this.shapeable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
     // A fallback of another type makes the union of the two, as TypeScript types it. A default
     // a destructuring assignment adds meets its target's type, so it must fit what the Option holds.
+    // One that converts to the Option, as an empty array or a place an Option of a reference
+    // lends does, stays the Option.
+    const message = `type '${this.typing().show(fallback)}' is not assignable to type '${this.typing().show(to)}', what '${this.typing().show(option)}' holds`;
     if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option)) {
+      try {
+        this.ctx.coerce(e.right, fallback, to, message);
+        return to;
+      } catch (err) {
+        if (!(err instanceof CompileError)) throw err;
+      }
       const widened = this.orEither(e, inner, fallback);
       if (widened !== undefined) return widened;
     }
-    this.ctx.coerce(e.right, fallback, to, `type '${this.typing().show(fallback)}' is not assignable to type '${this.typing().show(to)}', what '${this.typing().show(option)}' holds`);
+    this.ctx.coerce(e.right, fallback, to, message);
     return to;
   }
 
@@ -842,6 +852,15 @@ export class Operations<C extends Context> {
 
   private adaptableNow(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
     return isNumeric(to) && this.ctx.literalOnly(e, isFloat(to));
+  }
+
+  // Whether a literal takes the shape of this type, as `[]` does any array's.
+  private shapeable(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    const checking = this.ctx.checking();
+    const tb = this.ctx.tables();
+    const now = tb.rewrites.rewritten(given);
+    const types = tb.arenas.instanceOf(checking).types;
+    return now !== undefined ? literalShape(tb.typing, now, to, types) !== undefined : literalShape(tb.typing, given, to, types) !== undefined;
   }
 
   // `v === null` and `v === undefined` test a JsValue for JS's two empty values, which Fish's one

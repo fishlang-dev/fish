@@ -223,7 +223,7 @@ async function run(n: i64): Promise<i64> throws string {
     console.log("release");
   }
 }
-async function main() {
+async function main(): Promise<void> throws string {
   const a = await run(1);
   console.log("got", a);
   try {

@@ -90,7 +90,23 @@ export type Session = {
   // What `std:build` tells a program: the target, whether the build is a release one, and each
   // `--flag`; undefined is a dev build for the host with no flags.
   build?: BuildInfo;
+  // Runs a package's build script for `build:`. The CLI's sessions set it to `runBuildScript`;
+  // loading can't import that, since running a script loads and checks a program of its own.
+  buildScripts?: BuildScripts;
 };
+
+// What running a build script gave: the source it returned, or the error saying why it gave none,
+// with every file loading it read or looked for either way, which a rebuild depends on.
+export type BuildScriptRun = { text?: string; error?: CompileError; looked: string[] };
+// What a build script's own session takes from the build importing `build:`.
+export type ScriptSettings = { locked: boolean; offline?: boolean; build?: BuildInfo; comptimeSteps?: i64; comptimeDepth?: i64 };
+export type BuildScripts = (from: ScriptSettings, script: string, at: Span) => BuildScriptRun;
+
+// The settings a build script run for `session` takes.
+export function scriptSettings(session: Ref<Session>): ScriptSettings {
+  const build = session.build === undefined ? undefined : buildFor(session.build, undefined, session.build!.release);
+  return { locked: session.locking.locked, offline: session.locking.offline, build, comptimeSteps: session.comptimeSteps, comptimeDepth: session.comptimeDepth };
+}
 
 // Where ownership may cost without buying anything, by where each site starts: `clones`, a
 // `.clone()` of a whole variable whose copy is moved or lent shared, and `loops`, one a `for...of`
