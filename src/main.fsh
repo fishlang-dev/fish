@@ -33,6 +33,7 @@ import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, WASM_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
+import { evaluate } from "./eval.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
 import { ALLOCATORS, cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findAllocator, findBrotli, findFuzzerClang, findImageCodecs, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
@@ -4074,6 +4075,25 @@ function schemaFile(file: string, named: string, pretty: boolean, out: string | 
   return process.exit(0);
 }
 
+// `fishc eval`: `file`'s default export, computed while compiling, printed or written to `out`.
+function evalFile(file: string, format: string, out: string | undefined, session: BuildSession): never {
+  if (format !== "json" && format !== "yaml" && format !== "toml") fail(`fishc eval: --format takes json, yaml or toml, not '${format}'`);
+  if (!file.endsWith(".fsh")) fail(`fishc eval: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc eval: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    const text = evaluate(session, resolve(file), src, format === "yaml" ? "yaml" : format === "toml" ? "toml" : "json");
+    if (out === undefined) process.stdout.write(text);
+    else writeFileSync(out!, text);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc eval: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // `fishc unused`: the files, exports and dependencies of the package around `dir` that none of its
 // entry points reach, as text or JSON.
 /** @throws {IoError} */
@@ -5137,6 +5157,10 @@ async function main(): Promise<void> {
   if (command === "schema") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
     schemaFile(named!, positionals[2]!, values.pretty === true, values.out);
+  }
+  if (command === "eval") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "format" && k !== "out" && k !== "comptime-steps" && k !== "comptime-depth")) fail(usageOf("eval"));
+    evalFile(named!, values.format ?? "json", values.out, sessionFor());
   }
   if (command === "expand") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("expand"));
