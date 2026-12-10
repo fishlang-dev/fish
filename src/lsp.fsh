@@ -10,6 +10,7 @@ import { unchanged, type Kept } from "./incremental.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Fn, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { parse, type Stmt } from "./parser.fsh";
+import { resolveSpecifier, specifierOf } from "./modules.fsh";
 import { format } from "./printer.fsh";
 import { formatRange } from "./fmt.fsh";
 import { testOf } from "./tests.fsh";
@@ -251,6 +252,47 @@ export function references(index: Ref<Index>, path: string, text: string, offset
   for (const p of places) {
     const at = located(lines, path, text, index.files, p.start, p.end);
     if (at !== undefined) out.push(at!);
+  }
+  return out;
+}
+
+// The uses of the name at `offset` in the document at `uri`, its declaration among them when the
+// declaration is there too.
+export function highlights(index: Ref<Index>, uri: string, path: string, text: string, offset: usize): { range: Range }[] {
+  const own = pathToFileURL(path).href;
+  let out: { range: Range }[] = [];
+  for (const l of references(index, path, text, offset, true)) if (l.uri === own || l.uri === uri) out.push({ range: l.range.clone() });
+  return out;
+}
+
+// Each relative specifier the document at `path` imports or re-exports from, as a link to the file
+// it resolves to; a package's or std's has no file of the program's own, and one naming no file
+// links nowhere.
+export function links(path: string, text: string): { range: Range; target: string }[] {
+  let statements: Stmt[] = [];
+  try {
+    statements = parse(text, { last: 0 });
+  } catch (e) {
+    return [];
+  }
+  let lines = new Lines();
+  let out: { range: Range; target: string }[] = [];
+  for (const s of statements) {
+    const specifier = specifierOf(s);
+    if (specifier === undefined || !/^\.\.?(\/|$)/.test(specifier!)) continue;
+    let looked: string[] = [];
+    let target = "";
+    try {
+      target = resolveSpecifier(path, specifier!, { start: s.start, end: s.end }, looked);
+    } catch (e) {
+      continue;
+    }
+    // Where the specifier is written: the last place its text appears in the statement.
+    const at = text.lastIndexOf(specifier!, s.end as i64);
+    if (at < (s.start as i64)) continue;
+    const start = at as usize;
+    const range = { start: position(lines, path, text, start), end: position(lines, path, text, start + specifier!.length) };
+    out.push({ range, target: pathToFileURL(resolve(target)).href });
   }
   return out;
 }
@@ -601,7 +643,7 @@ type Reply = { result: string } | { code: i64; message: string };
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
-  callHierarchyProvider: true, implementationProvider: true,
+  callHierarchyProvider: true, implementationProvider: true, documentHighlightProvider: true, documentLinkProvider: { resolveProvider: false },
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, documentRangeFormattingProvider: true,
   codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
@@ -851,6 +893,31 @@ class Server {
     }
   }
 
+  // `textDocument/documentHighlight`: the uses of the name at the position, in its document.
+  highlighted(this: Mut<this>, params: Ref<Params>): string {
+    const uri = params.textDocument?.uri ?? "";
+    const at: Ref<Position | undefined> = params.position;
+    if (at === undefined || !this.current(uri)) return "[]";
+    const held: Ref<Held> = this.held[this.indexed(uri)]!;
+    try {
+      return JSON.stringify(highlights(held.index[0]!, uri, fileURLToPath(uri), held.text, offsetOf(held.text, at!)));
+    } catch (e) {
+      return "[]";
+    }
+  }
+
+  // `textDocument/documentLink`: the open document's import specifiers as it reads now.
+  linked(params: Ref<Params>): string {
+    const uri = params.textDocument?.uri ?? "";
+    const text = this.documents.get(uri);
+    if (text === undefined || !uri.startsWith("file:")) return "[]";
+    try {
+      return JSON.stringify(links(resolve(fileURLToPath(uri)), text!));
+    } catch (e) {
+      return "[]";
+    }
+  }
+
   // Completion, formatting and code lenses, which read the document's text as it is now.
   edited(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
@@ -969,6 +1036,8 @@ class Server {
     if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references" || method === "textDocument/implementation") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/rangeFormatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "textDocument/prepareCallHierarchy" || method === "callHierarchy/incomingCalls" || method === "callHierarchy/outgoingCalls") return { result: this.hierarchy(method, params) };
+    if (method === "textDocument/documentHighlight") return { result: this.highlighted(params) };
+    if (method === "textDocument/documentLink") return { result: this.linked(params) };
     if (method === "fish/explainBorrows") return this.explained(params);
     if (method === "textDocument/codeAction") return this.actions(params);
     if (method === "codeAction/resolve") return this.resolved(params);
