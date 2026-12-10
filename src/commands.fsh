@@ -51,7 +51,7 @@ export const COMMANDS: Command[] = [
   { name: "proxy", summary: "serve a program's routes and forward every other request to the service it replaces", usage: ["fishc proxy [<file.fsh>] --fallback <url> [--shadow]"] },
   { name: "mock", summary: "serve made-up answers for a program's routes or an OpenAPI document", usage: ["fishc mock <file.fsh|spec.json> [--port <n>] [--seed <n>]"] },
   { name: "routes", summary: "list the routes a program's routers serve, in the order each tries them", usage: ["fishc routes <file.fsh>"] },
-  { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]"] },
+  { name: "client", summary: "write a TypeScript client for a program's routes", usage: ["fishc client <file.fsh> [-o <out.ts>]", "fishc client --types <file.fsh> [-o <out.d.ts>]", "fishc client"] },
   { name: "site", summary: "render a site's Markdown pages through its JSX layout, or serve it reloading as it changes", usage: ["fishc site build [<dir>] [-o <out>]", "fishc site serve [<dir>] [-o <out>] [--port <n>]"] },
   { name: "db", summary: "write Fish types for a database's tables, the SQL migrating one set of tables to another, or plan a program's sql queries with EXPLAIN", usage: ["fishc db pull <postgres-url | sqlite-file> [-o <out.fsh>]", "fishc db diff <from> <to> [--dialect postgres|sqlite] [-o <out.sql>]", "fishc db check <file.fsh> [--url <postgres url>] [--strict]"] },
   { name: "wit", summary: "print the WIT a wasm32-wasip2 build of a file exports and imports", usage: ["fishc wit <file.fsh>"] },

@@ -16,7 +16,7 @@ import { load, type Loaded, type RustCrate } from "./modules.fsh";
 import { localDependency, updateLock, type Package as FishPackage } from "./dependencies.fsh";
 import { auditLoaded, auditReport, committedLock, markChanges } from "./unsafeaudit.fsh";
 import { advisoryWarnings, auditLock, auditReport as auditAdvisories, lockDirFor } from "./advisories.fsh";
-import { workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
+import { tsImportsOf, workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
 import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
@@ -2680,6 +2680,7 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
     // Only a build from what an earlier one kept can differ from a clean one.
     saved(made.kept.carried, made.ir, made.warnings);
     if (made.kept.carried > 0 && r.verify) verified(r, { ir: made.ir.join("\n"), warnings: [...made.warnings] });
+    if (r.manifest !== undefined) refreshImports(dirname(r.manifest!));
     return { built: true, loaded, kept: made.kept };
   } catch (e) {
     if (e instanceof CompileError) {
@@ -3532,6 +3533,7 @@ function throughWorkspace(command: string | undefined, chosen: string | undefine
   for (const m of ws!.members) {
     if ((command === "build" || command === "check") && libraryOnly(m)) {
       console.error(`==> ${m.name}: a library with no entry, checked by the members that import it`);
+      refreshImports(m.dir);
       continue;
     }
     console.error(`==> ${m.name}`);
@@ -4270,6 +4272,108 @@ function typesFile(file: string, out: string | undefined): never {
     if (!(e instanceof CompileError)) throw e;
     console.error(painted(e, file, src));
     process.exit(1);
+  }
+  return process.exit(0);
+}
+
+// The line a TypeScript member's generated files start with: a hash of the workspace's Fish
+// sources (every Fish member's files and manifest, and the lock) and of fishc's version, so a
+// change to any of them, or another fishc, writes them again.
+/** @throws {IoError} */
+function sourceStamp(ws: Ref<Workspace>): string {
+  let hash = createHash("sha256");
+  hash.update(VERSION);
+  let problems: string[] = [];
+  for (const m of ws.members) {
+    for (const f of [join(m.dir, MANIFEST), ...fishFiles(m.dir, problems)]) {
+      hash.update(`\0${relative(ws.dir, f)}\0`);
+      hash.update(readFileSync(f, "utf8"));
+    }
+  }
+  const lock = join(ws.dir, "fish.lock");
+  if (existsSync(lock)) hash.update(readFileSync(lock, "utf8"));
+  return `// fishc source ${hash.digest("hex")}; written from the Fish members, so change them and build again`;
+}
+
+// Whether a generated file was written from the sources `stamp` describes.
+/** @throws {IoError} */
+function fresh(file: string, stamp: string): boolean {
+  return existsSync(file) && readFileSync(file, "utf8").startsWith(`${stamp}\n`);
+}
+
+// Writes the Fish member's client, from its entry's routes, and the exported types of its lib, or
+// its entry when it has none, into each TypeScript member importing it, as `client.ts` and
+// `types.d.ts`, when the Fish sources changed since they were written, or always with `force`.
+// Says on stderr what it wrote, from the workspace's root. A member that doesn't check writes
+// nothing, its error printed with `report`, and gives false.
+// ponytail: a stale write checks the member once more beside its build, as routes don't survive
+// the check cache; reuse the build's own check if that cost shows up in watch.
+/** @throws {Error | IoError} */
+function writeImports(ws: Ref<Workspace>, member: Ref<Member>, force: boolean, report: boolean): boolean {
+  const imports = tsImportsOf(ws, member.name);
+  if (imports.length === 0) return true;
+  const stamp = sourceStamp(ws);
+  const stale = imports.filter((i) => force || !fresh(join(i.out, "types.d.ts"), stamp));
+  if (stale.length === 0) return true;
+  let at = join(member.dir, MANIFEST);
+  let client: string | undefined = undefined;
+  let types = "";
+  try {
+    const manifest = loadManifest(at);
+    const entry = join(member.dir, manifest.entry);
+    const lib = join(member.dir, manifest.lib);
+    if (existsSync(entry)) {
+      at = entry;
+      let looked: string[] = [];
+      const kept = new Queries(entry, undefined, new Map<string, string>()).checked(sessionWith(false, false, true), looked, undefined);
+      client = clientOf(kept.checked.tables, `${member.name}/${manifest.entry}`).code;
+    }
+    at = existsSync(lib) ? lib : entry;
+    const src = readFileSync(at, "utf8");
+    types = typesOf(src, parseWithComments(src, { last: 0 }).program, `${member.name}/${relative(member.dir, at)}`);
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    if (report) console.error(painted(e, relative(process.cwd(), at), existsSync(at) ? readFileSync(at, "utf8") : ""));
+    return false;
+  }
+  for (const i of stale) {
+    mkdirSync(i.out, { recursive: true });
+    if (client !== undefined) writeFileSync(join(i.out, "client.ts"), `${stamp}\n${client!.trimEnd()}\n`);
+    writeFileSync(join(i.out, "types.d.ts"), `${stamp}\n${types}`);
+    console.error(`fishc: wrote ${relative(ws.dir, i.out)} for ${i.by} from ${member.name}`);
+  }
+  return true;
+}
+
+// Brings the TypeScript members' imports of the package in `dir` up to date when it is a Fish
+// member of a workspace. One that doesn't check leaves them as they are, for its build to report.
+function refreshImports(dir: string): void {
+  try {
+    const ws = workspaceOf(dir);
+    if (ws === undefined) return;
+    const real = realpathSync(dir);
+    const member = ws!.members.find((m) => m.dir === real);
+    if (member !== undefined) writeImports(ws!, member!, false, false);
+  } catch (e) {
+    if (!(e instanceof CompileError)) console.error(`fishc: the TypeScript members' imports weren't written: ${(e as { message: string }).message}`);
+  }
+}
+
+// `fishc client` with no file: the client and types of every Fish member a TypeScript member of
+// the workspace around the working directory imports, written again.
+/** @throws {Error | IoError} */
+function clientImports(): never {
+  let ws: Workspace | undefined = undefined;
+  try {
+    ws = workspaceAbove(realpathSync(process.cwd()));
+  } catch (e) {
+    if (!(e instanceof CompileError)) throw e;
+    console.error(painted(e, e.sources.length > 0 ? e.sources[0]!.file : MANIFEST, e.sources.length > 0 ? e.sources[0]!.src : ""));
+    process.exit(1);
+  }
+  if (ws === undefined || ws!.typescript.every((t) => t.imports.length === 0)) fail(`fishc client: give a file, or run it in a workspace with a TypeScript member importing Fish members, as in "fish": { "imports": { "api": "src/api" } } in its package.json`);
+  for (const m of ws!.members) {
+    if (!writeImports(ws!, m, true, true)) process.exit(1);
   }
   return process.exit(0);
 }
@@ -5171,6 +5275,7 @@ async function main(): Promise<void> {
     routesFile(named!);
   }
   if (command === "client") {
+    if (positionals.length === 1 && flags.every((k) => k === "panic")) clientImports();
     if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "types")) fail(usageOf("client"));
     if (values.types === true) typesFile(named!, values.out);
     openapiFile(named!, values.out, true);
@@ -5834,6 +5939,7 @@ async function main(): Promise<void> {
       const holder = findManifest(dirname(realpathSync(join(manifest.dir, manifest.entry))));
       if (holder !== undefined && realpathSync(holder) !== realpathSync(found!)) throw fieldError(found, "entry", "manifest.entryInPackage", [manifest.entry, loadManifest(holder).name]);
       target = relative(process.cwd(), join(manifest.dir, manifest.entry));
+      refreshImports(manifest.dir);
       if (out === undefined) out = join(manifest.dir, "target", release ? "release" : "debug", manifest.name);
       if (values["emit-llvm"] !== true && command !== "check" && values.check !== true) mkdirSync(dirname(out), { recursive: true });
     } catch (e) {

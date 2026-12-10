@@ -475,16 +475,61 @@ test("a workspace's members share one fish.lock at its root, depend on each othe
   removed(root);
 }, { timeout: 120_000 });
 
-test("a workspace refuses a missing, unpackaged, outside, duplicate or nested member, and an inherited name it doesn't declare", () => {
+const ITEMS = (fields: string) => `@derive(Json)
+export class Item {
+  id: u32 = 0;
+${fields}}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.get("/items/:id", async (_req): Promise<Item> => new Item());
+  const res = await app.handle(new Request("http://h/items/1"));
+  console.log(res.status);
+}
+`;
+
+test("a TypeScript member imports a Fish member's client and types, written again when the Fish side changes", () => {
+  const root = scratch("fish-deps-");
+  const cache = join(root, "ws-cache");
+  const ws = files(root, "mixed", [
+    ["fish.toml", `[workspace]\nmembers = ["api", "web"]\n`],
+    ["api/fish.toml", manifest("api")],
+    ["api/src/main.fsh", ITEMS("")],
+    ["web/package.json", `{ "name": "web", "fish": { "imports": { "api": "src/api" } } }\n`],
+  ]);
+  const client = join(ws, "web", "src", "api", "client.ts");
+  const types = join(ws, "web", "src", "api", "types.d.ts");
+  const first = whole(ws, cache, ["check", "-p", "api"]);
+  assert(first.code === 0 && first.err === "fishc: wrote web/src/api for web from api\n", `the first check: ${first.code}\n${first.err}`);
+  assert(read(client).startsWith("// fishc source ") && read(client).includes("async getItemsId(id: string): Promise<Item>"), read(client));
+  assert(read(types).includes("export interface Item { id: number }"), read(types));
+  const again = whole(ws, cache, ["check", "-p", "api"]);
+  assert(again.code === 0 && again.err === "", `a check with nothing changed: ${again.code}\n${again.err}`);
+  write(join(ws, "api", "src", "main.fsh"), ITEMS(`  name: string = "";\n`));
+  const changed = whole(ws, cache, ["check", "-p", "api"]);
+  assert(changed.code === 0 && changed.err === "fishc: wrote web/src/api for web from api\n", `a check after a change: ${changed.code}\n${changed.err}`);
+  assert(read(types).includes("name: string"), read(types));
+  const forced = whole(ws, cache, ["client"]);
+  assert(forced.code === 0 && forced.err === "fishc: wrote web/src/api for web from api\n", `fishc client at the root: ${forced.code}\n${forced.err}`);
+  const all = whole(ws, cache, ["build"]);
+  assert(all.code === 0 && all.err === "==> api\n", `the fan-out passes over the TypeScript member: ${all.code}\n${all.err}`);
+  removed(root);
+}, { timeout: 120_000 });
+
+test("a workspace refuses a missing, unpackaged, outside, duplicate or nested member, a TypeScript member it can't read or whose imports name no Fish member, and an inherited name it doesn't declare", () => {
   const root = scratch("fish-deps-");
   const cache = join(root, "ws-cache");
   const lib: [string, string] = ["src/lib.fsh", ""];
   const cases: [string, string, [string, string][]][] = [
     [`members = ["gone"]`, "the member 'gone' doesn't exist; make a package there with 'fishc new', or leave it out", []],
-    [`members = ["empty"]`, "the member 'empty' has no fish.toml; make a package there with 'fishc init', or leave it out", [["empty/readme.txt", ""]]],
+    [`members = ["empty"]`, "the member 'empty' has no fish.toml or package.json; make a Fish package there with 'fishc init', or leave it out", [["empty/readme.txt", ""]]],
     [`members = ["../x"]`, "a member is a directory inside the workspace", []],
     [`members = ["a", "b"]`, "two members are named 'same', at 'a' and 'b'; a name is one package in a workspace", [["a/fish.toml", manifest("same")], ["b/fish.toml", manifest("same")]]],
     [`members = ["a"]`, "this package is a member of a workspace, so it can't be a workspace itself", [["a/fish.toml", `${manifest("a")}[workspace]\nmembers = []\n`]]],
+    [`members = ["web"]`, "web/package.json has no name; a TypeScript member needs one", [["web/package.json", "{}\n"]]],
+    [`members = ["web"]`, "web/package.json doesn't read as a package.json", [["web/package.json", "not json\n"]]],
+    [`members = ["api", "web"]`, "web's package.json imports 'nope' in fish.imports, which isn't a Fish member of this workspace; it has api", [["api/fish.toml", manifest("api")], ["web/package.json", `{ "name": "web", "fish": { "imports": { "nope": "src/api" } } }\n`]]],
+    [`members = ["api", "web"]`, "'../x' in web/package.json's fish.imports leads outside its package", [["api/fish.toml", manifest("api")], ["web/package.json", `{ "name": "web", "fish": { "imports": { "api": "../x" } } }\n`]]],
+    [`members = ["api", "web"]`, "two members are named 'api', at 'api' and 'web'", [["api/fish.toml", manifest("api")], ["web/package.json", `{ "name": "api" }\n`]]],
   ];
   let n = 0;
   for (const [members, message, all] of cases) {
