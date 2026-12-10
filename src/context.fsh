@@ -819,9 +819,6 @@ export const BUFFER_METHODS = new Set(["toString", "equals", "compare", "write",
 export const BUFFER_WIDTHS = new Map<string, string>(Object.entries(BUFFER_READS));
 export const BUFFER_WRITE_WIDTHS = new Map<string, string>(Object.entries(BUFFER_WRITES));
 export const TYPED_MEMBERS = new Set(["byteLength", "byteOffset", "buffer", "BYTES_PER_ELEMENT"]);
-// The methods an array of references refuses: what each gives back, or is given to keep, would
-// borrow nothing.
-export const REF_ARRAY_REFUSED = new Set(["entries", "values"]);
 export const MUT_ARRAY_ALLOWED = new Set(["push", "pop", "shift", "unshift"]);
 // The array methods a FixedArray has, those that neither change its length nor reorder it in
 // place nor lend it out past the call: each runs on an array of clones of its elements.

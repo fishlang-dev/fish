@@ -318,10 +318,10 @@ test("a generic arrow const with a written type", () => {
   refuses("a generic arrow const with a written type", src, "a const holding a generic arrow takes its type from the arrow; drop the const's written type", start, start + len("<T>(x: T) => T"));
 });
 
-test("values() on an array of references", () => {
-  const src = "class B {}\nfunction main() {\n  const b = new B();\n  let rs: Ref<B>[] = [b];\n  for (const r of rs.values()) {}\n}";
-  const start = src.indexOf("rs.values");
-  refuses("values() on an array of references", src, "calls to 'values' on arrays of references are not supported yet", start, start + len("rs.values"));
+test("values() on an array of mutable references", () => {
+  const src = "class B {}\nfunction main() {\n  let b = new B();\n  let ms: Mut<B>[] = [b];\n  for (const m of ms.values()) {}\n}";
+  const start = src.indexOf("ms.values");
+  refuses("values() on an array of mutable references", src, "calls to 'values' on arrays of mutable references are not supported yet", start, start + len("ms.values"));
 });
 
 test("owned values spread into an array of references", () => {
