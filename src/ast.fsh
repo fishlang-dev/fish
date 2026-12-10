@@ -167,7 +167,7 @@ type AstTypeAlias =
 type AstInterface =
   | { start: i64; end: i64; kind: "interface"; name: string; typeParams: AstTypeParam[]; extends: AstType[]; members: AstTypeMember[]; decorators?: AstExpr[]; js?: AstJsName; jsClass?: { constructors: AstParam[][]; statics: AstTypeMember[] }; jsSource?: AstStmt; doc?: string };
 type AstJsName =
-  | { module: string; package: i64; name: string; const?: true; overloads?: AstFunc[] };
+  | { module: string; package: i64; name: string; const?: true; overloads?: AstFunc[]; declared?: string };
 type AstFunc =
   | { start: i64; end: i64; kind: "function"; name: string; async: boolean; generator: boolean; macro: boolean; lint?: true; typeParams: AstTypeParam[]; params: AstParam[]; returnType: AstType | null; throws?: AstType; body: AstStmt[] | null; decorators?: AstExpr[]; js?: AstJsName; overloadNames?: string[]; signature?: true; blocking?: true; noPanic?: true; hints?: string[]; probe?: true; doc?: string; marks?: AstExpr[] };
 type AstBinaryOp =

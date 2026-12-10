@@ -167,6 +167,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   callbacks: Map<string, string>;
   settlers: Map<string, [string, string]>;
   jsSite: Span | undefined;
+  jsDeclared: string | undefined;
   vtables: Map<string, string>;
   vtableSlots: Map<string, string[]>;
   boxed: { dyn: string; vtable: string } | undefined;
@@ -472,6 +473,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.self = undefined;
 
     this.jsSite = undefined;
+    this.jsDeclared = undefined;
 
   }
 
