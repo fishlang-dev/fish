@@ -31,6 +31,7 @@ import { unsupported, unsupportedDeclaration } from "./unsupported.fsh";
 import { hoistLocals, lowerClassExpressions, OBJECT_CLASS } from "./locals.fsh";
 import { localKeys, lowerKeysWith } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
+import { lowerThisParams } from "./thisparams.fsh";
 import { checkMoves, type Origin } from "./moves.fsh";
 import { Expressions } from "./values.fsh";
 import { bodyOf, type Arenas, type BodyId, type ClassId, type InstanceId, type LocalId, type Body, type ClassInfo, type DynTable, type Instance, type Local, type Raise, emptyTables } from "./arenas.fsh";
@@ -602,6 +603,7 @@ export function loweredFile(tables: Mut<Tables>, given: Stmt[], library: boolean
   });
   lowerFunctionExpressions(tables, written);
   lowerSequenceStatements(tables, written);
+  lowerThisParams(tables, written);
   lowerDefaults(tables, written);
   return { statements: written, fallback: undefined };
 }

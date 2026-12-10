@@ -11,6 +11,8 @@ import { substituted } from "./generics.fsh";
 import { TypeMap, type FutureType, TypeSet, SLEEP, YIELD_NOW, isFloat, isInteger, isNumeric, range, type DynType, type HandleType, type BlockType, type SharedType, type InteriorType, type InterfaceType, type Method, type RustClass, type Typing } from "./typing.fsh";
 import type { ArrayType, VariantType, ClassType, ClosureType, Field, FunctionType, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
+import { takesThis } from "./thisparams.fsh";
+import { quietPlace } from "./bodies.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body, ClassId } from "./arenas.fsh";
@@ -18,7 +20,7 @@ import type { Route } from "./compilation.fsh";
 import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneParam, clonePattern, cloneStmt, cloneTypeMember, cloneTypeNode, cloneTypeParam, idOfExpr, rebuiltExpr } from "./rebuild.fsh";
-import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type HandlerRole, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, routerState, writtenAs } from "./context.fsh";
+import { COMBINERS, type Call, type Combiner, type Context, GENERATOR_HELPERS, PREDICATES, ROUTE_METHODS, type HandlerRole, type RouteHandler, argCount, article, boundFunction, callNode, cloneTypeNodes, genericIn, isArray, isClassType, isDyn, isFutureOrHandle, isInterface, isRefType, kindOf, memberName, numberLiteral, patternName, placeholder, plainArg, recOf, refName, renumbered, routerState, writtenAs } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 
@@ -146,7 +148,7 @@ export class Interop<C extends Context> {
     // A generic one given as a callback is the instance the callback's types make.
     if (genericIn(this.ctx.view().arenas.bodyOf(fId))) return this.expecting().instanceArrow(e);
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: written, start: e.start, end: e.end };
-    return this.callingArrow(e.id, { start: e.start, end: e.end }, written, [written], fId, callee);
+    return this.callingArrow(e.id, { start: e.start, end: e.end }, written, [written], fId, callee, false, undefined);
   }
 
   // A class named as a value, `Dog`, becomes `(name) => new Dog(name)`, its parameters and their
@@ -158,7 +160,7 @@ export class Interop<C extends Context> {
     const ctor = this.ctx.view().arenas.classOf(classId).constructor;
     if (abstract) throw new CompileError("E0701", `'${e.name}' is an abstract class, which can't be constructed, so it can't be used as a value`, e.start, e.end);
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: e.name, start: e.start, end: e.end };
-    return this.callingArrow(e.id, { start: e.start, end: e.end }, e.name, [e.name], ctor, callee, true);
+    return this.callingArrow(e.id, { start: e.start, end: e.end }, e.name, [e.name], ctor, callee, true, undefined);
   }
 
   // A method named as a value, `c.get` or `this.handle`, is the closure calling it on that
@@ -170,7 +172,7 @@ export class Interop<C extends Context> {
     const receiver: Expr = onThis ? { id: nextId(this.ctx.tables().ids), kind: "this", start: from.start, end: from.end } : { id: nextId(this.ctx.tables().ids), kind: "ident", name: held, start: from.start, end: from.end };
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: receiver, name, optional: false, start: at.start, end: at.end };
     const avoid = onThis ? [name] : [name, held];
-    return this.callingArrow(id, at, onThis ? `this.${name}` : `${held}.${name}`, avoid, mId, callee)!;
+    return this.callingArrow(id, at, onThis ? `this.${name}` : `${held}.${name}`, avoid, mId, callee, false, undefined)!;
   }
 
   // The method `name` read on `this`, or on the variable `held`, names: one of the class of its
@@ -195,11 +197,119 @@ export class Interop<C extends Context> {
     return this.expecting().inheritedIn(classId, "methods", name)?.bodyId;
   }
 
+  // A function with a `this` parameter takes it only from `f.call`, `f.apply` and `f.bind`.
+  /** @throws {CompileError} */
+  refuseThisless(this: Mut<this>, e: Ref<Call>, name: string): void {
+    if (this.ctx.view().thisCalls.has(e)) return;
+    const f = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(name));
+    if (f !== undefined && takesThis(f.params)) throw catalogued("E0708", "expr.thisFunctionCalled", [name], e.start, e.end);
+  }
+
+  // `f.call(o, a)`, `f.apply(o, [a])` and `f.bind(o)`, for a declared function `f` or a closure,
+  // its `this` parameter given `o`, and the same on a method named as a value, where `c.m.call(o, a)`
+  // runs `o.m(a)`. Undefined for anything else, as a class's own `call` method.
+  /** @throws {CompileError} */
+  receiverCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } | undefined {
+    const how = `${callee.name}`;
+    if (callee.optional || e.optional || (how !== "call" && how !== "apply" && how !== "bind")) return undefined;
+    const target: Ref<Expr> = callee.object;
+    if (target.kind === "ident") {
+      const name = `${target.name}`;
+      const local = this.ctx.peek(name);
+      let fId: BodyId | undefined = undefined;
+      if (local !== undefined) {
+        const written = this.ctx.view().arenas.localOf(local).type;
+        const held = this.ctx.tables().typing.lower(written);
+        const kind = kindOf(this.typing(), held);
+        if (how === "bind" || !(kind === "closure" || kind === "function" || this.expecting().isCallable(held) || boundFunction(this.typing(), held) !== undefined)) return undefined;
+      } else {
+        fId = this.ctx.byName().get(name);
+        const f = this.ctx.view().arenas.bodyOf(fId);
+        if (f === undefined || f.comptime !== undefined) return undefined;
+      }
+      if (e.args.length === 0 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.receiverFirst", [how], e.start, e.end);
+      const takes = fId !== undefined && takesThis(this.ctx.view().arenas.bodyOf(fId!).params);
+      const receiver: Ref<Expr> = e.args[0]!;
+      const none = receiver.kind === "null" || (receiver.kind === "ident" && receiver.name === "undefined");
+      if (!takes && !none) throw catalogued("E0708", "expr.noThisToGive", [name, how], receiver.start, receiver.end);
+      const at = { start: e.start, end: e.end };
+      if (how === "bind") {
+        if (e.args.length > 1) throw unsupported("unsupported.bindArguments", e.args[1]!);
+        if (!takes) {
+          const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "ident", name, ...at });
+          return { type: this.ctx.typeOf(made), what: `'${name}.bind'` };
+        }
+        if (genericIn(this.ctx.view().arenas.bodyOf(fId!))) throw unsupported("unsupported.bindingGenericFunctions", e);
+        if (!quietPlace(receiver)) throw catalogued("E0801", "expr.bindPlace", [name], receiver.start, receiver.end);
+        const bound = renumbered(cloneExpr(receiver), this.ctx.tables().ids);
+        const fn: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name, start: target.start, end: target.end };
+        const made = this.callingArrow(e.id, at, `${name}.bind`, [name], fId!, fn, false, bound)!;
+        return { type: this.ctx.typeOf(made), what: `'${name}.bind'` };
+      }
+      let args: Expr[] = takes ? [cloneExpr(receiver)] : [];
+      this.passed(e, how, args);
+      const fn: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name, start: target.start, end: target.end };
+      const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: fn, typeArgs: [], args, optional: false, ...at });
+      if (takes) this.ctx.tables().thisCalls.addId(made.id);
+      if (made.kind !== "call") return undefined;
+      return this.ctx.call(made);
+    }
+    if (target.kind !== "member") return undefined;
+    const holder: Ref<Expr> = target.object;
+    const onThis = holder.kind === "this";
+    const held = holder.kind === "ident" ? `${holder.name}` : "";
+    const name = `${target.name}`;
+    const method = onThis || held !== "" ? this.methodNamed(onThis, held, name) : undefined;
+    if (method === undefined) return undefined;
+    if (e.args.length === 0 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.receiverFirst", [how], e.start, e.end);
+    const receiver: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    if (how === "bind") {
+      if (e.args.length > 1) throw unsupported("unsupported.bindArguments", e.args[1]!);
+      const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "member", object: cloneExpr(receiver), name, optional: false, ...at });
+      return { type: this.ctx.typeOf(made), what: `'${name}.bind'` };
+    }
+    let args: Expr[] = [];
+    this.passed(e, how, args);
+    const on: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(receiver), name, optional: false, start: target.start, end: target.end };
+    const made = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "call", callee: on, typeArgs: [], args, optional: false, ...at });
+    if (made.kind !== "call") return undefined;
+    const result = this.ctx.call(made);
+    // Another class's method of the same name isn't the one named.
+    const ran = this.ctx.calls().get(made);
+    const run = this.ctx.view().arenas.instanceOf(ran);
+    if (run !== undefined && run.body !== method) {
+      const owner = this.ctx.view().arenas.bodyOf(method).owner;
+      throw catalogued("E0101", "expr.callOtherMethod", [how, name, owner !== undefined ? this.typing().show(owner!) : held], receiver.start, receiver.end);
+    }
+    return result;
+  }
+
+  // The arguments after the `this` that `.call` passes, or the elements of the one `.apply` does.
+  /** @throws {CompileError} */
+  private passed(this: Mut<this>, e: Ref<Call>, how: string, args: Mut<Expr[]>): void {
+    if (how === "call") {
+      for (let i: usize = 1; i < e.args.length; i++) args.push(cloneExpr(e.args[i]!));
+      return;
+    }
+    if (e.args.length > 2) throw catalogued("E0504", "expr.applyArgs", [], e.args[2]!.start, e.args[2]!.end);
+    if (e.args.length < 2) return;
+    const given: Ref<Expr> = e.args[1]!;
+    if (given.kind === "spread") throw catalogued("E0504", "expr.applyArgs", [], given.start, given.end);
+    if (given.kind === "array" && given.elements.every((x) => x !== null)) {
+      for (const x of given.elements) args.push(cloneExpr(x!));
+      return;
+    }
+    args.push({ id: nextId(this.ctx.tables().ids), kind: "spread", value: cloneExpr(given), start: given.start, end: given.end });
+  }
+
   // The closure calling `callee` with the parameters of the function `fId`, in place of the node
   // `id` at `e`; `written` is how the function is named in messages, and `avoid` the names its
-  // parameters can't take.
+  // parameters can't take. A `given` receiver is passed for the function's `this` parameter,
+  // which the closure doesn't take.
   /** @throws {CompileError} */
-  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr, construct = false): Expr | undefined {
+  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr, construct: boolean, given: Expr | undefined): Expr | undefined {
+    const skip: usize = given !== undefined ? 1 : 0;
     const f = this.ctx.view().arenas.bodyOf(fId);
     if (f.foreign === true) throw unsupported(f.rust !== undefined ? "unsupported.rustFunctionsAsValues" : "unsupported.cFunctionsAsValues", e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
@@ -217,7 +327,7 @@ export class Interop<C extends Context> {
     // A function it takes is a stored callable, as a function type's parameters are.
     let types: Type[] = [];
     const fnInstance = this.ctx.instanceOf(fId, undefined);
-    for (const t of this.ctx.paramTypes(fnInstance)) {
+    for (const t of this.ctx.paramTypes(fnInstance).slice(skip as i64)) {
       const bound = boundFunction(this.typing(), t);
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);
@@ -231,7 +341,10 @@ export class Interop<C extends Context> {
     let names: string[] = [];
     let optional: boolean[] = [];
     let i: usize = 0;
+    let k: usize = 0;
     for (const p of declared.params) {
+      k++;
+      if (k <= skip) continue;
       names.push(p.pattern.kind === "ident" && !avoid.includes(p.pattern.name) && p.pattern.name !== declared.name ? p.pattern.name : `${avoid[0]!}-arg${i}`);
       optional.push(p.optional);
       i++;
@@ -248,8 +361,10 @@ export class Interop<C extends Context> {
       params.push(p);
     }
     let args: Expr[] = [];
+    if (given !== undefined) args.push(given!);
     for (const n of names) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: at.start, end: at.end });
     const callId = nextId(this.ctx.tables().ids);
+    if (skip > 0) this.ctx.tables().thisCalls.addId(callId);
     const call: Expr = construct ? { id: callId, kind: "new", callee, typeArgs: [], args, start: at.start, end: at.end } : { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });

@@ -33,6 +33,7 @@ import { bundle } from "./bundle.fsh";
 import { JS_NATIVE } from "./js_native.fsh";
 import { BROTLI_NATIVE, brotliStub, IMAGE_NATIVE, imageStub, NATIVE, PIXELS_NATIVE, SQLITE_NATIVE, TLS_NATIVE, tlsStub, UNICODE_NATIVE, WASM_NATIVE, ZLIB_NATIVE, ZONES_NATIVE } from "./native.fsh";
 import { objectOf } from "./macho.fsh";
+import { evaluate } from "./eval.fsh";
 import { cachedObjects, files, MATH_RUNTIME, NATIVE_UNIT, mathObjects, mathObjectsAsync, mathUnits, objectAsync, objectPath, sourceRoot, type BuildSession, type Unit } from "./mathlib.fsh";
 import { RUNTIME } from "./runtime.fsh";
 import { ALLOCATORS, cacheDir, copyTarget, dockerfile, isBareMetal, dockerfilePath, findAllocator, findBrotli, findFuzzerClang, findImageCodecs, findOpenSsl, fuzzerTarget, hostTarget, hostTriple, forTarget, instrumented, isLambda, isWasm, isWindows, linkerFlags, PGO_INSTRUMENT, reproducibleFlags, pgoUse, resolveTarget, sanitizedTarget, sizeTarget, cpuTarget, staticTarget, threading, withFlags, type Container, type Target } from "./target.fsh";
@@ -113,7 +114,7 @@ import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { checkPath, compilerDigest, outputKey, readCheck, readOutput, readWarnings, writeOutput, type Output } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
-import { compiledOf, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./emit.fsh";
+import { compiledOf, definesIn, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./emit.fsh";
 
 export type Panic = "unwind" | "abort";
 
@@ -856,6 +857,8 @@ export function cleanDifference(session: Session, file: string, release: boolean
   const gotWarnings = got.warnings.map((w) => shownError(w)).join("\n");
   if (wantWarnings !== gotWarnings) return `the warnings differ:\n--- clean\n${wantWarnings}\n--- kept\n${gotWarnings}`;
   if (want.ir === got.ir) return undefined;
+  const named = functionDifference(want.ir, got.ir);
+  if (named !== undefined) return named;
   // Told where the texts part, by the first piece one has that the other lacks.
   const wantSet = irPieces(want.ir);
   const gotSet = irPieces(got.ir);
@@ -863,6 +866,25 @@ export function cleanDifference(session: Session, file: string, release: boolean
   const missing = wantSet.find((p) => !gotSet.includes(p)) ?? gotSet.find((p) => !wantSet.includes(p)) ?? "";
   const lines = missing.split("\n");
   return `the IR differs from a clean build's, first at piece ${firstDifference(wantSet.join("\n"), gotSet.join("\n"))}: ${lines.length > 0 ? lines[0]! : ""}`;
+}
+
+// The first function, in a clean build's order, whose IR differs from the kept build's, with the
+// first line where the two part; or one only the kept build defines.
+function functionDifference(clean: string, kept: string): string | undefined {
+  const want = definesIn(clean.split("\n"));
+  const got = definesIn(kept.split("\n"));
+  for (const [name, body] of want) {
+    const had = got.get(name);
+    if (had === undefined) return `the IR differs from a clean build's, first in function ${name}, which the kept build leaves out`;
+    if (had !== body) {
+      const at = firstDifference(body, had!);
+      const wanted = body.split("\n");
+      const gave = had!.split("\n");
+      return `the IR differs from a clean build's, first in function ${name}, at its line ${at}:\n- clean: ${at <= wanted.length ? wanted[at - 1]! : "(ended)"}\n+ kept:  ${at <= gave.length ? gave[at - 1]! : "(ended)"}`;
+    }
+  }
+  for (const name of got.keys()) if (!want.has(name)) return `the IR differs from a clean build's, first in function ${name}, which only the kept build defines`;
+  return undefined;
 }
 
 // The IR's top-level pieces, each function whole and each other line on its own, sorted.
@@ -2631,7 +2653,7 @@ const CODEGEN_PARTS = ["codegen names", "codegen setup", "codegen comptime", "co
 const OTHER_PARTS = ["reload compare", "reload read", "reload classify", "split names", "split items", "split reach", "split parts"];
 
 // What one of `fishc watch`'s builds takes.
-type Rebuild = { entry: string; binary: string; links: string[]; release: boolean; panic: Panic; leaks: boolean; profile: Profiling; debug: boolean; locked: boolean; timed: boolean; manifest: string | undefined; flags: BuildFlag[] };
+type Rebuild = { entry: string; binary: string; links: string[]; release: boolean; panic: Panic; leaks: boolean; profile: Profiling; debug: boolean; locked: boolean; timed: boolean; verify: boolean; manifest: string | undefined; flags: BuildFlag[] };
 
 // One of `fishc watch`'s builds: whether it built, and the files it read or looked for.
 function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
@@ -2654,7 +2676,7 @@ function rebuilt(r: Ref<Rebuild>, kept: Kept | undefined): Rebuilt {
     for (const w of made.warnings) console.error(painted(w, r.entry, textOf(r.entry), "warning"));
     // Only a build from what an earlier one kept can differ from a clean one.
     saved(made.kept.carried, made.ir, made.warnings);
-    if (made.kept.carried > 0 && process.env.FISH_WATCH_VERIFY !== undefined) verified(r, { ir: made.ir.join("\n"), warnings: [...made.warnings] });
+    if (made.kept.carried > 0 && r.verify) verified(r, { ir: made.ir.join("\n"), warnings: [...made.warnings] });
     return { built: true, loaded, kept: made.kept };
   } catch (e) {
     if (e instanceof CompileError) {
@@ -2680,9 +2702,9 @@ function saved(carried: usize, ir: Ref<string[]>, warnings: Ref<CompileError[]>)
   }
 }
 
-// With FISH_WATCH_VERIFY set, says when a build from what watch kept differs from a clean one.
+// With `--verify`, says when a build from what watch kept differs from a clean one.
 function verified(r: Ref<Rebuild>, got: Ref<{ ir: string; warnings: CompileError[] } | CompileError>): void {
-  if (process.env.FISH_WATCH_VERIFY === undefined) return;
+  if (!r.verify) return;
   try {
     const wrong = cleanDifference(sessionWith(r.locked, false, true, undefined, undefined, flagsCopy(r.flags)), r.entry, r.release, r.panic, r.leaks, r.debug, got, r.profile);
     console.error(wrong === undefined ? "[fishc] verified: the build matches a clean one" : `[fishc] verify failed: ${wrong}`);
@@ -4087,6 +4109,25 @@ function schemaFile(file: string, named: string, pretty: boolean, out: string | 
   return process.exit(0);
 }
 
+// `fishc eval`: `file`'s default export, computed while compiling, printed or written to `out`.
+function evalFile(file: string, format: string, out: string | undefined, session: BuildSession): never {
+  if (format !== "json" && format !== "yaml" && format !== "toml") fail(`fishc eval: --format takes json, yaml or toml, not '${format}'`);
+  if (!file.endsWith(".fsh")) fail(`fishc eval: '${file}' isn't a .fsh file`);
+  if (!existsSync(file)) fail(`fishc eval: '${file}' doesn't exist`);
+  let src = "";
+  try {
+    src = readFileSync(file, "utf8");
+    const text = evaluate(session, resolve(file), src, format === "yaml" ? "yaml" : format === "toml" ? "toml" : "json");
+    if (out === undefined) process.stdout.write(text);
+    else writeFileSync(out!, text);
+  } catch (e) {
+    if (e instanceof CompileError) console.error(painted(e, file, src));
+    else console.error(`fishc eval: ${(e as { message: string }).message}`);
+    process.exit(1);
+  }
+  return process.exit(0);
+}
+
 // `fishc unused`: the files, exports and dependencies of the package around `dir` that none of its
 // entry points reach, as text or JSON.
 /** @throws {IoError} */
@@ -4908,6 +4949,7 @@ async function main(): Promise<void> {
           "watch-path": { type: "string", multiple: true },
           clear: { type: "boolean" },
           debounce: { type: "string" },
+          verify: { type: "boolean" },
           interpret: { type: "boolean" },
           fn: { type: "string" },
           line: { type: "string" },
@@ -5152,6 +5194,10 @@ async function main(): Promise<void> {
   if (command === "schema") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
     schemaFile(named!, positionals[2]!, values.pretty === true, values.out);
+  }
+  if (command === "eval") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "format" && k !== "out" && k !== "comptime-steps" && k !== "comptime-depth")) fail(usageOf("eval"));
+    evalFile(named!, values.format ?? "json", values.out, sessionFor());
   }
   if (command === "expand") {
     if (positionals.length !== 2 || flags.some((k) => k !== "panic")) fail(usageOf("expand"));
@@ -5739,8 +5785,8 @@ async function main(): Promise<void> {
   const profile: Profiling = values.profile === true ? true : values["heap-profile"] === true ? "heap" : values["trace-runtime"] === true ? "trace" : false;
   if ((values["pgo-instrument"] === true || values.pgo !== undefined) && command !== "build") fail(`fishc ${command ?? ""}: profile-guided optimization is a build's; build with 'fishc build --pgo-instrument', run the binary it writes, then 'fishc build --release --pgo default.profraw'`);
   const paths: Ref<string[] | undefined> = values["watch-path"];
-  const watching = values.clear === true || values.debounce !== undefined || paths !== undefined;
-  if (watching && (command !== "watch" || values.check === true)) fail(`fishc ${command ?? ""}: '--clear', '--debounce' and '--watch <path>' are 'fishc watch' flags for rebuilding a program; 'fishc watch --check' and other commands take none of them`);
+  const watching = values.clear === true || values.debounce !== undefined || paths !== undefined || values.verify === true;
+  if (watching && (command !== "watch" || values.check === true)) fail(`fishc ${command ?? ""}: '--clear', '--debounce', '--verify' and '--watch <path>' are 'fishc watch' flags for rebuilding a program; 'fishc watch --check' and other commands take none of them`);
   const debounce = values.debounce;
   if (debounce !== undefined && !/^[0-9]{1,9}$/.test(debounce)) fail(`fishc watch: '--debounce' takes the settle delay in milliseconds, a whole number, not '${debounce}'`);
   const cpu = values["target-cpu"];
@@ -5866,7 +5912,7 @@ async function main(): Promise<void> {
     const binary = out ?? join(scratch!, stem(entry));
     // What each build takes, the callback's own, since it may run on another thread.
     const manifest = findManifest(dirname(resolve(entry)));
-    const rebuild: Rebuild = { entry: `${entry}`, binary: `${binary}`, links: [...links], release, panic, leaks, profile, debug: values.debug === true, locked, timed, manifest, flags: flagsCopy(buildFlags) };
+    const rebuild: Rebuild = { entry: `${entry}`, binary: `${binary}`, links: [...links], release, panic, leaks, profile, debug: values.debug === true, locked, timed, verify: values.verify === true || process.env.FISH_WATCH_VERIFY !== undefined, manifest, flags: flagsCopy(buildFlags) };
     await watchProgram({
       entry,
       binary,
