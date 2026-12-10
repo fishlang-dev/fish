@@ -665,6 +665,7 @@ export class StdCalls<H extends CodegenHost> {
         this.host.emit(`${frame} = insertvalue ${this.host.llvm(future)} ${made}, i64 ${port}, ${first + 1}`);
         return this.host.signalled(e, future, frame);
       }
+      if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "JsValue" && e.callee.name === "from" && !this.host.cur().types.has(e.callee.object)) return this.jsValues().jsFrom(e);
       if (e.callee.kind === "member" && e.callee.object.kind === "ident" && e.callee.object.name === "AbortSignal" && !this.host.cur().types.has(e.callee.object)) {
         const made = this.host.temp();
         if (e.callee.name === "any") {
@@ -785,6 +786,7 @@ export class StdCalls<H extends CodegenHost> {
       }
       if (e.callee.kind === "member" && this.host.kindOf(this.host.valueType(e.callee.object)) === "pointer") return this.cells().pointerCall(e, e.callee);
       if (e.callee.kind === "member" && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "interior") return this.cells().atomicCall(e, e.callee);
+      if (e.callee.kind === "member" && (e.callee.name === "set" || e.callee.name === "setAt") && this.host.tables.jsAccessors.has(e)) return this.jsValues().jsWrite(e, e.callee);
       if (e.callee.kind === "member" && e.callee.name !== "clone" && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "block") return this.dynamic().blockCall(e, e.callee);
       if (this.host.tables.dynCalls.has(e)) return this.dynamic().dynCall(e, e.callee);
       if (e.callee.kind === "member" && (e.callee.name === "downgrade" || e.callee.name === "upgrade") && this.host.kindOf(this.host.referent(this.host.valueType(e.callee.object))) === "shared") return this.dynamic().countedCall(e, e.callee);

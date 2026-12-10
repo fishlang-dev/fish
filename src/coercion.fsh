@@ -795,7 +795,7 @@ export class Coercion<C extends Context> {
     if (indexed !== undefined && stringLike(this.ctx.tables().typing, indexed)) {
       throw catalogued("E0802", "expr.stringsImmutable", [], target.start, target.end);
     }
-    if (indexed !== undefined && this.typing().isPlainJs(indexed)) throw catalogued("E1005", "expr.jsElementWrite", [], target.start, target.end);
+    if (indexed !== undefined && target.kind === "index" && this.typing().isPlainJs(indexed)) throw catalogued("E1005", "expr.jsElementWrite", [this.receivers().placeText(target.object)], target.start, target.end);
     const holder = target.kind === "member" ? this.ctx.held().types.get(target.object) : undefined;
     if (target.kind === "member" && holder !== undefined && isArray(this.typing(), isRefType(this.typing(), holder) ? this.typing().rec(holder).to : holder)) {
       const name = target.name;

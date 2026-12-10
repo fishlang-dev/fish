@@ -72,21 +72,8 @@ export class JsValues<H extends CodegenHost> {
   // Arguments going to JS, each a new JS value in a buffer of boxes the call gives up; `optional`
   // says which parameters JS may leave out, so an empty value is undefined there.
   jsArgv(this: Mut<this>, args: Ref<Expr[]>, optional: Ref<boolean[]>): string {
-    const boxes = args.map((a, i) => {
-      this.host.jsSite = { start: a.start, end: a.end };
-      const to = this.host.cur().coercions.get(a);
-      // A callback is handed over to JS, which keeps it, as the stored callable it meets, and a
-      // future as the stored Promise, which a task awaits; one read from a place moves out of it.
-      const held = to ?? this.host.cur().types.get(a)!;
-      if (this.host.isCallback(held) || this.host.isPromised(held)) {
-        const owned2 = this.transfers().owned(a);
-        return this.toJs(owned2, held, (i as usize) < optional.length && optional[i as usize]! ? "undefined" : "null");
-      }
-      const jsOperand2 = this.jsOperand(a);
-      const get2 = this.host.cur().types.get(a)!;
-      const get3 = this.host.cur().coercions.get(a);
-      return this.toJs(jsOperand2, get2, (i as usize) < optional.length && optional[i as usize]! ? "undefined" : "null", get3);
-    });
+    let boxes: string[] = [];
+    for (let i: usize = 0; i < args.length; i++) boxes.push(this.jsArgBox(args[i]!, i < optional.length && optional[i]!));
     const argv = this.host.alloca(`[${Math.max(boxes.length, 1)} x ptr]`);
     let iAt: usize = 0;
     for (const box of boxes) {
@@ -97,6 +84,43 @@ export class JsValues<H extends CodegenHost> {
       this.host.emit(`store ptr ${box}, ptr ${at}`);
     }
     return argv;
+  }
+
+  // One argument going to JS as a new JS value; an empty one is undefined when it is `optional`.
+  jsArgBox(this: Mut<this>, a: Ref<Expr>, optional: boolean): string {
+    this.host.jsSite = { start: a.start, end: a.end };
+    const empty: "undefined" | "null" = optional ? "undefined" : "null";
+    const to = this.host.cur().coercions.get(a);
+    // A callback is handed over to JS, which keeps it, as the stored callable it meets, and a
+    // future as the stored Promise, which a task awaits; one read from a place moves out of it.
+    const held = to ?? this.host.cur().types.get(a)!;
+    if (this.host.isCallback(held) || this.host.isPromised(held)) {
+      const owned = this.transfers().owned(a);
+      return this.toJs(owned, held, empty);
+    }
+    const v = this.jsOperand(a);
+    return this.toJs(v, this.host.cur().types.get(a)!, empty, to);
+  }
+
+  // `v.set(key, value)` or `v.setAt(i, value)` on a JsValue, which it only lends; the value's new
+  // JS value is given up to the property or element.
+  jsWrite(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
+    const handle = this.host.temp();
+    const slot = this.host.receiver(callee.object, false);
+    this.host.emit(`${handle} = load ptr, ptr ${slot}`);
+    const element = callee.name === "setAt";
+    const key = `${element ? "i64" : "ptr"} ${this.host.value(e.args[0]!, false)}`;
+    const box = this.jsArgBox(e.args[1]!, false);
+    const where = this.host.panicAt({ start: e.start, end: e.end });
+    this.transfers().unwinding(`call void @fsh_rt_js_${element ? "set_at" : "set"}(ptr ${handle}, ${key}, ptr ${box}, ptr ${where})`);
+    return undefined;
+  }
+
+  // `JsValue.from(value)`: the value's new JS value.
+  jsFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+    const box = this.jsArgBox(e.args[0]!, false);
+    if (!this.host.cur().types.has(e)) this.host.pending.push({ v: box, type: this.host.tables.typing.blockType("JsValue") });
+    return box;
   }
 
   // A value going to JS, as its own type rather than one it meets, as JS takes any; one made
