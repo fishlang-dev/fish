@@ -5,8 +5,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, wr
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
-import { formatRanking, needsOf, rank, readPlan, stepsOf, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
-import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { checkRules, formatRanking, formatRuleCheck, needsOf, rank, readPlan, stepsOf, type CheckedRule, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
+import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, ruleFeatures, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
 import { formatSketch, sketch, type Sketch } from "../../src/sketch.fsh";
 import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
@@ -542,6 +542,40 @@ test("a plan names each feature's item and whether it is done", () => {
   }
   assert(thrown.includes("no '- [ ] N. **Title**' items"), `readPlan gives: ${thrown === "" ? "a plan" : thrown}`);
   done(readme);
+});
+
+test("--check-rules reports a rule whose feature the plan lacks or has done, and keeps one that says it stays", () => {
+  const dir = project([["plan.md", "- [ ] 1. **Open thing** - x\n- [x] 2. **`Done thing`** - y\n- [x] 3. **Kept thing** - z\n"]]);
+  const plan = planOf(join(dir, "plan.md"));
+  const c = checkRules([
+    { rule: "a", feature: "Open thing" },
+    { rule: "b", feature: "done thing" },
+    { rule: "c", feature: "Kept thing", stays: "part of it still waits" },
+    { rule: "d", feature: "Nowhere" },
+  ], plan);
+  const shown = (rs: Ref<CheckedRule[]>): string => rs.map((r) => `${r.rule} ${r.feature} ${r.item ?? "-"} ${r.stays ?? "-"}`).join("; ");
+  same(`${c.rules} | ${shown(c.missing)} | ${shown(c.done)} | ${shown(c.kept)}`, "4 | d Nowhere - - | b done thing 2 - | c Kept thing 3 part of it still waits", "the check");
+  const text = formatRuleCheck(c);
+  assert(text.startsWith("fishc survey --check-rules: 4 rules naming a feature; 1 not in the plan, 1 done"), text);
+  assert(text.includes("  b: done thing (plan item 2)") && text.includes("  c: Kept thing (plan item 3): part of it still waits"), text);
+  done(dir);
+});
+
+test("every survey rule naming a feature is checked, Node built-ins' planned equivalents by module", () => {
+  const rules = ruleFeatures().map((r) => r.rule);
+  assert(rules.includes("forIn") && rules.includes("nodeBuiltins (node:events)"), rules.join(", "));
+  assert(!rules.includes("R1") && !rules.includes("nodeBuiltins (node:fs)"), rules.join(", "));
+});
+
+test("fishc survey --check-rules takes a plan, and fails while a rule is reported", () => {
+  const dir = project([["plan.md", "- [ ] 1. **Nothing the survey names** - x\n"]]);
+  const ran = cli(["survey", "--check-rules", "--plan", join(dir, "plan.md")]);
+  assert(ran.code === 1 && ran.out.includes("not in the plan") && ran.out.includes("  forIn: for...in"), `${ran.code}\n${ran.out}${ran.err}`);
+  const json = cli(["survey", "--check-rules", "--plan", join(dir, "plan.md"), "--json"]);
+  assert(json.code === 1 && json.out.includes('"missing"'), json.out);
+  const bare = cli(["survey", "--check-rules"]);
+  assert(bare.code !== 0 && bare.err.includes("--check-rules --plan"), bare.err);
+  done(dir);
 });
 
 test("a plan line's needs are read as item numbers, ranges spelled out", () => {

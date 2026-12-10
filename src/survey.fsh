@@ -19,8 +19,9 @@ import { IMPORT_META_MEMBERS } from "./unsupported.fsh";
 // rewrites; constructs Fish doesn't support yet are listed apart, as what Fish itself still needs.
 
 export type Action = "reject" | "unsupported" | "guided" | "auto";
-// `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet.
-type Rule = { id: string; action: Action; title: string; feature?: string };
+// `feature` names the planned Fish feature that lifts a rule Fish doesn't support yet; `stays` says
+// why the rule still holds once that feature's item is done, so `--check-rules` keeps it.
+type Rule = { id: string; action: Action; title: string; feature?: string; stays?: string };
 // `module` names the Node built-in an import of one brings in.
 type Example = { file: string; line: usize; col: usize; note?: string; module?: string };
 export type RuleCount = { id: string; action: Action; title: string; feature?: string; count: usize; examples: Example[] };
@@ -276,9 +277,33 @@ export function featureOf(id: string, module?: string): string | undefined {
 
 // What replaces each Node built-in in Fish: std, only where std covers what the module is used
 // for, or a planned feature by its title. A subpath is looked up before its module.
-type Equivalent = { name: string; planned: boolean };
+type Equivalent = { name: string; planned: boolean; stays?: string };
 const STD = (name: string): Equivalent => ({ name, planned: false });
 const PLANNED = (title: string): Equivalent => ({ name: title, planned: true });
+
+// A rule naming a planned feature, as `--check-rules` checks it against a plan; a Node built-in's
+// planned equivalent is its own entry, `nodeBuiltins (node:<module>)`.
+export type RuleFeature = { rule: string; feature: string; stays?: string };
+
+export function ruleFeatures(): RuleFeature[] {
+  let out: RuleFeature[] = [];
+  for (const r of RULES) {
+    const feature = r.feature;
+    if (feature === undefined) continue;
+    let f: RuleFeature = { rule: r.id, feature };
+    const stays = r.stays;
+    if (stays !== undefined) f.stays = stays;
+    out.push(f);
+  }
+  for (const [module, e] of BUILTINS) {
+    if (!e.planned) continue;
+    let f: RuleFeature = { rule: `nodeBuiltins (node:${module})`, feature: e.name };
+    const stays = e.stays;
+    if (stays !== undefined) f.stays = stays;
+    out.push(f);
+  }
+  return out;
+}
 const BUILTINS = new Map<string, Equivalent>([
   ["net", STD("std:net, for isIP, isIPv4 and isIPv6, with IpAddr, SocketAddr and CidrRange, and listen; TcpListener, TcpStream with setNoDelay, setKeepAlive and read and write timeouts, UnixListener and UnixStream")], ["worker_threads", STD("spawn, spawnBlocking and parallel(items).map")], ["string_decoder", STD("TextDecoder for utf-8, utf-16le and latin1 (windows-1252), with fatal, ignoreBOM and stream")],
   ["timers/promises", STD("sleep")],
