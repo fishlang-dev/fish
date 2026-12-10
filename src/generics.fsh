@@ -72,7 +72,7 @@ function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
 // A weak collection's type arguments as written, its key's Rc taken off; a key that isn't an Rc
 // has no identity to hold it by.
 /** @throws {CompileError} */
-function rcKeyed(typing: Ref<Typing>, template: Ref<ClassNode & { name: string }>, args: Type[], at: Span): Type[] {
+function rcKeyed(typing: Ref<Typing>, template: Ref<ClassNode & { name: string }>, args: Type[], at: Ref<Span>): Type[] {
   if (!weakKeyed(template) || args.length === 0) return args;
   let out = args;
   const key = out[0]!;
