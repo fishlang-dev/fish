@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { indented } from "../../src/main.fsh";
 import { explain } from "../../src/codes.fsh";
 import { COMMANDS, completionScript, flagsOf, helpOf, overview, usageOf, VERSION } from "../../src/commands.fsh";
-import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, type Ran } from "./support.fsh";
+import { fishcPath, ran, ranFor, read, reference, removed, same, scratch, text, write, type Ran } from "./support.fsh";
 
 // Runs the native fishc with `args` in `cwd`, without the variables that decide whether output is
 // coloured, and with `vars`, each `NAME=value`, set.
@@ -235,7 +235,7 @@ test("fishc run <name> runs the script fish.toml names, in the package's directo
   ran(fishcIn(p, ["run", "hello"]), 0, "from hello.fsh\n", "", "a file of the script's name");
   ran(fishcIn(p, ["run", "--", "where"]), 0, "where\n", "", "a name after --, passed to the program");
   ran(fishcIn(p, ["run", "other", "x"]), 0, "other,x\n", "", "a name no script has, passed to the program");
-  writeFileSync(join(p, "fish.toml"), `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = 3\n`);
+  write(join(p, "fish.toml"), `[package]\nname = "scripted"\nversion = "0.1.0"\n[scripts]\nwhere = 3\n`);
   const bad = fishcIn(p, ["run", "where"]);
   assert(bad.code === 1 && bad.err.includes("fish.toml:5:9: error[E0905]: a script is the shell command"), `stderr: ${bad.err}`);
   removed(root);
@@ -618,7 +618,7 @@ test("fishc completions prints bash's script, which completes commands, flags an
   const script = fishcIn(at, ["completions", "bash"]);
   ran(script, 0, completionScript("bash")!, "", "fishc completions bash");
   const file = join(dir(root, "script", [["fishc.bash", script.out]]), "fishc.bash");
-  same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\n", "commands");
+  same(bashOffers(file, at, ["ex"]), "expand\nexplain\nexplain-borrows\nexplore\n", "commands");
   same(bashOffers(file, at, ["a"]), "add\nallocs\napp.fsh\naudit-unsafe\n", "commands and scripts");
   same(bashOffers(file, at, ["help", "comp"]), "completions\n", "help's command");
   same(bashOffers(file, at, ["explain-borrows", "app.fsh", "--"]), "--fn\n--html\n--json\n--line\n", "explain-borrows' flags");

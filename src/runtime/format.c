@@ -648,7 +648,7 @@ fsh_str *fsh_rt_insp_done(fsh_insp *v) {
   fsh_str *s;
   if (v->kind == FSH_INSP_STRING) s = fsh_str_of(v->text, v->length);
   else {
-    fsh_ictx c = {0, 0, 0};
+    fsh_ictx c = {0, 0, 0, 0};
     char *text = fsh_insp_value(&c, v, 0);
     s = fsh_str_of(text, strlen(text));
     fsh_rt_free(text);
@@ -813,7 +813,7 @@ fsh_str *fsh_rt_console_table(fsh_insp *v) {
 // A tree laid out at an inspect depth. The default depth 2 starts at 0, so depth d starts
 // at 2 - d, which the trees codegen builds are also cut by.
 static char *fsh_insp_at(fsh_insp *v, int64_t depth, int hidden) {
-  fsh_ictx c = {0, 0, hidden};
+  fsh_ictx c = {0, 0, hidden, 0};
   return fsh_insp_value(&c, v, 2 - depth);
 }
 

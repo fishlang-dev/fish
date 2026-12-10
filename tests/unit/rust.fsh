@@ -238,7 +238,7 @@ function main() {
 `));
   const code = ir(dir);
   for (const declared of [/declare i64 @"fsh_rust_4demo7largest_g[A-Za-z0-9_]+"\(ptr, i64, ptr\)/, /declare double @"fsh_rust_4demo7largest_g[A-Za-z0-9_]+"\(ptr, i64, ptr\)/, /declare i64 @"fsh_rust_4demo5widen_g[A-Za-z0-9_]+"\(i32, ptr\)/]) {
-    assert(declared.test(code), `the IR has no ${declared.source}`);
+    assert(declared.test(code), `the IR lacks a generic function's declaration:\n${code}`);
   }
   same(String(code.match(/declare i64 @"fsh_rust_4demo7Counter4plus_g/g)?.length ?? 0), "2", "the generic method's instances");
   const run = fishc(dir, ["build"]);

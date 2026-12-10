@@ -831,7 +831,7 @@ test("--bail stops at the first failing test reported, counting those it never r
   equal(fishcTest(dir, ["--bail", "--jobs", "1"]), { code: 1, out: "ok src/main.fsh > a\nFAIL src/main.fsh > b\nexited with 2\n1 passed, 1 failed, 2 not run\n", err: "" }, "--bail --jobs 1");
   equal(fishcTest(dir, ["c"]), { code: 0, out: "ok src/main.fsh > c\n1 passed, 0 failed\n", err: "" }, "nothing failing to stop at");
   const refused = fishcTest(dir, ["--bail", "--update"]);
-  assert(refused.code === 1 && refused.err.includes("--bail stops before every test has run"), shown(refused));
+  assert(refused.code === 2 && refused.err.includes("--bail stops before every test has run"), shown(refused));
   removed(root);
 }, { timeout: 60_000 });
 
@@ -923,10 +923,10 @@ test("--check-unsafe runs unsafe code in the interpreter, failing a test at its 
     ["reads null", "undefined behavior: null pointer dereference"],
   ];
   for (const [name, message] of wanted) {
-    const at = got.out.indexOf(`FAIL src/main.fsh > ${name}\n`);
+    const at = got.out.indexOf(`FAIL src/main.fsh > ${name} (interpreted)\n`);
     assert(at >= 0 && got.out.indexOf(message, at) > at, `${name}:\n${shown(got)}`);
   }
-  assert(got.out.includes("ok src/main.fsh > sums in bounds\n") && got.out.includes("ok src/main.fsh > calls C\n") && got.out.endsWith("2 passed, 6 failed\n"), shown(got));
+  assert(got.out.includes("ok src/main.fsh > sums in bounds (interpreted)\n") && got.out.includes("ok src/main.fsh > calls C (native)\n") && got.out.endsWith("2 passed, 6 failed\n"), shown(got));
   assert(got.err.includes("not checked: calls C runs natively, as the C function 'abs' can't run while compiling"), shown(got));
   const both = fishcTest(dir, ["--check-unsafe", "--interpret"]);
   assert(both.code !== 0 && both.err.includes(usageOf("test")), shown(both));

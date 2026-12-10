@@ -919,7 +919,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
     "Node built-ins: null nodeBuiltins",
   ], "the steps");
   const s = survey(dir);
-  same(s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map((e) => e.module ?? "undefined").join(", "), "tty, events, timers/promises", "the modules");
+  same(s.waiting[rule(s, "nodeBuiltins", true)]!.examples.map((e) => e.module ?? "undefined").join(", "), "tty, events, vm", "the modules");
   done(dir);
   const second = project([
     ["a.ts", 'export * from "zlib";\nexport { isatty } from "node:tty";\n'],

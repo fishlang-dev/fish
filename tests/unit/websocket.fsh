@@ -89,11 +89,11 @@ function prelude(): string {
 
 type Facts = Map<string, string>;
 
-function pid(): i64 {
+export function pid(): i64 {
   return parseInt(process.argv[2]) ?? 0;
 }
 
-function stderr(): string {
+export function stderr(): string {
   try {
     return readFileSync(process.argv[3], "utf8");
   } catch (_e) {
@@ -101,7 +101,7 @@ function stderr(): string {
   }
 }
 
-function alive(): boolean {
+export function alive(): boolean {
   try {
     return process.kill(pid(), 0);
   } catch (_e) {
@@ -109,7 +109,7 @@ function alive(): boolean {
   }
 }
 
-async function listening(): Promise<i64> throws Error {
+export async function listening(): Promise<i64> throws Error {
   const deadline = Date.now() + 10000;
   while (true) {
     const text = await spawnBlocking(() => stderr());
@@ -126,7 +126,7 @@ async function listening(): Promise<i64> throws Error {
   }
 }
 
-async function stop(): Promise<void> throws Error | IoError {
+export async function stop(): Promise<void> throws Error | IoError {
   process.kill(pid(), "SIGTERM");
   const deadline = Date.now() + 10000;
   while (alive()) {
@@ -138,15 +138,15 @@ async function stop(): Promise<void> throws Error | IoError {
   }
 }
 
-function utf8(s: string): u8[] {
+export function utf8(s: string): u8[] {
   return new TextEncoder().encode(s);
 }
 
-function decoded(bytes: Ref<u8[]>): string {
+export function decoded(bytes: Ref<u8[]>): string {
   return new TextDecoder().decode(bytes);
 }
 
-function zeros(n: usize): u8[] {
+export function zeros(n: usize): u8[] {
   return new Array<u8>(n).fill(0);
 }
 
@@ -182,16 +182,16 @@ class Socket {
   }
 }
 
-function left(c: Ref<Socket>): i64 {
+export function left(c: Ref<Socket>): i64 {
   return (c.buf.length as i64) - c.at;
 }
 
-function byte(c: Ref<Socket>, k: i64): i64 {
+export function byte(c: Ref<Socket>, k: i64): i64 {
   return c.buf[(c.at + k) as usize] as i64;
 }
 
 // One read into the buffer, waiting until deadline at most; a connection that ends or fails is over.
-async function fill(c: Mut<Socket>, deadline: i64): Promise<void> {
+export async function fill(c: Mut<Socket>, deadline: i64): Promise<void> {
   const wait = deadline - Date.now();
   if (c.over || wait <= 0) return;
   try {
@@ -206,7 +206,7 @@ async function fill(c: Mut<Socket>, deadline: i64): Promise<void> {
 const KEY = "dGhlIHNhbXBsZSBub25jZQ==";
 
 // Sends the request and reads the response's head, leaving what follows it in the buffer.
-async function handshake(sock: TcpStream, request: string): Promise<Socket> throws Error | IoError | AbortError {
+export async function handshake(sock: TcpStream, request: string): Promise<Socket> throws Error | IoError | AbortError {
   let c = new Socket(sock);
   await c.sock.write(utf8(request));
   const deadline = Date.now() + 5000;
@@ -225,7 +225,7 @@ async function handshake(sock: TcpStream, request: string): Promise<Socket> thro
 }
 
 // A raw client that has sent its upgrade request, by requestLine when it isn't empty.
-async function rawClient(port: i64, path: string, extra: string = "", requestLine: string = ""): Promise<Socket> throws Error | IoError | AbortError {
+export async function rawClient(port: i64, path: string, extra: string = "", requestLine: string = ""): Promise<Socket> throws Error | IoError | AbortError {
   const sock = await TcpStream.connect("127.0.0.1", port);
   const first = requestLine.length > 0 ? requestLine : "GET " + path + " HTTP/1.1";
   const c = await handshake(sock, first + "\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: " + KEY + "\r\nSec-WebSocket-Version: 13\r\n" + extra + "\r\n");
@@ -233,20 +233,20 @@ async function rawClient(port: i64, path: string, extra: string = "", requestLin
 }
 
 // A client upgraded as a browser's is, over sock, failing unless the server agreed.
-async function opened(sock: TcpStream, host: string, path: string, headers: string): Promise<Socket> throws Error | IoError | AbortError {
+export async function opened(sock: TcpStream, host: string, path: string, headers: string): Promise<Socket> throws Error | IoError | AbortError {
   const c = await handshake(sock, "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + KEY + "\r\n" + headers + "\r\n");
   if (!c.head.startsWith("HTTP/1.1 101 ")) throw new Error("couldn't open " + path + ": " + c.head);
   return c;
 }
 
-async function client(port: i64, path: string, headers: string = ""): Promise<Socket> throws Error | IoError | AbortError {
+export async function client(port: i64, path: string, headers: string = ""): Promise<Socket> throws Error | IoError | AbortError {
   const sock = await TcpStream.connect("127.0.0.1", port);
   const c = await opened(sock, "127.0.0.1:" + String(port), path, headers);
   return c;
 }
 
 // The frame at the front of the buffer, taken from it once all of it has arrived.
-function parsed(c: Mut<Socket>): Frame | null {
+export function parsed(c: Mut<Socket>): Frame | null {
   const have = left(c);
   if (have < 2) return null;
   let length = byte(c, 1) & 127;
@@ -274,7 +274,7 @@ function parsed(c: Mut<Socket>): Frame | null {
 }
 
 // The next frame, or null once the connection has ended.
-async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
+export async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
   const deadline = Date.now() + 5000;
   while (true) {
     const f = parsed(c);
@@ -288,7 +288,7 @@ async function frame(c: Mut<Socket>): Promise<Frame | null> throws Error {
 // Sends a frame masked with the key 1, 2, 3, 4 unless mask is false. claim writes the length in the
 // 8-byte form, which may say more than the payload holds. A write the server no longer takes is
 // dropped, as a socket's error is.
-async function send(c: Ref<Socket>, opcode: i64, payload: u8[], fin: boolean = true, mask: boolean = true, claim: u64 | null = null): Promise<void> {
+export async function send(c: Ref<Socket>, opcode: i64, payload: u8[], fin: boolean = true, mask: boolean = true, claim: u64 | null = null): Promise<void> {
   let out: u8[] = [((fin ? 128 : 0) | opcode) as u8];
   const bit = mask ? 128 : 0;
   const n = payload.length as i64;
@@ -313,14 +313,14 @@ async function send(c: Ref<Socket>, opcode: i64, payload: u8[], fin: boolean = t
   } catch (_e) {}
 }
 
-function shown(f: Ref<Frame>): string {
+export function shown(f: Ref<Frame>): string {
   if (f.opcode !== 8 || f.payload.length < 2) return decoded(f.payload);
   const code = ((f.payload[0] as i64) << 8) | (f.payload[1] as i64);
   return String(code) + " " + decoded(f.payload.slice(2));
 }
 
 // The server's frames up to and including its close, each as JSON's [opcode, text].
-async function frames(c: Mut<Socket>): Promise<string[]> throws Error {
+export async function frames(c: Mut<Socket>): Promise<string[]> throws Error {
   let seen: string[] = [];
   while (true) {
     const f = await frame(c);
@@ -331,12 +331,12 @@ async function frames(c: Mut<Socket>): Promise<string[]> throws Error {
   return seen;
 }
 
-async function rest(c: Mut<Socket>): Promise<string> throws Error {
+export async function rest(c: Mut<Socket>): Promise<string> throws Error {
   const seen = await frames(c);
   return "[" + seen.join(",") + "]";
 }
 
-async function ended(c: Mut<Socket>): Promise<void> throws Error {
+export async function ended(c: Mut<Socket>): Promise<void> throws Error {
   const deadline = Date.now() + 5000;
   while (!c.over) {
     if (Date.now() >= deadline) throw new Error("timed out waiting for the server to end the connection");
@@ -344,7 +344,7 @@ async function ended(c: Mut<Socket>): Promise<void> throws Error {
   }
 }
 
-function closedWith(c: Mut<Socket>, code: i64, reason: string): void {
+export function closedWith(c: Mut<Socket>, code: i64, reason: string): void {
   c.events.push("[\"close\"," + String(code) + "," + JSON.stringify(reason) + "]");
   c.closeCode = code;
   c.shut = true;
@@ -352,7 +352,7 @@ function closedWith(c: Mut<Socket>, code: i64, reason: string): void {
 
 // What a browser's client does with a frame: a ping gets its pong, a close is echoed, and a whole
 // message is kept.
-async function handled(c: Mut<Socket>, f: Frame): Promise<void> {
+export async function handled(c: Mut<Socket>, f: Frame): Promise<void> {
   if (f.opcode === 9) await send(c, 10, f.payload.slice());
   else if (f.opcode === 8) {
     await send(c, 8, f.payload.slice(0, 2));
@@ -370,7 +370,7 @@ async function handled(c: Mut<Socket>, f: Frame): Promise<void> {
 }
 
 // The next message's text, answering what comes before it.
-async function received(c: Mut<Socket>): Promise<string> throws Error {
+export async function received(c: Mut<Socket>): Promise<string> throws Error {
   while (c.pending.length === 0) {
     if (c.shut) throw new Error("the connection closed before a message came");
     const f = await frame(c);
@@ -382,7 +382,7 @@ async function received(c: Mut<Socket>): Promise<string> throws Error {
 }
 
 // Every message and the close, as JSON, once the connection has closed.
-async function closed(c: Mut<Socket>): Promise<string> throws Error {
+export async function closed(c: Mut<Socket>): Promise<string> throws Error {
   while (!c.shut) {
     const f = await frame(c);
     if (f === null) closedWith(c, 1006, "");
@@ -392,7 +392,7 @@ async function closed(c: Mut<Socket>): Promise<string> throws Error {
 }
 
 // Starts the closing handshake with code and reason, then reads until the server's close.
-async function close(c: Mut<Socket>, code: i64 = 1000, reason: string = ""): Promise<string> throws Error {
+export async function close(c: Mut<Socket>, code: i64 = 1000, reason: string = ""): Promise<string> throws Error {
   let payload: u8[] = [(code >> 8) as u8, (code & 255) as u8];
   for (const b of utf8(reason)) payload.push(b);
   await send(c, 8, payload);
@@ -401,7 +401,7 @@ async function close(c: Mut<Socket>, code: i64 = 1000, reason: string = ""): Pro
 }
 
 // What a browser's client spends ms doing while its program waits: answering pings.
-async function idle(c: Mut<Socket>, ms: i64): Promise<void> {
+export async function idle(c: Mut<Socket>, ms: i64): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline && !c.over) {
     const f = parsed(c);
