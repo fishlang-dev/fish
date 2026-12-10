@@ -41,7 +41,7 @@ import { callbacksOnlyCalled } from "./callbacks.fsh";
 import { ContextState, ExpressionsState, type Call } from "./context.fsh";
 import { type BodyHost, BodyState, type CheckerHost, Func, Jump, SUPER, TIMER_GLOBALS, Target, arrowFunction, borrowed, declaredIn, declaredNames, endsAwaited, freeNames, isUsing, keyId, lazyInit, lowerFunctionExpressions, lowerSequenceStatements, lowered, standIn } from "./bodies.fsh";
 import { Destructuring } from "./destructuring.fsh";
-import { START_UP } from "./startup.fsh";
+import { START_UP, awaitsIn } from "./startup.fsh";
 import { deprecation, unstability } from "./docs.fsh";
 import { Control } from "./control.fsh";
 
@@ -788,7 +788,13 @@ function declareTop(tables: Mut<Tables>, program: Ref<Stmt[]>, decls: Mut<Declar
             continue;
           }
           const giving: Stmt = { id: nextId(tables.ids), kind: "return", value: cloneExpr(d.init), start: d.init.start, end: d.init.end };
-          const constant: Func & { comptime: "const" } = { ...made, id: nextId(tables.ids), name: `const ${d.target.name}`, returnType: d.type === undefined ? undefined : cloneTypeNode(d.type!), body: [giving], start: d.start, end: d.end, comptime: "const" as const };
+          // One that awaits is made at start-up, so only its type is read from it: an async
+          // body's, what it gives once awaited.
+          const async = awaitsIn(d.init);
+          const written = d.type === undefined ? undefined : cloneTypeNode(d.type!);
+          const typeAt: Span = d.type === undefined ? { start: d.start, end: d.start } : { start: d.type.start, end: d.type.end };
+          const returnType: TypeNode | undefined = async && written !== undefined ? { id: nextId(tables.ids), kind: "ref", name: "Promise", args: [written!], start: typeAt.start, end: typeAt.end } : written;
+          const constant: Func & { comptime: "const" } = { ...made, async, id: nextId(tables.ids), name: `const ${d.target.name}`, returnType, body: [giving], start: d.start, end: d.end, comptime: "const" as const };
           top.funcs.push(addBodyTo(tables, constant));
         }
         continue;
