@@ -1012,6 +1012,7 @@ function firstDifference(a: string, b: string): usize {
 /** @throws {Error} */
 function refuseForeignRust(target: Ref<Target>) {
   if (target.compile.includes("-target")) throw new Error(`fishc build: Rust crates can't be built for ${target.triple} yet; build on a ${target.triple} machine, or without --target`);
+  if (target.sanitize === "memory") throw new Error(`fishc build: ${UNINSTRUMENTED} Rust crates; build with '--sanitize address' instead`);
 }
 
 // The flags `--emit-asm` and `--emit-obj` go with: they compile the program's IR alone, as
@@ -2983,6 +2984,11 @@ export function runtimeLinks(ir: Ref<string[]>, target: Ref<Target>): string[] {
   return [...("link" in openssl ? openssl.link : none), ...libraries];
 }
 
+// MemorySanitizer reports a read of memory only instrumented code marked as written, so a library
+// clang didn't compile for it makes every value it hands back look uninitialized. libc is fine: the
+// sanitizer's runtime intercepts its calls.
+const UNINSTRUMENTED = "'--sanitize memory' takes every value an uninstrumented library writes for uninitialized, so it doesn't go with";
+
 // The C half of the runtime as cached objects, with the engine's glue and sources when the
 // program's IR calls the engine, and the TLS, zlib, brotli and SQLite halves when it calls those. They are built with unwind tables so a panic can unwind through
 // them, and position-independent when `pic`, for a library. A `--leaks` build's runtime records
@@ -2997,6 +3003,17 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const tls = openssl === undefined ? "" : "missing" in openssl ? "-tls-missing" : "-tls";
   const allocator = target.allocator === undefined ? undefined : findAllocator(target, target.allocator!);
   if (allocator !== undefined && "missing" in allocator) throw new IoError(allocator.missing);
+  const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
+  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
+  if (target.sanitize === "memory") {
+    let linked: string[] = [];
+    if (openssl !== undefined && "compile" in openssl) linked.push("OpenSSL");
+    if (callsZlib(ir) && !isWasm(target.triple)) linked.push("zlib");
+    if (brotlienc !== undefined && "compile" in brotlienc) linked.push("libbrotlienc");
+    if (codecs !== undefined && "compile" in codecs) linked.push("the image codecs");
+    if (allocator !== undefined && "compile" in allocator) linked.push(target.allocator!);
+    if (linked.length > 0) throw new IoError(`fishc build: ${UNINSTRUMENTED} ${linked.join(", ")}, which this program links; build with '--sanitize address' instead`);
+  }
   const allocatorFlags = allocator !== undefined && "compile" in allocator ? [...allocator.compile, `-DFSH_ALLOC_${target.allocator!.toUpperCase()}`] : [...none];
   const name = `${js ? "runtime-js" : "runtime"}${tls}${leaks ? "-leaks" : ""}${profile === false ? "" : profilingFlag(profile).slice(1)}${target.allocator === undefined ? "" : `-${target.allocator!}`}`;
   // A debug build's runtime checks the order Locks are taken in.
@@ -3010,9 +3027,7 @@ export function runtimeUnits(ir: Ref<string[]>, release: boolean, pic = false, t
   const zlibInputs: string[] = vendoredZlib ? files(zlibDir()) : [];
   let zlib: Unit[] = callsZlib(ir) ? [{ name: "zlib", args: ["-x", "c", "-", ...flags, ...zlibFlags], stdin: ZLIB_NATIVE, inputs: zlibInputs }] : [];
   if (vendoredZlib) addZlibUnits(zlib, flags);
-  const brotlienc = callsBrotli(ir) ? findBrotli(target) : undefined;
   const brotli: Unit[] = brotlienc === undefined ? [] : "compile" in brotlienc ? [{ name: "brotli", args: ["-x", "c", "-", ...flags, ...brotlienc.compile], stdin: BROTLI_NATIVE, inputs: [] }] : [{ name: "brotli-missing", args: ["-x", "c", "-", ...flags], stdin: brotliStub(brotlienc.missing), inputs: [] }];
-  const codecs = callsImage(ir) ? findImageCodecs(target) : undefined;
   const image: Unit[] = codecs === undefined ? [] : "compile" in codecs ? [{ name: "image", args: ["-x", "c", "-", ...flags, ...codecs.compile], stdin: PIXELS_NATIVE + IMAGE_NATIVE, inputs: [] }] : [{ name: "image-missing", args: ["-x", "c", "-", ...flags], stdin: PIXELS_NATIVE + imageStub(codecs.missing), inputs: [] }];
   const sqlite: Unit[] = callsSqlite(ir) ? [{ name: "sqlite", args: ["-x", "c", "-", ...flags], stdin: SQLITE_NATIVE, inputs: [] }] : [];
   const unicode: Unit[] = callsUnicode(ir) ? [{ name: "unicode", args: ["-x", "c", "-", ...flags], stdin: UNICODE_NATIVE, inputs: [] }] : [];
@@ -6097,7 +6112,7 @@ async function main(): Promise<void> {
   const allocator = values.allocator;
   if (allocator !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--allocator' chooses the allocator a built binary links; build with 'fishc build --allocator=mimalloc|jemalloc', then run the binary it writes`);
   if (allocator !== undefined && !ALLOCATORS.includes(allocator)) fail(`fishc build: '--allocator' takes mimalloc or jemalloc, not '${allocator}'; leave it out for the system allocator`);
-  if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined', then run the binary it writes`);
+  if (values.sanitize !== undefined && command !== "build") fail(`fishc ${command ?? ""}: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory', then run the binary it writes`);
   let target = file;
   let out = values.out;
   // With no file, the package around the working directory is built, as cargo builds one.
@@ -6288,6 +6303,7 @@ async function main(): Promise<void> {
   const sanitize = values.sanitize === undefined ? undefined : values.sanitize.flatMap((s) => s.split(","));
   if (sanitize !== undefined && lib !== undefined) fail("fishc build: '--sanitize' can't build a library; build the program that uses it with '--sanitize' instead");
   if (sanitize !== undefined && llvm) fail("fishc build: '--emit-llvm' prints the IR before clang instruments it, so '--sanitize' doesn't apply; leave it out");
+  if (sanitize !== undefined && sanitize.includes("memory") && links.length > 0) fail(`fishc build: ${UNINSTRUMENTED} '--link' libraries; build with '--sanitize address' instead`);
   // An instrumented build is a release build, so its profile matches the release build that uses it.
   const instrumenting = values["pgo-instrument"] === true;
   const none: string[] = [];
