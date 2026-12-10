@@ -20,9 +20,10 @@ import { advisoryWarnings, auditLock, auditNpm, auditReport as auditAdvisories, 
 import { tsImportsOf, workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
-import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
+import { formatVersion, parseRange, parseVersion, maxSatisfying, type Version } from "./semver.fsh";
+import { dependencies as npmDependencies, dependencyNotes, packageIdentity } from "./deps.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, versionForm, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -6188,7 +6189,9 @@ async function main(): Promise<void> {
     const extra = flags.some((k) => k !== "panic" && k !== "template");
     if (positionals.length > 2 || extra || (command === "new" && file === undefined)) fail(usage);
     const dir = command === "new" ? join(process.cwd(), file!) : process.cwd();
-    const name = file ?? basename(dir);
+    const fromNpm = command === "init" && file === undefined ? packageIdentity(join(dir, "package.json")).name : undefined;
+    const name = file ?? fromNpm ?? basename(dir);
+    if (fromNpm !== undefined && !validName(name)) fail(`fishc init: package.json's name '${name}' isn't a package name: ${NAME_RULE}; give one, as in 'fishc init my-app'`);
     if (!validName(name)) {
       fail(command === "init" && file === undefined ? `fishc init: this directory's name '${name}' isn't a package name: ${NAME_RULE}; give one, as in 'fishc init my-app'` : `fishc ${command ?? ""}: '${name}' isn't a package name: ${NAME_RULE}`);
     }
@@ -6197,8 +6200,21 @@ async function main(): Promise<void> {
     const chosen = values.template;
     const template = chosen !== undefined ? templateFor(chosen, name) : undefined;
     if (chosen !== undefined && template === undefined) fail(`fishc ${command ?? ""}: there is no template '${chosen}'; the templates are ${TEMPLATES.join(", ")}`);
-    createPackage(dir, name, template);
-    console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
+    // Beside a package.json, its name, version and dependencies carry over.
+    const npm = command === "init" ? npmDependencies(dir) : undefined;
+    if (npm === undefined) {
+      createPackage(dir, name, template);
+      console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
+    } else {
+      const version = packageIdentity(join(dir, "package.json")).version;
+      const kept = version !== undefined && versionForm(version) && parseVersion(version) !== undefined ? version : "0.1.0";
+      const notes = dependencyNotes(npm);
+      createPackage(dir, name, template, kept, notes.lines.map((l) => `${l}\n`).join(""));
+      console.log(`created the package '${name}' ${kept} from package.json`);
+      const problem = npm.problem;
+      if (problem !== undefined && problem !== "") console.error(`note: ${problem}`);
+      if (notes.missing.length > 0) console.log(`no Fish counterpart, noted in ${MANIFEST}: ${notes.missing.join(", ")}`);
+    }
     process.exit(0);
   }
   const panicName = Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")) || profiled?.panic === undefined ? values.panic : profiled?.panic === "abort" ? "abort" : "unwind";
