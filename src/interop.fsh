@@ -2559,6 +2559,7 @@ export class Interop<C extends Context> {
     this.ctx.changeable(callee.object, "advance", false);
     const error = this.typing().generatorThrows(generator);
     if (!async && error !== undefined) this.ctx.raise(e, error, "'next'");
+    if (!async && this.typing().holdsRef(yields)) this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
     if (!async) return { type: this.ctx.tables().typing.nextResult(yields, this.ctx.typing().generatorReturns(generator)), what: "'next'" };
     const g = recOf(this.typing(), generator);
     const concrete = g !== undefined && g.kind === "param" && g.concrete !== undefined ? g.concrete : generator;

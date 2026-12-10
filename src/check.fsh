@@ -4213,7 +4213,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     if (generatorType !== undefined && this.state.declared !== undefined && this.state.yielded === undefined) throw catalogued("E0606", this.f().async === true ? "check.asyncGeneratorReturnType" : "check.generatorReturnType", [this.state.generatorName], this.f().returnType!.start, this.f().returnType!.end);
     if (this.state.generatorType !== undefined) this.state.declared = undefined;
     const yielded = this.state.yielded;
-    if (yielded !== undefined && this.cx.tables.typing.holdsRef(yielded)) throw unsupported("unsupported.generatorsYieldingReferences", this.f().returnType!);
+    if (yielded !== undefined && this.f().async === true && this.cx.tables.typing.holdsRef(yielded)) throw unsupported("unsupported.generatorsYieldingReferences", this.f().returnType!);
     const futureMade = this.f().async === true && this.f().generator !== true;
     if (futureMade && this.instance().future === undefined) {
       const symbol = this.instance().symbol;

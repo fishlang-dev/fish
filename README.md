@@ -125,7 +125,10 @@ cd hello
 fishc run             # prints: Hello from hello!
 ```
 
-`fishc new` writes `fish.toml` and `src/main.fsh`. A program starts at `main`:
+`fishc new` writes `fish.toml` and `src/main.fsh`. `fishc init` makes a package in the directory
+it runs in; beside a `package.json` it takes that package's name and version, and notes each
+dependency in `fish.toml` with what replaces it in Fish, listing those with no counterpart. A
+program starts at `main`:
 
 ```ts
 function main() {
