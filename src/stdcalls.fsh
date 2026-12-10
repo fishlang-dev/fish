@@ -5,7 +5,8 @@ import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
 import { docsPage } from "./apidocs.fsh";
-import { infoOf, openapiOf } from "./openapi.fsh";
+import { infoOf, openapiOf, toolSchemaOf } from "./openapi.fsh";
+import { stdModuleAt } from "./program.fsh";
 import { integerInfo, SLEEP, type ArrayType, type DynType, type FutureType, type GeneratorType, type SharedType, type ClassType, type Integer, type ObjectType, type UnionType, type VariantType, isNumeric, type RefType, type Type } from "./typing.fsh";
 import { isArray, isDyn, printStream } from "./context.fsh";
 import { type CodegenHost, Emitted, FARG, UNWINDS, Hooks, PAIR, Placed, brief, crossed, crossing, exprKey, onPath, placeName, pointerSymbol, quoted, shortened } from "./emit.fsh";
@@ -374,6 +375,10 @@ export class StdCalls<H extends CodegenHost> {
       return this.host.text(docsPage(openapiOf(this.host.tables, info.title, info.version).document));
     }
     const target = this.host.callOf(e);
+    // std:mcp's tool schemas: the JSON Schema of the type argument, written while compiling.
+    const calledAt = target !== undefined ? this.host.bodyAt(target).start : undefined;
+    if (calledAt !== undefined && stdModuleAt(this.host.tables.files, calledAt) === "std:mcp" && this.host.bodyAt(target!).name.replace(/-fsh\d+$/, "") === "__mcpSchema")
+      return this.host.text(toolSchemaOf(this.host.tables.typing, this.host.inst(target!).bindings.get("T")!));
     const pair = (target !== undefined ? this.host.pairOf(e.callee) : undefined);
     if (pair !== undefined && target !== undefined) {
       const [both, env, code] = [this.host.temp(), this.host.temp(), this.host.temp()];

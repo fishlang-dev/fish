@@ -46,6 +46,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["eventsource", "@microsoft/fetch-event-source"], IN_STD("the EventSource global"));
   add(m, ["ipaddr.js", "ip-address", "ip-cidr", "is-ip", "cidr-tools"], IN_STD("std:net's IpAddr, SocketAddr, CidrRange and isIP"));
   add(m, ["json-rpc-2.0", "jayson"], IN_STD("std:jsonrpc's RpcServer and RpcClient"));
+  add(m, ["@modelcontextprotocol/sdk", "fastmcp"], IN_STD("std:mcp's McpServer, its tools' schemas written from their types"));
   add(m, ["simple-oauth2", "arctic"], IN_STD("std:oauth's OAuthClient, with PKCE and GitHub and Google presets"));
   m.set("openid-client", IN_STD("std:oauth's discover and verifyIdToken, over its OAuthClient"));
   add(m, ["@simplewebauthn/server", "fido2-lib"], IN_STD("std:webauthn's registrationOptions, verifyRegistration and verifyAuthentication, with 'none' attestation"));
