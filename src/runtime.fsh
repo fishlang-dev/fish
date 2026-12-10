@@ -155,6 +155,7 @@ export const RUNTIME = [
   "declare ptr @fsh_rt_semaphore_try_acquire(ptr)",
   "declare void @fsh_rt_permit_drop(ptr)",
   "declare ptr @fsh_rt_channel_new(i64, i64, ptr)",
+  "declare i64 @fsh_rt_channel_inspect(ptr, i32)",
   "declare void @fsh_rt_channel_release(ptr)",
   "declare i32 @fsh_rt_channel_send(ptr, ptr, ptr, ptr)",
   "declare i32 @fsh_rt_channel_receive(ptr, ptr, ptr, ptr)",

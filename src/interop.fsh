@@ -2099,8 +2099,9 @@ export class Interop<C extends Context> {
     return found;
   }
 
-  // `c.signal` on a controller, another handle to its signal, and `signal.aborted`, whether
-  // its controller has aborted: values computed by the runtime, not fields.
+  // `c.signal` on a controller, another handle to its signal, `signal.aborted`, whether
+  // its controller has aborted, and a channel's `length`, `capacity` and `isClosed`: values
+  // computed by the runtime, not fields.
   /** @throws {CompileError} */
   blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): Type {
     if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsThroughNamedValues", e, [this.typing().rec(t).which]);
@@ -2111,6 +2112,8 @@ export class Interop<C extends Context> {
     if (this.typing().rec(t).which === "AbortSignal" && e.name === "reason") return this.ctx.tables().typing.unionType(["string", "null"]);
     if (this.typing().rec(t).which === "TaskGroup" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if ((this.typing().rec(t).which === "TcpListener" || this.typing().rec(t).which === "UdpSocket") && e.name === "port") return "i64";
+    if (this.typing().rec(t).which === "Channel" && (e.name === "length" || e.name === "capacity")) return "i64";
+    if (this.typing().rec(t).which === "Channel" && e.name === "isClosed") return "boolean";
     throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(t), ""], e.start, e.end);
   }
 

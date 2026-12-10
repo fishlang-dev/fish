@@ -238,7 +238,8 @@ export class Cells<H extends CodegenHost> {
     return made;
   }
 
-  // `c.signal`, another handle to a controller's signal, and `signal.aborted`.
+  // `c.signal`, another handle to a controller's signal, `signal.aborted`, and a channel's
+  // `length`, `capacity` and `isClosed`.
   blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
     const holder = this.host.cur().types.get(e.object)!;
     const handle = this.host.isRef(holder) ? this.host.temp() : this.host.value(e.object, false);
@@ -260,6 +261,14 @@ export class Cells<H extends CodegenHost> {
       const port = this.host.temp();
       this.host.emit(`${port} = call i64 @fsh_rt_tcp_port(ptr ${handle})`);
       return port;
+    }
+    if (e.name === "length" || e.name === "capacity" || e.name === "isClosed") {
+      const got = this.host.temp();
+      this.host.emit(`${got} = call i64 @fsh_rt_channel_inspect(ptr ${handle}, i32 ${["length", "capacity", "isClosed"].indexOf(e.name)})`);
+      if (e.name !== "isClosed") return got;
+      const closed = this.host.temp();
+      this.host.emit(`${closed} = icmp ne i64 ${got}, 0`);
+      return closed;
     }
     if (e.name === "reason") {
       const [raw, none, made] = [this.host.temp(), this.host.temp(), this.host.temp()];
