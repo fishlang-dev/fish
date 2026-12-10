@@ -581,7 +581,8 @@ async function main(): Promise<void> throws IoError | AbortError {
 // expect: no location: 302 false http://127.0.0.1:PORT/nowhere none
 // expect: loop: can't fetch 'http://127.0.0.1:PORT/loop': it redirected more than 20 times
 // expect: ftp: can't fetch 'ftp://example.test/': only http: and https: URLs are supported
-// expect: request: 302 false
+// expect: request: 302 false basic false
+// expect: read: true
 // expect: 307 stream: can't fetch 'http://127.0.0.1:PORT/307': it redirected with a 307, and its streamed body can't be sent again
 // expect: 303 stream: 200 true http://127.0.0.1:PORT/b GET http://127.0.0.1:PORT/b body= type=- auth=-
 // Redirects followed to the end, res.redirected and res.url saying so: a 301 or 302 to a POST and
@@ -656,7 +657,9 @@ async function main(): Promise<void> throws IoError | AbortError {
   await show("ftp", base + "/ftp", {}, port);
   const req = new Request(base + "/a", { redirect: "manual" });
   const kept = await fetch(req);
-  console.log("request: " + String(kept.status) + " " + String(kept.redirected));
+  console.log("request: " + String(kept.status) + " " + String(kept.redirected) + " " + kept.type + " " + String(kept.bodyUsed));
+  await kept.text();
+  console.log("read: " + String(kept.bodyUsed));
   await show("307 stream", base + "/307", { method: "POST", body: ReadableStream.from(chunks()) }, port);
   await show("303 stream", base + "/303", { method: "POST", body: ReadableStream.from(chunks()) }, port);
 }
