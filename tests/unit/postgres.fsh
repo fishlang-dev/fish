@@ -322,6 +322,41 @@ function real(): string {
 
 type Item = { id: i64; name: string; price: string; tags: Json; note: string | null; small: i16; made: string };
 type Count = { n: i64 };
+type Copied = { id: i64; name: string; note: string | null; ok: boolean; tags: Json; extra?: string };
+type CopiedBack = { id: i64; name: string; note: string | null; ok: boolean; tags: Json; extra: string | null };
+
+// Rows into a table through COPY FROM STDIN and back out through COPY TO STDOUT, a break leaving
+// the loop early, and a copy the server refuses, each followed by a statement on the pool.
+async function copied(pool: Pool): Promise<void> throws IoError | AbortError | TypeError | PostgresError | RowError | JsonError {
+  await pool.exec("create table copied (id int8 primary key, name text not null, note text, ok bool, tags jsonb, extra text default 'dflt')");
+  let rows: Copied[] = [
+    { id: 1, name: "tab\\there \\"q\\" back\\\\slash\\nnew", note: null, ok: true, tags: JSON.parse("[1, \\"a\\\\nb\\"]") },
+    { id: 2, name: "ünï €", note: "n", ok: false, tags: JSON.parse("{\\"x\\": true}"), extra: "e" },
+  ];
+  for (let i: i64 = 3; i <= 3000; i++) rows.push({ id: i, name: "row " + String(i), note: null, ok: true, tags: null });
+  console.log("copied", await pool.copyFrom("copied", rows));
+  let seen: i64 = 0;
+  for await (const r of pool.copyTo<CopiedBack>("select * from copied order by id")) {
+    seen++;
+    if (r.id <= 2) console.log(r.id, JSON.stringify(r.name), r.note, r.ok, JSON.stringify(r.tags), r.extra);
+  }
+  console.log("seen", seen);
+  for await (const r of pool.copyTo<CopiedBack>("select * from copied order by id")) {
+    if (r.id === 3) break;
+  }
+  try {
+    await pool.copyFrom("missing", rows);
+  } catch (e) {
+    if (e instanceof PostgresError) console.log("PostgresError", e.code, e.message);
+  }
+  try {
+    for await (const r of pool.copyTo<Count>("select 1 / (id - 2000) as n from copied order by id")) seen += r.n;
+  } catch (e) {
+    if (e instanceof PostgresError) console.log("PostgresError", e.code, e.message);
+  }
+  const count = await pool.queryOne<Count>("select count(*) as n from copied");
+  if (count !== null) console.log("count", count.n);
+}
 
 async function slow(pool: Pool, i: i64): Promise<i64> {
   try {
@@ -333,8 +368,12 @@ async function slow(pool: Pool, i: i64): Promise<i64> {
   }
 }
 
-async function main(): Promise<void> throws IoError | AbortError | TypeError | PostgresError | RowError {
+async function main(): Promise<void> throws IoError | AbortError | TypeError | PostgresError | RowError | JsonError {
   const pool = await Pool.connect(process.argv[2]);
+  if (process.argv[3] === "copy") {
+    await copied(pool);
+    return;
+  }
   if (process.argv[3] === "tls") {
     const tls = await pool.queryOne<{ ssl: boolean }>("select ssl from pg_stat_ssl where pid = pg_backend_pid()");
     if (tls !== null) console.log("ssl", tls.ssl);
@@ -431,6 +470,21 @@ test("a real Postgres: SCRAM, typed rows, errors, a small pool shared by many ta
     "connections 3",
     "IoError the Postgres server closed the connection",
     "again 1",
+    "",
+  ].join("\n"), "the exit code, stderr and output");
+}, { timeout: 60_000 });
+
+test("a real Postgres: COPY FROM STDIN and TO STDOUT with escapes, nulls, JSON, an omitted field, a break and refusals", () => {
+  const got = againstReal("?max=2", "copy");
+  if (got === "") return;
+  same(got, [
+    "0 copied 3000",
+    '1 "tab\\there \\"q\\" back\\\\slash\\nnew" null true [1,"a\\nb"] null',
+    '2 "ünï €" n false {"x":true} e',
+    "seen 3000",
+    'PostgresError 42P01 relation "missing" does not exist',
+    "PostgresError 22012 division by zero",
+    "count 3000",
     "",
   ].join("\n"), "the exit code, stderr and output");
 }, { timeout: 60_000 });

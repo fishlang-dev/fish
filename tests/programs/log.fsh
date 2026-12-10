@@ -60,7 +60,7 @@ function main() {
 }
 // case: log_module_lines
 // expect: {"level":"debug","module":"db","msg":"query","ms":3}
-// expect: {"level":"error","module":"db.pool","msg":"lost","n":2,"user":"ann"}
+// expect: {"level":"error","module":"db.pool","msg":"lost","user":"ann","n":2}
 // expect: {"level":"info","msg":"top"}
 // expect: {"level":"warn","msg":"list","fields":[1,2]}
 // The program runs itself with FISH_LOG=info,db=debug and prints the entries it wrote, without

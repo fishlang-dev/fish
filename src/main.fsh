@@ -51,7 +51,7 @@ import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQ
 import { Index } from "./navigate.fsh";
 import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
-import { git } from "./git.fsh";
+import { firstLine, git } from "./git.fsh";
 import { createHash } from "node:crypto";
 import { directive, fix, migrations, type Hit, type Imported, type TsOptions } from "./migrate.fsh";
 import { tsOptions } from "./tsconfig.fsh";
@@ -112,6 +112,7 @@ import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries
 import { portableErrors } from "./portable.fsh";
 import { astDump, typesDump } from "./dumps.fsh";
 import { fileAt } from "./program.fsh";
+import { changesJson, changesText, ownershipChanges, ownershipOf, type Owned } from "./ownerdiff.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
 import { checkPath, compilerDigest, outputKey, readCheck, readOutput, readWarnings, writeOutput, type Output } from "./checkcache.fsh";
@@ -3687,6 +3688,50 @@ function explainFile(file: string, only: string | undefined, lines: string | und
   return process.exit(0);
 }
 
+// `fishc ownership-diff`: the entry `named` (or the package's) checked as it is at each of two
+// revisions, each checked out apart under the temporary directory, and what changed in its
+// ownership printed. Either revision failing to check is printed as `fishc check` prints it.
+/** @throws {Error | IoError} */
+function ownershipDiff(base: string, head: string, named: string | undefined, json: boolean): never {
+  const entry = resolve(entryOf(named, "ownership-diff"));
+  if (!existsSync(entry)) fail(`fishc ownership-diff: there's no '${entry}' to check; give the program's .fsh file`);
+  const top = git(dirname(entry), "rev-parse", "--show-toplevel");
+  if (top.exitCode !== 0) fail(`fishc ownership-diff: '${entry}' isn't in a git repository; it compares two of a repository's commits`);
+  const root = realpathSync(new TextDecoder().decode(top.stdout).trim());
+  const within = relative(root, realpathSync(entry));
+  let seen: Map<string, Owned>[] = [];
+  for (const rev of [base, head]) {
+    const dir = mkdtempSync(join(tmpdir(), "fishc-ownership-"));
+    const added = git(root, "worktree", "add", "--detach", "--quiet", dir, `${rev}^{commit}`);
+    let failed: string | undefined = undefined;
+    if (added.exitCode !== 0) failed = `fishc ownership-diff: can't check out '${rev}': ${firstLine(new TextDecoder().decode(added.stderr))}`;
+    else {
+      const file = join(dir, within);
+      try {
+        if (!existsSync(file)) failed = `fishc ownership-diff: '${within}' isn't in '${rev}'`;
+        else {
+          let session = sessionWith(false, false, true);
+          session.borrows = [];
+          let looked: string[] = [];
+          seen.push(ownershipOf(new Queries(file, undefined, new Map<string, string>()).checked(session, looked, undefined)));
+        }
+      } catch (e) {
+        if (e instanceof CompileError) failed = `fishc ownership-diff: '${rev}' doesn't check:\n${formatError(e, within, readFileSync(file, "utf8"), "error", false)}`;
+        else failed = `fishc ownership-diff: checking '${rev}' failed: ${(e as { message: string }).message}`;
+      }
+    }
+    git(root, "worktree", "remove", "--force", dir);
+    rmSync(dir, { recursive: true, force: true });
+    if (failed !== undefined) {
+      console.error(failed!);
+      process.exit(1);
+    }
+  }
+  const changes = ownershipChanges(seen[0]!, seen[1]!);
+  console.log(json ? changesJson(changes, base, head) : changesText(changes, base, head));
+  return process.exit(0);
+}
+
 // `fishc bind c`: a header's bindings written to `out`, or printed, and what was left out listed
 // on stderr.
 function bindFile(header: string, out: string | undefined, flags: string[]): never {
@@ -5353,6 +5398,10 @@ async function main(): Promise<void> {
     if (values.fn !== undefined && values.line !== undefined) fail("fishc explain-borrows: give '--fn' or '--line', not both");
     if (values.json === true && values.html === true) fail("fishc explain-borrows: give '--json' or '--html', not both");
     explainFile(named!, values.fn, values.line, values.json === true ? "json" : values.html === true ? "html" : "text");
+  }
+  if (command === "ownership-diff") {
+    if (positionals.length < 3 || positionals.length > 4 || flags.some((k) => k !== "panic" && k !== "json")) fail(usageOf("ownership-diff"));
+    ownershipDiff(positionals[1]!, positionals[2]!, positionals.length > 3 ? positionals[3] : undefined, values.json === true);
   }
   if (command === "proxy") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "fallback" && k !== "shadow") || values.panic !== "unwind" || values.fallback === undefined) fail(usageOf("proxy"));

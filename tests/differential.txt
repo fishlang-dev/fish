@@ -1,9 +1,8 @@
 # Programs that are valid TypeScript and print something else under Bun, each under why.
 # scripts/differential.fsh reads this file; its head states the rules.
 #
-# A program was placed by the first line it prints differently, not by reading it through, so a
-# reason may be wrong for a program under it. The last group holds those no reason was clear for,
-# which is where a real difference in fishc would be hiding.
+# A program is placed by the first line it prints differently. A difference that is a bug in fishc
+# is fixed, not listed here.
 
 ## an empty Option prints as null, where JavaScript prints undefined
 array.fsh > array_at
@@ -60,10 +59,13 @@ dispose.fsh > dispose_temporary
 ## the program catches an error and prints it, and under Bun the error is that a name only Fish has is missing
 async.fsh > async_task_panic_all_joins
 async.fsh > async_task_panic_chained
+async.fsh > async_task_panic_long_reason
 base64.fsh > base64_decode_errors
 base64.fsh > base64_last_chunk
 base64.fsh > base64_url_strict
 http.fsh > http_bad_options
+taskgroup.fsh > taskgroup_body_error
+tcp.fsh > tcp_error_fields
 
 ## the program prints its own file's name, which is main.ts under Bun
 import_meta.fsh > import_meta_keys
@@ -82,6 +84,7 @@ object_keys.fsh > object_keys_nested
 spread.fsh > spread_arrays
 tuple.fsh > tuple_optional_write
 tuple.fsh > tuple_readonly
+typed_arrays.fsh > typed_array_subarray_reads
 
 ## a Mut reference writes through to what it borrows, where JavaScript rebinds a name or changes a copy
 narrowing.fsh > narrowing_lent_as_member
@@ -105,6 +108,7 @@ math.fsh > parse_like_javascript
 math.fsh > to_fixed
 tuple.fsh > tuple_basics
 tuple.fsh > tuple_destructure
+unknown_type.fsh > unknown_type_compare_integers
 unknown_type.fsh > unknown_type_exact_integer
 
 ## === compares values, so two objects holding the same fields are equal
@@ -127,49 +131,74 @@ error.fsh > error_name_after_super
 error.fsh > error_null_cause
 typed_arrays.fsh > typed_array_long
 
-## not yet sorted: Bun and fishc disagree and nobody has read the program to say which is meant
-array.fsh > array_concat_literals
-array.fsh > array_sort
-async.fsh > async_reassign_promise
-async.fsh > async_task_panic_long_reason
-async_generator.fsh > for_await_borrowed_generator
+## null and undefined are one empty value, so a check, a default or a typeof meant for one meets the other
 bun.fsh > bun_global_values
 bun.fsh > bun_imports
-callback_shared.fsh > callback_shared_async_closures_called_for_a_future
 destructure.fsh > destructure_declarations
 destructure.fsh > destructuring_assignment_generic_default
-enum.fsh > enum_computed_calls
-extend_map.fsh > extend_map
-extend_map.fsh > extend_map_chain
 generic_unions.fsh > generic_unions_option_argument
-http.fsh > http_response_clone
-http.fsh > http_sync_main
-index_signatures.fsh > index_signatures_order
+json.fsh > json_kind_narrowing
+print.fsh > required_keeps_undefined
+process.fsh > process_named_values
+regex.fsh > regex_exec
+unknown_type.fsh > unknown_type_typeof
+
+## a Map is JSON's object: an untyped JSON.parse gives Maps and JSON.stringify writes a Map's entries, where JavaScript gives plain objects and writes a Map as {}
 json.fsh > json_dynamic
 json.fsh > json_dynamic_map_annotations
 json.fsh > json_dynamic_narrowed_places
 json.fsh > json_dynamic_scalars_and_compare
-json.fsh > json_kind_narrowing
-json.fsh > json_parse_statement
 json.fsh > json_stringify_map
+
+## a Promise is lazy: an async call runs when it is awaited, so one never awaited never runs, where JavaScript starts it at once
+async.fsh > async_reassign_promise
+callback_shared.fsh > callback_shared_async_closures_called_for_a_future
+
+## Math's functions are correctly rounded, where Bun's can give a neighbouring double
 math.fsh > math_correctly_rounded
 math.fsh > math_float
-math.fsh > math_pow_js
 math.fsh > math_release
-math.fsh > parse_lone_sign
-object.fsh > object_spread_private
-print.fsh > required_keeps_undefined
-process.fsh > process_env_entries
-process.fsh > process_named_values
-process.fsh > process_stream_is_tty
-readable_stream.fsh > readable_stream_pipe_aborts_on_error
-regex.fsh > regex_exec
-taskgroup.fsh > taskgroup_body_error
-tcp.fsh > tcp_error_fields
-tuple.fsh > tuple_generic
+
+## a typed array or ArrayBuffer is an array of its element type, so an array literal makes one, where JavaScript's array literal stays a plain Array
 typed_arrays.fsh > typed_array_members
-typed_arrays.fsh > typed_array_subarray_reads
 typed_arrays.fsh > typed_array_usize_positions
-unknown_type.fsh > unknown_type_compare_integers
-unknown_type.fsh > unknown_type_typeof
-url.fsh > url_international_domain
+
+## Bun departs from the WHATWG standard here, which fishc follows as Node does
+http.fsh > http_sync_main
+readable_stream.fsh > readable_stream_pipe_aborts_on_error
+
+## sort() orders numbers by value, where JavaScript compares them as strings
+array.fsh > array_sort
+
+## a for await loop over a borrowed generator leaves it open when it breaks, where JavaScript closes it
+async_generator.fsh > for_await_borrowed_generator
+
+## an enum member after a computed one counts on from it, where TypeScript asks for an initializer and Bun leaves it undefined
+enum.fsh > enum_computed_calls
+
+## a Map's or Set's keys() and values() give arrays, where JavaScript gives iterators
+extend_map.fsh > extend_map
+
+## a class's field initializers run before its base's constructor, so what a method the base calls does to them stays, where JavaScript runs them after super() returns
+extend_map.fsh > extend_map_chain
+
+## std's bodies read as bytes give u8[], where the web's give a Uint8Array
+http.fsh > http_response_clone
+
+## an object has no prototype, so __proto__ is an ordinary key
+index_signatures.fsh > index_signatures_order
+
+## JSON.parse's errors are worded as V8 worded them before Node 20, where Bun's are JavaScriptCore's
+json.fsh > json_parse_statement
+
+## an f32 computes in f32 and prints f32's shortest digits, where JavaScript computes in f64
+math.fsh > math_pow_js
+
+## Number(text) is null when the text isn't a number, where JavaScript gives NaN
+math.fsh > parse_lone_sign
+
+## a private field is private when the program runs, so a spread leaves it out, where TypeScript's private is only checked
+object.fsh > object_spread_private
+
+## isTTY is false when a stream isn't a terminal, where Node and Bun leave it undefined
+process.fsh > process_stream_is_tty
