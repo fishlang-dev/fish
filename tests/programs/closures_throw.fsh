@@ -311,11 +311,6 @@ async function main() {
 function g(f: <T>(x: T) => T throws string) {}
 function main() {}
 // error: generic function types that throw are not supported yet
-// case: closures_throw_promise
-// A function type giving a Promise throws at the await, not at the call.
-function g(f: () => Promise<i64> throws string) {}
-function main() {}
-// error: function types giving a Promise that throw are not supported yet
 // case: closures_throw_forward
 // A throwing callable passes on to a function type that throws more, and a stored one to a parameter.
 function inner(f: (x: i64) => i64 throws string | boolean, x: i64): i64 throws string | boolean { return f(x) }
@@ -511,7 +506,7 @@ function main() {
 // case: closures_throw_named_array_callback
 // A declared function that throws, given to an array method, raises its error at the method call.
 function half(n: i64): i64 throws string {
-  return n % 2 === 0 ? n / 2 : throw "odd " + String(n)
+  return n % 2 === 0 ? n / 2 : throw ("odd " + String(n))
 }
 function main() {
   try {

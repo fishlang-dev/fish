@@ -75,6 +75,6 @@ function main() {
   h = (n) => n + 4;
   if (typeof h === "function") console.log(h(1));
   h = "plain";
-  if (typeof h === "function") console.log(h(1));
+  if (typeof h === "function") console.log("function");
   else console.log(h);
 }

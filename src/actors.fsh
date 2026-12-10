@@ -161,7 +161,8 @@ function handleClass(compilation: Mut<Compilation>, d: Ref<Stmt>, at: Ref<Expr>,
 }`;
   let made = parse(text, compilation.ids);
   if (made.length !== 1 || made[0]!.kind !== "class") throw new Error("internal error: an actor's handle didn't parse");
-  made[0] = respanStmt(made.shift()!, { start: at.start, end: at.end });
+  const whole = made.shift()!;
+  made.push(respanStmt(whole, { start: at.start, end: at.end }));
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: made }, (n) => {
     if (n.of === "expr" && n.node.kind === "ident" && n.node.name === STATE) rewrites.replace(n.node, { ...n.node, name: stateName });

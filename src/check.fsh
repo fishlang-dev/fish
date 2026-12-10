@@ -4758,6 +4758,11 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   }
 
   /** @throws {CompileError} */
+  writtenParamType(this: Mut<this>, f: BodyId, i: usize): Type {
+    return this.cx.paramTypeIn(f, new Map<string, Type>(), i);
+  }
+
+  /** @throws {CompileError} */
   callbackType(this: Mut<this>, fId: BodyId, typeArgs: Ref<TypeNode[]>, argTypes: (Type | undefined)[], i: usize, at: Ref<Span>): FunctionType | undefined {
     const f = cloneSignature(this.cx.tables.arenas.bodyOf(fId));
     return this.cx.instancing().callbackType(f, typeArgs, argTypes, i, at);
@@ -4822,6 +4827,18 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
     return after;
   }
 
+  // A closure that never gives a value, as one that only throws, gives what the function type it is
+  // given as returns, or its Promise gives, as TypeScript's 'never' fits any return type.
+  private neverGives(this: Mut<this>): Type | undefined {
+    const expected = this.f().closure?.expected;
+    if (expected === undefined || this.cx.tables.typing.rec(expected).generic !== undefined) return undefined;
+    if (!alwaysReturns(this.f().body, this.cx.broken, this.cx.continued, this.cx.exhaustive)) return undefined;
+    const returns = this.cx.tables.typing.rec(expected).returns;
+    const gives = this.state.future !== undefined ? this.cx.tables.typing.promiseElement(returns) : returns;
+    // What a call is still inferring stays the closure's to decide.
+    return gives === undefined || this.cx.tables.typing.holdsPart(gives, (u) => this.cx.tables.typing.kindOf(u) === "param") ? undefined : gives;
+  }
+
   /** @throws {CompileError} */
   check(this: Mut<this>) {
     const topId = this.f().id;
@@ -4864,7 +4881,7 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
       if (receiver !== undefined && !receiver.constructor) r.params.unshift(receiverField(this.cx.tables.typing, receiver, layConcrete));
       this.cx.tables.typing.setRec(generatorType, r);
     }
-    const gives = this.state.declared ?? this.state.inferred ?? "void";
+    const gives = this.state.declared ?? this.state.inferred ?? this.neverGives() ?? "void";
     // A closure's signature and an async result are kept as written, so a pattern in one would
     // reach the binary.
     if (this.cx.tables.typing.holdsPattern(gives) && (this.state.future !== undefined || this.f().closure !== undefined)) throw unsupported(this.state.future !== undefined ? "unsupported.templateLiteralPatternTypesInAsyncResults" : "unsupported.templateLiteralPatternTypesInClosureResults", this.returnSpan());

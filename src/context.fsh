@@ -378,6 +378,9 @@ export interface Context {
   // The bounds of a body's implicit type parameters, by parameter index.
   /** @throws {CompileError} */
   implicitOf(this: Mut<this>, f: BodyId): Map<usize, Bound>;
+  // A parameter's type as written, read in its function's own sight and with no type parameters.
+  /** @throws {CompileError} */
+  writtenParamType(this: Mut<this>, f: BodyId, i: usize): Type;
   // The type an arrow argument of a generic body is checked against, once the others are known.
   /** @throws {CompileError} */
   callbackType(this: Mut<this>, f: BodyId, typeArgs: Ref<TypeNode[]>, argTypes: (Type | undefined)[], i: usize, at: Ref<Span>): FunctionType | undefined;
@@ -635,6 +638,9 @@ export class ExpressionsState {
   wanted = new NodeMap<Expr, Type>();
   // The T a `new Promise` or `Promise.resolve` is awaited where a T is wanted for.
   awaitedAs = new NodeMap<Expr, Type>();
+  // What the Promise of a function-typed parameter's call throws when awaited, as its type says,
+  // though the closure an instance was given may throw less.
+  promisedThrows = new NodeMap<Expr, Type>();
   // The pairs of JS shapes being compared, each taken to fit while it is.
   comparing = new TypeMap<Type, TypeSet<Type>>();
   // The pairs `passesJs` is comparing, by their ids, which a type referring to itself meets again.
