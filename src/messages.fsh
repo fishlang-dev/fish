@@ -1465,6 +1465,7 @@ export const ENGLISH: Record<string, string> = {
   "generics.predicateType": "a type predicate's type must be assignable to its parameter's type, and '{0}' isn't a '{1}'",
   "generics.readOnlyLent": "'{0}' is read-only here, but '{1}' takes it mutably as '{2}', which could change it",
   "generics.setterInterface": "a setter's parameter can't have the interface type '{0}'",
+  "generics.weakKey": "'{0}' finds its entries by their key's identity and lets each go with its key, so its key is an Rc: write 'Rc<{1}>' in place of '{1}'",
   "registry.cStructField": "a '@c' struct's field can't be a '{0}'; C structs hold numbers, booleans, raw pointers, fixed-size arrays of those and other '@c' structs",
   "registry.cannotFindClass": "cannot find class '{0}'{1}",
   "registry.copyBase": "'derive(Copy)' needs the base class to copy, and '{0}' doesn't; derive 'Copy' on it too",
