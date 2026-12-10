@@ -275,6 +275,15 @@ export class Library<C extends Context> {
       const made = this.expecting().become(e, call);
       return this.receivers().callMade(made);
     }
+    // `toString()` is `join()`: the elements joined with commas, as JavaScript writes an array.
+    if (callee.name === "toString" && typed !== "Buffer") {
+      if (e.args.length > 0) throw catalogued("E0504", "expr.noArgs", [callee.name], e.start, e.end);
+      const join: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: cloneExpr(callee.object), name: "join", optional: false, start: callee.start, end: callee.end };
+      const none: Expr[] = [];
+      const joined: Expr = { ...e, callee: join, args: none };
+      const made = this.ctx.tables().rewrites.replace(e, joined);
+      return this.receivers().callMade(made);
+    }
     if (!ARRAY_METHODS.has(callee.name)) throw catalogued("E0502", "expr.arrayNoMethod", [callee.name, didYouMean(callee.name, [...ARRAY_METHODS])], callee.start, callee.end);
     if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfReferences", callee, [callee.name]);
     // Any other method would hand out a second copy of a mutable reference the array keeps.
