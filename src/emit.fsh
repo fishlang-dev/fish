@@ -56,6 +56,7 @@ export interface CodegenHost extends PrintHost {
   self: ClassType | undefined;
   captured: Map<LocalId, string>;
   known: NodeMap<Expr, string>;
+  recording: Map<usize, Recording>;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
   exits: NodeMap<Stmt, { exit: string; next?: string; depth: usize; }>;
@@ -939,6 +940,10 @@ export type Emission = { allocas: string[]; body: string[]; temps: usize; labels
 export type Scope = { transient: boolean; held: { slot: string; type: Type }[] };
 
 // A cleanup block landing pads share, and the slot each stores what it caught to.
+// Where a part of an assertion's condition keeps its value for the assertion's failure, and the
+// flag saying it ran.
+export type Recording = { slot: string; ran: string; type: Type };
+
 export type Pad = { label: string; caught: string };
 
 // A `finally` region being emitted: the block its `finally` starts, the slot naming the way
