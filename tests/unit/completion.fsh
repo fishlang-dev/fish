@@ -1,7 +1,7 @@
 // Name completion's pure parts: the names in scope at a word, a file's exports, and the edit
 // importing a name.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { exportsIn, importEdit, Importable, offered } from "../../src/completion.fsh";
 import type { Ids } from "../../src/ids.fsh";
 import { parse, type Stmt } from "../../src/parser.fsh";

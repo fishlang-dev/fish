@@ -708,7 +708,7 @@ class Walkgen {
     const walk = [
       `// Generated from the parser's AST types by \`fishc run scripts/walkgen.fsh\`; a test fails when it is stale.`,
       `// Visits each node a node holds, tagged, in the order its type lists the fields.`,
-      `import assert from "node:assert";`,
+      `import assert from "std:assert";`,
       `import type { ${this.importsOf(both).join(", ")} } from "./parser.fsh";`,
       ``,
       ...visitor,

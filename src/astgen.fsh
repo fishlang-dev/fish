@@ -1,5 +1,5 @@
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { type CompileError } from "./diag.fsh";
 import { parse, type Expr, type TypeMember, type TypeNode } from "./parser.fsh";
 

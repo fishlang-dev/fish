@@ -1,8 +1,9 @@
+import { spawnSync } from "std:child_process";
 import type { Tables } from "./compilation.fsh";
 import { bodyOf, type Body } from "./arenas.fsh";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { createHash } from "std:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import type { InstanceId } from "./arenas.fsh";
 import type { Checked } from "./check.fsh";
 import type { Type, RustClass } from "./typing.fsh";
@@ -93,11 +94,11 @@ function settledBuild(cargo: string, dir: string, offline: boolean): { lib: stri
 // `offline` keeps cargo to the crates it has already downloaded.
 /** @throws {Error | IoError | JsonError} */
 function cargoBuild(cargo: string, dir: string, offline: boolean): { lib: string; links?: string[] } {
-  let args = [cargo, "rustc", "--release", "--lib", "--message-format=json-render-diagnostics", "--manifest-path", join(dir, "Cargo.toml"), "--target-dir", join(dir, "target")];
+  let args = ["rustc", "--release", "--lib", "--message-format=json-render-diagnostics", "--manifest-path", join(dir, "Cargo.toml"), "--target-dir", join(dir, "target")];
   if (offline) args.push("--offline");
-  const run = Bun.spawnSync([...args, "--", "--print", "native-static-libs"], { stdout: "pipe", stderr: "pipe" });
+  const run = spawnSync(cargo, [...args, "--", "--print", "native-static-libs"]);
   const stderr = new TextDecoder().decode(run.stderr);
-  if (run.exitCode !== 0) {
+  if (run.status !== 0) {
     const hint = offline ? "\n--offline keeps cargo to the crates it has already downloaded; build once without --offline to fetch the rest" : "";
     throw new Error(`cargo failed building the Rust shim in ${dir}:\n${stderr}${hint}`);
   }

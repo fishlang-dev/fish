@@ -1,8 +1,8 @@
 // `fishc test --mutate`: the mutants found in a file's code, and a package's tests run against them
 // through the native fishc.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { mutantsIn, mutated } from "../../src/mutate.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 

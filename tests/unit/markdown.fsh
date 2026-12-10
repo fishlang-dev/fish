@@ -1,7 +1,7 @@
 // std:markdown against the CommonMark 0.31.2 spec suite: every example rendered with raw HTML
 // allowed, as the spec's examples expect, must give the spec's HTML exactly.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { built, removed, root, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { readFileSync } from "node:fs";

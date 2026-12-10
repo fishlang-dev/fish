@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync } from "std:fs";
+import { dirname, join, relative, resolve } from "std:path";
 import { readPackage, type Versions } from "./deps.fsh";
 import { findTsConfig, readTsConfig } from "./tsconfig.fsh";
 

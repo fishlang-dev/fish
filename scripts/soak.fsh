@@ -11,10 +11,10 @@
 // compare. Deploying the service and publishing the numbers are left to whoever operates it.
 //
 // The fishc is `--fishc`, else FISHC, else `fishc` on PATH.
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { gzipSync, ZlibError } from "node:zlib";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { availableParallelism, tmpdir } from "std:os";
+import { join, resolve } from "std:path";
+import { gzipSync, ZlibError } from "std:zlib";
 import { environment, ran } from "../tests/harness.fsh";
 import { samples, shown, summarize, type Samples } from "./service.fsh";
 

@@ -2,9 +2,9 @@
 // where it was allocated, each program built by the native fishc. The runtime's compile flags are
 // read from what the native fishc hands clang, through a clang on PATH that logs each runtime
 // compile and stops the build there.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, runtimeArgs, same, scratch, text } from "./support.fsh";
 
 // A block only a C call made and nothing frees: the smallest leak Fish lets a program write.

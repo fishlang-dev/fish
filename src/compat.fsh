@@ -1,7 +1,7 @@
 // A package's public API as its lib exports it, and the changes between two versions of it that
 // break code written against the older one.
-import { readFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { readFileSync } from "std:fs";
+import { join, relative, sep } from "std:path";
 import { CompileError } from "./diag.fsh";
 import { lexer } from "./lexer.fsh";
 import { resolveSpecifier } from "./modules.fsh";

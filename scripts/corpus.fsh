@@ -5,9 +5,9 @@
 // so each release's ranking can be kept beside the last; the record also keeps each repo's survey
 // grade, which scripts/leaderboard.fsh shows.
 //   fishc run scripts/corpus.fsh -- [--fishc <path>] [--plan <build-plan.md>] [--json] [--record] [<name>...]
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { cacheDir } from "./stage0.fsh";
 import { checkoutOf, picked, readCorpus, recordText, versionOf, type Graded, type Pin } from "./pinned.fsh";
 

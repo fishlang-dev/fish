@@ -2,8 +2,8 @@
 // then lists what is wrong between the two. tests/unit/spec.fsh fails when a chapter isn't what
 // this writes, so run it after adding or moving a `// spec:` line.
 //   fishc run scripts/speclinks.fsh
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { allTags, chaptersIn, linked, problems } from "./specpages.fsh";
 
 function main(): void throws IoError {

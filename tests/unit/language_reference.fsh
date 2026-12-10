@@ -1,7 +1,7 @@
 // The language reference under docs/reference/ is what scripts/reference.fsh writes from the
 // programs it shows, so a page can't disagree with the program and output the goldens check.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { PAGES, caseLines, exampleText, indexText, pageText, type Example } from "../../scripts/referencepages.fsh";
 import { read, root, same } from "./support.fsh";
 

@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { readFileSync } from "std:fs";
+import { relative } from "std:path";
 import { locate } from "./diag.fsh";
 import { forEachChild, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type Param, type PropertyName, type Stmt, type TypeNode } from "./parser.fsh";

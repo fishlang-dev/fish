@@ -3,7 +3,7 @@
 // builder reading each field; text known while compiling, a string literal or std:comptime's
 // readText of a file, is read now, with the parser std's runs, into a constant of T, a bad document
 // or a value of the wrong type being a compile error.
-import { readFileSync } from "node:fs";
+import { readFileSync } from "std:fs";
 import type { Declarations } from "./compilation.fsh";
 import { nextId, renumberExpr, respanExpr, type Ids } from "./nodes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";

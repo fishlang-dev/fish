@@ -1,8 +1,9 @@
 // `fishc compare`: a TypeScript program run under Bun beside its Fish port, given the same
 // arguments, stdin and environment, and their stdout, stderr and exit codes compared.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 
 // What one run printed and how it ended: an exit code, or the signal that ended it.
 export type Outcome = { stdout: string; stderr: string; exit: string };
@@ -37,9 +38,11 @@ export function comparison(original: Ref<Outcome>, port: Ref<Outcome>): Comparis
 
 /** @throws {IoError} */
 export function outcomeOf(command: string[], input: u8[]): Outcome {
-  const run = Bun.spawnSync(command, { stdin: input });
+  const run = spawnSync(command[0]!, command.slice(1), { input });
+  const failed = run.error;
+  if (failed !== null) throw failed;
   const decoder = new TextDecoder();
-  const exit = run.signalCode !== null ? `signal ${run.signalCode!}` : `${run.exitCode ?? 1}`;
+  const exit = run.signal !== null ? `signal ${run.signal!}` : `${run.status ?? 1}`;
   return { stdout: decoder.decode(run.stdout), stderr: decoder.decode(run.stderr), exit };
 }
 

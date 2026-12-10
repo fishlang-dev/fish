@@ -1,8 +1,9 @@
 // `fishc build --target wasm32-wasip2`: the WIT, entry and C glue generated for a file's component
 // exports and imports, in process, and a component built by the native fishc, composed with a
 // provider of its import and run by wasmtime when wasm-tools, wasmtime and a WASI sysroot are here.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
+import { spawnSync, which } from "std:child_process";
 import { componentOf, importSource, witName, type Component } from "../../src/component.fsh";
 import { parse, type Stmt } from "../../src/parser.fsh";
 import { resolveTarget } from "../../src/target.fsh";
@@ -259,7 +260,7 @@ const PROVIDER = `interface Host {
 
 // Whether a wasm32-wasip2 build, and wasmtime to run one, are both here.
 function ready(): boolean {
-  if (Bun.which("wasmtime") === null) return false;
+  if (which("wasmtime") === null) return false;
   try {
     const _t = resolveTarget("wasm32-wasip2", process.env.FISH_SYSROOT);
     return true;
@@ -269,13 +270,9 @@ function ready(): boolean {
 }
 
 function invoked(dir: string, call: string): string {
-  try {
-    const run = Bun.spawnSync(["wasmtime", "run", "--invoke", call, "composed.wasm"], { cwd: dir });
-    return `${run.exitCode ?? -1} ${new TextDecoder().decode(run.stdout).trim()}`;
-  } catch (e) {
-    assert(false, `can't run wasmtime: ${e.message}`);
-    return "";
-  }
+  const run = spawnSync("wasmtime", ["run", "--invoke", call, "composed.wasm"], { cwd: dir });
+  assert(run.error === null, `can't run wasmtime: ${run.error?.message ?? ""}`);
+  return `${run.status ?? -1} ${new TextDecoder().decode(run.stdout).trim()}`;
 }
 
 test("a component built from Fish runs composed with a Fish provider of its import", () => {
@@ -292,8 +289,8 @@ test("a component built from Fish runs composed with a Fish provider of its impo
     const provided = fishc(dir, ["build", "provider.fsh", "--target", "wasm32-wasip2"]);
     same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
     same(fishc(dir, ["wit", "app.fsh"]).out, made(CALC, "app").wit, "fishc wit");
-    const composed = Bun.spawnSync(["wasm-tools", "compose", "app.wasm", "-d", "provider.wasm", "-o", "composed.wasm"], { cwd: dir });
-    same(`${composed.exitCode ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
+    const composed = spawnSync("wasm-tools", ["compose", "app.wasm", "-d", "provider.wasm", "-o", "composed.wasm"], { cwd: dir });
+    same(`${composed.status ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
     same(invoked(dir, "add(2, 3)"), "0 50", "add");
     same(invoked(dir, 'greet("héllo")'), '0 "hello, héllo!"', "greet");
     same(invoked(dir, 'greet("")'), '0 "hello, !"', "an empty string");
@@ -420,8 +417,8 @@ test("records, lists, options, results, enums and variants cross a composition, 
     same(`${built.code} ${built.err}`, "0 ", "the app build");
     const provided = fishc(join(dir, "other"), ["build", "provider.fsh", "--target", "wasm32-wasip2"]);
     same(`${provided.code} ${provided.err}`, "0 ", "the provider build");
-    const composed = Bun.spawnSync(["wasm-tools", "compose", "app.wasm", "-d", "other/provider.wasm", "-o", "composed.wasm"], { cwd: dir });
-    same(`${composed.exitCode ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
+    const composed = spawnSync("wasm-tools", ["compose", "app.wasm", "-d", "other/provider.wasm", "-o", "composed.wasm"], { cwd: dir });
+    same(`${composed.status ?? -1}`, "0", new TextDecoder().decode(composed.stderr));
     same(invoked(dir, 'move({x: 1, y: 2.5, label: "a"}, 3)'), '0 {x: 4, y: 5, label: "a!"}', "a record");
     same(invoked(dir, 'names([{x: 1, y: 0.0, label: "p"}, {x: 2, y: 0.0, label: "q"}])'), '0 ["p", "q"]', "lists");
     same(invoked(dir, 'find(["a", "b"], "b")'), "0 some(1)", "an option");

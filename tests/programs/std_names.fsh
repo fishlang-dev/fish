@@ -51,3 +51,14 @@ function main() {}
 // error: 'std:path' has no export named 'nope'
 import { nope } from "node:path";
 function main() {}
+// case: std_names_which
+// expect: true true true
+import { which } from "std:child_process";
+function main() {
+  const sh = which("sh");
+  console.log(sh !== null && sh.startsWith("/"), which("no-such-command-x") === null, which("/bin/sh") === "/bin/sh");
+}
+// case: std_names_which_is_std_only
+// error: 'node:child_process' has no export named 'which', which is Fish's own; import it from 'std:child_process'
+import { which } from "node:child_process";
+function main() {}

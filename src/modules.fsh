@@ -1,7 +1,7 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "std:fs";
 import { didYouMean } from "./suggest.fsh";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { basename, dirname, join, relative, resolve } from "std:path";
+import { pathToFileURL } from "std:url";
 import { buildFor, fileEnd, fileStart, scriptSettings, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
 import { dependencyLib, dependencyOf, packageOf, resolvePackages, type Package as FishPackage } from "./dependencies.fsh";
 import { catalogued, CompileError, type Source } from "./diag.fsh";
@@ -14,7 +14,7 @@ import { fishFiles } from "./fmt.fsh";
 import { aliasedSpecifier, i18nSourceOf, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
-import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
+import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_NAME_ONLY, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
 import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
@@ -1524,6 +1524,8 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
             if (sp.alias !== undefined && sp.alias !== "Buffer") throw catalogued("E0907", "modules.bufferGlobal", [], sp.start, sp.end);
             continue;
           }
+          const path = modules[to]!.path;
+          if (!s.module.startsWith("std:") && path.startsWith("std:") && STD_NAME_ONLY.has(`${path.slice(4)}.${sp.name}`)) throw catalogued("E0902", "modules.stdNameOnly", [s.module, sp.name, path], sp.start, sp.end);
           bindIn(l.imports, sp.alias !== undefined ? sp.alias : sp.name, to, sp.name, sp);
         }
       }

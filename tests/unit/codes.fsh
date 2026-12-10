@@ -1,7 +1,7 @@
 // The error codes: every code the compiler raises is in the table, and fishc explain prints each.
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CODES, explain } from "../../src/codes.fsh";
 import { ENGLISH } from "../../src/messages.fsh";
 import { newSession } from "../../src/compilation.fsh";

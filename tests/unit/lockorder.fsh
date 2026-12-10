@@ -1,6 +1,6 @@
 // Lock-order checking is compiled into debug builds only.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { compile, runtimeUnits } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { removed, scratch } from "./support.fsh";

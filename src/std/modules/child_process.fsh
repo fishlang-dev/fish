@@ -1,4 +1,4 @@
-import { spawn as bunSpawn, type FileSink, type Subprocess } from "bun";
+import { spawn as bunSpawn, which as bunWhich, type FileSink, type Subprocess } from "bun";
 
 declare function fsh_rt_signal_name(n: i64): Ptr<u8>;
 declare function write(fd: i32, data: Ptr<u8>, length: usize): isize;
@@ -200,4 +200,10 @@ export function spawn(command: string, args: string[] = [], options: SpawnOption
   const modes: [StdioMode, StdioMode, StdioMode] = typeof stdio === "string" ? [stdio, stdio, stdio] : stdio;
   const child = bunSpawn([command, ...args], { cwd: options.cwd, env: options.env, stdio: modes, detached: options.detached });
   return new ChildProcess(child);
+}
+
+// The executable file a command names, as an absolute path: a path given with a slash, or the
+// first on PATH; null when there is none. Fish's own, so only `std:child_process` exports it.
+export function which(command: string): string | null {
+  return bunWhich(command);
 }

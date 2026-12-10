@@ -2,7 +2,7 @@
 // `build()` run in the comptime interpreter, as macros are, giving the Fish source of the module
 // `build:`. It reads files only through std:comptime, so the package's `[comptime] reads` says
 // what it may read, and what it read keys the check as any comptime read does.
-import { readFileSync } from "node:fs";
+import { readFileSync } from "std:fs";
 import { expanded, sourced } from "./analysis.fsh";
 import { bodyOf, type InstanceId } from "./arenas.fsh";
 import { check, type Checked } from "./check.fsh";

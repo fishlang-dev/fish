@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";

@@ -1,5 +1,5 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import { globMatches } from "./reads.fsh";
 
 // The dependencies a project's package.json names, sorted by what a port to Fish does with them:

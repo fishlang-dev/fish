@@ -2,9 +2,9 @@
 // from offsets must never meet: a `for...of` loop far into a file once took the key of a closure's
 // loan made near its start, losing the closure's borrow. Each program puts the loop where that
 // happened.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { build } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";

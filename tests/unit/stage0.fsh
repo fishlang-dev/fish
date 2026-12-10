@@ -1,8 +1,8 @@
 // Stage 0's digest leaves out what every link makes anew, so two links of the same IR digest alike,
 // and still sees any other byte changing.
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { pinned, stage0Digest, treeOf, unpacked, written } from "../../scripts/stage0.fsh";
 import { fishcPath, removed, root, scratch } from "./support.fsh";
 

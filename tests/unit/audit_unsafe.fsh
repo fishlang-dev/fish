@@ -1,6 +1,6 @@
 // `fishc audit-unsafe` run as the native fishc on packages written to a scratch directory.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishc, removed, scratch } from "./support.fsh";
 
 function write(path: string, contents: string): void {

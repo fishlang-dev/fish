@@ -1,7 +1,7 @@
 // The parser's own AST types read from `src/parser.fsh`, as the generators of the tree walkers
 // and the macro reader read them.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "std:fs";
+import { join } from "std:path";
 import { type CompileError } from "../../src/diag.fsh";
 import { parse, type Expr, type Stmt, type TypeNode } from "../../src/parser.fsh";
 

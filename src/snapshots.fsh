@@ -3,8 +3,8 @@
 // the test's n-th snapshot. Only the runner reads and writes these files; a test reads its stored
 // values from a directory of its own and leaves what it received there, so tests running at once
 // never race on a file.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { basename, dirname, join } from "std:path";
 import type { Test } from "./tests.fsh";
 
 const HEADER = "// Fish Snapshot v1\n";

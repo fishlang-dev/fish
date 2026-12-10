@@ -1,7 +1,7 @@
 // `fishc check --portable`: the forms only Fish has, refused so a package runs under Bun as it
 // compiles natively. Nothing here runs Bun.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { portableIn } from "../../src/portable.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

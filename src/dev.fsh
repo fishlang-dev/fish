@@ -1,5 +1,5 @@
-import { renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { renameSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import type { Subprocess } from "bun";
 import { changed, changes, contentsOf, exited, listening, SETTLE_MS, settled, shown, signalled, snapshot, stopped, watchedFiles, type Signals } from "./watch.fsh";
 

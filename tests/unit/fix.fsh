@@ -1,8 +1,8 @@
 // `fishc fix`: machine-applicable edits on borrow, move, and mutability errors, preferring
 // borrows (`Ref<T>`, `Mut<T>`) over `.clone()` via trial-verified re-checking.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

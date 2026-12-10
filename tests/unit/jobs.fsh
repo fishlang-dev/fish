@@ -1,7 +1,7 @@
 // std:postgres's PostgresQueue against a throwaway Postgres when one is installed: claims in order,
 // retries and dead letters, a lease running out, and four pools racing for 200 jobs, each claimed
 // once through FOR UPDATE SKIP LOCKED. tests/programs/jobs.fsh covers SQLite's SqliteQueue.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, freePort, pgBin, removed, same, scratch, text } from "./support.fsh";
 
 function againstPostgres(): string {

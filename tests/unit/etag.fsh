@@ -1,5 +1,5 @@
 // std:etag behind serve: a repeated GET over TCP sending the ETag back gets an empty 304.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { etag } from "std:etag";

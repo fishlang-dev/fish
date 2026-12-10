@@ -1,7 +1,7 @@
 // Each table is one test looping over its rows, and the source being
 // shown is passed along rather than kept in a module-level variable.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError } from "../../src/diag.fsh";
 import { walk } from "../../src/nodes.fsh";
 import { programShape } from "../../src/printer.fsh";

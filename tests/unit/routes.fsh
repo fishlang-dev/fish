@@ -1,7 +1,7 @@
 // `fishc routes`: the routes a program's routers serve, in the order each tries them, and a route
 // that never runs refused.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, ran, removed, scratch } from "./support.fsh";
 
 const SERVICE = `async function main(): Promise<void> {

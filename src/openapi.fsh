@@ -2,7 +2,7 @@
 // says its types has its body and what it answers with described as the JSON those types read
 // and write; one that doesn't is listed with a response nothing describes. The document is built
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "std:path";
 import type { LocalId } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";

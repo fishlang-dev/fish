@@ -1,7 +1,7 @@
 // What `fishc test` keeps about a package between runs, and how `--shard` slices its test files.
-import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "std:crypto";
+import { readFileSync, realpathSync, renameSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { partial } from "./mathlib.fsh";
 import { cacheDir } from "./target.fsh";
 

@@ -1,7 +1,7 @@
 // Node ids, and the tables keyed by them. Fish's `Map` and `Set` key on strings and integers,
 // not objects, so the compiler's per-node tables key on each node's `id`.
 
-import assert from "node:assert";
+import assert from "std:assert";
 import type { Id } from "./ids.fsh";
 import type {
   ClassMember,

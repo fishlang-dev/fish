@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, statSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import type { Ids } from "./nodes.fsh";
 import { CompileError, locate } from "./diag.fsh";
 import { parseWithComments, type Expr, type PropertyName, type Stmt, type TypeNode } from "./parser.fsh";

@@ -4,11 +4,11 @@
 // `process.env`, so such a test runs itself again in a child process with them set: `again` starts
 // this test binary on the same test, FISH_REGISTRY_TEST_ROOT naming the directory the parent made.
 // Concurrent builds are background jobs of one shell.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { argv } from "node:process";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
+import { argv } from "std:process";
 import { lockChanges } from "../../src/dependencies.fsh";
 import { readManifest } from "../../src/manifest.fsh";
 import { DEFAULT_REGISTRY, openIndex, registryUrl, resolveVersions, Index, type Request } from "../../src/registry_index.fsh";

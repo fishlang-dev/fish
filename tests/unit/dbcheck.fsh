@@ -1,8 +1,8 @@
 // `fishc db check`: reading EXPLAIN's whole-table scans, and a run against a throwaway Postgres when
 // one is installed, warning on the queries no index serves and on Postgres's own errors.
-import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { filtered, fullScans } from "../../src/dbcheck.fsh";
 import { fishc, freePort, removed, same, scratch, text } from "./support.fsh";
 

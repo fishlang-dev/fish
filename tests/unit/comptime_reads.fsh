@@ -1,8 +1,8 @@
 // Comptime file reads: the globs `[comptime] reads` lists in fish.toml, which paths they let
 // std:comptime's readText and readBytes read, and programs built with them.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, rmSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { readManifest } from "../../src/manifest.fsh";
 import { globMatches, listed, listedFiles, readable } from "../../src/reads.fsh";
 import { built, fishc, removed, same, scratch, text } from "./support.fsh";

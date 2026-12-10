@@ -1,8 +1,8 @@
 // The runtime's own behaviour, checked from C: the leak report, string blocks and case mapping.
 // JavaScript's case mapping, the reference, is Bun's as recorded.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CASEMAP, CASEMAP_UNICODE } from "../../src/casemap.fsh";
 import { NATIVE } from "../../src/native.fsh";
 import { caseScript, type Tables } from "../../scripts/casetables.fsh";

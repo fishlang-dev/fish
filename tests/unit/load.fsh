@@ -1,7 +1,7 @@
 // `fishc load`: a scenario's exports read in process, the driver written for them, and the command
 // run as the native fishc on a scenario whose setup serves in the same program.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { loadProgram, scenarioOf, unrunnable } from "../../src/load.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

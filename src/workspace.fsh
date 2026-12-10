@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "std:fs";
+import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "std:path";
 import { catalogued, CompileError } from "./diag.fsh";
 import { dependenciesIn, inManifest, MANIFEST, parseToml, readManifest, type Dependency, type Manifest, type SpannedValue, packageTable, spanOf } from "./manifest.fsh";
 

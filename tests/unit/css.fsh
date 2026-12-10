@@ -1,8 +1,8 @@
 // JSX classes checked while compiling: a stylesheet read into rules and classes, shaken to the
 // classes a program uses, and packages whose fish.toml names one built and run.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { definedClasses, readStylesheet, shaken } from "../../src/css.fsh";
 import { readManifest } from "../../src/manifest.fsh";
 import { built, fishc, removed, same, scratch, text } from "./support.fsh";

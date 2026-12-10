@@ -1,8 +1,8 @@
 // `fishc build --allocator=mimalloc|jemalloc`: the runtime's fsh_rt_alloc built over the library
 // found on the system. Finding it is tested in process; the builds are the native fishc's, and a
 // library this machine lacks skips its build rather than failing it.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { findAllocator, hostTarget } from "../../src/target.fsh";
 import { built, fishc, removed, runtimeArgs, same, scratch, text, write } from "./support.fsh";
 

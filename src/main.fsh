@@ -1,8 +1,8 @@
-#!/usr/bin/env bun
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { constants, tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { parseArgs } from "node:util";
+import { spawnSync } from "std:child_process";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { constants, tmpdir } from "std:os";
+import { basename, dirname, join, relative, resolve, sep } from "std:path";
+import { parseArgs } from "std:util";
 import { bodyOf, type Arenas, type Instance } from "./arenas.fsh";
 import { C_KEYWORDS } from "./check.fsh";
 import { codegenChecked } from "./codegen.fsh";
@@ -55,7 +55,7 @@ import { Importable } from "./completion.fsh";
 import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
 import { firstLine, git } from "./git.fsh";
-import { createHash } from "node:crypto";
+import { createHash } from "std:crypto";
 import { directive, fix, migrations, type Hit, type Imported, type TsOptions } from "./migrate.fsh";
 import { tsOptions } from "./tsconfig.fsh";
 import { allowsOf, commentSuppressions, RULES, suppressed } from "./suppress.fsh";
@@ -625,8 +625,8 @@ function buildBareMetal(session: BuildSession, file: string, out: string, releas
     writeFileSync(script, linkerScript(target.triple));
     const none: string[] = [];
     const args = [target.cc ?? "clang", ...target.compile, "-x", "ir", "-", "-x", "c", board, "-x", "none", `-Wl,-T,${script}`, ...target.link, "-o", out, release ? "-O2" : "-O0", ...(debug ? ["-g"] : none)];
-    const done = Bun.spawnSync(args, { stdin: new TextEncoder().encode(ir) });
-    if (done.exitCode !== 0) {
+    const done = spawnSync(args[0]!, args.slice(1), { input: ir });
+    if (done.status !== 0) {
       const err = new TextDecoder().decode(done.stderr);
       let missing: string[] = [];
       for (const m of err.matchAll(/undefined symbol: ([\w.$]+)/g)) missing.push(m[1]!);
@@ -643,8 +643,8 @@ function buildBareMetal(session: BuildSession, file: string, out: string, releas
 /** @throws {Error | IoError} */
 function run(args: string[], stdin?: string): void {
   const command = args[0]!;
-  const done = stdin === undefined ? Bun.spawnSync(args) : Bun.spawnSync(args, { stdin: new TextEncoder().encode(stdin) });
-  if (done.exitCode !== 0) throw new Error(`${command} failed:\n${new TextDecoder().decode(done.stderr)}`);
+  const done = stdin === undefined ? spawnSync(args[0]!, args.slice(1)) : spawnSync(args[0]!, args.slice(1), { input: stdin });
+  if (done.status !== 0) throw new Error(`${command} failed:\n${new TextDecoder().decode(done.stderr)}`);
 }
 
 // The version of the package holding `file`, for a library's build files; a file in no package, or
@@ -1317,8 +1317,8 @@ function knownObjects(session: Mut<BuildSession>, units: Ref<Unit[]>, known: Mut
 // Runs clang, or a tool beside it, throwing what it printed if it fails.
 /** @throws {Error | IoError} */
 function clang(args: string[], stdin?: string): void {
-  const done = stdin === undefined ? Bun.spawnSync(args) : Bun.spawnSync(args, { stdin: new TextEncoder().encode(stdin) });
-  if (done.exitCode !== 0) throw new Error(`clang failed:\n${new TextDecoder().decode(done.stderr)}`);
+  const done = stdin === undefined ? spawnSync(args[0]!, args.slice(1)) : spawnSync(args[0]!, args.slice(1), { input: stdin });
+  if (done.status !== 0) throw new Error(`clang failed:\n${new TextDecoder().decode(done.stderr)}`);
 }
 
 // `build`, with clang run without blocking, so several builds can go at once.
@@ -4063,8 +4063,8 @@ function bloatReport(file: string, release: boolean, top: string | undefined, js
   } else {
     if (release) fail("fishc bloat: '--release' chooses how a .fsh file is compiled, and a binary is measured as it was built; leave it out");
     if (Bun.which("nm") === null) fail("fishc bloat: reading a binary's symbols needs nm, which isn't on PATH; install the Xcode command line tools or binutils");
-    const done = Bun.spawnSync(["nm", "-n", file]);
-    if (done.exitCode !== 0) fail(`fishc bloat: nm can't read '${file}': ${new TextDecoder().decode(done.stderr).trim()}`);
+    const done = spawnSync("nm", ["-n", file]);
+    if (done.status !== 0) fail(`fishc bloat: nm can't read '${file}': ${new TextDecoder().decode(done.stderr).trim()}`);
     sized = binaryFunctions(new TextDecoder().decode(done.stdout));
     unit = "machine code";
   }
@@ -4451,7 +4451,7 @@ async function learn(hint: boolean, once: boolean): Promise<i64> {
     if (once) return 1;
     console.log("fix it and save the file; 'fishc learn hint' gives a hint\n");
     const seen = statSync(path).mtimeMs;
-    while (statSync(path).mtimeMs === seen) await Bun.sleep(300);
+    while (statSync(path).mtimeMs === seen) await sleep(300);
     found = unsolved(dir, at);
     if (found === undefined || found!.at !== at) console.log(`exercise ${at + 1} compiles\n`);
   }
@@ -4765,9 +4765,9 @@ function witFile(file: string): never {
 function pythonIncludes(): string[] {
   const missing = "fishc build: a Python module is built against Python's headers, found with python3-config, which isn't on PATH; install Python 3 with its development files (python3-dev on Debian and Ubuntu, python3-devel on Fedora, or python from Homebrew)";
   if (Bun.which("python3-config") === null) throw new Error(missing);
-  const found = Bun.spawnSync(["python3-config", "--includes"]);
+  const found = spawnSync("python3-config", ["--includes"]);
   const flags = new TextDecoder().decode(found.stdout).trim();
-  if (found.exitCode !== 0 || flags === "") throw new Error(missing);
+  if (found.status !== 0 || flags === "") throw new Error(missing);
   return flags.split(/\s+/);
 }
 
@@ -4811,9 +4811,9 @@ function buildMobile(fresh: () => BuildSession, file: string, platform: string, 
 function iosSdk(sdk: string): string {
   const missing = "fishc build: building for iOS needs Xcode with its iOS SDKs; install Xcode, then run 'sudo xcode-select -s /Applications/Xcode.app'";
   if (process.platform !== "darwin" || Bun.which("xcrun") === null) throw new Error(missing);
-  const found = Bun.spawnSync(["xcrun", "--sdk", sdk, "--show-sdk-path"]);
+  const found = spawnSync("xcrun", ["--sdk", sdk, "--show-sdk-path"]);
   const path = new TextDecoder().decode(found.stdout).trim();
-  if (found.exitCode !== 0 || path === "") throw new Error(missing);
+  if (found.status !== 0 || path === "") throw new Error(missing);
   return path;
 }
 
@@ -5036,9 +5036,9 @@ function dbRead(command: string, url: string, views: boolean): string {
   }
   const binary = scriptBinary(script);
   if (binary === undefined) fail(`fishc db ${command}: the program that reads the database didn't build`);
-  const ran = Bun.spawnSync(views ? [binary!, url, "views"] : [binary!, url], { stdout: "pipe", stderr: "pipe" });
+  const ran = spawnSync(binary!, views ? [url, "views"] : [url]);
   const decoder = new TextDecoder();
-  if (ran.exitCode !== 0) fail(`fishc db ${command}: ${decoder.decode(ran.stderr).trim()}`);
+  if (ran.status !== 0) fail(`fishc db ${command}: ${decoder.decode(ran.stderr).trim()}`);
   return decoder.decode(ran.stdout);
 }
 

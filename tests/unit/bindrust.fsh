@@ -1,9 +1,9 @@
 // `fishc bind rust`: a crate's rustdoc JSON read as the `declare module "rust:<crate>"` file, in
 // process from a hand-written document, and through cargo for the shim's test crate, whose
 // bindings a program then builds and calls.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { rustBindings } from "../../src/bindrust.fsh";
 import { fishcPath, removed, root as repo, same, scratch, text } from "./support.fsh";
 

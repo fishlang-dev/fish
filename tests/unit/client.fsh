@@ -1,7 +1,7 @@
 // `fishc client`: a TypeScript client of a program's typed routes, and `.d.ts` declarations of a
 // file's exported types.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { clientOf, typesOf } from "../../src/client.fsh";
 import { leftOutWarning } from "../../src/openapi.fsh";
 import { analyze } from "../../src/main.fsh";

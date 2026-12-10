@@ -4,11 +4,11 @@
 // compiler's tar module, which imports nothing else. `unsafeUses` is reached through
 // `fishc publish --dry-run`, which prints every use it finds and refuses a file that doesn't
 // parse.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { gunzipSync } from "node:zlib";
+import { spawnSync, which } from "std:child_process";
+import { createHash } from "std:crypto";
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
+import { gunzipSync } from "std:zlib";
 import { untar } from "../../src/tar.fsh";
 import { fishcPath, read, removed, same, scratch, text } from "./support.fsh";
 
@@ -257,7 +257,7 @@ test("publish prepares the archive and its line on a branch of the index, and a 
 function bin(root: string, name: string, log: string, gh: string | null): string {
   const dir = join(root, name);
   made(dir);
-  const git = Bun.which("git");
+  const git = which("git");
   assert(git !== null, "no git on PATH");
   spawnSync("ln", ["-sf", git!, join(dir, "git")]);
   if (gh !== null) {

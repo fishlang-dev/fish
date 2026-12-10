@@ -4,8 +4,8 @@
 // programs are a few tests by the first letter of their file, to stay inside a test's time, each
 // reporting every failing program, and the sources are listed by name, both held to the files
 // there are by the last test.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import type { Comment } from "../../src/lexer.fsh";
 import { parse, parseWithComments } from "../../src/parser.fsh";
 import { format, programShape } from "../../src/printer.fsh";

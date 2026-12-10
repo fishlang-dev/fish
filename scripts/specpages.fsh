@@ -3,8 +3,8 @@
 // names the rules it checks with `// spec: <id> normative` or `// spec: <id> implementation`.
 // scripts/speclinks.fsh writes each rule's programs under it, scripts/spec.fsh runs and scores
 // them, and tests/unit/spec.fsh fails when the links are stale or a tag names no rule.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "std:fs";
+import { join } from "std:path";
 
 // A program's claim to check a rule: `normative` when every conforming compiler must give what the
 // program states, `implementation` when it states what fishc chose where the spec leaves a choice.

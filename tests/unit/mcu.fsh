@@ -2,9 +2,9 @@
 // images built by the native fishc. Building one needs Homebrew's LLVM, lld and the GNU
 // bare-metal toolchains: FISH_TEST_ESP32C3=1 links an ESP32-C3 image and checks the refusals,
 // and FISH_TEST_QEMU_ARM names qemu-system-arm, which runs Cortex-M4 images on mps2-an386.
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { bareMetalRefusal, boardSource, linkerScript } from "../../src/mcu.fsh";
 import { resolveTarget, type Target } from "../../src/target.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";

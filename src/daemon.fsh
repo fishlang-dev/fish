@@ -2,8 +2,8 @@
 // directory, so `fishc build` and `fishc check` after an edit take `fishc watch`'s incremental path
 // instead of loading and checking the whole program again. A client writes one request as a JSON
 // line; the daemon answers with one JSON reply and closes the connection.
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync } from "std:fs";
+import { dirname, join, resolve } from "std:path";
 import { compilerDigest } from "./checkcache.fsh";
 import type { Kept } from "./incremental.fsh";
 import { cacheDir } from "./target.fsh";

@@ -2,10 +2,9 @@
 // scratch directory. The two tests the Bun one makes in process are made through the command line:
 // the test program `buildTests` writes is kept by a clang on PATH that copies what it links, and
 // a test program that can't be started is one that clang removes once linked.
-import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync, which, spawn as spawnChild, type ChildProcess } from "std:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { usageOf } from "../../src/commands.fsh";
 import { parseShard, shardOf, slowestFirst } from "../../src/testcache.fsh";
 import { expectedErrorsIn, withoutExpected } from "../../src/tests.fsh";
@@ -157,7 +156,7 @@ function clangShim(root: string, then: string): string {
   const bin = join(root, "shim");
   try {
     mkdirSync(bin, { recursive: true });
-    const clang = Bun.which("clang");
+    const clang = which("clang");
     assert(clang !== null, "no clang on PATH");
     writeFileSync(join(bin, "clang"), `#!/bin/sh\n${JSON.stringify(clang!)} "$@" || exit $?\nout=""; prev=""\nfor a in "$@"; do [ "$prev" = "-o" ] && out=$a; prev=$a; done\nif [ "$(basename "$out")" = tests ]; then ${then}; fi\n`);
     chmodSync(join(bin, "clang"), 0o755);
@@ -278,10 +277,10 @@ test("stopped by SIGTERM, fishc test ends its tests and removes its build", asyn
   const root = scratch("fish-test-");
   const dir = pkg(root, "stopped", [["src/main.fsh", 'function main() {}\ntest("spins", () => {\n  while (true) {}\n});\n']]);
   let temp = "";
-  let child: Subprocess | null = null;
+  let child: ChildProcess | null = null;
   try {
     temp = mkdtempSync(join(root, "tmp-"));
-    child = Bun.spawn(["env", `TMPDIR=${temp}`, fishcPath(), "test"], { cwd: dir, stdout: "ignore", stderr: "ignore" });
+    child = spawnChild("env", [`TMPDIR=${temp}`, fishcPath(), "test"], { cwd: dir, stdio: "ignore" });
   } catch (e) {
     assert(false, e.message);
   }

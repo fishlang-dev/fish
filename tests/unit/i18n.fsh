@@ -1,7 +1,7 @@
 // std:i18n's catalogs: ICU messages read from locale files while compiling, translations checked
 // against the source locale's messages, and packages whose fish.toml names them checked and run.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { catalogModule, methodOf, type LocaleText } from "../../src/i18n.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

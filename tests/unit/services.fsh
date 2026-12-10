@@ -2,7 +2,7 @@
 // is already present (so nothing is pulled), and a local initdb cluster. Each run checks the
 // service answered and that nothing it started is left, after a drop and after a panic.
 // tests/programs/services.fsh covers the refusals that need no runtime.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { postgres, ServiceError } from "std:services";

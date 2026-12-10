@@ -3,9 +3,9 @@
 // `fishc run playground/server.fsh`. The fishc given (default `build/fishc`) must know the wasm
 // target, and the WASI sysroot must be installed as that target says.
 //   fishc run scripts/playground.fsh -- [--fishc <path>]
-import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { statSync } from "std:fs";
+import { join } from "std:path";
 
 function option(args: Ref<string[]>, flag: string): string | undefined {
   for (let i: usize = 0; i + 1 < args.length; i++) if (args[i]! === flag) return args[i + 1]!.clone();

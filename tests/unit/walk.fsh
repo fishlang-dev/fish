@@ -1,6 +1,6 @@
 // The generated tree walkers, rebuild and macro reader, and that each is current with the parser's
 // AST types.
-import { join } from "node:path";
+import { join } from "std:path";
 import { parserSource } from "../../scripts/gen/ast.fsh";
 import { unquoteSource } from "../../scripts/gen/unquotegen.fsh";
 import { walkSources } from "../../scripts/gen/walkgen.fsh";

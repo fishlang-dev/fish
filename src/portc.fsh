@@ -1,6 +1,7 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join, resolve } from "std:path";
 import { filesOf, parseUnit, RESERVED, SCALARS, type CNode } from "./bindc.fsh";
 import { comparison, outcomeOf } from "./compare.fsh";
 
@@ -1060,8 +1061,8 @@ function indent(lines: Ref<string[]>): string {
 /** @throws {Error | IoError | JsonError} */
 export function portCFile(file: string, cc: string, args: string[]): CPort {
   if (!existsSync(file)) throw new Error(`can't find '${file}'`);
-  const run = Bun.spawnSync([cc, "-x", "c", "-fsyntax-only", "-Xclang", "-ast-dump=json", ...args, file], { stdout: "pipe", stderr: "pipe" });
-  if (run.exitCode !== 0) throw new Error(`${cc} couldn't read '${file}':\n${new TextDecoder().decode(run.stderr)}`);
+  const run = spawnSync(cc, ["-x", "c", "-fsyntax-only", "-Xclang", "-ast-dump=json", ...args, file]);
+  if (run.status !== 0) throw new Error(`${cc} couldn't read '${file}':\n${new TextDecoder().decode(run.stderr)}`);
   const signed = !(process.platform === "linux" && process.arch === "arm64");
   return portC(new TextDecoder().decode(run.stdout), file, signed);
 }

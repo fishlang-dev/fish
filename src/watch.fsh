@@ -1,7 +1,7 @@
 import { readableFiles, readsFor } from "./manifest.fsh";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { watch } from "node:fs/promises";
-import { basename, dirname, relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "std:fs";
+import { watch } from "std:fs/promises";
+import { basename, dirname, relative, resolve } from "std:path";
 import type { Subprocess } from "bun";
 import type { Kept } from "./incremental.fsh";
 
@@ -67,7 +67,7 @@ async function exitOf(child: Ref<Subprocess>): Promise<boolean> {
 }
 
 async function late(ms: i64): Promise<boolean> {
-  await Bun.sleep(ms);
+  await sleep(ms);
   return false;
 }
 
@@ -115,13 +115,13 @@ export type Event = { kind: "change" } | { kind: "settled" } | { kind: "exited";
 // ponytail: polled every 10 ms, as process.on's handler only counts; await the signal itself once
 // std can
 export async function signalled(s: Ref<Signals>, count: i64, round: Ref<AbortSignal>): Promise<Event> {
-  while (received(s) < count && !round.aborted) await Bun.sleep(10);
+  while (received(s) < count && !round.aborted) await sleep(10);
   return { kind: "signal" };
 }
 
 export async function settled(due: i64 | undefined, s: Ref<Signals>, round: Ref<AbortSignal>): Promise<Event> {
   if (due === undefined) return await signalled(s, 1, round);
-  await Bun.sleep(Math.max(0, due - Date.now()));
+  await sleep(Math.max(0, due - Date.now()));
   return { kind: "settled" };
 }
 
@@ -157,7 +157,7 @@ async function changeIn(dir: string, names: string[], signal: AbortSignal): Prom
       return true;
     });
     if (first) console.error(`[fishc] can't watch ${shown(dir)}: ${e.message}; checking it every second instead`);
-    await Bun.sleep(RETRY_MS);
+    await sleep(RETRY_MS);
   }
   return { kind: "change" };
 }
@@ -250,7 +250,7 @@ export async function nextChanges(before: Ref<Map<string, string | undefined>>, 
   for (const f of before.keys()) files.push(f);
   while (received(s) === 0) {
     if (changed(before) !== undefined) {
-      await Bun.sleep(SETTLE_MS);
+      await sleep(SETTLE_MS);
       const found = allChanged(before);
       if (found.length > 0) return found;
     }

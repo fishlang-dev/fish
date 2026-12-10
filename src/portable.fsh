@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { existsSync, readFileSync } from "std:fs";
+import { dirname, resolve } from "std:path";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest, readManifest } from "./manifest.fsh";
 import { directive } from "./migrate.fsh";

@@ -1,9 +1,9 @@
 // Runs `fishc fmt` as the native fishc. Each test makes its own
 // directory and removes it at its end, and the copy of the test programs is made with `cp -R`.
-import { spawnSync } from "node:child_process";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 import { fishc, fishcPath, ran, read, root, same, type Ran } from "./support.fsh";
 
 function messy(): string {

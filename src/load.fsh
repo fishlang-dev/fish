@@ -1,7 +1,7 @@
 // `fishc load`: a k6-style scenario run by a driver fishc writes under its cache, which imports the
 // scenario and std:load, is built as a script and kept until a source changes.
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "std:fs";
+import { join, relative } from "std:path";
 import type { CompileError } from "./diag.fsh";
 import { parse, type Func, type Stmt } from "./parser.fsh";
 import { sha256 } from "./scripts.fsh";

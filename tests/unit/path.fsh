@@ -1,6 +1,6 @@
 // The std `path` module against node's `path.posix`, over a table of
 // inputs edge cases included, each call run through Fish and through node and compared line by line.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function quoted(s: string): string {

@@ -10,8 +10,8 @@
 // compiler that can't run it can still be scored. A chapter keeps the rules whose id starts with
 // it; `--verbose` lists each tagged program that failed, and `--json` prints the score as one
 // JSON object.
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
 import { allTags, chapterOf, failedIn, scores, type Count, type Score } from "./specpages.fsh";
 

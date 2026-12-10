@@ -6,9 +6,9 @@
 // module in for std's own by adding it to std's module table in process, as only std may start
 // TLS; Fish's table is a deeply immutable const, and a file only named like std's gets no std
 // allowances, so a Fish test has no way to call std's TLS helper a second time.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { callsTls, compile } from "../../src/main.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";

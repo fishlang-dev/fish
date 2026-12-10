@@ -1,8 +1,8 @@
 // The std `child_process` module against node's: the same body run by Fish, its output compared
 // with what node gave for it, as recorded.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, fishc, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function compare(name: string, imports: string, body: string, throws: string, nodeBody: string): string {

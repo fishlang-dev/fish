@@ -1,5 +1,5 @@
 // std:timeout behind serve: a request over TCP past its deadline gets 503.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { timeout } from "std:timeout";

@@ -1,8 +1,8 @@
 // The std `process` module against node's as recorded: arguments, the environment and the exit
 // code. The environment is given through `env`.
-import { spawnSync } from "node:child_process";
-import { realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { realpathSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, reference, removed, same, scratch, text } from "./support.fsh";
 
 function body(): string {

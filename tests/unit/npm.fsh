@@ -1,8 +1,8 @@
 // Programs type-checked against npm packages' declarations, built by the
 // native fishc with `--emit-llvm`, which stops before clang. A compile error is what fishc
 // prints, as `formatError` gives it.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { fishc, removed, same, scratch } from "./support.fsh";
 
 // What stops a program that type-checks with a package's declarations: a form that can't run

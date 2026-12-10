@@ -1,7 +1,7 @@
 // Name completion: the names in scope where a word is being typed, and the exports of the
 // package's other files and of std's modules, each with the edit adding the import it needs.
-import { readFileSync, statSync } from "node:fs";
-import { dirname, relative } from "node:path";
+import { readFileSync, statSync } from "std:fs";
+import { dirname, relative } from "std:path";
 import { patternNames } from "./flow.fsh";
 import { findManifest } from "./manifest.fsh";
 import type { Ids } from "./ids.fsh";

@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { atNamesIn, firstNameIn, typeNamesIn } from "./layout.fsh";
 // A dev build's IR, or a large release build's, split into modules: std's part, whose text is
 // the same whatever the program's own code says, a part per group of the program's functions

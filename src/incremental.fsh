@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "std:fs";
 import { loweredFile, type Checked, type CheckerParts } from "./check.fsh";
 import { relinkedFile, reparsedFile, type Loaded } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";

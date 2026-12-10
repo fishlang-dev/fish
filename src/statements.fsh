@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { type InstanceId, type LocalId } from "./arenas.fsh";
 import { dropSymbol, rustClassOf } from "./rust.fsh";
 import { CompileError } from "./diag.fsh";

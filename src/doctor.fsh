@@ -1,6 +1,7 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 import { hostTriple, isWasm, isWindows, resolveTarget, TARGETS } from "./target.fsh";
 
 // `fishc doctor`: whether this machine can build Fish, each check saying how to fix what fails.
@@ -41,10 +42,10 @@ function output(bytes: Ref<u8[]>): string {
 function clangFinding(darwin: boolean): Finding {
   const path = Bun.which("clang");
   if (path === null) return { ok: false, required: true, what: "clang", detail: `not on PATH; fishc hands its LLVM IR to clang 15 or newer: install it with ${install(darwin, "clang")}` };
-  const ran = Bun.spawnSync(["clang", "--version"]);
+  const ran = spawnSync("clang", ["--version"]);
   const version = output(ran.stdout).split("\n")[0]!.trim();
   const major = clangMajor(version);
-  if (ran.exitCode !== 0 || major === undefined) return { ok: false, required: true, what: "clang", detail: `'clang --version' at ${path} didn't name a version; fishc needs clang 15 or newer: install it with ${install(darwin, "clang")}` };
+  if (ran.status !== 0 || major === undefined) return { ok: false, required: true, what: "clang", detail: `'clang --version' at ${path} didn't name a version; fishc needs clang 15 or newer: install it with ${install(darwin, "clang")}` };
   if (major < 15) return { ok: false, required: true, what: "clang", detail: `${version} at ${path} is older than 15, which fishc needs: install a newer one with ${install(darwin, "clang")} and put it first on PATH` };
   return { ok: true, required: true, what: "clang", detail: `${version}, at ${path}` };
 }
@@ -55,10 +56,10 @@ function linkFinding(host: string): Finding {
   const dir = mkdtempSync(join(tmpdir(), "fishc-doctor-"));
   try {
     writeFileSync(join(dir, "hello.c"), '#include <stdio.h>\nint main(void) { puts("linked"); return 0; }\n');
-    const built = Bun.spawnSync(["clang", join(dir, "hello.c"), "-o", join(dir, "hello")]);
-    if (built.exitCode !== 0) return { ok: false, required: true, what: "linking", detail: `clang couldn't link a C program for ${host}; install the C library's headers and a linker (on Linux, 'apt install build-essential'):\n${output(built.stderr).trim()}` };
-    const ran = Bun.spawnSync([join(dir, "hello")]);
-    if (ran.exitCode !== 0 || output(ran.stdout) !== "linked\n") return { ok: false, required: true, what: "linking", detail: `a C program clang linked for ${host} didn't run` };
+    const built = spawnSync("clang", [join(dir, "hello.c"), "-o", join(dir, "hello")]);
+    if (built.status !== 0) return { ok: false, required: true, what: "linking", detail: `clang couldn't link a C program for ${host}; install the C library's headers and a linker (on Linux, 'apt install build-essential'):\n${output(built.stderr).trim()}` };
+    const ran = spawnSync(join(dir, "hello"), []);
+    if (ran.status !== 0 || output(ran.stdout) !== "linked\n") return { ok: false, required: true, what: "linking", detail: `a C program clang linked for ${host} didn't run` };
     return { ok: true, required: true, what: "linking", detail: `clang linked and ran a C program for ${host}` };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -110,7 +111,7 @@ export function doctor(sysroot: string | undefined): i64 {
   findings.push(toolFinding(darwin, "llvm-ar", "llvm", "a static library for another target"));
   for (const f of findings) console.log(line(f));
   if (usable) {
-    const archs = output(Bun.spawnSync(["clang", "-print-targets"]).stdout);
+    const archs = output(spawnSync("clang", ["-print-targets"]).stdout);
     console.log("");
     console.log(`targets${sysroot !== undefined ? ` (sysroot ${sysroot})` : ""}`);
     for (const f of targetFindings(host, sysroot, archs)) console.log(line(f));

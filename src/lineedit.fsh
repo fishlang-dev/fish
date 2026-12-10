@@ -2,9 +2,9 @@
 // cursor keys, Ctrl-A, Ctrl-E, Ctrl-U and Ctrl-W, and up and down walking a history kept in
 // `~/.fishc_history`, or the file FISH_HISTORY names, none when it is empty, as Node's
 // NODE_REPL_HISTORY does.
-import { readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { readFileSync, writeFileSync } from "std:fs";
+import { homedir } from "std:os";
+import { join } from "std:path";
 
 // POSIX's, so it links on every target. A termios is opaque here: 256 bytes hold it everywhere.
 declare function isatty(fd: i32): i32;

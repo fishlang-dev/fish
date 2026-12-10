@@ -1,9 +1,9 @@
 // Windows builds through llvm-mingw: the targets' flags and refusals, an x86_64 program run under
 // Wine in Docker, and an aarch64 program linked. The builds need llvm-mingw named in
 // FISH_TEST_LLVM_MINGW, and the run Docker as well; without them those cases are skipped.
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { forTarget, resolveTarget, type Target } from "../../src/target.fsh";
 import { fishc, removed, same, scratch, text } from "./support.fsh";
 
@@ -77,7 +77,7 @@ async function main(): Promise<void> throws IoError {
 const WINE = "FROM debian:bookworm-slim\nRUN apt-get update && apt-get install -y --no-install-recommends wine wine64 && rm -rf /var/lib/apt/lists/*\nENV WINEDEBUG=-all WINEPREFIX=/root/.wine\nRUN (wine wineboot --init && wineserver -w) >/dev/null 2>&1 || true\n";
 
 function docker(): boolean {
-  if (Bun.which("docker") === null) return false;
+  if (which("docker") === null) return false;
   return spawnSync("docker", ["info"]).status === 0;
 }
 

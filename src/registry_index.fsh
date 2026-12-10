@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash, randomUUID } from "std:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync } from "std:fs";
+import { basename, dirname, join } from "std:path";
 import { firstLine, git } from "./git.fsh";
 import { validName, type Manifest } from "./manifest.fsh";
 import { compare, formatVersion, parseRange, parseVersion, satisfies, type Range, type Version } from "./semver.fsh";
@@ -135,9 +136,9 @@ function fetchSparse(url: string, dir: string, path: string): void {
   const file = join(dir, path);
   mkdirSync(dirname(file), { recursive: true });
   const part = `${file}.${randomUUID()}`;
-  const got = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", "16777216", "--max-time", "60", "-o", part, "-w", "%{http_code}", "--", `${sparseBase(url)!}/${path}`], { stdout: "pipe", stderr: "pipe" });
+  const got = spawnSync("curl", ["-q", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", "16777216", "--max-time", "60", "-o", part, "-w", "%{http_code}", "--", `${sparseBase(url)!}/${path}`]);
   const status = new TextDecoder().decode(got.stdout).trim();
-  if (got.exitCode !== 0 || (status !== "200" && status !== "404")) {
+  if (got.status !== 0 || (status !== "200" && status !== "404")) {
     rmSync(part, { force: true });
     const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
     throw new Error(`can't read the registry '${url}': ${said !== "" ? said : `it answered ${status}`}`);

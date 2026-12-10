@@ -1,6 +1,6 @@
 // `fishc dts`: the fish.d.ts of Fish's built-ins, the prelude and std that TypeScript tooling reads.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishDeclarations } from "../../src/dts.fsh";
 import { stdModuleNames } from "../../src/std.fsh";
 import { fishc, ran, removed, same, scratch } from "./support.fsh";

@@ -1,9 +1,9 @@
 // Fish built into static and shared libraries with the native fishc's
 // `--lib`, and C programs built against them. What the checker refuses to export is read from
 // `fishc build --lib`'s errors, and an ordinary program's from `fishc check`.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, removed, same, scratch, text } from "./support.fsh";
 
 function libSource(): string {
@@ -128,13 +128,9 @@ function library(tmp: string, kind: string, panic: string = "unwind"): string {
 type Ran = { code: i64 | null; signal: string | null; out: string; err: string };
 
 function run(dir: string, args: string[]): Ran {
-  try {
-    const done = Bun.spawnSync([join(dir, "prog"), ...args], { env: { PATH: process.env.PATH ?? "", FISH_LEAKS: "1", DYLD_LIBRARY_PATH: dir, LD_LIBRARY_PATH: dir } });
-    return { code: done.exitCode, signal: done.signalCode, out: text(done.stdout), err: text(done.stderr) };
-  } catch (e) {
-    assert(false, `can't run ${dir}/prog: ${e.message}`);
-    return { code: null, signal: null, out: "", err: "" };
-  }
+  const done = spawnSync(join(dir, "prog"), args, { env: { PATH: process.env.PATH ?? "", FISH_LEAKS: "1", DYLD_LIBRARY_PATH: dir, LD_LIBRARY_PATH: dir } });
+  assert(done.error === null, `can't run ${dir}/prog: ${done.error?.message ?? ""}`);
+  return { code: done.status, signal: done.signal, out: text(done.stdout), err: text(done.stderr) };
 }
 
 function calls(kind: string): void {
@@ -295,14 +291,14 @@ test("a library is written with a pkg-config file and a CMake config that C buil
   assert(pc.includes("prefix=${pcfiledir}\n") && pc.includes("Version: 1.2.3\n") && pc.includes("Libs: -L${libdir} -lmathy -lm"), `mathy.pc:\n${pc}`);
   const cmake = readTextFile(join(dir, "mathyConfig.cmake"));
   assert(cmake.includes("add_library(mathy::mathy STATIC IMPORTED)") && cmake.includes('IMPORTED_LOCATION "${CMAKE_CURRENT_LIST_DIR}/libmathy.a"'), `mathyConfig.cmake:\n${cmake}`);
-  if (Bun.which("pkg-config") !== null) {
+  if (which("pkg-config") !== null) {
     const flags = spawnSync("sh", ["-c", `PKG_CONFIG_PATH='${dir}' pkg-config --cflags --libs mathy`]);
     assert(flags.status === 0, `pkg-config failed:\n${text(flags.stderr)}`);
     const clang = spawnSync("clang", [join(dir, "main.c"), ...text(flags.stdout).trim().split(" "), "-o", join(dir, "prog")]);
     assert(clang.status === 0, `clang with pkg-config's flags failed:\n${text(clang.stderr)}`);
     same(run(dir, []).out, "42\n", "the program linked through pkg-config");
   }
-  if (Bun.which("cmake") !== null) {
+  if (which("cmake") !== null) {
     const project = made(join(dir, "project"));
     write(join(project, "CMakeLists.txt"), `cmake_minimum_required(VERSION 3.16)\nproject(app C)\nfind_package(mathy CONFIG REQUIRED PATHS "${dir}" NO_DEFAULT_PATH)\nadd_executable(app ${join(dir, "main.c")})\ntarget_link_libraries(app mathy::mathy)\n`);
     const configured = spawnSync("cmake", ["-S", project, "-B", join(project, "build"), "-DCMAKE_C_COMPILER=clang"]);

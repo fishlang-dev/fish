@@ -1,7 +1,7 @@
 // `fishc build --sbom`: the CycloneDX bill a build writes beside its binary, and its parts.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { cycloneDx, npmPurl, timestampOf, withNpm, type Part } from "../../src/sbom.fsh";
 import { checksumOf } from "../../src/dependencies.fsh";
 import { VERSION } from "../../src/commands.fsh";

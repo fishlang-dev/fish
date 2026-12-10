@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "std:fs";
+import { join } from "std:path";
 import { AST } from "../../src/ast.fsh";
 import { astDeclarations } from "../../src/astgen.fsh";
 

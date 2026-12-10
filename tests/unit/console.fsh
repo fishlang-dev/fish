@@ -1,6 +1,6 @@
 // Console.error and console.warn against node's, stdout and stderr
 // each as node writes them, and the clocks.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 test("console.error and console.warn write to stderr as node does", () => {

@@ -1,7 +1,7 @@
 // `fishc repl`: how a line is sorted and assembled, in process through the compiler's repl module,
 // and whole sessions through the fishc binary with the lines on its standard input.
-import { readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { command, complete, entries, evalProgram, isMain, program, thrownBy, without, type ReplState } from "../../src/repl.fsh";
 import { keyOf, press, remembered, rendered, type Editing } from "../../src/lineedit.fsh";
 import { fishc, ran, removed, same, scratch } from "./support.fsh";

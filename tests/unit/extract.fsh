@@ -1,6 +1,6 @@
 // Extract function: each parameter's mode, the throws clause, a value used afterwards, an awaited
 // selection, and the selections refused.
-import { join } from "node:path";
+import { join } from "std:path";
 import { extractable, extractFunction } from "../../src/extract.fsh";
 import { removed, scratch, write } from "./support.fsh";
 

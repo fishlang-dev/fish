@@ -1,6 +1,6 @@
 // `parseArgs<T>()`: a program built with the native fishc and run with arguments, its output and
 // exit code read back, since the golden programs run with none.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const TOOL = `import { parseArgs } from "node:util";

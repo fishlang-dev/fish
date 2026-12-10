@@ -3,10 +3,10 @@
 // run. Locales with the same rules share one function. CLDR's plurals.json and ordinals.json are
 // downloaded with curl from the cldr-json release CLDR names below.
 //   fishc run scripts/plurals.fsh
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { join } from "std:path";
 
 const CLDR = "49.0.0";
 const CATEGORIES = ["zero", "one", "two", "few", "many"];

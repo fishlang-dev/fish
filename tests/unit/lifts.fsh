@@ -1,6 +1,6 @@
 // What lifts each not-supported-yet refusal: every E0801 form has a feature and what to write today.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { explain } from "../../src/codes.fsh";
 import { LIFTS, liftHelp } from "../../src/lifts.fsh";
 import { ENGLISH } from "../../src/messages.fsh";

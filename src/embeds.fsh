@@ -2,9 +2,9 @@
 // that fish.toml lists under `[comptime] reads` become a top-level constant std:comptime's
 // readBytes fills while compiling, which the route serves from memory. Being listed is what keys
 // a build by the files, so one added, changed or removed builds the binary again.
-import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
-import { relative, resolve, sep } from "node:path";
+import { createHash } from "std:crypto";
+import { readFileSync, statSync } from "std:fs";
+import { relative, resolve, sep } from "std:path";
 import { catalogued, CompileError } from "./diag.fsh";
 import { readsOf } from "./manifest.fsh";
 import { listedFiles } from "./reads.fsh";

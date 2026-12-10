@@ -12,10 +12,10 @@
 // build's time went to, the costliest printed after its table and not gated, since an item may move
 // work from one file to another.
 //   fishc run scripts/budget.fsh -- [--fishc <path>] [--build dev|release] [--record]
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "std:fs";
+import { availableParallelism, tmpdir } from "std:os";
+import { join, resolve } from "std:path";
 import { measuredBy, timeFlag } from "./measure.fsh";
 import { cacheDir, hostKey } from "./stage0.fsh";
 

@@ -1,10 +1,10 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
 import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
-import { readFileSync } from "node:fs";
+import { readFileSync } from "std:fs";
 import { fileAt, stdModuleAt } from "./program.fsh";
 import { readable } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";

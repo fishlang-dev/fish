@@ -6,7 +6,7 @@
 // declared on its slot, so debuggers step through `.fsh` lines and show values. Nothing else in the
 // module is touched.
 
-import { resolve, basename, dirname, relative } from "node:path";
+import { resolve, basename, dirname, relative } from "std:path";
 import { movedOffset, type Source } from "./diag.fsh";
 import { quoted as escapedName } from "./emit.fsh";
 

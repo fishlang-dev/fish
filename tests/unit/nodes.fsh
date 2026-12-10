@@ -1,7 +1,7 @@
 // Regexes are literals, so rather than a regex built from a list of names, a literal matching any
 // name captures it and the name is looked up in the list.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { NodeMap, NodeSet, nodeIdOf, renumberExpr, Rewrites, walk, type AnyNode } from "../../src/nodes.fsh";
 import { parse, type Expr } from "../../src/parser.fsh";
 import { cloneExpr } from "../../src/rebuild.fsh";

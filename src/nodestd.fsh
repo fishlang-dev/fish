@@ -1,7 +1,7 @@
 // `fishc survey --node-std`: Node's modules as `@types/node` declares them, each runtime export
 // compared with what the std module of the same name exports.
-import { readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { readdirSync, readFileSync, statSync } from "std:fs";
+import { dirname, join } from "std:path";
 import type { Ids } from "./ids.fsh";
 import { parse, type Param, type Stmt } from "./parser.fsh";
 import { STD_MODULES, stdModule } from "./std.fsh";

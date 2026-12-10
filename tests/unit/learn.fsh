@@ -1,7 +1,7 @@
 // `fishc learn`: each exercise fails with the error it teaches until it is fixed, and the command
 // writes them and goes through them in order.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError } from "../../src/diag.fsh";
 import { EXERCISES, exerciseText, type Exercise } from "../../src/learn.fsh";
 import { analyze } from "../../src/main.fsh";

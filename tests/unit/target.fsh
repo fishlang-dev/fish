@@ -1,8 +1,8 @@
 // Resolving a build target's clang flags, and the builds that use them,
 // run through the native fishc. The Docker cases run only with a sysroot named in the environment.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { copyTarget, cpuTarget, dockerfile, dockerfilePath, type Container, HOST_TARGET, hostTarget, hostTriple, linkerFlags, reproducibleFlags, resolveTarget, runsOnMusl, staticTarget, type Target } from "../../src/target.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 
@@ -170,7 +170,7 @@ test("an unknown triple", () => {
 
 // Whether Docker is installed and its daemon answers.
 function docker(): boolean {
-  if (Bun.which("docker") === null) return false;
+  if (which("docker") === null) return false;
   return spawnSync("docker", ["info"]).status === 0;
 }
 
@@ -251,7 +251,7 @@ test("runs a static program for x86_64 Linux from scratch", () => {
 
 // A musl target is refused before the build without lld, so it would never reach the Dockerfile.
 test("a build with --dockerfile keeps the user's own Dockerfile", () => {
-  if (Bun.which("ld.lld") === null) {
+  if (which("ld.lld") === null) {
     skip("no ld.lld on PATH");
     return;
   }

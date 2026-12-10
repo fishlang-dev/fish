@@ -4,10 +4,10 @@
 // lsp` behind two named pipes, speaks the protocol to it, and prints what it saw once done: one fact
 // per line, a name, a tab and a JSON string. Objects in a fact are written with their keys sorted,
 // so the expected JSON below is written that way too.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
+import { pathToFileURL } from "std:url";
 import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";

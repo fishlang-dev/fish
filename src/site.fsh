@@ -1,7 +1,7 @@
 // `fishc site`: a site's pages rendered through its layout by a program fishc writes under its cache,
 // which imports the layout and std:site, is built as a script and kept until a source changes.
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "std:fs";
+import { join, relative, resolve } from "std:path";
 import type { Subprocess } from "bun";
 import { sha256 } from "./scripts.fsh";
 import { cacheDir } from "./target.fsh";
@@ -128,7 +128,7 @@ export async function watchSite(root: string, out: string, port: string, build: 
         console.error("fishc site: waiting for changes");
       }
     }
-    await Bun.sleep(POLL_MS);
+    await sleep(POLL_MS);
   }
   if (server !== undefined) await stop(server!);
   return process.exit(s.interrupt.aborted ? 130 : 143);

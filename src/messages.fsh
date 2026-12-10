@@ -1848,6 +1848,7 @@ export const ENGLISH: Record<string, string> = {
   "modules.noExport": "'{0}' has no export '{1}'",
   "modules.noExportListed": "'{0}' has no export named '{1}'; it has {2}",
   "modules.noNamedExport": "'{0}' has no export named '{1}'{2}",
+  "modules.stdNameOnly": "'{0}' has no export named '{1}', which is Fish's own; import it from '{2}'",
   "modules.noStdModule": "std has no module named '{0}'; it has {1}",
   "modules.nodeModuleMissing": "'{0}' is a Node module Fish's std doesn't have yet",
   "modules.notAPath": "'{0}' isn't a path to a file; imports of packages aren't supported yet, so import another file with a relative path like './{0}'",

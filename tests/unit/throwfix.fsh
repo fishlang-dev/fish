@@ -1,6 +1,6 @@
 // Quick fixes for an unhandled throw: the throws clause added after a return type or parameters,
 // the callers it makes fail, the call wrapped in try/catch, and the wrap refused when it wouldn't check.
-import { join } from "node:path";
+import { join } from "std:path";
 import { throwFixes } from "../../src/throwfix.fsh";
 import { removed, scratch, write } from "./support.fsh";
 

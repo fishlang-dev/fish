@@ -2,8 +2,8 @@
 // same whatever the process compiled before it. These programs use what a compilation numbers or
 // interns as it goes: enums, macro expansions, local generic functions, destructuring assignments,
 // local classes, derived equality over a base, and object, union and closure types.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
 import { fileCosts, fileEnd, fileStart, newSession, newTimings, stageEnd, stageStart, timed, type Session, type Timings } from "../../src/compilation.fsh";

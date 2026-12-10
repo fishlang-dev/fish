@@ -1,10 +1,10 @@
 // What the unit tests share: reading files, which fails the test rather than throwing, running the
 // native fishc, and reading the flags the native fishc compiles the runtime with.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { spawnSync, which } from "std:child_process";
+import { createHash } from "std:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "std:fs";
+import { tmpdir } from "std:os";
+import { dirname, join } from "std:path";
 
 // The repository's root.
 export function root(): string {
@@ -206,7 +206,7 @@ export function runtimeArgs(root: string, file: string, flags: string[]): [strin
   try {
     writeFileSync(log, "");
     mkdirSync(bin, { recursive: true });
-    const clang = Bun.which("clang");
+    const clang = which("clang");
     assert(clang !== null, "no clang on PATH");
     writeFileSync(join(bin, "clang"), `#!/bin/sh\ncase " $* " in\n  *" -x c - "*" -c -o "*) echo "$*" >> ${JSON.stringify(log)}; exit 1 ;;\nesac\nexec ${JSON.stringify(clang!)} "$@"\n`);
     chmodSync(join(bin, "clang"), 0o755);

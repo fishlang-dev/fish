@@ -1,9 +1,9 @@
 // `fishc upgrade`, run against releases in a local directory laid out as GitHub's, so no test
 // reaches the network: the sha256 checked, the archive unpacked under FISHC_HOME and the link moved.
-import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { homebrewed, newestTag, releaseTarget } from "../../src/upgrade.fsh";
 import { fishcPath, removed, same, scratch } from "./support.fsh";
 

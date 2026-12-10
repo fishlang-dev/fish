@@ -1,7 +1,7 @@
 // std:image's runtime half: where its codec libraries are looked for, and which units a program
 // calling it gets.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { callsImage, runtimeUnits } from "../../src/main.fsh";
 import { findImageCodecs, type Target } from "../../src/target.fsh";
 import { removed, same, scratch } from "./support.fsh";

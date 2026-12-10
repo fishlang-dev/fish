@@ -1,9 +1,9 @@
 // `fishc sandbox`: profiles from the capabilities a program's source uses, and from what a run did
 // with --learn. On macOS the profiles are applied with sandbox-exec and the program's denied calls
 // seen to fail; systemd's drop-ins are only read, since nothing here runs systemd.
-import { spawnSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { learnedOf, systemdProfile } from "../../src/sandbox.fsh";
 import { built, fishc, removed, same, scratch, text } from "./support.fsh";
 

@@ -1,8 +1,8 @@
 // JavaScript's Unicode properties as recorded: the ranges scripts/uniprops.fsh writes src/uniprops.fsh
 // from, and the unit tests check it against. They are Bun's answer to the script below, recorded with
 // the tests' other reference answers by scripts/references.fsh, which is where Bun is run.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "std:fs";
+import { join } from "std:path";
 
 // Each property as JavaScript has it: its kind (`gc`, `binary`, `sc` or `scx`), the names a pattern
 // may write for it, and the inclusive ranges of code points it matches.

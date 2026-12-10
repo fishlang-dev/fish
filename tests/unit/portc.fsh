@@ -1,8 +1,8 @@
 // `fishc port --from-c`: a C file's functions read through clang as unsafe Fish keeping the C
 // ABI, pointer suggestions from how each parameter is used, and the C file's own tests run against
 // the C build and the port side by side.
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { portCFile } from "../../src/portc.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

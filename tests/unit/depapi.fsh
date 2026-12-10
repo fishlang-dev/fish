@@ -1,7 +1,7 @@
 // `fishc survey --deps`: a project's dependencies read from a made-up `node_modules`, each export
 // usable from Fish or refused with why.
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { dirname, join } from "std:path";
 import { dependencyApis, formatDependencyApis, type DependencyApi } from "../../src/depapi.fsh";
 import { fishc, removed, same, scratch } from "./support.fsh";
 

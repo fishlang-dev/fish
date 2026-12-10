@@ -8,8 +8,8 @@
 //   fishc run scripts/memsites.fsh -- <parse|check|codegen> [--fishc <path>] [--top <n>] [--json <path>] <fishc arguments>
 //   fishc run scripts/memsites.fsh -- --diff <before.json> <after.json> [--top <n>]
 // as in `fishc run scripts/memsites.fsh -- check check src/main.fsh`.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
 import { changes, readSnapshot, sites, snapshot, snapshotJson, total, type Change, type Report, type Row, type Snapshot } from "./sites.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");

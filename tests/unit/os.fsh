@@ -1,7 +1,7 @@
 // The std `os` module: what it says of this machine against what the system's own tools say, and
 // what it reads from the environment against Node's answers as recorded. Each variation of the
 // environment is given through `env`, `-u NAME` unsetting a variable.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function program(dir: string): string {

@@ -2,8 +2,8 @@
 // the output, compile error or panic they are checked against. scripts/reference.fsh writes them
 // under docs/reference/, and tests/unit/reference.fsh fails when a page there differs from what
 // this gives, so a page can't drift from the program it shows.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "std:fs";
+import { join } from "std:path";
 
 // A program in tests/programs, a whole file or one `// case:` in it, and why it is on the page.
 export type Example = { file: string; name?: string; note: string };

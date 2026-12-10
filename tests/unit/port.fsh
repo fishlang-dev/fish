@@ -1,7 +1,7 @@
 // `fishc port --skeleton` and `--tests` over a small project in a fresh directory, removed at the
 // test's end.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { formatPort, portTests, skeleton } from "../../src/port.fsh";
 import { isTestFile, portSuite } from "../../src/suites.fsh";
 import { fishc, removed, root, scratch, type Ran } from "./support.fsh";

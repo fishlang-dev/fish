@@ -1,5 +1,5 @@
 // std:csv: records written by toCsv read back the same, whole and line by line from stdin.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { CsvReader, parseRecords, toCsv } from "std:csv";

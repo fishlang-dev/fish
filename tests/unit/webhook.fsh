@@ -1,5 +1,5 @@
 // std:webhook behind serve: a signed body sent over TCP verifies, and the route still reads it.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { createHmac } from "crypto";

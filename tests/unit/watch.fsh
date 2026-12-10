@@ -3,9 +3,9 @@
 // stderr, which its program's output goes to as well, is written to a file and read as it grows.
 // Each test kills what it started before it checks anything.
 import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { changed, directories, snapshot, stop, watchedFiles } from "../../src/watch.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
 

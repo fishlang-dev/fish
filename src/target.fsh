@@ -1,8 +1,9 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { spawnSync } from "std:child_process";
+import { createHash } from "std:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync } from "std:fs";
+import { basename, dirname, join, resolve } from "std:path";
 import type { BuildInfo } from "./compilation.fsh";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "std:os";
 
 // Build targets: the four v1 platforms and Linux over musl for static binaries, named by their
 // Rust triples, and the clang flags that build for one from the host fishc runs on.
@@ -213,12 +214,8 @@ const BREW_CLANGS = ["/opt/homebrew/opt/llvm/bin/clang", "/usr/local/opt/llvm/bi
 
 // Where `gcc` keeps libgcc for a core built with `cpu`, or "" when it can't say.
 function libgccOf(gcc: string, cpu: Ref<string[]>): string {
-  try {
-    const asked = Bun.spawnSync([gcc, ...cpu, "-print-libgcc-file-name"]);
-    return asked.exitCode === 0 ? new TextDecoder().decode(asked.stdout).trim() : "";
-  } catch (_e) {
-    return "";
-  }
+  const asked = spawnSync(gcc, [...cpu, "-print-libgcc-file-name"]);
+  return asked.status === 0 ? new TextDecoder().decode(asked.stdout).trim() : "";
 }
 
 // A microcontroller build: clang for the core with nothing of the host's, linked by lld with
@@ -331,8 +328,8 @@ type RuntimeDir = (triple: string) => string;
 
 /** @throws {Error | IoError} */
 function clangRuntimeDir(triple: string): string {
-  const done = Bun.spawnSync(["clang", `--target=${triple}`, "-print-runtime-dir"]);
-  if (done.exitCode !== 0) throw new Error(`clang failed:\n${new TextDecoder().decode(done.stderr)}`);
+  const done = spawnSync("clang", [`--target=${triple}`, "-print-runtime-dir"]);
+  if (done.status !== 0) throw new Error(`clang failed:\n${new TextDecoder().decode(done.stderr)}`);
   return new TextDecoder().decode(done.stdout).trim();
 }
 
@@ -340,25 +337,17 @@ function clangRuntimeDir(triple: string): string {
 // beside the directory `-print-runtime-dir` names and still link it from there, as Ubuntu 26.04
 // does; asked for a file, clang gives its path when it has it and the bare name back when not.
 function clangFinds(triple: string, name: string, cc = "clang"): boolean {
-  try {
-    const done = Bun.spawnSync([cc, `--target=${triple}`, `-print-file-name=${name}`]);
-    if (done.exitCode !== 0) return false;
-    const path = new TextDecoder().decode(done.stdout).trim();
-    return path !== name && existsSync(path);
-  } catch (_e) {
-    return false;
-  }
+  const done = spawnSync(cc, [`--target=${triple}`, `-print-file-name=${name}`]);
+  if (done.status !== 0) return false;
+  const path = new TextDecoder().decode(done.stdout).trim();
+  return path !== name && existsSync(path);
 }
 
 function clangHasRuntime(cc: string, triple: string, names: Ref<string[]>): boolean {
-  try {
-    const rt = Bun.spawnSync([cc, `--target=${triple}`, "-print-runtime-dir"]);
-    if (rt.exitCode === 0) {
-      const dir = new TextDecoder().decode(rt.stdout).trim();
-      if (dir !== "" && names.some((n) => existsSync(join(dir, n)))) return true;
-    }
-  } catch (_e) {
-    return false;
+  const rt = spawnSync(cc, [`--target=${triple}`, "-print-runtime-dir"]);
+  if (rt.status === 0) {
+    const dir = new TextDecoder().decode(rt.stdout).trim();
+    if (dir !== "" && names.some((n) => existsSync(join(dir, n)))) return true;
   }
   return names.some((n) => clangFinds(triple, n, cc));
 }
@@ -474,13 +463,9 @@ const INSTALL = "install it (brew install openssl@3 on macOS, apt install libssl
 // What pkg-config says a package is compiled and linked with, if it is there and knows.
 function pkgConfigFlags(name: string): string[] | undefined {
   if (Bun.which("pkg-config") === null) return undefined;
-  try {
-    const asked = Bun.spawnSync(["pkg-config", "--cflags", "--libs", name]);
-    if (asked.exitCode !== 0) return undefined;
-    return new TextDecoder().decode(asked.stdout).trim().split(/\s+/).filter((f) => f !== "");
-  } catch (_e) {
-    return undefined;
-  }
+  const asked = spawnSync("pkg-config", ["--cflags", "--libs", name]);
+  if (asked.status !== 0) return undefined;
+  return new TextDecoder().decode(asked.stdout).trim().split(/\s+/).filter((f) => f !== "");
 }
 
 export function findOpenSsl(target: Ref<Target>): OpenSsl {
@@ -611,11 +596,7 @@ export function cpuTarget(target: Target, cpu: string, cc = "clang"): Target {
 }
 
 function clangAccepts(cc: string, flags: string[]): boolean {
-  try {
-    return Bun.spawnSync([cc, ...flags, "-x", "c", "-fsyntax-only", "/dev/null"]).exitCode === 0;
-  } catch (_e) {
-    return false;
-  }
+  return spawnSync(cc, [...flags, "-x", "c", "-fsyntax-only", "/dev/null"]).status === 0;
 }
 
 // `target` with `flags` added to every clang call it makes, the runtime's and the link's included.
@@ -626,22 +607,14 @@ export function withFlags(target: Target, flags: string[]): Target {
 // The LLVM tool `name`, such as llvm-profdata, of the clang that builds, else the one on PATH, else
 // Xcode's on macOS.
 export function llvmTool(name: string): string | undefined {
-  try {
-    const beside = new TextDecoder().decode(Bun.spawnSync(["clang", `-print-prog-name=${name}`]).stdout).trim();
-    if (beside.startsWith("/") && existsSync(beside)) return beside;
-  } catch (_e) {
-    // clang's own answer is only the first place looked.
-  }
+  const beside = new TextDecoder().decode(spawnSync("clang", [`-print-prog-name=${name}`]).stdout).trim();
+  if (beside.startsWith("/") && existsSync(beside)) return beside;
   const onPath = Bun.which(name);
   if (onPath !== null) return onPath;
   if (process.platform !== "darwin") return undefined;
-  try {
-    const found = Bun.spawnSync(["xcrun", "-f", name]);
-    const path = new TextDecoder().decode(found.stdout).trim();
-    return found.exitCode === 0 && path !== "" ? path : undefined;
-  } catch (_e) {
-    return undefined;
-  }
+  const found = spawnSync("xcrun", ["-f", name]);
+  const path = new TextDecoder().decode(found.stdout).trim();
+  return found.status === 0 && path !== "" ? path : undefined;
 }
 
 // The flags of a release build optimized with `profiles`: raw profiles from instrumented runs, an
@@ -655,8 +628,8 @@ export function pgoUse(profiles: Ref<string[]>): string[] {
   const dir = join(cacheDir(), "pgo");
   mkdirSync(dir, { recursive: true });
   const merging = join(dir, `merging-${process.pid}.profdata`);
-  const merged = Bun.spawnSync([tool, "merge", "-o", merging, ...profiles]);
-  if (merged.exitCode !== 0) throw new Error(`fishc build: llvm-profdata couldn't merge the profiles:\n${new TextDecoder().decode(merged.stderr).trim()}`);
+  const merged = spawnSync(tool, ["merge", "-o", merging, ...profiles]);
+  if (merged.status !== 0) throw new Error(`fishc build: llvm-profdata couldn't merge the profiles:\n${new TextDecoder().decode(merged.stderr).trim()}`);
   const digest = createHash("sha256").update(readFileSync(merging)).digest("hex").slice(0, 16);
   const kept = join(dir, `${digest}.profdata`);
   renameSync(merging, kept);

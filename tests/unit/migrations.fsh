@@ -1,9 +1,9 @@
 // std:migrations: migrations embedded in a binary with std:comptime's readText and applied to
 // SQLite, and applied to a throwaway Postgres when one is installed. tests/programs/migrations.fsh
 // covers SQLite's order, rollback and refusals.
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, freePort, removed, same, scratch, text } from "./support.fsh";
 
 function write(path: string, contents: string): void {

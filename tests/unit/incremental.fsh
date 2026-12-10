@@ -1,8 +1,8 @@
 // `fishc watch` keeps each build's check for the next: a rebuild of a program whose files all read
 // as they did checks nothing again, and one after an edit checks afresh.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { type Kept } from "../../src/incremental.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { builtKept, cleanDifference, compiledKept } from "../../src/main.fsh";

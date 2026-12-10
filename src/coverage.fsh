@@ -10,8 +10,9 @@
 // nothing more: its first mark comes before the rest of its code. Clang's profile runtime writes the counts, and llvm-profdata and
 // llvm-cov read them back as lcov, which the table is read from.
 
-import { readdirSync, mkdirSync, writeFileSync, existsSync } from "node:fs";
-import { resolve, join, relative } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readdirSync, mkdirSync, writeFileSync, existsSync } from "std:fs";
+import { resolve, join, relative } from "std:path";
 import { placing, placed } from "./debuginfo.fsh";
 import type { Source } from "./diag.fsh";
 import { llvmTool } from "./target.fsh";
@@ -302,10 +303,10 @@ export function coverageReport(binary: string, profiles: string, dir: string, re
   if (existsSync(profiles)) for (const f of readdirSync(profiles)) if (f.endsWith(".profraw")) raw.push(join(profiles, f));
   if (raw.length === 0) throw new Error("fishc test: no test left coverage counts; a test that is killed or aborts writes none");
   const merged = join(profiles, "merged.profdata");
-  const merging = Bun.spawnSync([profdata!, "merge", "-sparse", "-o", merged, ...raw]);
-  if (merging.exitCode !== 0) throw new Error(`fishc test: llvm-profdata couldn't merge the coverage counts:\n${new TextDecoder().decode(merging.stderr).trim()}`);
-  const exported = Bun.spawnSync([cov!, "export", "-format=lcov", `-instr-profile=${merged}`, binary]);
-  if (exported.exitCode !== 0) throw new Error(`fishc test: llvm-cov couldn't read the coverage:\n${new TextDecoder().decode(exported.stderr).trim()}`);
+  const merging = spawnSync(profdata!, ["merge", "-sparse", "-o", merged, ...raw]);
+  if (merging.status !== 0) throw new Error(`fishc test: llvm-profdata couldn't merge the coverage counts:\n${new TextDecoder().decode(merging.stderr).trim()}`);
+  const exported = spawnSync(cov!, ["export", "-format=lcov", `-instr-profile=${merged}`, binary]);
+  if (exported.status !== 0) throw new Error(`fishc test: llvm-cov couldn't read the coverage:\n${new TextDecoder().decode(exported.stderr).trim()}`);
   const lcov = new TextDecoder().decode(exported.stdout);
   if (reporter === "text") return coverageTable(lcov, dir);
   const out = join(dir, "coverage");

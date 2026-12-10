@@ -1,7 +1,7 @@
 // Every script in scripts/, and src/astgen.fsh, checked by the fishc FISHC names, so a compiler
 // change that breaks a rarely run script fails the suite rather than the script's next run.
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync } from "std:fs";
+import { join } from "std:path";
 import { fishc, read, root } from "./support.fsh";
 
 function hasMain(source: string): boolean {

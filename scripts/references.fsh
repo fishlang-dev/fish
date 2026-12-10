@@ -5,8 +5,8 @@
 // holds it. The answers are those of Node 24.10.0 and Bun 1.4.3, which std's behaviour is checked
 // against, so any other version is refused.
 //   fishc run scripts/references.fsh -- [--fishc <path>] [<filter>]
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 
 const NODE = "v24.10.0";
 const BUN = "1.4.3";

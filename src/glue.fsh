@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";

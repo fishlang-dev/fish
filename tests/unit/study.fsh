@@ -1,8 +1,8 @@
 // The paper-test study: each task's starter meets an error and its solution prints what the Rust
 // program prints, through the playground's compiler in process; the summary and event checks;
 // and the server built by the native fishc, driven with curl.
-import { spawnSync } from "node:child_process";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { join } from "std:path";
 import { answer } from "../../src/playground.fsh";
 import { invalid, summarize, type EventRow } from "../../study/summary.fsh";
 import { TASKS } from "../../study/tasks.fsh";

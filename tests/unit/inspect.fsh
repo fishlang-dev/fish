@@ -1,9 +1,9 @@
 // The runtime's port of Node's util.inspect layout, given trees in C
 // and checked against what `node` prints for the same values. The values are JavaScript literals,
 // so a Bun child process turns them into the C that builds each tree.
-import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { NATIVE } from "../../src/native.fsh";
 import { ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 

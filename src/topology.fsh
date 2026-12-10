@@ -1,7 +1,7 @@
 // The topology file: which of a workspace's services are linked into the binary being built and
 // which are reached over HTTP, by the name each service function is declared with.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "std:fs";
+import { dirname, join, relative, resolve } from "std:path";
 import type { SqlSchemaFile } from "./compilation.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest, parseToml } from "./manifest.fsh";

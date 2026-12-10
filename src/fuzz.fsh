@@ -1,4 +1,4 @@
-import { relative } from "node:path";
+import { relative } from "std:path";
 import type { Compilation } from "./compilation.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Loaded, Module } from "./modules.fsh";

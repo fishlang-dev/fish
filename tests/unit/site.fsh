@@ -1,6 +1,6 @@
 // `fishc site`: the program it writes for a site, what it refuses as a site, and a site built.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { notSite, siteFingerprint, siteProgram } from "../../src/site.fsh";
 import { fishc, ran, removed, same, scratch } from "./support.fsh";
 

@@ -1,4 +1,4 @@
-import assert from "node:assert";
+import assert from "std:assert";
 import { type InstanceId } from "./arenas.fsh";
 import type { Expr, Span } from "./parser.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";

@@ -3,8 +3,8 @@
 // mapping matches the JavaScript engine that made them. The tables are a recorded answer, kept
 // with the tests' other reference answers; scripts/references.fsh records them anew.
 //   fishc run scripts/casemap.fsh
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { recordedTables } from "./casetables.fsh";
 
 function hex(n: i64): string {

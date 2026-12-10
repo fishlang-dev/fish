@@ -1,9 +1,9 @@
 // The std URL parser against the web-platform-tests URL data: a vendored
 // slice of urltestdata.json, each case parsed by `new URL(input, base)` in one Fish program, which
 // prints the case's parts or the TypeError's message.
-import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { built, fishc, removed, root, same, scratch, text } from "./support.fsh";
 
 type Case = { input: string; base: string | null; failure?: boolean; href?: string; origin?: string; protocol?: string; username?: string; password?: string; host?: string; hostname?: string; port?: string; pathname?: string; search?: string; hash?: string };

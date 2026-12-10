@@ -1,8 +1,8 @@
 // The std `fs/promises` module against node's: the same calls in a
 // directory of their own, output and files compared.
-import { spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync } from "std:fs";
+import { join } from "std:path";
 import { built, onSystem, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function body(): string {

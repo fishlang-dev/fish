@@ -1,6 +1,6 @@
 // The std `util` module against node's: the same calls, output compared.
 // The node program is the Fish one with its type annotations taken out.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 
 function untyped(s: string): string {

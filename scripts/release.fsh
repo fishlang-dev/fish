@@ -11,10 +11,10 @@
 // build/fishc otherwise.
 // `<version> --dry-run` prints the version bump and the changelog section, writing nothing.
 //   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version>
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { createHash } from "node:crypto";
+import { spawnSync } from "std:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { join, resolve } from "std:path";
+import { createHash } from "std:crypto";
 import { hostKey, unpacked } from "./stage0.fsh";
 
 const ROOT = resolve(import.meta.dir, "..");

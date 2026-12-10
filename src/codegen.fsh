@@ -1,6 +1,6 @@
 import { elided } from "./elide.fsh";
 import { tailCalls } from "./tails.fsh";
-import assert from "node:assert";
+import assert from "std:assert";
 import { madeConst, readBeforeMade, START_UP } from "./startup.fsh";
 import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type Local, type Body } from "./arenas.fsh";
 import { selfOf, type Checked } from "./check.fsh";

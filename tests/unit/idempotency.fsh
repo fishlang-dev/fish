@@ -1,5 +1,5 @@
 // std:idempotency behind serve: a retried POST over TCP gets the stored response.
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "std:child_process";
 import { built, removed, same, scratch, text } from "./support.fsh";
 
 const PROGRAM = `import { idempotency } from "std:idempotency";

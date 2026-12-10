@@ -2,9 +2,9 @@
 // output compared with what node printed for it, as recorded. The body is TypeScript, its types
 // stripped by node, which ran it as a `.cts` file. Where a test needs a second implementation at
 // hand, to read what Fish wrote or write what Fish reads, perl's compressors are it.
-import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "std:child_process";
+import { mkdirSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { compile, runtimeLinks, runtimeUnits } from "../../src/main.fsh";
 import { ZLIB_NATIVE } from "../../src/native.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";

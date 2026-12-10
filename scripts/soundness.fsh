@@ -13,9 +13,9 @@
 // are scripts/comptimefuzz.fsh's, `--fuzz` of them (default 100) from seed `--seed` (default 1). A
 // program that doesn't build under the sanitizer, or runs past its limit, is counted and named but
 // not judged, and what a program prints is the golden runner's to judge.
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import { availableParallelism, tmpdir } from "std:os";
+import { basename, dirname, join } from "std:path";
 import { binaryName, directive, environment, programsOf, ran } from "../tests/harness.fsh";
 import { program } from "./fuzzprograms.fsh";
 import { holdsUnsafe, reportsOf } from "./soundreports.fsh";

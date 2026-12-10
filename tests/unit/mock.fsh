@@ -2,10 +2,9 @@
 // background, its answers read with fetch. A Fish child's output comes whole once it ends, so the
 // command's stderr is written to a file and read as it grows. Each test kills what it started
 // before it checks anything.
-import type { Subprocess } from "bun";
-import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync, spawn, type ChildProcess } from "std:child_process";
+import { existsSync, readFileSync, writeFileSync } from "std:fs";
+import { join } from "std:path";
 import { unservable } from "../../src/mock.fsh";
 import { fishc, fishcPath, removed, same, scratch } from "./support.fsh";
 
@@ -95,9 +94,9 @@ test("fishc mock validates requests against a document and answers the same requ
   write(join(root, "spec.json"), SPEC);
   const err = join(root, "mock.err");
   write(err, "");
-  let child: Subprocess | null = null;
+  let child: ChildProcess | null = null;
   try {
-    child = Bun.spawn(["sh", "-c", `exec "$0" mock spec.json --port 0 --seed 7 2> ${JSON.stringify(err)}`, fishcPath()], { cwd: root, stdout: "ignore", stderr: "ignore" });
+    child = spawn("sh", ["-c", `exec "$0" mock spec.json --port 0 --seed 7 2> ${JSON.stringify(err)}`, fishcPath()], { cwd: root, stdio: "ignore" });
   } catch (e) {
     assert(false, `can't run fishc: ${e.message}`);
   }
