@@ -752,12 +752,18 @@ function main() {
 }
 // error: cannot use 'xs[0]' while 'xs' is lent mutably to 'grow' for this call
 // case: array_map_async
-// error: 'map' with a callback giving a Promise isn't supported yet
-async function tick(n: i64): Promise<i64> { return n; }
+// expect: 2 [ 2, 3 ]
 async function main() {
   const xs = [1, 2];
   const ps = xs.map(async (x) => x + 1);
-  console.log(ps.length);
+  const n = ps.length;
+  console.log(n, await Promise.all(ps));
+}
+// case: array_filter_async
+// error: 'filter' with a callback giving a Promise isn't supported yet
+async function main() {
+  const xs = [1, 2];
+  const ps = xs.filter(async (x) => x > 1);
 }
 // case: array_map_panic
 // panic: attempt to divide by zero

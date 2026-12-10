@@ -1,5 +1,5 @@
 // Fish source printed in the one official style, Prettier's defaults: the program is turned into
-// a document (src/doc.fsh) and laid out at 80 columns.
+// a document (src/doc.fsh) and laid out at 80 columns, or the width `[fmt] width` sets.
 
 import { CompileError } from "./diag.fsh";
 import { dup, nextId, type Ids } from "./nodes.fsh";
@@ -16,34 +16,34 @@ import {
   type TypeNode, type TypeParam, type Func,
 } from "./parser.fsh";
 
-// `src` formatted, ending in one newline, with line endings as `\n`; a parse error is a
-// CompileError at its place in `src`.
+// `src` formatted at `width` columns, ending in one newline, with line endings as `\n`; a parse
+// error is a CompileError at its place in `src`.
 /** @throws {CompileError | Error} */
-export function format(src: string): string {
+export function format(src: string, width: i64 = 80): string {
   let ids: Ids = { last: 0 };
   const parsed = parseWithComments(src, ids);
   // Prettier prints `\n` line endings whatever the source used; the source is read the same way.
-  if (!src.includes("\r")) return printProgram(parsed.program, src, parsed.comments, ids);
+  if (!src.includes("\r")) return printProgram(parsed.program, src, parsed.comments, ids, width);
   const lf = src.replace(/\r\n?/g, "\n");
   const again = parseWithComments(lf, ids);
-  return printProgram(again.program, lf, again.comments, ids);
+  return printProgram(again.program, lf, again.comments, ids, width);
 }
 
 // The printer underneath `format`: `src` gives what the tree doesn't keep, such as a literal's
 // text as written, and `comments` are placed as Prettier places them. `ids` is the counter the
 // program's nodes were numbered from, which the nodes printing makes are numbered from too.
 /** @throws {Error | CompileError} */
-export function printProgram(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>): string {
+export function printProgram(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>, width: i64 = 80): string {
   // Prettier's output isn't always stable: an object it breaks gains a newline after its `{`,
   // which the keep-expanded rule then honors, so a second run can lay a chain out differently.
   // Printing the output again until it stops changing makes formatting idempotent.
   // Each round's output must still mean what the source did.
   const meaning = programShape(program);
-  let out = printOnce(program, src, comments, ids);
+  let out = printOnce(program, src, comments, ids, width);
   for (let round = 0; round < 3; round++) {
     const again = reparse(out, ids);
     assertSameProgram(meaning, again.program);
-    const reprinted = printOnce(again.program, out, again.comments, ids);
+    const reprinted = printOnce(again.program, out, again.comments, ids, width);
     if (reprinted === out) return out;
     out = reprinted;
   }
@@ -271,10 +271,10 @@ function reparse(out: string, ids: Mut<Ids>): { program: Stmt[]; comments: Comme
 
 // One printing of `program`, with no check that it parses or keeps its meaning.
 /** @throws {Error | CompileError} */
-export function printOnce(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>): string {
+export function printOnce(program: Ref<Stmt[]>, src: string, comments: Ref<Comment[]>, ids: Mut<Ids>, width: i64 = 80): string {
   let attached = attach(program, comments, src, ids);
   for (let attempt = 0; ; attempt++) {
-    let printer = new Printer(attached, ids.last);
+    let printer = new Printer(attached, ids.last, width);
     for (let i: usize = 0; i < printer.attached.all.length; i++) printer.attached.all[i]!.printed = false;
     const out = printer.render(program, src);
     ids.last = printer.ids.last;
@@ -1621,12 +1621,15 @@ class Printer {
   // argument a second time, and without the cache nested callbacks would cost 2^depth.
   printedCache: Map<usize, { parent: i64; key: string; doc: Doc }>;
   groupCount: usize;
-  constructor(attached: Attachment, last: usize) {
+  // The column lines are laid out to.
+  width: i64;
+  constructor(attached: Attachment, last: usize, width: i64) {
     this.attached = attached;
     this.ids = { last };
     this.visited = new Set<usize>();
     this.printedCache = new Map<usize, { parent: i64; key: string; doc: Doc }>();
     this.groupCount = 0;
+    this.width = width;
   }
 
   // A name for a group, so an `ifBreak` elsewhere can ask how it was printed.
@@ -1658,7 +1661,7 @@ class Printer {
     const some = body.length > 0 || dangling.length > 0;
     const both = body.length > 0 && dangling.length > 0;
     const contents = this.commented(root, [body, both ? newHardline() : "", dangling], src);
-    return print(some || this.commentsOf(root).length > 0 ? [contents, newHardline()] : "");
+    return print(some || this.commentsOf(root).length > 0 ? [contents, newHardline()] : "", this.width as f64);
   }
 
   // The comments of the node with id `id`, in source order.
@@ -1732,6 +1735,30 @@ class Printer {
   /** @throws {Error | CompileError} */
   commentedIf(this: Mut<this>, id: i64, doc: Doc, src: string): Doc {
     return id >= 0 ? this.commented(id as usize, doc, src) : doc;
+  }
+
+  // The node with id `id` as written from `start` to `until`, when a `prettier-ignore` comment leads
+  // it, as Prettier's printIgnored; the comments inside it print with it. Else undefined. A
+  // statement's span stops before its `;`, which the text kept still needs.
+  /** @throws {Error | CompileError} */
+  kept(this: Mut<this>, id: usize, start: usize, until: usize, src: string, statement = false): Doc | undefined {
+    const list = this.attached.byNode.get(id);
+    if (list === undefined) return undefined;
+    let ignored = false;
+    for (const i of list) {
+      const c: Ref<Comment> = this.attached.all[i]!.comment;
+      const value = c.kind === "block" ? c.text.slice(2, -2) : c.text.slice(2);
+      if (this.attached.all[i]!.placement === "leading" && value.trim() === "prettier-ignore") ignored = true;
+    }
+    if (!ignored) return undefined;
+    let end = until;
+    while (statement && (charAt(src, end) === " " || charAt(src, end) === "\t")) end++;
+    end = statement && charAt(src, end) === ";" ? end + 1 : until;
+    for (let i: usize = 0; i < this.attached.all.length; i++) {
+      const c: Ref<Comment> = this.attached.all[i]!.comment;
+      if (c.start >= start && c.end <= end) this.attached.all[i]!.printed = true;
+    }
+    return join(newLiteralline(), textLines(src.slice(start as i64, end as i64)));
   }
 
   // A braced list of members: `{}` when empty, else each on its own line, with the comments
@@ -1844,8 +1871,9 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   statement(this: Mut<this>, path: Ref<At<"stmt">>, src: string): Doc {
-    const doc = this.statementDoc(path, src);
-    return this.commented(path.node.id, doc, src);
+    const s = path.node;
+    const doc = this.kept(s.id, s.start, s.end, src, true) ?? this.statementDoc(path, src);
+    return this.commented(s.id, doc, src);
   }
 
   /** @throws {Error | CompileError} */
@@ -2361,7 +2389,7 @@ class Printer {
   /** @throws {Error | CompileError} */
   bareType(this: Mut<this>, t: Ref<TypeNode>, key: string, parent: Ref<Path>, src: string, opts: Opts = {}): Doc {
     const path: At<"type"> = { sort: "type", node: t, key, parent: upOf(parent) };
-    const doc = this.typeDoc(path, src, opts);
+    const doc = this.kept(t.id, t.start, t.end, src) ?? this.typeDoc(path, src, opts);
     return typeNeedsParens(path) ? ["(", doc, ")"] : doc;
   }
 
@@ -2709,7 +2737,8 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   withParens(this: Mut<this>, path: Ref<At<"expr">>, src: string, opts: Ref<Opts>): Doc {
-    const doc = this.expression(path, src, opts);
+    const e = path.node;
+    const doc = this.kept(e.id, e.start, e.end, src) ?? this.expression(path, src, opts);
     if (!this.needsParens(path)) return doc;
     if (typeof doc === "object" && !Array.isArray(doc) && doc.kind === "label") return label(doc.label, ["(", doc.contents, ")"]);
     return ["(", doc, ")"];
@@ -3526,7 +3555,7 @@ class Printer {
   // An argument short enough, a quarter of the line, that a call of it doesn't need to break.
   /** @throws {Error | CompileError} */
   loneShortArgument(this: Mut<this>, e: Ref<Expr>, src: string): boolean {
-    const limit: usize = 80 / 4;
+    const limit = (this.width / 4) as usize;
     switch (e.kind) {
       case "this":
         return true;
@@ -3541,7 +3570,7 @@ class Printer {
       case "template":
         return e.exprs.length === 0 && e.raw[0]!.length <= limit && !e.raw[0]!.includes("\n");
       case "call":
-        return e.args.length === 0 && e.callee.kind === "ident" && e.callee.name.length <= limit - 2;
+        return e.args.length === 0 && e.callee.kind === "ident" && e.callee.name.length + 2 <= limit;
       default:
         return ["int", "float", "bigint", "bool", "null"].includes(e.kind);
     }
@@ -3644,8 +3673,9 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   objectProp(this: Mut<this>, path: Ref<At<"prop">>, src: string): Doc {
-    const doc = this.objectPropDoc(path, src);
-    return this.commented(path.node.id, doc, src);
+    const p = path.node;
+    const doc = this.kept(p.id, p.start, p.end, src) ?? this.objectPropDoc(path, src);
+    return this.commented(p.id, doc, src);
   }
 
   /** @throws {Error | CompileError} */
@@ -3887,8 +3917,9 @@ class Printer {
 
   /** @throws {Error | CompileError} */
   classMember(this: Mut<this>, path: Ref<At<"member">>, src: string): Doc {
-    const doc = this.classMemberDoc(path, src);
-    return this.commented(path.node.id, doc, src);
+    const m = path.node;
+    const doc = this.kept(m.id, m.start, m.end, src) ?? this.classMemberDoc(path, src);
+    return this.commented(m.id, doc, src);
   }
 
   /** @throws {Error | CompileError} */
@@ -3926,7 +3957,7 @@ class Printer {
       case "set": {
         const name = this.propertyKey(m.name, from, m.modifiers.length + 1, path, src, m.name !== "constructor");
         const head = [decorators, ordered(m.modifiers, methodOrder), `${m.kind} `, "", name, ""];
-        return this.memberFunction(head, m.id, noTypeParams, m.params, m.returnType, none, m.body, path, src);
+        return this.memberFunction(head, m.id, noTypeParams, m.params, m.returnType, m.throws, m.body, path, src);
       }
       case "constructor": {
         const head = [decorators, ordered(m.modifiers, methodOrder), "", "", "constructor", ""];

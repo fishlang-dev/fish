@@ -220,8 +220,23 @@ int64_t fsh_rt_restart_wait(int64_t fd, int64_t ms) {
   return said;
 }
 
+// serve's reusePort: this thread's next TCP bind sets SO_REUSEPORT. TcpListener.bind binds in its
+// first poll, on the thread that asked, so the mark is taken by that bind and no other. Gives 0
+// where the system has no SO_REUSEPORT.
+static _Thread_local int fsh_reuse_port_next = 0;
+int32_t fsh_rt_tcp_reuse_port(void) {
+#ifdef SO_REUSEPORT
+  fsh_reuse_port_next = 1;
+  return 1;
+#else
+  return 0;
+#endif
+}
+
 // 'TcpListener.bind(host, port)': listening at once, or 5 with the reason.
 int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str **message) {
+  int reuse_port = fsh_reuse_port_next;
+  fsh_reuse_port_next = 0;
   fsh_sim_init();
   if (fsh_sim_active) {
     char norm[64];
@@ -254,6 +269,15 @@ int32_t fsh_rt_tcp_bind(fsh_str *host, int64_t port, fsh_socket **out, fsh_str *
   if (fd < 0) return fsh_io_failed(message, "can't make a socket", "socket");
   int on = 1, off = 0;
   setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
+#ifdef SO_REUSEPORT
+  if (reuse_port && setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &on, sizeof on) < 0) {
+    int32_t failed = fsh_io_failed(message, "can't share the port", "setsockopt");
+    close(fd);
+    return failed;
+  }
+#else
+  (void)reuse_port;
+#endif
   // "::" takes IPv4 clients too, unless asked for IPv6 only.
   if (at.ss_family == AF_INET6) setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, sizeof off);
   if (bind(fd, (struct sockaddr *)&at, FSH_ADDRESS_SIZE(&at)) < 0 || listen(fd, 128) < 0) {
@@ -1094,3 +1118,32 @@ int32_t fsh_rt_udp_receive(fsh_socket *s, fsh_task *task, fsh_array *out, fsh_st
   }
 }
 
+
+// dns.lookup: a host name's addresses as text, one per line in the order getaddrinfo gives them,
+// IPv4 only for family 4 and IPv6 only for 6. Gives how many, -1 for a name with no address and
+// -2 for a resolver that couldn't answer, as Node's ENOTFOUND and EAI_AGAIN. Called on the
+// blocking pool; addresses past the buffer's end are left out.
+int64_t fsh_rt_dns_lookup(const char *host, int64_t family, char *out, int64_t size) {
+  struct addrinfo hints, *found = NULL;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = family == 4 ? AF_INET : family == 6 ? AF_INET6 : AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  int error = getaddrinfo(host, NULL, &hints, &found);
+  if (error) return error == EAI_AGAIN ? -2 : -1;
+  int64_t count = 0, at = 0;
+  out[0] = 0;
+  for (struct addrinfo *a = found; a; a = a->ai_next) {
+    if (a->ai_family != AF_INET && a->ai_family != AF_INET6) continue;
+    char text[INET6_ADDRSTRLEN] = "";
+    int v6 = a->ai_family == AF_INET6;
+    inet_ntop(a->ai_family, v6 ? (void *)&((struct sockaddr_in6 *)a->ai_addr)->sin6_addr : (void *)&((struct sockaddr_in *)a->ai_addr)->sin_addr, text, sizeof text);
+    int64_t n = (int64_t)strlen(text);
+    if (at + n + 2 > size) break;
+    if (count) out[at++] = '\n';
+    memcpy(out + at, text, n + 1);
+    at += n;
+    count++;
+  }
+  freeaddrinfo(found);
+  return count ? count : -1;
+}

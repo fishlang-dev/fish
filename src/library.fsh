@@ -1,13 +1,13 @@
 import { shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import { parseExpression, type Expr, type ObjectProp, type Span, type TypeNode } from "./parser.fsh";
+import { parseExpression, type Expr, type ObjectProp, type Pattern, type Span, type TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields, counted } from "./resolve.fsh";
 import { integerInfo, isFloat, isInteger, isNumeric, range, typedSize, type TypedName, type Typing } from "./typing.fsh";
-import type { ArrayType, LiteralType, Integer, ClosureType, Field, ObjectType, RegexType, Type } from "./typing.fsh";
+import type { ArrayType, LiteralType, Integer, ClosureType, Field, FutureType, ObjectType, RegexType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { parsePattern } from "./regex.fsh";
+import { knownText, parsePattern } from "./regex.fsh";
 import { BUFFER_ENCODINGS, BUFFER_REFUSED, BUFFER_STATICS, JSON_VALUE_NAME, STD_BASE } from "./std.fsh";
 import { nextId, respanExpr } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
@@ -19,6 +19,7 @@ import { Interop } from "./interop.fsh";
 import { Builtins } from "./builtins.fsh";
 import { Calls } from "./calls.fsh";
 import { Coercion } from "./coercion.fsh";
+import type { InstanceId } from "./arenas.fsh";
 
 // What each explicit panic says before its message.
 export const PANICS: Record<string, string> = { panic: "", todo: "not yet implemented", unreachable: "internal error: entered unreachable code" };
@@ -117,7 +118,15 @@ export class Library<C extends Context> {
     const linked = this.receivers().linked(callee);
     this.receivers().text(callee.object, receiver, linked);
     // A method that may take a regex looks at its first argument to see which it was given.
-    const first = REGEX_METHODS.has(callee.name) && e.args.length > 0 ? this.ctx.value(e.args[0]!) : undefined;
+    let first: Type | undefined = undefined;
+    if (REGEX_METHODS.has(callee.name) && e.args.length > 0) {
+      const source = this.stringPattern(callee.name, e.args[0]!);
+      if (source === undefined) first = this.ctx.value(e.args[0]!);
+      else {
+        const regex = this.ctx.tables().rewrites.replaceAt(idOfExpr(e.args[0]!), { id: idOfExpr(e.args[0]!), kind: "regex", pattern: source, flags: callee.name === "matchAll" ? "g" : "", start: e.args[0]!.start, end: e.args[0]!.end });
+        first = this.ctx.value(regex);
+      }
+    }
     const rx = first === undefined ? undefined : this.asRegex(first);
     if (rx !== undefined) {
       const other = this.ctx.tables().typing.lower(first!) !== rx;
@@ -138,6 +147,7 @@ export class Library<C extends Context> {
     const method = stringMethods(this.ctx.tables().typing)[callee.name];
     if (method === undefined) throw catalogued("E0502", "expr.stringNoMethod", [callee.name, didYouMean(callee.name, Object.keys(stringMethods(this.ctx.tables().typing)))], callee.start, callee.end);
     const [params, returns, required] = method;
+    if (callee.name === "localeCompare" && e.args.length > 1) throw new CompileError("E0504", "'localeCompare' takes 1 argument: Fish orders strings by UTF-16 code units in every locale, so it takes no locales or options", e.start, e.end);
     if (e.args.length < required || e.args.length > params.length) {
       const one = params.length === 1;
       const key = required === params.length ? (one ? "expr.takesArg" : "expr.takesArgs") : one ? "expr.takesArgOr" : "expr.takesArgsOr";
@@ -148,6 +158,13 @@ export class Library<C extends Context> {
       this.ctx.coerceAs(e.args[i]!, t, params[i]!, "expr.argumentNotAssignable", []);
     }
     return { type: returns, what: `'${callee.name}'` };
+  }
+
+  // `match`, `matchAll` and `search` read a string literal as a regex's source, as JavaScript's
+  // `new RegExp(s)` would, with `g` for `matchAll`; the caller replaces the literal by that regex.
+  private stringPattern(this: Ref<this>, name: string, arg: Ref<Expr>): string | undefined {
+    if (name !== "match" && name !== "matchAll" && name !== "search") return undefined;
+    return arg.kind === "string" ? arg.value : arg.kind === "template" && arg.exprs.length === 0 ? arg.quasis[0]! : undefined;
   }
 
   // A string method taking a regex: `g` decides whether \`replace\`, \`match\` and \`split\` use
@@ -356,8 +373,11 @@ export class Library<C extends Context> {
     if (CHANGING_METHODS.has(callee.name)) return this.changingCall(e, callee, array);
     const count: usize = callee.name === "push" ? 1 : 0;
     if (e.args.length !== count) throw catalogued("E0504", count === 1 ? "expr.oneArg" : "expr.noArgs", [callee.name], e.start, e.end);
-    if (!this.ctx.place(callee.object)) throw catalogued("E0212", "expr.arrayChangePlace", [callee.name], callee.start, callee.end);
-    this.ctx.changeable(callee.object, callee.name === "push" ? "push to" : "pop from", false);
+    // A call lending its array mutably, as Map's getOrInsert does, changes it where it lives.
+    const place = this.ctx.place(callee.object);
+    const lent = !place && isRefType(this.typing(), held) && this.typing().rec(held).mutable;
+    if (!place && !lent) throw catalogued("E0212", "expr.arrayChangePlace", [callee.name], callee.start, callee.end);
+    if (!lent) this.ctx.changeable(callee.object, callee.name === "push" ? "push to" : "pop from", false);
     const element = this.typing().rec(array).element;
     if (callee.name === "pop") return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'pop'" };
     this.ctx.expect(e.args[0]!, element);
@@ -430,7 +450,9 @@ export class Library<C extends Context> {
     if (callback.kind !== "arrow") throw catalogued("E0506", "expr.collectionCallback", [name], callback.start, callback.end);
     const init = e.args.length > 1 ? this.ctx.value(e.args[1]!) : undefined;
     const arg3102_1 = this.typing().rec(array).element;
-    const element = this.typing().isCopy(this.typing().rec(array).element) ? this.typing().rec(array).element : this.ctx.tables().typing.refType(arg3102_1, false);
+    // An async callback's future outlives the call making it, so it takes each element as a copy of its own.
+    const owns = name === "map" && callback.async;
+    const element = owns || this.typing().isCopy(this.typing().rec(array).element) ? this.typing().rec(array).element : this.ctx.tables().typing.refType(arg3102_1, false);
     const acc = !reducing ? undefined : init !== undefined ? this.typing().widenLet(init) : this.typing().rec(array).element;
     const params: Type[] = acc !== undefined ? [acc, element, "i64"] : [element, "i64"];
     if (callback.params.length > params.length) {
@@ -451,6 +473,16 @@ export class Library<C extends Context> {
       if (i < callback.params.length) this.interop().passedExactly(name, params[i]!, c.params[i]!, callback.params[i]!, { start: callback.params[i]!.start, end: callback.params[i]!.end }, i + 1 !== params.length);
       else this.interop().passedExactly(name, params[i]!, c.params[i]!, undefined, { start: callback.start, end: callback.end }, i + 1 !== params.length);
     }
+    // `map`'s callback giving a future gives a `Promise<T>[]`, each future boxed as it is made,
+    // for `Promise.all` and the others to await together.
+    if (name === "map" && recOf(this.typing(), c.returns)?.kind === "future") {
+      const settled = this.typing().rec(c.returns as FutureType).gives;
+      const promise = this.ctx.tables().typing.promiseInterface(settled);
+      const promised = this.ctx.tables().typing.dynType(promise);
+      this.coercion().storedFuture(c.returns, promised, `'map''s callback gives a '${this.typing().show(c.returns)}', which can't be kept as a '${this.typing().show(promised)}'`, { start: callback.start, end: callback.end });
+      if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
+      return { type: this.ctx.tables().typing.arrayType(promised), what: "'map'" };
+    }
     const gives = c.returns;
     if (this.expecting().holdsFuture(gives)) throw catalogued("E0801", "expr.arrayCallbackPromise", [name], callback.start, callback.end);
     if (PREDICATES.has(name) && gives !== "boolean") {
@@ -462,10 +494,75 @@ export class Library<C extends Context> {
     if (name === "flatMap" && (typeof many === "string" || this.typing().kindOf(many) !== "array")) {
       throw catalogued("E0506", "expr.arrayFlatMapCallback", [this.typing().show(gives)], callback.start, callback.end);
     }
-    const type = name === "map" ? this.ctx.tables().typing.arrayType(gives) : name === "flatMap" ? many : name === "filter" ? array : name === "find" || name === "findLast" ? this.ctx.tables().typing.unionType([this.typing().rec(array).element, "null"])
+    // A callback's `x is S` keeps only S's elements, as TypeScript's `filter<S>` and `find<S>` do.
+    // Arrays are invariant, so where the narrowed result wouldn't fit what is expected of it, as a
+    // wider declared return type, the element type is kept whole.
+    const element0 = this.typing().rec(array).element;
+    let kept = name === "filter" || name === "find" || name === "findLast" ? this.keptBy(called as ClosureType, element0, { start: callback.start, end: callback.end }) : element0;
+    const expected = this.ctx.exprsState.wanted.get(e);
+    if (kept !== element0 && expected !== undefined) {
+      const narrow = name === "filter" ? this.ctx.tables().typing.arrayType(kept) : this.ctx.tables().typing.unionType([kept, "null"]);
+      const whole = name === "filter" ? array : this.ctx.tables().typing.unionType([element0, "null"]);
+      if (!this.ctx.tables().typing.fits(narrow, expected) && this.ctx.tables().typing.fits(whole, expected)) kept = element0;
+    }
+    const type = name === "map" ? this.ctx.tables().typing.arrayType(gives) : name === "flatMap" ? many : name === "filter" ? (kept === this.typing().rec(array).element ? array : this.ctx.tables().typing.arrayType(kept)) : name === "find" || name === "findLast" ? this.ctx.tables().typing.unionType([kept, "null"])
       : name === "findIndex" || name === "findLastIndex" ? "i64" : name === "forEach" ? "void" : acc ?? "boolean";
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
     return { type, what: `'${name}'` };
+  }
+
+  // What a callback's type predicate on its element keeps of `element`: the type it names, some
+  // of the element's union members, or `element` itself when it names none. Fish lays a member
+  // out apart from the union holding it, so only members can be kept, each converted as it is.
+  /** @throws {CompileError} */
+  private keptBy(this: Mut<this>, called: ClosureType, element: Type, at: Span): Type {
+    const innerId = this.ctx.closureBody(called);
+    const named = this.elementPredicate(innerId);
+    if (named === undefined) return element;
+    const narrowed = this.ctx.resolveWith(named.type, named.scope);
+    if (narrowed === element) return element;
+    if (!this.ctx.tables().typing.fits(narrowed, element)) {
+      throw catalogued("E0101", "generics.predicateType", [this.typing().show(narrowed), this.typing().show(element)], at.start, at.end);
+    }
+    const whole = recOf(this.typing(), element);
+    const members: Type[] = whole?.kind === "union" ? whole.members.slice() : [];
+    const r = recOf(this.typing(), narrowed);
+    const keeps: Type[] = r?.kind === "union" ? r.members.slice() : [narrowed];
+    if (keeps.some((m) => !members.includes(m))) {
+      throw unsupported("unsupported.predicateKeepsNonMembers", at, [this.typing().show(narrowed), this.typing().show(element)]);
+    }
+    return narrowed;
+  }
+
+  // The `x is T` an element callback answers for its first parameter, and the type arguments it
+  // is read with: the arrow's own, or, for an arrow made from a function's name, the function's.
+  private elementPredicate(this: Mut<this>, innerId: InstanceId): { type: TypeNode; scope: Map<string, Type> } | undefined {
+    const arenas = this.ctx.view().arenas;
+    const inner = arenas.instanceOf(innerId);
+    const body = arenas.bodyOf(inner.body);
+    if (body.params.length === 0) return undefined;
+    const pattern: Ref<Pattern> = body.params[0]!.pattern;
+    if (pattern.kind !== "ident") return undefined;
+    const first = pattern.name;
+    if (body.returnType !== undefined) {
+      const p = cloneTypeNode(body.returnType!);
+      if (p.kind !== "predicate" || p.type === undefined || p.asserts || p.name !== first) return undefined;
+      return { type: p.type!, scope: new Map<string, Type>([...inner.bindings]) };
+    }
+    const value = body.closure?.value === undefined ? undefined : cloneExpr(body.closure!.value!);
+    if (value === undefined || value.kind !== "call") return undefined;
+    const targetId = inner.calls.get(value);
+    if (targetId === undefined) return undefined;
+    const target = arenas.instanceOf(targetId);
+    const f = arenas.bodyOf(target.body);
+    if (f.returnType === undefined) return undefined;
+    const p = cloneTypeNode(f.returnType!);
+    if (p.kind !== "predicate" || p.type === undefined || p.asserts) return undefined;
+    const index = f.params.findIndex((x) => x.pattern.kind === "ident" && x.pattern.name === p.name);
+    if (index < 0 || index >= (value.args.length as i64)) return undefined;
+    const arg: Ref<Expr> = value.args[index as usize]!;
+    if (arg.kind !== "ident" || arg.name !== first) return undefined;
+    return { type: p.type!, scope: new Map<string, Type>([...target.bindings]) };
   }
 
   // `sort()` orders numbers numerically, strings by UTF-16 code units, and tuples and instances as `<`
@@ -657,6 +754,8 @@ export class Library<C extends Context> {
     if (x.kind === "unary" && x.op === "-" && x.operand.kind === "int" && x.operand.value <= I64_MAX) return this.ctx.tables().typing.literalType(-x.operand.value);
     if (x.kind === "bool") return this.ctx.tables().typing.literalType(x.value);
     if (x.kind === "array" && x.elements.length === 0) return this.ctx.tables().typing.tupleType([]);
+    const expanded = this.tupleSpreads(x);
+    if (expanded !== undefined) return this.constTypeNow(expanded);
     if (x.kind === "array") {
       let plain = true;
       for (const y of x.elements) if (y === undefined || y.kind === "spread") plain = false;
@@ -728,6 +827,9 @@ export class Library<C extends Context> {
   // the literal becomes the object of fields `0`, `1` and on that the tuple is laid out as.
   /** @throws {CompileError} */
   tupleLiteral(this: Mut<this>, e: Ref<Expr>, tuple: ObjectType): Type {
+    // `[...t, x]` spreads a tuple's elements where it is written, each read from its variable.
+    const expanded = this.tupleSpreads(e);
+    if (expanded !== undefined) return this.tupleLiteral(expanded, tuple);
     const elements = this.typing().elementsOf(tuple);
     // Once a literal became an object, its rest elements are its field `...`, checked again.
     let parts: Expr[] = [];
@@ -742,7 +844,7 @@ export class Library<C extends Context> {
     if (parts.length < least0 && tail.length > 0) throw catalogued("E0117", "expr.tupleAtLeast", [this.typing().show(tuple), `${least0}`, `${parts.length}`], e.start, e.end);
     let ending: Expr[] = [];
     for (let k: usize = 0; k < tail.length; k++) ending.unshift(parts.pop()!);
-    for (const x of ending) if (x.kind === "spread") throw unsupported("unsupported.spreadInTupleLiterals", x);
+    for (const x of ending) if (x.kind === "spread") throw fixedSpread(x);
     const restLast = this.typing().rec(tuple).rest !== undefined && e.kind === "object";
     let last: Expr[] = [];
     if (restLast && parts.length > 0) last.push(parts.pop()!);
@@ -755,7 +857,7 @@ export class Library<C extends Context> {
       else beyond.push(x);
     }
     const least = this.typing().rec(tuple).required ?? elements.length;
-    for (const x of fixed) if (x.kind === "spread") throw unsupported("unsupported.spreadElementsInTupleLiterals", x);
+    for (const x of fixed) if (x.kind === "spread") throw fixedSpread(x);
     if (count < least || (count > elements.length && this.typing().rec(tuple).rest === undefined)) {
       const one = elements.length === 1;
       const key = this.typing().rec(tuple).rest !== undefined ? (one ? "expr.tupleAtLeastElement" : "expr.tupleAtLeastElements") : least === elements.length ? (one ? "expr.tupleElement" : "expr.tupleElements") : one ? "expr.tupleRangeElement" : "expr.tupleRangeElements";
@@ -800,6 +902,24 @@ export class Library<C extends Context> {
       this.ctx.tables().tupleLiterals.addId(made.id);
     }
     return tuple;
+  }
+
+  // An array literal with its spreads of tuples named by variables replaced by their elements.
+  /** @throws {CompileError} */
+  private tupleSpreads(this: Mut<this>, given: Ref<Expr>): Expr | undefined {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const e = now !== undefined ? cloneExpr(now) : cloneExpr(given);
+    if (e.kind !== "array" || !e.elements.some((x) => x !== undefined && x.kind === "spread")) return undefined;
+    let list: Expr[] = [];
+    for (const x of e.elements) {
+      if (x === undefined) return undefined;
+      list.push(cloneExpr(x));
+    }
+    let parts = this.builtins().tupleSpreadParts(list);
+    if (parts === undefined) return undefined;
+    let elements: Elements = [];
+    while (parts.length > 0) elements.push(parts.shift()!);
+    return this.ctx.tables().rewrites.replace(e, { id: e.id, kind: "array", elements, start: e.start, end: e.end });
   }
 
   // The types a tuple literal's parts have, widened as a `let` widens them.
@@ -1225,8 +1345,8 @@ export class Library<C extends Context> {
   }
 
   // `Date.now()` and `performance.now()`, unless a name of the program's hides `Date` or
-  // `performance`; their other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
-  // the one it takes beside a program's own Date, is the clock's owner rather than a hiding name.
+  // `performance`; Date's other members, but `Date.UTC`, aren't there yet. std's Date class, under its own name or
+  // the one it takes beside a program's own Date, and std's performance, are the clock's owners rather than hiding names.
   /** @throws {CompileError} */
   clockOf(this: Mut<this>, callee: Ref<Expr>): "Date.now" | "performance.now" | undefined {
     if (callee.kind !== "member" || callee.object.kind !== "ident") return undefined;
@@ -1234,9 +1354,11 @@ export class Library<C extends Context> {
     const owner = std ? "Date" : callee.object.name;
     const declared = this.ctx.classes().get(owner);
     const hidden = declared !== undefined && !(owner === "Date" && this.ctx.view().arenas.classOf(declared).node.start >= STD_BASE);
-    if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || this.ctx.byName().has(`const ${owner}`) || this.ctx.enums().has(owner)))) return undefined;
-    // std's Date has UTC and parse as static methods of its own.
-    if (owner === "Date" && (callee.name === "UTC" || callee.name === "parse")) return undefined;
+    const constant = this.ctx.byName().get(`const ${owner}`);
+    const ownConstant = constant !== undefined && !(owner === "performance" && this.ctx.view().arenas.bodyOf(constant).start >= STD_BASE);
+    if ((owner !== "Date" && owner !== "performance") || (!std && ((this.ctx.lookup(owner, undefined) !== undefined) || hidden || this.ctx.byName().has(owner) || ownConstant || this.ctx.enums().has(owner)))) return undefined;
+    // std's Date has UTC and parse as static methods of its own, and std's performance its marks and measures.
+    if ((owner === "Date" && (callee.name === "UTC" || callee.name === "parse")) || (owner === "performance" && callee.name !== "now")) return undefined;
     if (callee.name !== "now") throw catalogued("E0801", "expr.clockUnsupported", [owner, callee.name], callee.start, callee.end);
     return owner === "Date" ? "Date.now" : "performance.now";
   }
@@ -1281,7 +1403,8 @@ export class Library<C extends Context> {
   jsonParse(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
     // Without a type it reads the dynamic `Json` value, as TypeScript's gives `any`.
     if (e.typeArgs.length > 1) throw catalogued("E0106", "expr.jsonParseTypeArgs", [], e.start, e.end);
-    if (e.args.length > 1) throw unsupported("unsupported.jsonParseRevivers", e.args[1]!);
+    if (e.args.length > 2) throw new CompileError("E0504", "'JSON.parse' takes the text to read and a reviver", e.args[2]!.start, e.args[2]!.end);
+    if (e.args.length === 2) return this.revived(e);
     if (e.args.length === 0) throw catalogued("E0509", "expr.jsonParseArgs", [], e.start, e.end);
     const written: TypeNode = e.typeArgs.length > 0 ? cloneTypeNode(e.typeArgs[0]!) : { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: e.start, end: e.end };
     const t = this.ctx.resolveType(written);
@@ -1301,6 +1424,29 @@ export class Library<C extends Context> {
     this.ctx.raise(e, error, "'JSON.parse'");
     this.ctx.tables().jsonCalls.set(cloneExpr(e), "parse");
     return { type: t, what: "'JSON.parse'" };
+  }
+
+  // `JSON.parse(text, reviver)`: the text read as a Json value, then each value handed to the
+  // reviver bottom up by std's walk. With a type argument the revived value is written out and
+  // read back as that type, so the typed reader checks it.
+  /** @throws {CompileError} */
+  private revived(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const at = { start: e.start, end: e.end };
+    const named: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], ...at };
+    const json = this.ctx.resolveType(named);
+    const reviver = cloneExpr(e.args[1]!);
+    const fn = this.ctx.tables().typing.functionType(["key", "value"], ["string", json], json);
+    this.ctx.expect(reviver, fn);
+    const parsed: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(e.callee), args: [cloneExpr(e.args[0]!)], typeArgs: [], optional: false, ...at };
+    let by = this.interop().stdHelper("'JSON.parse'", "json revive", [parsed, reviver], e);
+    if (e.typeArgs.length > 0) {
+      const object: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "JSON", ...at };
+      const stringify: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object, name: "stringify", optional: false, ...at };
+      const written: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: stringify, args: [by], typeArgs: [], optional: false, ...at };
+      by = { id: nextId(this.ctx.tables().ids), kind: "call", callee: cloneExpr(e.callee), args: [written], typeArgs: e.typeArgs.map((t) => cloneTypeNode(t)), optional: false, ...at };
+    }
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
   }
 
   // `v.a` on a dynamic `Json`: its field `a`, or null where v is no object or has none, so a path
@@ -1381,13 +1527,31 @@ export class Library<C extends Context> {
     return this.receivers().callMade(made);
   }
 
+  // `RegExp.escape(s)`: escaped while compiling when its text is known there, as a literal's is,
+  // and by the prelude's function otherwise.
+  /** @throws {CompileError} */
+  regexEscape(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    if (e.optional) throw new CompileError("E0505", "'RegExp' is always there, so 'RegExp.escape' is called without '?.'", e.start, e.end);
+    if (e.typeArgs.length > 0) throw new CompileError("E0106", "'RegExp.escape' takes no type argument", e.start, e.end);
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", "'RegExp.escape' takes one string", e.start, e.end);
+    const known = knownText(e);
+    if (known === undefined) {
+      const by = this.interop().stdHelper("RegExp.escape", "regexp escape", [cloneExpr(e.args[0]!)], e);
+      const made = this.ctx.tables().rewrites.replace(e, by);
+      return this.receivers().callMade(made);
+    }
+    const folded = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "string", value: known, start: e.start, end: e.end });
+    return { type: this.ctx.value(folded), what: "'RegExp.escape'" };
+  }
+
   // The global `Math`, unless a name of the program's hides it.
   isMath(this: Mut<this>, e: Ref<Expr>): boolean {
     return e.kind === "ident" && e.name === "Math" && (this.ctx.lookup("Math", undefined) === undefined) && !this.ctx.classes().has("Math") && !this.ctx.byName().has("Math") && !this.ctx.byName().has("const Math") && !this.ctx.enums().has("Math");
   }
 
-  // `Math.abs`, `sign`, `min` and `max` keep the numeric type they are given, a literal taking
-  // the type of the numbers beside it as with an operator; the rest take and give `f64`.
+  // `Math.abs`, `sign`, `min`, `max`, `imul` and `clz32` keep the numeric type they are given, a
+  // literal taking the type of the numbers beside it as with an operator; the rest take and give
+  // `f64`.
   /** @throws {CompileError} */
   mathCall(this: Mut<this>, e: Ref<Call>, name: string): { type: Type; what: string } {
     const what = `'Math.${name}'`;
@@ -1409,7 +1573,7 @@ export class Library<C extends Context> {
       this.ctx.tables().maths.addId(e.id);
       return { type: "f64", what };
     }
-    if (!["abs", "sign", "min", "max"].includes(name)) throw catalogued("E0801", "expr.mathNoFunction", [name], e.start, e.end);
+    if (!["abs", "sign", "min", "max", "imul", "clz32"].includes(name)) throw catalogued("E0801", "expr.mathNoFunction", [name], e.start, e.end);
     const many = name === "min" || name === "max";
     // `Math.max(...xs)`: the numbers gathered into one array, folded while running.
     if (many && this.spreading(e)) {
@@ -1419,7 +1583,8 @@ export class Library<C extends Context> {
       this.ctx.tables().maths.addId(e.id);
       return { type: element, what };
     }
-    if (many ? e.args.length === 0 : e.args.length !== 1) throw catalogued("E0504", many ? "expr.callNumbers" : "expr.callOneNumber", [what], e.start, e.end);
+    const count: usize = name === "imul" ? 2 : 1;
+    if (many ? e.args.length === 0 : e.args.length !== count) throw catalogued("E0504", many ? "expr.callNumbers" : count === 2 ? "expr.callTwoNumbers" : "expr.callOneNumber", [what], e.start, e.end);
     let given: Type[] = [];
     for (const a of e.args) {
       const read = this.ctx.read(a);
@@ -1671,4 +1836,10 @@ export class Library<C extends Context> {
     if (given.kind === "string" && !BUFFER_ENCODINGS.includes(given.value)) throw catalogued("E0504", "expr.bufferNoEncoding", [given.value, BUFFER_ENCODINGS.map((n) => `'${n}'`).join(", ")], given.start, given.end);
     return cloneExpr(given);
   }
+}
+
+// A spread where a tuple's element of its own is expected: only a tuple of known length named by
+// a variable spreads there, its elements read one by one.
+function fixedSpread(x: Ref<Expr>): CompileError {
+  return new CompileError("E0117", "a tuple literal's elements before its rest are known while compiling, so a spread there reads a tuple of known length from a variable, as in 'const t = pair(); [...t, x]'", x.start, x.end);
 }

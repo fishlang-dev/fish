@@ -161,6 +161,8 @@ export class Operations<C extends Context> {
     }
     if (this.ctx.tables().session.plain === true) this.ctx.locals().setId(e.id, localId);
     else this.ctx.locals().set(cloneExpr(e), localId);
+    const writing = this.ctx.exprsState.writing === e.id && this.ctx.exprsState.updating !== e.id;
+    if (!writing && this.ctx.view().arenas.localOf(localId).type === "never" && this.ctx.untyped(e)?.waiting === true) throw new CompileError("E0406", `'${e.name}' is read before its first assignment, which gives it its type; assign it first, or declare it with a type, like 'let ${e.name}: string'`, e.start, e.end);
     const type = this.ctx.view().arenas.localOf(localId).type;
     const param = this.ctx.view().arenas.localOf(localId).param;
     const lr = recOf(this.typing(), type);
@@ -420,6 +422,9 @@ export class Operations<C extends Context> {
       const returnsFrom = declared !== undefined ? declared.bodyId : getterId;
       const run = this.ctx.instanceOf(returnsFrom, undefined);
       const returns = this.ctx.returnOf(run, e);
+      // As with a method, the error is the implementation's own, or what an abstract declaration says.
+      const error = this.ctx.errorOf(instance) ?? (returnsFrom !== getterId ? this.ctx.errorOf(run) : undefined);
+      if (error !== undefined) this.ctx.raise(e, error, `the getter '${e.name}'`);
       // A getter's reference borrows from its object.
       if (this.typing().holdsRef(returns)) this.expecting().borrowsAt(e, [cloneExpr(e.object)]);
       return this.receivers().linked(e) ? this.receivers().optional(returns, { start: e.start, end: e.end }) : returns;
@@ -437,6 +442,10 @@ export class Operations<C extends Context> {
     if (orKind === "class") {
       const declaring = this.receivers().declaring(object as ClassType, e.name);
       this.expecting().visible(found.access, declaring, e.name, e);
+    }
+    if (found.definite === true && !this.ctx.tables().definiteSlots.has(e)) {
+      const read = this.definiteRead(e);
+      if (read !== undefined) return read;
     }
     // Through a type parameter the field has its bound's type, and in an instance the
     // concrete class may give it with a getter.
@@ -459,6 +468,23 @@ export class Operations<C extends Context> {
     if (this.ctx.instance().narrowedFields === undefined) this.ctx.instance().narrowedFields = new NodeMap<Expr, Type>();
     this.ctx.instance().narrowedFields?.setId(e.id, unfolded);
     return narrowed;
+  }
+
+  // A `!` field's read is its slot unwrapped, panicking while it is unassigned. A plain write
+  // goes to the slot itself.
+  /** @throws {CompileError} */
+  private definiteRead(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Type | undefined {
+    const writing = this.ctx.exprsState.writing === e.id;
+    if (writing && this.ctx.exprsState.updating === e.id) throw new CompileError("E0801", `updating a field declared with '!' in place is not supported yet; read it and assign the new value with '=' instead`, e.start, e.end);
+    if (writing) return undefined;
+    if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsReadingDefiniteField", e);
+    const id = nextId(this.ctx.tables().ids);
+    this.ctx.tables().definiteSlots.addId(id);
+    this.ctx.exprsState.once.add(e.object.id);
+    const slot: Expr = { id, kind: "member", object: cloneExpr(e.object), name: e.name, optional: e.optional, start: e.start, end: e.end };
+    const read: Expr = { id: nextId(this.ctx.tables().ids), kind: "nonNull", expr: slot, reason: `field \`${e.name}\` read before assignment`, start: e.start, end: e.end };
+    const made = this.expecting().become(e, read);
+    return this.ctx.typeOf(made);
   }
 
   /** @throws {CompileError} */
@@ -615,6 +641,9 @@ export class Operations<C extends Context> {
     }
     const target = this.coercion().assignable(e.target, op !== "=");
     const place = this.expecting().bare(e.target);
+    this.coercion().setterRaises(e, e.target);
+    const untyped = op === "=" ? this.ctx.untyped(place) : undefined;
+    if (untyped?.waiting === true) return this.typesFirst(e, place);
     if (op === "=") this.ctx.expect(e.value, target);
     const assigned = op === "=" ? this.ctx.value(e.value) : this.ctx.read(e.value);
     if (op === "=") this.ctx.readOnlySubarray(e.value);
@@ -640,9 +669,17 @@ export class Operations<C extends Context> {
     if (op === "=" && paramName !== undefined && kindOf(this.typing(), target) === "param" && !this.ctx.tables().typing.fits(type, target)) {
       throw catalogued("E0101", "expr.implicitParameterAssign", [paramName, this.typing().show(target), this.typing().show(type)], e.start, e.end);
     }
-    this.ctx.coerceAs(e.value, type, target, "expr.typeNotAssignable", []);
+    try {
+      this.ctx.coerceAs(e.value, type, target, "expr.typeNotAssignable", []);
+    } catch (err) {
+      if (untyped === undefined || this.ctx.tables().typing.fits(type, target) || !(err instanceof CompileError)) throw err;
+      // Every assignment agrees with the first, which gave the type.
+      const shown = this.typing().show(target);
+      const given = this.typing().show(this.typing().widenLet(type));
+      throw new CompileError(err.code, `type '${given}' is not assignable to type '${shown}', which '${placeName(place)}' took from its first assignment; to hold both, declare it as 'let ${placeName(place)}: ${shown} | ${given}'`, err.start, err.end);
+    }
     // A handle's property is written in JS, with the value converted.
-    if (this.ctx.view().jsMembers.has(place)) {
+    if (op === "=" && this.ctx.view().jsMembers.has(place)) {
       this.interop().givenToJs(e.value, assigned);
       // What JS is given is JS's to keep, so nothing is left to be the assignment's value.
       if (this.typing().keptByJs(target) && this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E1005", "expr.jsCallbackStatement", [placeName(place)], e.start, e.end);
@@ -654,6 +691,18 @@ export class Operations<C extends Context> {
     if (local !== undefined && op === "=" && this.ctx.held().coercions.has(place) && narrow !== undefined && isRefType(this.typing(), narrow) && !this.ctx.tables().typing.fits(type, this.typing().rec(narrow).to)) this.ctx.rewritten(local.localId, e);
     if (local !== undefined && op === "=") this.ctx.forget(local.localId, e);
     return target;
+  }
+
+  // The first value assigned to a `let` with neither a type nor a value gives its type, widened
+  // as `let x = v` widens it; the pass ends there and the body is checked again with it.
+  /** @throws {CompileError} */
+  private typesFirst(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>, place: Ref<Expr>): Type {
+    const assigned = this.ctx.value(e.value);
+    const widened = this.typing().widenLet(assigned);
+    const array = recOf(this.typing(), widened);
+    if (array?.kind === "array" && array.element === "never") throw new CompileError("E0104", `an empty array needs a type to say what it will hold, like 'let ${placeName(place)}: string[]'`, e.value.start, e.value.end);
+    this.ctx.typedFirst(place, widened);
+    return widened;
   }
 
   // Whether `whole` is a plain object type `part` fits whose fields are all among its own.

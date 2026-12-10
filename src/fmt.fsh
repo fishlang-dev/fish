@@ -65,11 +65,12 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip
 }
 
 // Formats the files `paths` name, a directory standing for its `.fsh` files, rewriting those that
-// change; with `check`, writes nothing and lists them instead. Gives the exit code: 1 when a file
-// isn't formatted under `check` or couldn't be formatted, else 0. A file `skip` excludes is left as
-// it is, named or found.
+// change, at `width` columns; with `check`, writes nothing and lists them instead, and with `diff`
+// prints the changes as a unified diff. Gives the exit code: 1 when a file isn't formatted under
+// `check` or `diff` or couldn't be formatted, else 0. A file `skip` excludes is left as it is,
+// named or found.
 /** @throws {IoError} */
-export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }): i64 {
+export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }, width: i64 = 80, diff: boolean = false): i64 {
   let code = 0;
   let problems: string[] = [];
   let files: string[] = [];
@@ -95,9 +96,14 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
     if (seen.has(real)) continue;
     seen.add(real);
     const text = decoded(bytes, shown(file), problems);
-    const out = text === undefined ? undefined : formatted(text, shown(file), problems);
+    const out = text === undefined ? undefined : formatted(text, shown(file), problems, width);
     code = reported(problems, code);
     if (out === undefined || out === text) continue;
+    if (diff) {
+      printed(unifiedDiff(text!, out!, shown(file)));
+      code = 1;
+      continue;
+    }
     if (check) {
       console.log(shown(file));
       code = 1;
@@ -109,24 +115,183 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
   return code;
 }
 
-// Formats standard input to standard output; with `check`, writes nothing and gives 1 when the
-// input isn't formatted.
+// Formats standard input to standard output at `width` columns; with `check`, writes nothing and gives 1 when the
+// input isn't formatted, and with `diff` also prints the changes as a unified diff.
 /** @throws {IoError} */
-export function formatStdin(check: boolean): i64 {
+export function formatStdin(check: boolean, width: i64 = 80, diff: boolean = false): i64 {
   let problems: string[] = [];
   const text = decoded(readFileSync(0), "<stdin>", problems);
-  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems);
+  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems, width);
   const code = reported(problems, 0);
   if (out === undefined) return code;
+  if (diff) {
+    if (out === text) return 0;
+    printed(unifiedDiff(text!, out!, "<stdin>"));
+    return 1;
+  }
   if (check) return out === text ? 0 : 1;
+  return printed(out!) ? 0 : 1;
+}
+
+// Writes `text` to standard output, false when the reader went away, as `| head` does; nothing
+// more can be said to it.
+/** @throws {IoError} */
+export function printed(text: string): boolean {
   try {
-    writeAll(1, Buffer.from(out));
+    writeAll(1, Buffer.from(text));
   } catch (e) {
-    // The reader went away, as `| head` does; nothing more can be said to it.
-    if ((e as IoError).code === "EPIPE") return 1;
+    if ((e as IoError).code === "EPIPE") return false;
     throw e;
   }
-  return 0;
+  return true;
+}
+
+// The lines of `text`, each with its "\n" but a last line that has none, so a newline missing at
+// the end differs from one that is there.
+function linesOf(text: string): string[] {
+  let out: string[] = [];
+  let at: usize = 0;
+  while (at < text.length) {
+    const end = text.indexOf("\n", at as i64);
+    const next = end < 0 ? text.length : (end as usize) + 1;
+    out.push(text.slice(at as i64, next as i64));
+    at = next;
+  }
+  return out;
+}
+
+type Edit = { kind: string; text: string };
+
+// The shortest edit from `a` to `b`, line by line, by Myers' algorithm: kind " " keeps a line,
+// "-" removes one and "+" adds one.
+// Each round's frontier is kept to walk the path back, so memory grows with the square of the
+// changed lines; past `ROUNDS` rounds the lines between the common start and end are replaced
+// whole instead, a longer diff but as good a patch.
+// ponytail: Myers' linear-space variant if minimal diffs of thousands of changed lines matter.
+function edits(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
+  const n = a.length as i64;
+  const m = b.length as i64;
+  const off = n + m + 1;
+  let v: i64[] = [];
+  for (let i: i64 = 0; i < 2 * off + 1; i++) v.push(0);
+  let trace: i64[][] = [];
+  let done = false;
+  for (let d: i64 = 0; d <= n + m && !done; d++) {
+    if (d > ROUNDS) return replaced(a, b);
+    trace.push(v.slice(off - d, off + d + 1));
+    for (let k = -d; k <= d; k += 2) {
+      const down = k === -d || (k !== d && v[(off + k - 1) as usize]! < v[(off + k + 1) as usize]!);
+      let x = down ? v[(off + k + 1) as usize]! : v[(off + k - 1) as usize]! + 1;
+      let y = x - k;
+      while (x < n && y < m && a[x as usize]! === b[y as usize]!) {
+        x++;
+        y++;
+      }
+      v[(off + k) as usize] = x;
+      if (x >= n && y >= m) {
+        done = true;
+        break;
+      }
+    }
+  }
+  let out: Edit[] = [];
+  let x = n;
+  let y = m;
+  for (let d = (trace.length as i64) - 1; d > 0; d--) {
+    const before = trace.pop()!;
+    const k = x - y;
+    const from = k === -d || (k !== d && before[(k - 1 + d) as usize]! < before[(k + 1 + d) as usize]!) ? k + 1 : k - 1;
+    const fromX = before[(from + d) as usize]!;
+    while (x > fromX && x - k > fromX - from) {
+      x--;
+      y--;
+      out.push({ kind: " ", text: a[x as usize]! });
+    }
+    if (x === fromX) {
+      y--;
+      out.push({ kind: "+", text: b[y as usize]! });
+    } else {
+      x--;
+      out.push({ kind: "-", text: a[x as usize]! });
+    }
+  }
+  while (x > 0) {
+    x--;
+    out.push({ kind: " ", text: a[x as usize]! });
+  }
+  out.reverse();
+  return out;
+}
+
+const ROUNDS: i64 = 2000;
+
+// The lines `a` and `b` share at their start and end kept, and those between removed and added.
+function replaced(a: Ref<string[]>, b: Ref<string[]>): Edit[] {
+  let head: usize = 0;
+  while (head < a.length && head < b.length && a[head]! === b[head]!) head++;
+  let tail: usize = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail]! === b[b.length - 1 - tail]!) tail++;
+  let out: Edit[] = [];
+  for (let i: usize = 0; i < head; i++) out.push({ kind: " ", text: a[i]! });
+  for (let i = head; i < a.length - tail; i++) out.push({ kind: "-", text: a[i]! });
+  for (let i = head; i < b.length - tail; i++) out.push({ kind: "+", text: b[i]! });
+  for (let i = a.length - tail; i < a.length; i++) out.push({ kind: " ", text: a[i]! });
+  return out;
+}
+
+// A hunk header's range of `count` lines from line `first`; an empty range names the line before.
+function range(first: usize, count: usize): string {
+  const start = count === 0 ? first - 1 : first;
+  return count === 1 ? `${start}` : `${start},${count}`;
+}
+
+// The changes from `before` to `after` as a unified diff of `name`, or of its move to `to`, with
+// three lines of context, its names prefixed as git prefixes them so `git apply` and `patch -p1`
+// take it; empty when nothing changed.
+export function unifiedDiff(before: string, after: string, name: string, to: string = name): string {
+  const all = edits(linesOf(before), linesOf(after));
+  // Each edit's line in `before` and in `after`, counted from 1.
+  let atA: usize[] = [];
+  let atB: usize[] = [];
+  let lineA: usize = 1;
+  let lineB: usize = 1;
+  for (const e of all) {
+    atA.push(lineA);
+    atB.push(lineB);
+    if (e.kind !== "+") lineA++;
+    if (e.kind !== "-") lineB++;
+  }
+  let out = "";
+  let i: usize = 0;
+  while (i < all.length) {
+    if (all[i]!.kind === " ") {
+      i++;
+      continue;
+    }
+    // A hunk runs on while the next change is within six unchanged lines, so contexts would meet.
+    const start = i > 3 ? i - 3 : 0;
+    let last = i;
+    let j = i;
+    while (j < all.length && j - last <= 7) {
+      if (all[j]!.kind !== " ") last = j;
+      j++;
+    }
+    const end = last + 4 < all.length ? last + 4 : all.length;
+    let countA: usize = 0;
+    let countB: usize = 0;
+    let body = "";
+    for (let h = start; h < end; h++) {
+      const e = all[h]!.clone();
+      if (e.kind !== "+") countA++;
+      if (e.kind !== "-") countB++;
+      body += e.kind + e.text;
+      if (!e.text.endsWith("\n")) body += "\n\\ No newline at end of file\n";
+    }
+    if (out === "") out = `--- a/${name}\n+++ b/${to}\n`;
+    out += `@@ -${range(atA[start]!, countA)} +${range(atB[start]!, countB)} @@\n${body}`;
+    i = end;
+  }
+  return out;
 }
 
 // The text of `bytes`, refused rather than read with replacement characters, which would then be
@@ -140,9 +305,9 @@ function decoded(bytes: Ref<Uint8Array>, name: string, problems: Mut<string[]>):
   }
 }
 
-function formatted(text: string, name: string, problems: Mut<string[]>): string | undefined {
+function formatted(text: string, name: string, problems: Mut<string[]>, width: i64): string | undefined {
   try {
-    return format(text);
+    return format(text, width);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
     else problems.push(`fishc fmt: '${name}' was left as it was, because of a bug in the formatter (${(e instanceof Error ? e.message : "an internal error").split(":")[0]}); please report it`);

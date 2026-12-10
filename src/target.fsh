@@ -240,6 +240,31 @@ function bareMetalTarget(triple: string, which?: (tool: string) => string | null
   return { triple, compile: [`--target=${arm ? triple : "riscv32-unknown-elf"}`, ...cpu, "-Wno-override-module", "-ffreestanding", "-fno-builtin", "-fno-exceptions", "-ffunction-sections", "-fdata-sections"], link: ["-nostdlib", "-static", "-fuse-ld=lld", "-Wl,--gc-sections", libgcc], ar: "llvm-ar", cc };
 }
 
+// The Docker image and platform `fishc test --target` runs a Linux target's tests in: Debian's for
+// glibc, as the sysroots are taken from, and Alpine's for musl, whose test builds link statically.
+// `user`, `<uid>:<gid>`, is who the container runs as, so what a test writes into the mounts on a
+// Linux host stays the user's to delete; Docker Desktop maps a Mac's files itself.
+export type TestImage = { image: string; platform: string; user?: string };
+
+// Where tests built for `triple` run from `host`: on this machine when it runs the target's binaries,
+// the other Mac architecture's under Rosetta, giving undefined; in Docker for Linux. Throws an Error
+// saying why for a target that can't run here.
+/** @throws {Error} */
+export function testImage(triple: string, given?: string): TestImage | undefined {
+  const host = given ?? hostTriple();
+  if (triple === "" || triple === host) return undefined;
+  if (!TARGETS.includes(triple) || triple === "js" || isWasm(triple) || isWindows(triple) || isBareMetal(triple) || isLambda(triple)) {
+    throw new Error(`fishc test: --target runs tests built for macOS or Linux, which ${triple} isn't`);
+  }
+  const cpu = triple.split("-")[0]!;
+  if (osOf(triple) === "macOS") {
+    // Rosetta runs x86-64 code on Apple silicon; nothing runs ARM64 code on an Intel Mac.
+    if (host !== undefined && osOf(host) === "macOS" && (cpu === "x86_64" || host.startsWith("aarch64"))) return undefined;
+    throw new Error(`fishc test: tests built for ${triple} run only on a Mac that runs its code; run them on one, or test for a Linux target`);
+  }
+  return { image: musl(triple) ? "alpine:3" : "debian:bookworm", platform: `linux/${cpu === "aarch64" ? "arm64" : "amd64"}` };
+}
+
 // The flags that give a build threads: none for WebAssembly, whose runtime runs on one.
 export function threading(target: Ref<Target>): string[] {
   return isWasm(target.triple) ? [] : ["-pthread"];

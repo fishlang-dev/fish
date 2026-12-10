@@ -7,6 +7,7 @@ import { forEachChild, nextId, NodeMap, reborrowNode, walkWhile, type AnyNode, t
 import type { DataEnum, EnumInfo, EnumInstance } from "./enums.fsh";
 import { cloneEnumMember, cloneParam, cloneStmt, cloneTypeAlias, cloneTypeMember, cloneTypeNode, cloneTypeParam } from "./rebuild.fsh";
 import { SIMD_MASKS, SIMD_TYPES, simdTypeNamed, unitPowers, isNumeric, type UnionType, type InteriorRecord, TypeMap, ANY_REGEX, INTERIORS, type RecursiveType, isFloat, splitTemplate, type BlockType, isInteger, typedNamed, type MapType, INTEGERS, type Integer, type ClassType, type Field, type InteriorType, type SharedType, type InterfaceType, type LiteralType, type Method, type ObjectType, type ParamType, type Type, type Typing, type VariantType, type FunctionType, type BrandHow, type Refinement, refinementText, integerInfo, type FamilyNode, type BlockRecord, type ArrayType, type FutureType, type RefType, type ClosureType, copyField, copyMethod } from "./typing.fsh";
+import { rustClassOf } from "./rust.fsh";
 import { typeForm, unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { byteSize } from "./sizes.fsh";
@@ -44,9 +45,10 @@ export function traitAlias(ids: Mut<Ids>, a: Ref<TypeAlias>): Interface | undefi
   return { id: nextId(ids), kind: "interface", name: a.name, typeParams, extends: [], members, start: a.start, end: a.end };
 }
 
-// Whether a parameter is written as a tag's strings: `comptime` and a string array.
+// Whether a parameter is written as a tag's strings, a string array: `comptime` for a tag whose
+// code over them runs while compiling, or not for one that runs on them at run time.
 export function tagStrings(p: Ref<Param> | undefined): boolean {
-  if (p === undefined || !p.comptime || p.type === undefined) return false;
+  if (p === undefined || p.type === undefined) return false;
   if (p.type.kind === "ref") return p.type.name === "TemplateStringsArray";
   return p.type.kind === "array" && p.type.element.kind === "ref" && p.type.element.name === "string";
 }
@@ -750,7 +752,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     if (p.decorators.length > 0) throw unsupported("unsupported.decorators", p);
     if (p.modifiers.length > 0 && !property) throw unsupported("unsupported.parameterProperties", p);
     if (name === "this") throw unsupported("unsupported.thisParameters", p);
-    if (p.default !== undefined) throw unsupported("unsupported.defaultParameterValues", p);
+    // A comptime parameter keeps its default, which each call leaving it out is given in its place.
+    if (p.default !== undefined && !p.comptime) throw unsupported("unsupported.defaultParameterValues", p);
     if (p.type === undefined) throw catalogued("E0104", "resolve.paramImplicitAny", [name], p.start, p.end);
     // A parameter with a default is optional to callers, and holds its declared type in the body.
     const lowered = this.host.tables.defaulted.get(p);
@@ -2716,7 +2719,7 @@ export function shareable(typing: Mut<Typing>, given: Type, at: Ref<Span>): Shar
   if (typing.holdsHandle(held)) throw catalogued("E0303", "resolve.sharedJoinHandle", [], at.start, at.end);
   if (blocker !== undefined) {
     const kind = kindOf(typing, blocker);
-    const key = kind === "interior" ? "resolve.sharedInterior" : kind === "pointer" ? "resolve.sharedPointer" : kind === "shared" ? "resolve.sharedCounted" : "resolve.sharedBorrow";
+    const key = rustClassOf(typing, blocker)?.local === true ? "resolve.sharedLocal" : kind === "interior" ? "resolve.sharedInterior" : kind === "pointer" ? "resolve.sharedPointer" : kind === "shared" ? "resolve.sharedCounted" : "resolve.sharedBorrow";
     throw catalogued("E0303", key, [typing.show(blocker)], at.start, at.end);
   }
   return typing.sharedType(of);
@@ -2752,7 +2755,7 @@ export function channel(typing: Mut<Typing>, given: Type, at: Ref<Span>): BlockT
   for (const u of typing.partsOf(lowered)) if (blocker === undefined && unlocked(typing, u)) blocker = u;
   if (blocker !== undefined) {
     const kind = kindOf(typing, blocker);
-    const key = kind === "interior" ? "resolve.channelInterior" : kind === "pointer" ? "resolve.channelPointer" : kind === "shared" ? "resolve.channelCounted" : "resolve.channelBorrow";
+    const key = rustClassOf(typing, blocker)?.local === true ? "resolve.channelLocal" : kind === "interior" ? "resolve.channelInterior" : kind === "pointer" ? "resolve.channelPointer" : kind === "shared" ? "resolve.channelCounted" : "resolve.channelBorrow";
     throw catalogued("E0303", key, [typing.show(blocker)], at.start, at.end);
   }
   return typing.blockType("Channel", of);
@@ -2763,7 +2766,7 @@ export function channel(typing: Mut<Typing>, given: Type, at: Ref<Span>): BlockT
 function unlocked(typing: Ref<Typing>, u: Type): boolean {
   if (typeof u === "string") return false;
   const r = typing.rec(u);
-  return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared");
+  return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared") || (r.kind === "class" && r.rust?.local === true);
 }
 
 const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];

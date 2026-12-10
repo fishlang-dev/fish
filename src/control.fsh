@@ -374,6 +374,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         // Past an assertion its condition holds, as TypeScript's `asserts cond` says.
         if (s.expr.kind === "call" && this.host.cx.tables.asserts.has(s.expr)) return this.host.proves(s.expr.args[0]!).yes;
+        if (s.expr.kind === "call" && this.host.predicate(s.expr)?.asserts === true) return this.host.proves(s.expr).yes;
         const now = this.host.cx.tables.rewrites.rewritten(s.expr);
         const assigned: Ref<Expr> = now !== undefined ? now : s.expr;
         return assigned.kind === "assign" && assigned.op === "=" ? this.host.settles(assigned) : undefined;
@@ -930,24 +931,31 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (this.host.state.unset.size > 0) throw catalogued("E0605", "control.constructorEarlyReturn", [], s.start, s.end);
         const declared = this.host.state.declared;
         if (declared !== undefined && s.value !== undefined) this.exprs().expect(s.value, declared);
+        // A field initializer's body is checked only for the type it gives, which the field holds
+        // as the callable an arrow's signature describes.
+        const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
+        // An arrow returned with no return type written is stored in the callable inferred below,
+        // so it owns what it captures, as under a written function return type.
+        if (declared === undefined && s.value !== undefined && s.value.kind === "arrow" && !fieldArrow) this.host.exprsState.owning.add(s.value.id);
         // An arrow's expression body may be a call returning nothing.
         const type = s.value === undefined ? "void" : s.value.id === this.host.f().closure?.value?.id && (s.value.kind === "call" || s.value.kind === "tagged") ? this.exprs().result(s.value) : this.exprs().value(s.value);
         // A closure returned is boxed into the callable the function declares.
         // A generic function value is returned as it is, capturing nothing.
         const r = recOf(this.host.cx.tables.typing, type);
-        // A field initializer's body is checked only for the type it gives, which the field holds
-        // as the callable an arrow's signature describes.
-        const fieldArrow = this.host.f().owner !== undefined && this.host.f().name.endsWith(" initializer");
+        // With no return type written, a closure returned makes the function give the stored
+        // callable of its signature, as TypeScript infers the function type.
+        let callable: Type | undefined = undefined;
         if (r?.kind === "closure" && r.generic === undefined && kindOf(this.host.cx.tables.typing, this.host.state.declared) !== "dyn" && !fieldArrow) {
           if (this.host.f().comptime === "const") throw catalogued("E0801", "control.constFunctionArrow", [], s.value!.start, s.value!.end);
-          throw unsupported("unsupported.functionsReturnedWithoutFunctionReturnType", s.value!);
+          if (this.host.state.declared === undefined) callable = this.host.cx.tables.typing.heldArgument(type);
+          if (callable === undefined || kindOf(this.host.cx.tables.typing, callable) === "closure") throw unsupported("unsupported.functionsReturnedWithoutFunctionReturnType", s.value!);
         }
         // A top-level const lives for the whole program, with no holder for the borrow checker
         // to follow what it borrows through.
         if (this.host.f().comptime === "const" && s.value !== undefined && r?.kind !== "ref" && this.host.cx.tables.typing.holdsRef(type)) throw unsupported("unsupported.topLevelConstsHoldingReferences", s.value);
         // Returns of different regexes give any regex, as TypeScript infers 'RegExp'.
         if (this.host.state.declared === undefined && kindOf(this.host.cx.tables.typing, this.host.state.inferred) === "regex" && r?.kind === "regex" && this.host.state.inferred !== type) this.host.state.inferred = ANY_REGEX;
-        const expected = this.host.state.declared ?? this.host.state.inferred;
+        const expected = this.host.state.declared ?? this.host.state.inferred ?? callable;
         // A subclass's copy of a member returning `this` must give back the subclass.
         const ownType = this.host.f().self?.type;
         const inherits = this.host.f().copyOf !== undefined && selfTyped(this.host.f());

@@ -34,7 +34,7 @@ function short(): Short {
 }
 
 // std's crypto functions that take random bytes, which comptime refuses as it refuses Math.random.
-const RANDOM = new Set(["getRandomValues", "randomBytes", "randomUUID", "randomUUIDv7", "encrypt", "generateKeyPairSync"]);
+const RANDOM = new Set(["getRandomValues", "randomBytes", "randomInt", "randomUUID", "randomUUIDv7", "encrypt", "generateKeyPairSync"]);
 
 // A panic, or a refusal, while compiling: where it happened, and what it says; `assertion`
 // marks a false `assert`, which fails the build at the assert itself.
@@ -1710,6 +1710,10 @@ class Interpreter<H extends ComptimeHost> {
         return s.toUpperCase();
       case "toLowerCase":
         return s.toLowerCase();
+      case "localeCompare": {
+        const t = textArg(args, 0);
+        return s < t ? -1n : s > t ? 1n : 0n;
+      }
       case "replace":
         return s.replace(textArg(args, 0), textArg(args, 1));
       case "padStart": {

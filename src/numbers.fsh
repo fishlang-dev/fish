@@ -200,9 +200,14 @@ export class Numbers<H extends CodegenHost> {
       return result;
     };
     if (MATH_INTRINSICS.has(name)) return call(this.host, `@llvm.${name}.f64`, args);
+    if (name === "fround") {
+      const narrow = op(this.host, `fptrunc double ${args[0]!} to float`);
+      return op(this.host, `fpext float ${narrow} to double`);
+    }
     if (name in MATH_FLOAT && name !== "round") return call(this.host, `@fsh_math_${name}`, args);
     const x = args[0]!;
     const float = isFloat(type);
+    if (name === "imul" || name === "clz32") return this.thirtyTwo(name, type, args);
     const number = (n: f64) => (float ? floatConstant(n, type as "f32" | "f64") : `${n}`);
     if (name === "round") {
       const down = call(this.host, "@llvm.floor.f64", [x]);
@@ -310,6 +315,39 @@ export class Numbers<H extends CodegenHost> {
     const result = this.host.temp();
     this.host.emit(`${result} = load ${t}, ptr ${best}`);
     return result;
+  }
+
+  // `Math.imul` and `Math.clz32` on each value's 32 bits as ToInt32 reads them: an integer's low
+  // bits, a float truncated modulo 2^32 with NaN and the infinities as 0. The result is read back
+  // in the arguments' type, signed unless that type is unsigned.
+  thirtyTwo(this: Mut<this>, name: string, type: Numeric, args: string[]): string {
+    const t = this.host.llvm(type);
+    const op = (cg: Mut<H>, line: string) => {
+      const result = cg.temp();
+      cg.emit(`${result} = ${line}`);
+      return result;
+    };
+    const info = isFloat(type) ? undefined : integerInfo(type as Integer);
+    let words: string[] = [];
+    for (const v of args) {
+      if (info === undefined) {
+        const d = type === "f32" ? op(this.host, `fpext float ${v} to double`) : v;
+        this.host.intrinsics.add("declare i64 @llvm.fptosi.sat.i64.f64(double)");
+        const wrapped = op(this.host, `frem double ${d}, ${floatConstant(4294967296, "f64")}`);
+        const whole = op(this.host, `call i64 @llvm.fptosi.sat.i64.f64(double ${wrapped})`);
+        words.push(op(this.host, `trunc i64 ${whole} to i32`));
+      } else if (info.bits === 32) words.push(v);
+      else words.push(op(this.host, `${info.bits > 32 ? "trunc" : info.signed ? "sext" : "zext"} ${t} ${v} to i32`));
+    }
+    let r: string;
+    if (name === "imul") r = op(this.host, `mul i32 ${words[0]!}, ${words[1]!}`);
+    else {
+      this.host.intrinsics.add("declare i32 @llvm.ctlz.i32(i32, i1)");
+      r = op(this.host, `call i32 @llvm.ctlz.i32(i32 ${words[0]!}, i1 false)`);
+    }
+    if (info === undefined) return op(this.host, `sitofp i32 ${r} to ${t}`);
+    if (info.bits === 32) return r;
+    return op(this.host, `${info.bits < 32 ? "trunc" : info.signed ? "sext" : "zext"} i32 ${r} to ${t}`);
   }
 
   // `x.toFixed(digits)`: a float from its exact value, an integer exactly; digits past 100

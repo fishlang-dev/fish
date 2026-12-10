@@ -156,14 +156,26 @@ export function workspaceOf(dir: string): Workspace | undefined {
   return found !== undefined && found.members.some((m) => m.dir === real) ? found : undefined;
 }
 
-// `manifest` with each `{ workspace = true }` dependency replaced by its workspace's entry, a path
-// rewritten to lead from the member, and the member's capabilities kept when it gives them.
+// `manifest` with each `{ workspace = true }` dependency, dev-dependencies included, replaced by
+// its workspace's entry, a path rewritten to lead from the member, and the member's capabilities
+// kept when it gives them.
 /** @throws {CompileError | IoError} */
 export function inherited(manifest: Manifest): Manifest {
-  if (!manifest.dependencies.some((d) => "workspace" in d)) return manifest;
+  const dev: Dependency[] | undefined = manifest.devDependencies.clone();
+  if (!manifest.dependencies.some((d) => "workspace" in d) && (dev === undefined || !dev.some((d) => "workspace" in d))) return manifest;
   const ws = workspaceOf(manifest.dir);
+  const deps = fromWorkspace(manifest.dir, ws, [...manifest.dependencies]);
+  const devDeps = dev !== undefined ? fromWorkspace(manifest.dir, ws, dev) : undefined;
+  let out = manifest;
+  out.dependencies = deps;
+  if (devDeps !== undefined) out.devDependencies = devDeps;
+  return out;
+}
+
+/** @throws {CompileError | IoError} */
+function fromWorkspace(dir: string, ws: Ref<Workspace | undefined>, listed: Dependency[]): Dependency[] {
   let deps: Dependency[] = [];
-  for (const d of [...manifest.dependencies]) {
+  for (const d of listed) {
     if (!("workspace" in d)) {
       deps.push(d.clone());
       continue;
@@ -176,13 +188,11 @@ export function inherited(manifest: Manifest): Manifest {
     const capabilities = own !== undefined ? [...own] : given !== undefined ? [...given] : undefined;
     if ("version" in shared) deps.push({ name: d.name, start: d.start, end: d.end, capabilities, version: shared.version });
     else if ("path" in shared) {
-      const near = relative(realpathSync(manifest.dir), resolve(ws.dir, shared.path));
+      const near = relative(realpathSync(dir), resolve(ws.dir, shared.path));
       deps.push({ name: d.name, start: d.start, end: d.end, capabilities, path: near !== "" ? near : "." });
     } else if ("git" in shared) deps.push({ name: d.name, start: d.start, end: d.end, capabilities, git: shared.git, rev: shared.rev });
   }
-  let out = manifest;
-  out.dependencies = deps;
-  return out;
+  return deps;
 }
 
 // Reads and checks the manifest at `file`, whose entry, or lib, must exist when `needs` says so.

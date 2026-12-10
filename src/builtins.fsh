@@ -146,15 +146,79 @@ export class Builtins<C extends Context> {
   objectStatic(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
     const name = callee.name;
     if (name === "groupBy") return this.groupBy(e, callee, "Object");
-    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "is" && name !== "hasOwn") throw catalogued("E0502", "expr.objectNoStatic", [name], callee.start, callee.end);
+    if (name !== "keys" && name !== "values" && name !== "entries" && name !== "fromEntries" && name !== "is" && name !== "hasOwn") throw catalogued("E0502", "expr.objectNoStatic", [name], callee.start, callee.end);
     if (callee.optional || e.optional) throw catalogued("E0505", "expr.staticAlwaysThere", ["Object", name], e.start, e.end);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [`Object.${name}`], e.start, e.end);
     if (name === "is") return this.objectIs(e);
     if (name === "hasOwn") return this.objectHasOwn(e);
+    if (name === "fromEntries") return this.fromEntries(e);
     if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw catalogued("E0504", "expr.objectReadArgs", [name], e.start, e.end);
     const listed = this.enumListed(e, name, e.args[0]!);
     if (listed !== undefined) return listed;
     return this.objectStaticOf(e, name, e.args[0]!);
+  }
+
+  // `Object.fromEntries(pairs)`: an object literal when every key is a string written in place
+  // and none is written twice, otherwise, or where a dictionary is expected, the dictionary the
+  // pairs make, a repeated key keeping its first place and last value.
+  /** @throws {CompileError} */
+  private fromEntries(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const what = "'Object.fromEntries'";
+    const shape = `${what} takes an array of key and value pairs or a Map, as in 'Object.fromEntries([["a", 1]])'`;
+    if (e.args.length !== 1 || e.args[0]!.kind === "spread") throw new CompileError("E0504", shape, e.start, e.end);
+    const pairs: Ref<Expr> = e.args[0]!;
+    const at = { start: e.start, end: e.end };
+    let wanted = this.expecting().dictOf(this.ctx.exprsState.wanted.get(e) ?? "null");
+    if (wanted === undefined) {
+      const props = this.knownEntries(pairs);
+      if (props !== undefined) {
+        const object = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "object", props, ...at });
+        return { type: this.ctx.value(object), what };
+      }
+    }
+    // The pairs are read once on their own to learn their types, as `new Map(pairs)` would.
+    const probe = this.spannedCopy(pairs);
+    if (probe.kind === "array") for (const x of probe.elements) if (x !== undefined && x.kind === "array" && x.elements.length === 2) this.ctx.tables().pairs.addId(x.id);
+    const t = this.ctx.value(probe);
+    const held = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    const isMap = kindOf(this.typing(), held) === "map" && this.typing().rec(held as MapType).set !== true && this.typing().rec(held as MapType).dict === undefined;
+    let pair: Type[] | undefined = undefined;
+    if (isMap) pair = [this.typing().rec(held as MapType).key, this.typing().rec(held as MapType).value];
+    else if (isArray(this.typing(), held)) {
+      const element = this.ctx.tables().typing.lower(this.typing().rec(held as ArrayType).element);
+      if (this.typing().isTuple(element)) {
+        const r = this.typing().rec(element as ObjectType);
+        if (r.fields.length === 2 && r.rest === undefined && r.required === undefined) pair = this.typing().elementsOf(element as ObjectType);
+      }
+    }
+    if (pair === undefined) throw new CompileError("E0504", `${shape}, not '${this.typing().show(t)}'`, pairs.start, pairs.end);
+    if (this.typing().widenLet(pair[0]!) !== "string") throw new CompileError("E0504", `${what} makes an object, whose keys are strings, not '${this.typing().show(pair[0]!)}'; make each key one with 'String(k)'`, pairs.start, pairs.end);
+    if (wanted === undefined) wanted = this.ctx.tables().typing.mapType("string", this.typing().widenLet(pair[1]!), false, true);
+    let source: Expr = cloneExpr(pairs);
+    if (isMap) {
+      const entries: Expr = { id: nextId(this.ctx.tables().ids), kind: "member", object: source, name: "entries", optional: false, ...at };
+      source = this.callOf(entries, [], at);
+    }
+    const mapName: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "Map", ...at };
+    const map = this.ctx.tables().rewrites.replace(e, { id: 0, kind: "new", callee: mapName, args: [source], typeArgs: [], ...at });
+    this.ctx.exprsState.wanted.setId(map.id, wanted);
+    return { type: this.ctx.value(map), what };
+  }
+
+  // An object literal's properties for pairs written in place with string keys, none twice.
+  private knownEntries(this: Mut<this>, pairs: Ref<Expr>): ObjectProp[] | undefined {
+    if (pairs.kind !== "array") return undefined;
+    let seen = new Set<string>();
+    let props: ObjectProp[] = [];
+    for (const x of pairs.elements) {
+      if (x === undefined || x.kind !== "array" || x.elements.length !== 2) return undefined;
+      const key: Ref<Expr | undefined> = x.elements[0];
+      const value: Ref<Expr | undefined> = x.elements[1];
+      if (key === undefined || value === undefined || key.kind !== "string" || value.kind === "spread" || seen.has(key.value)) return undefined;
+      seen.add(key.value);
+      props.push({ id: nextId(this.ctx.tables().ids), kind: "property", key: key.value, value: cloneExpr(value), start: x.start, end: x.end });
+    }
+    return props;
   }
 
   // `Object.keys(E)` and `Object.values(E)` over a C-like enum: its members' names, or its
@@ -511,17 +575,26 @@ export class Builtins<C extends Context> {
 
   /** @throws {CompileError} */
   private spreadTuplesIn(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, args: Ref<Expr[]>): Expr | undefined {
+    const parts = this.tupleSpreadParts(args);
+    if (parts === undefined) return undefined;
+    return this.ctx.tables().rewrites.replace({ id: e.id }, withArgs(e, parts));
+  }
+
+  // A list of arguments or elements with each spread of a tuple named by a variable replaced by
+  // the tuple's elements, or undefined when no spread reads a tuple.
+  /** @throws {CompileError} */
+  tupleSpreadParts(this: Mut<this>, list: Ref<Expr[]>): Expr[] | undefined {
     let tuples: (ObjectType | undefined)[] = [];
     let any = false;
-    for (const a of args) {
+    for (const a of list) {
       const t = a.kind === "spread" ? this.spreadTuple(a.value) : undefined;
       if (t !== undefined) any = true;
       tuples.push(t);
     }
     if (!any) return undefined;
     let parts: Expr[] = [];
-    for (let i: usize = 0; i < args.length; i++) this.spreadParts(args[i]!, tuples[i], parts);
-    return this.ctx.tables().rewrites.replace({ id: e.id }, withArgs(e, parts));
+    for (let i: usize = 0; i < list.length; i++) this.spreadParts(list[i]!, tuples[i], parts);
+    return parts;
   }
 
   // An argument as `spreadTuples` passes it: itself, or a tuple's elements read from its variable.
@@ -905,6 +978,10 @@ export class Builtins<C extends Context> {
         }
         this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
         return { type: this.ctx.tables().typing.refType(t, true), what: `'${name}'` };
+      case "getOrInsert":
+        this.interop().argumentTo(e.args[1]!, this.typing().rec(t).value);
+        this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+        return { type: this.ctx.tables().typing.refType(this.typing().rec(t).value, true), what: "'getOrInsert'" };
       case "get":
         const arg4710_1 = this.typing().rec(t).value;
         this.receivers().clonable(arg4710_1, callee, undefined, true);
@@ -927,10 +1004,13 @@ export class Builtins<C extends Context> {
         const pair = this.ctx.tables().typing.tupleType(this.typing().rec(t).set ? [key, key] : [key, value]);
         return { type: this.ctx.tables().typing.arrayType(pair), what: "'entries'" };
     }
-    // `update(k, f)` and `forEach(f)` call an arrow written in place: `update`'s gets the value
-    // to change, once, and `forEach`'s each value and its key in turn, borrowed or copied.
-    const callback: Ref<Expr> = e.args[name === "update" ? 1 : 0]!;
-    this.interop().namedFunction(callback);
+    // `update(k, f)`, `getOrInsertComputed(k, f)` and `forEach(f)` call an arrow written in place:
+    // `update`'s gets the value to change, once, `getOrInsertComputed`'s the missing key, borrowed
+    // or copied, and gives the value to insert, and `forEach`'s each value and its key in turn.
+    const computed = name === "getOrInsertComputed";
+    const given: Ref<Expr> = e.args[name === "forEach" ? 0 : 1]!;
+    const made = this.interop().namedFunction(given);
+    const callback: Ref<Expr> = made !== undefined ? made : given;
     if (callback.kind !== "arrow") throw catalogued("E0506", "expr.collectionCallback", [name], callback.start, callback.end);
     // A Set's forEach passes each member twice, as JavaScript's does.
     const key = this.typing().rec(t).key;
@@ -938,19 +1018,20 @@ export class Builtins<C extends Context> {
     const set = this.typing().rec(t).set;
     let params: Type[] = [];
     if (name === "update") params.push(this.ctx.tables().typing.refType(entry, true));
+    else if (computed) params.push(lentType(this.ctx.tables().typing, key));
     else {
       params.push(lentType(this.ctx.tables().typing, set ? key : entry));
       params.push(lentType(this.ctx.tables().typing, key));
     }
     let names: string[] = [];
-    for (let i: usize = 0; i < params.length; i++) names.push(i === 0 ? "value" : "key");
-    const signature = this.ctx.tables().typing.functionType(names, [...params], "void");
+    for (let i: usize = 0; i < params.length; i++) names.push(i === 0 && !computed ? "value" : "key");
+    const signature = this.ctx.tables().typing.functionType(names, [...params], computed ? entry : "void");
     this.ctx.tables().typing.openThrows.add(signature);
     this.ctx.expect(callback, signature);
     const called = this.ctx.value(callback);
     const c = recOf(this.typing(), called);
     if (c?.kind !== "closure" || c.params.length > params.length) {
-      throw catalogued("E0506", name === "update" ? "expr.mapUpdatePasses" : set ? "expr.setForEachPasses" : "expr.mapForEachPasses", [name], callback.start, callback.end);
+      throw catalogued("E0506", name === "update" ? "expr.mapUpdatePasses" : computed ? "expr.mapComputedPasses" : set ? "expr.setForEachPasses" : "expr.mapForEachPasses", [name], callback.start, callback.end);
     }
     if (name === "forEach") this.interop().runsOften(called as ClosureType, name, "its callback once per entry", callback);
     for (let i: usize = 0; i < c.params.length; i++) {
@@ -958,7 +1039,12 @@ export class Builtins<C extends Context> {
       else this.interop().passedExactly(name, params[i]!, c.params[i]!, undefined, { start: callback.start, end: callback.end });
     }
     if (this.expecting().holdsFuture(c.returns)) throw catalogued("E0801", "expr.callbackPromise", [name], callback.start, callback.end);
+    if (computed && !this.ctx.tables().typing.fits(c.returns, entry)) throw catalogued("E0506", "expr.computedGives", [this.typing().show(entry), this.typing().show(c.returns)], callback.start, callback.end);
     if (c.throws !== undefined) this.ctx.raise(e, c.throws, `'${name}'`);
+    if (computed) {
+      this.expecting().borrowsAt(e, [cloneExpr(callee.object)]);
+      return { type: this.ctx.tables().typing.refType(entry, true), what: "'getOrInsertComputed'" };
+    }
     const type: Type = name === "update" ? "boolean" : "void";
     return { type, what: `'${name}'` };
   }

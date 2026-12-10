@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
+import { waitOf } from "./deps.fsh";
 import { featureOf, featuresOf, scanFiles, type FileScan } from "./survey.fsh";
 import { trial, type Tried } from "./trial.fsh";
 
 // `fishc survey --rank`: which Fish features to build first. A file is portable once every
-// feature it waits on exists; the curve picks, one at a time, the feature that makes the most
+// feature it waits on exists, the features replacing the npm packages it imports included; the curve picks, one at a time, the feature that makes the most
 // lines portable, so its order is the order to build in and its shares say how fast that goes.
 
 export type Share = { files: usize; lines: usize; share: f64 };
@@ -28,7 +29,7 @@ export type Plan = Map<string, PlanItem>;
 // With `tried`, each function and class Fish's checker was tried on is a unit waiting on the
 // refusal that stopped it, and an untried one is left out.
 /** @throws {Error | IoError} */
-export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, tried: boolean = false): Ranking {
+export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, exclude: string[] = [], tried: boolean = false): Ranking {
   let repos: Repo[] = [];
   let all: FileScan[] = [];
   if (tried) {
@@ -51,7 +52,7 @@ export function rank(dirs: Ref<string[]>, self?: string, plan?: Plan, tried: boo
     return ranking;
   }
   for (const dir of dirs) {
-    let scans = scanFiles(dir);
+    let scans = scanFiles(dir, false, exclude.clone());
     let read: { files: usize; lines: usize } = { files: 0, lines: 0 };
     let unread: { files: usize; lines: usize } = { files: 0, lines: 0 };
     for (const f of scans) {
@@ -85,10 +86,17 @@ function triedUnit(f: Ref<Tried>): Unit {
 function unit(f: Ref<FileScan>): Unit {
   let rules: [string, string][] = [];
   for (const [id, example] of f.findings) {
-    const feature = featureOf(id, example.module);
+    const feature = featureOf(id, example.module, example.member);
     rules.push([id, feature !== undefined ? feature : ""]);
   }
-  return { lines: f.lines, waits: new Set(featuresOf(f)), rules };
+  let waits = new Set(featuresOf(f));
+  for (const name of f.packages) {
+    const wait = waitOf(name);
+    if (wait === undefined) continue;
+    waits.add(wait);
+    rules.push(["packages", wait]);
+  }
+  return { lines: f.lines, waits, rules };
 }
 
 function curveOf(scans: Ref<FileScan[]>, plan: Ref<Plan | undefined>): Curve {

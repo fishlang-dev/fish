@@ -693,3 +693,60 @@ async function main(): Promise<void> {
   console.log(out.join(","));
 }
 // expect: a,b
+// case: promise_all_map_async
+// expect: [ 'a1!', 'b2!', 'c3!' ] true
+// expect: [ 'a', 'b', 'c' ]
+// Each element is the callback's own copy, so the array stays usable while the futures wait.
+async function main() {
+  const names = ["a" + "", "b" + "", "c" + ""];
+  const mark = "!" + "";
+  const start = Date.now();
+  const ps = names.map(async (name, i) => {
+    await sleep(200);
+    return name + (i + 1) + mark;
+  });
+  const all = await Promise.all(ps);
+  console.log(all, Date.now() - start < 500);
+  console.log(names);
+}
+// case: promise_all_map_calls
+// expect: [ 2, 4, 6 ]
+// expect: [ 20, 40 ]
+// expect: 5
+async function double(n: i64): Promise<i64> {
+  await yieldNow();
+  return n * 2;
+}
+async function after(ms: i64, v: i64): Promise<i64> {
+  await sleep(ms);
+  return v;
+}
+async function main() {
+  const xs = [1, 2, 3];
+  console.log(await Promise.all(xs.map((x) => double(x))));
+  console.log(await Promise.all([10, 20].map(double)));
+  const first = await Promise.race([300, 5].map((ms) => after(ms, ms)));
+  console.log(first);
+}
+// case: promise_all_settled_map_async
+// expect: fulfilled 1
+// expect: fulfilled 4
+async function main() {
+  const outcomes = await Promise.allSettled([1, 2].map(async (x) => x * x));
+  for (const o of outcomes) console.log(o.status, o.value);
+}
+// case: promise_map_async_throws
+// error: a stored 'Promise<i64>' can't throw yet
+async function main() {
+  const ps = [1, 2].map(async (x) => {
+    if (x > 1) throw new Error("big");
+    return x;
+  });
+}
+// case: promise_map_async_borrows
+// error: a stored 'Promise<i64>' may be awaited on any thread, so its future can't hold a 'Ref<string>'
+async function main() {
+  const s = "abc" + "";
+  const r: Ref<string> = s;
+  const ps = [1, 2].map(async (x) => x + (r.length as i64));
+}

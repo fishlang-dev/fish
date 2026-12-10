@@ -35,8 +35,16 @@ function main() {}
 import { x } from "fish:nope";
 function main() {}
 // case: std_names_unknown
-// error: std has no module named 'nope'; it has 'amqp', 'assert', 'async', 'async_hooks', 'auth', 'buffer', 'build', 'cache', 'cassette', 'child_process', 'cli', 'collections', 'compress', 'comptime', 'cors', 'crdt', 'crypto', 'csrf', 'csv', 'date', 'db', 'decimal', 'durable', 'email', 'encoding', 'env', 'etag', 'faults', 'ffi', 'fs', 'fs/promises', 'graphql', 'grpc', 'health', 'i18n', 'idempotency', 'image', 'inspect', 'intl', 'io', 'jobs', 'jsonrpc', 'kafka', 'kv', 'load', 'log', 'markdown', 'math', 'mcu', 'mem', 'metrics', 'migrations', 'mmap', 'mongodb', 'mqtt', 'mysql', 'nats', 'net', 'oauth', 'os', 'path', 'peg', 'pool', 'postgres', 'pprof', 'problem', 'process', 'proxy', 'query', 'random', 'ratelimit', 'redis', 's3', 'sanitize', 'search', 'secret', 'security', 'sentry', 'services', 'session', 'sim', 'site', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'text', 'timeout', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'webauthn', 'webhook', 'xml', 'zip', 'zlib'
+// error: std has no module named 'nope'; it has 'amqp', 'assert', 'async', 'async_hooks', 'auth', 'buffer', 'build', 'cache', 'cassette', 'child_process', 'cli', 'collections', 'compress', 'comptime', 'cors', 'crdt', 'crypto', 'csrf', 'csv', 'date', 'db', 'decimal', 'dns/promises', 'durable', 'email', 'encoding', 'env', 'etag', 'faults', 'ffi', 'fs', 'fs/promises', 'graphql', 'grpc', 'health', 'i18n', 'idempotency', 'image', 'inspect', 'intl', 'io', 'jobs', 'jsonrpc', 'kafka', 'kv', 'load', 'log', 'markdown', 'math', 'mcu', 'mem', 'metrics', 'migrations', 'mmap', 'mongodb', 'mqtt', 'mysql', 'nats', 'net', 'oauth', 'os', 'path', 'peg', 'pool', 'postgres', 'pprof', 'problem', 'process', 'proxy', 'query', 'random', 'ratelimit', 'redis', 's3', 'sanitize', 'search', 'secret', 'security', 'sentry', 'services', 'session', 'sim', 'site', 'smtp', 'sqlite', 'stdin', 'systemd', 'tar', 'test', 'testclient', 'text', 'timeout', 'tls', 'toml', 'trace', 'ulid', 'url', 'util', 'webauthn', 'webhook', 'xml', 'zip', 'zlib', 'zod'
 import { x } from "std:nope";
+function main() {}
+// case: std_names_unknown_near_one
+// error: std has no module named 'crypt'; did you mean 'std:crypto'?
+import { x } from "std:crypt";
+function main() {}
+// case: std_names_node_name_near_one
+// error: 'node:crypt' isn't a Node module; did you mean 'node:crypto'?
+import { x } from "node:crypt";
 function main() {}
 // case: std_names_bun_has_no_std_name
 // error: std has no module named 'bun'

@@ -21,6 +21,15 @@ export function rustClassOf(typing: Ref<Typing>, t: Type): RustClass | undefined
   return r?.kind === "class" ? r.rust : undefined;
 }
 
+// Why a `@rust.local` value can't cross to another thread.
+export const KEPT_LOCAL = "is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it";
+
+// The first part of a type that is a `@rust.local` Rust type.
+export function localRustIn(typing: Ref<Typing>, t: Type): Type | undefined {
+  for (const u of typing.partsOf(t)) if (rustClassOf(typing, u)?.local === true) return u;
+  return undefined;
+}
+
 export const RUST_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // A crate's name as Cargo takes it.

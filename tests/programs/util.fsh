@@ -7,11 +7,35 @@ function main() {
   print("%d items, first %s", xs.length, xs[0]);
   print("100%% kept alone");
 }
-// case: util_format_json_refused
-// error: '%j' in a format isn't supported yet; pass 'JSON.stringify(x)' to '%s' instead
+// case: util_format_json
+// expect: {"a":1,"b":[1,"x"],"c":null}
+// expect: "q\"uote"|1.5|true|null|null
+// expect: {"x":1} "w" 7
+// expect: [1,2] and { a: { b: { c: [Object] } } }
+// expect: "%j" left 1
 import { format } from "node:util";
+@derive(Json)
+class P {
+  x: i64 = 1;
+}
 function main() {
-  console.log(format("%j", { a: 1 }));
+  const c: string | null = null;
+  console.log(format("%j", { a: 1, b: [1, "x"], c }));
+  const zero = 0.0;
+  console.log(format("%j|%j|%j|%j|%j", "q\"uote", 1.5, true, null, zero / zero));
+  const u: i64 | string = "w";
+  print("%j %j", new P(), u, 7);
+  console.log("%j and %O", [1, 2], { a: { b: { c: { d: 1 } } } });
+  console.log(format("%j left", "%j", 1));
+}
+// case: util_format_json_refused
+// error: values of type 'Q' can't be written as JSON: a class is written as JSON when it has '@derive(Json)', which 'Q' doesn't
+import { format } from "node:util";
+class Q {
+  x: i64 = 1;
+}
+function main() {
+  console.log(format("%s %j", 1, new Q()));
 }
 // case: util_format_function_refused
 // error: printing a function isn't supported yet
@@ -38,11 +62,120 @@ function format(a: string, b: i64): string {
 function main() {
   console.log(format("%d", 2));
 }
-// case: util_inspect_options
-// error: 'inspect' takes the value alone; its options aren't supported yet
+// case: util_inspect_depth
+// expect: { a: { b: { c: [Object] } }, n: 5 }
+// expect: { a: [Object], n: 5 }
+// expect: { a: { b: [Object] }, n: 5 }
+// expect: {
+// expect:   a: { b: { c: { d: 1 } } },
+// expect:   n: 5
+// expect: }
+// expect: {
+// expect:   a: { b: { c: { d: 1 } } },
+// expect:   n: 5
+// expect: }
+// expect: [ [ [Array] ] ]
+// expect: [Object]
 import { inspect } from "node:util";
 function main() {
-  console.log(inspect([1], { depth: 0 }));
+  const v = { a: { b: { c: { d: 1 } } }, n: 5 };
+  console.log(inspect(v));
+  console.log(inspect(v, { depth: 0 }));
+  console.log(inspect(v, { depth: 1 }));
+  console.log(inspect(v, { depth: null }));
+  console.log(inspect(v, { depth: Number.POSITIVE_INFINITY }));
+  const d = 1.5;
+  console.log(inspect([[[[1, 2]]]], { depth: d }));
+  console.log(inspect(v, { depth: -1 }));
+}
+// case: util_inspect_compact_numbers
+// expect: {
+// expect:   a: 1,
+// expect:   b: [
+// expect:     1,
+// expect:     2
+// expect:   ]
+// expect: }
+// expect: {
+// expect:   a: 1,
+// expect:   b: [ 1, 2 ]
+// expect: }
+// expect: {
+// expect:   a: {
+// expect:     b: { c: 1 }
+// expect:   }
+// expect: }
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect({ a: 1, b: [1, 2] }, { compact: false }));
+  console.log(inspect({ a: 1, b: [1, 2] }, { compact: 1 }));
+  console.log(inspect({ a: { b: { c: 1 } } }, { compact: 1 }));
+}
+// case: util_inspect_compact_true
+// expect: { a: 1, b: [ 1, 2 ] }
+// expect: { alpha: 'aaaaaaaa',
+// expect:   beta: 'bbbbbbbb',
+// expect:   gamma: [ 1, 2, 3 ] }
+// expect: [ 'aaaaaaaaaa',
+// expect:   'bbbbbbbbbb',
+// expect:   'cccccccccc' ]
+// expect: { text:
+// expect:    'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx' }
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect({ a: 1, b: [1, 2] }, { compact: true }));
+  console.log(inspect({ alpha: "aaaaaaaa", beta: "bbbbbbbb", gamma: [1, 2, 3] }, { compact: true, breakLength: 30 }));
+  console.log(inspect(["aaaaaaaaaa", "bbbbbbbbbb", "cccccccccc"], { compact: true, breakLength: 20 }));
+  console.log(inspect({ text: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }, { compact: true, breakLength: 20 }));
+}
+// case: util_inspect_break_length
+// expect: {
+// expect:   alpha: 'aaaa',
+// expect:   beta: 'bbbb',
+// expect:   gamma: 'cccc'
+// expect: }
+// expect: [
+// expect:     0,   7,  14,  21,  28,  35,  42,  49,
+// expect:    56,  63,  70,  77,  84,  91,  98, 105,
+// expect:   112, 119, 126, 133, 140, 147, 154, 161,
+// expect:   168, 175, 182, 189, 196, 203
+// expect: ]
+// expect: [
+// expect:     0,   7,  14,  21,
+// expect:    28,  35,  42,  49,
+// expect:    56,  63,  70,  77,
+// expect:    84,  91,  98, 105,
+// expect:   112, 119, 126, 133,
+// expect:   140, 147, 154, 161,
+// expect:   168, 175, 182, 189,
+// expect:   196, 203
+// expect: ]
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect({ alpha: "aaaa", beta: "bbbb", gamma: "cccc" }, { breakLength: 20 }));
+  let xs: i64[] = [];
+  for (let i = 0; i < 30; i++) xs.push(i * 7);
+  console.log(inspect(xs, { breakLength: Number.POSITIVE_INFINITY }));
+  console.log(inspect(xs, { compact: 1 }));
+}
+// case: util_inspect_option_unsupported
+// error: the inspect option 'colors' isn't supported yet; 'inspect' takes 'depth', 'compact' and 'breakLength'
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect([1], { colors: true }));
+}
+// case: util_inspect_options_variable
+// error: 'inspect' takes its options written in place, as in '{ depth: 4 }'; options held elsewhere aren't supported yet
+import { inspect } from "node:util";
+function main() {
+  const options = { depth: 0 };
+  console.log(inspect([1], options));
+}
+// case: util_inspect_option_type
+// error: the inspect option 'depth' takes a number, or null for no limit, not 'string'
+import { inspect } from "node:util";
+function main() {
+  console.log(inspect([1], { depth: "0" }));
 }
 // case: util_equal_unrelated
 // error: have no overlap
@@ -187,11 +320,21 @@ function main() {
   console.log(format("%f", fs));
 }
 // case: util_format_json_at_run_time
-// panic: '%j' in a format isn't supported yet
+// expect: 1 {"a":"b"} "s" 3 [1.5]
 import { format } from "node:util";
 function main() {
-  const fmt: string = "%s %j %d";
-  console.log(format(fmt, 1, 2, 3));
+  const fmt: string = "%s %j %j %d %j";
+  console.log(format(fmt, 1, { a: "b" }, "s", 3, [1.5]));
+}
+// case: util_format_json_at_run_time_refused
+// panic: '%j' was given a value JSON can't write
+import { format } from "node:util";
+class Q {
+  x: i64 = 1;
+}
+function main() {
+  const fmt: string = "%j";
+  console.log(format(fmt, new Q()));
 }
 // case: util_equal_floats
 // expect: true true false false

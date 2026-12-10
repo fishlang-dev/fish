@@ -1,7 +1,7 @@
 import { abstractIn, cloneSignature, inherited, instantiated, shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
+import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, PatternProp, Span, Stmt, TypeNode } from "./parser.fsh";
 import { JSON_VALUE_NAME } from "./std.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
@@ -390,6 +390,11 @@ export class Expecting<C extends Context> {
       for (const x of e.elements) if (x !== undefined) this.ctx.expect(x, element);
     }
     if (e.kind === "call" && isFixed(this.typing(), t)) this.ctx.exprsState.wanted.setId(e.id, t);
+    // What a `filter`, `find` or `findLast` meets decides whether a callback's type predicate narrows it.
+    if (e.kind === "call" && e.callee.kind === "member" && (e.callee.name === "filter" || e.callee.name === "find" || e.callee.name === "findLast")) this.ctx.exprsState.wanted.setId(e.id, t);
+    // `Object.fromEntries(...)` where a dictionary is expected makes that dictionary.
+    const dict = e.kind === "call" && e.callee.kind === "member" && e.callee.name === "fromEntries" && identName(e.callee.object) === "Object" ? this.literalDict(t) : undefined;
+    if (dict !== undefined) this.ctx.exprsState.wanted.setId(e.id, dict);
     // A literal where a tuple is expected is that tuple, each element expected to be its own; an
     // Option or union holding one tuple expects that tuple.
     const tupled = e.kind === "array" || this.ctx.view().tupleLiterals.has(e);
@@ -646,6 +651,8 @@ export class Expecting<C extends Context> {
       if (this.ctx.view().jsonCalls.get(e) === "parse") this.ctx.types().set(e, type);
       // A call that never returns ends the statements it is in.
       if (type === "never") this.ctx.types().set(e, type);
+      // A JsValue a call, an invoke or a read gives is a handle, released when it is dropped.
+      if (type !== "boolean" && this.ctx.tables().jsAccessors.has(e)) this.ctx.types().set(e, type);
       // A try's lowering reads the Option it gives, and a trySend's value handed back is dropped.
       if (type !== "void" && e.callee.kind === "member" && TRIES.includes(e.callee.name)) this.ctx.types().set(e, type);
       const r = recOf(this.typing(), type);
@@ -749,7 +756,11 @@ export class Expecting<C extends Context> {
     if (hidden?.kind === "ident") {
       throw catalogued("E0004", "expr.pipeTopicHidden", [hidden.name], hidden.start, hidden.end);
     }
-    if (!this.steady(e.value) || this.assigns(e.body, e.value)) {
+    // A getter run once per `%` would differ from JavaScript, which reads the value once; a field
+    // of a type parameter's or an interface's value may be a getter in an instance, which shares
+    // the choice made here, as it does a right side already rewritten for a held value.
+    const held = this.ctx.tables().rewrites.rewritten(e.body) !== undefined || (this.runsGetter(e.value, true) && this.topicCount(e.body) > 1);
+    if (!this.steady(e.value) || held || this.assigns(e.body, e.value)) {
       // A place the right side writes is read once, as JavaScript reads it: a copy, or else a
       // shared borrow, so the write must wait until the topic's last use.
       const borrowed = this.steady(e.value) && !this.typing().isCopy(type);
@@ -852,11 +863,33 @@ export class Expecting<C extends Context> {
 
   // A place reading it again reads the same value: no part of it runs code.
   private steady(this: Mut<this>, e: Ref<Expr>): boolean {
-    if (!this.ctx.place(e)) return false;
+    if (!this.ctx.place(e) || this.runsGetter(e, false)) return false;
     let steps: PlaceStep[] = [];
     this.placeRoot(e, steps);
     for (const step of steps) if (step.index !== "" && step.index !== "int" && step.index !== "ident") return false;
     return true;
+  }
+
+  // Whether reading a place runs a getter on its path, or, with `maybe`, reads a field of a type
+  // parameter's or an interface's value, which an instance may give with a getter.
+  private runsGetter(this: Mut<this>, given: Ref<Expr>, maybe: boolean): boolean {
+    const now = this.ctx.tables().rewrites.rewritten(given);
+    const e: Ref<Expr> = now !== undefined ? now : given;
+    if (e.kind === "nonNull") return this.runsGetter(e.expr, maybe);
+    if (e.kind === "index") return this.runsGetter(e.object, maybe);
+    if (e.kind !== "member") return false;
+    if (this.ctx.calls().has(e)) return true;
+    const t = maybe ? this.ctx.instance().types.get(e.object) : undefined;
+    const object = t !== undefined && isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    if (object !== undefined && ["param", "interface"].includes(kindOf(this.typing(), object))) return true;
+    return this.runsGetter(e.object, maybe);
+  }
+
+  // How many times a pipe's right side reads `%`, nested pipes' left sides included.
+  private topicCount(this: Mut<this>, body: Ref<Expr>): usize {
+    let n: usize = 0;
+    for (const event of topicEvents(body, this.ctx.tables().rewrites)) n += event.walk ? this.topicCount(event.node) : 1;
+    return n;
   }
 
   // Replaces a pipe's every `%`, in its right side and in the left side of a pipe inside it, whose
@@ -1019,7 +1052,8 @@ export class Expecting<C extends Context> {
       // `n: i64` tests for the members of the matched union that are the written type, and binds
       // the value as the union of them.
       case "typed": {
-        const wanted = this.ctx.resolveType(p.type);
+        const preset = this.ctx.tables().unionArms.get(p.id);
+        const wanted = preset !== undefined ? preset : this.ctx.resolveType(p.type);
         let held: Type[] = [];
         for (const m of members) if (this.ctx.tables().typing.fits(m, wanted)) held.push(m);
         if (held.length === 0) throw this.neverMatches(p, type);
@@ -1083,10 +1117,15 @@ export class Expecting<C extends Context> {
       }
       case "array": {
         if (p.rest !== undefined) throw unsupported("unsupported.restPatterns", p.rest);
+        let tuple = false;
+        for (const t of members) if (this.typing().isTuple(t)) tuple = true;
+        if (tuple) {
+          const test = this.tupleTest(p, members, type, borrowing, noMove);
+          { this.recordPattern(p, type, test); return; }
+        }
         for (const x of p.elements) if (x === undefined) throw unsupported("unsupported.holesInArrayPatterns", p);
         let array: ArrayType | undefined = undefined;
         for (const m of members) if (array === undefined && isArray(this.typing(), m)) array = m as ArrayType;
-        for (const t of members) if (this.typing().isTuple(t)) throw catalogued("E0801", "expr.matchTuplePattern", [], p.start, p.end);
         if (array === undefined || members.length > 1) throw this.neverMatches(p, type);
         const element = this.typing().rec(array).element;
         let items: Pattern[] = [];
@@ -1137,6 +1176,31 @@ export class Expecting<C extends Context> {
     if (!text && e.kind === "int") return e.value;
     if (!text && e.kind === "unary" && e.op === "-" && e.operand.kind === "int") return -e.operand.value;
     throw catalogued("E0607", text ? "expr.rangeEndCharacter" : "expr.rangeEndInteger", [], e.start, e.end);
+  }
+
+  // `[0, y]` over tuples: an object test of fields `0`, `1`, ... over the tuples of exactly that
+  // many elements, since an object test alone would let a longer tuple match. A hole leaves its
+  // position untested.
+  /** @throws {CompileError} */
+  private tupleTest(this: Mut<this>, p: Ref<Extract<Pattern, { kind: "array" }>>, members: Ref<Type[]>, type: Type, borrowing: boolean, noMove: boolean): PatternTest {
+    let tuples: Type[] = [];
+    for (const m of members) {
+      if (!this.typing().isTuple(m)) continue;
+      const r = this.typing().rec(m as ObjectType);
+      const fixed = r.required === undefined && r.rest === undefined && this.typing().tailOf(m as ObjectType).length === 0;
+      if (fixed && this.typing().elementsOf(m as ObjectType).length === p.elements.length) tuples.push(m);
+    }
+    if (tuples.length === 0) throw this.neverMatches(p, type);
+    let props: PatternProp[] = [];
+    let i: usize = 0;
+    for (const item of p.elements) {
+      const key = String(i);
+      i++;
+      if (item === undefined) continue;
+      props.push({ id: nextId(this.ctx.tables().ids), key, value: clonePattern(item), start: item.start, end: item.end });
+    }
+    const shape: Extract<Pattern, { kind: "object" }> = { id: nextId(this.ctx.tables().ids), kind: "object", props, rest: undefined, start: p.start, end: p.end };
+    return this.objectTest(shape, tuples, type, borrowing, noMove);
   }
 
   // What an object pattern tests among the members it may meet: those that hold every field it
@@ -1226,8 +1290,8 @@ export class Expecting<C extends Context> {
     return e.tag.kind === "ident" && (e.tag.name === "quote" || e.tag.name === "quoteType") && (this.ctx.lookup(e.tag.name, undefined) === undefined) && !this.ctx.byName().has(e.tag.name);
   }
 
-  // `` tag`a ${x} b` `` calls the tag with the template's text, known while compiling, then an
-  // array of its values for the tag's rest parameter.
+  // `` tag`a ${x} b` `` calls the tag with the template's text, an array of strings known while
+  // compiling, then an array of its values for the tag's rest parameter.
   /** @throws {CompileError} */
   untag(this: Mut<this>, e: Ref<Extract<Expr, { kind: "tagged" }>>): Expr {
     if (e.tag.kind === "member" && e.tag.name === "raw" && this.isString(e.tag.object)) {

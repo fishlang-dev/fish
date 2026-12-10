@@ -160,3 +160,24 @@ function main() {
 function main() {
   console.log(new TextDecoder("shift_jis").decode([104]));
 }
+// case: text_encoder_encode_into
+// expect: 2 3 104,195,169,0,0,0
+// expect: 1 1 97,9,9
+// expect: 4 6 240,159,144,159,97,98
+// expect: 0 0
+// encodeInto writes whole characters only, counting UTF-16 units read, a lone surrogate as U+FFFD.
+function main() {
+  const enc = new TextEncoder();
+  let buf: u8[] = [0, 0, 0, 0, 0, 0];
+  const r = enc.encodeInto("hé🐟x", buf);
+  console.log(r.read, r.written, buf.join(","));
+  let small: u8[] = [9, 9, 9];
+  const lone = enc.encodeInto("a\uD800", small);
+  console.log(lone.read, lone.written, small.join(","));
+  let exact: u8[] = [0, 0, 0, 0, 0, 0];
+  const fits = enc.encodeInto("🐟abc", exact);
+  console.log(fits.read, fits.written, exact.join(","));
+  let none: u8[] = [];
+  const empty = enc.encodeInto("abc", none);
+  console.log(empty.read, empty.written);
+}

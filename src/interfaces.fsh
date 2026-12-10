@@ -17,6 +17,9 @@ export type Members = {
   returnOf(f: BodyId, at: Span): Type;
   /** @throws {CompileError} */
   throwsOf(f: BodyId): Type | undefined;
+  // The T a method's `this is T` names.
+  /** @throws {CompileError} */
+  thisPredicateOf(f: BodyId): Type | undefined;
   // A method's parameter types, resolved with its class's type arguments.
   /** @throws {CompileError} */
   paramTypesOf(f: BodyId): Type[];
@@ -128,7 +131,8 @@ function implicitBound(typing: Ref<Typing>, t: Type): Type {
   return r?.kind === "param" && typing.kindOf(r.bound) === "function" ? r.bound! : t;
 }
 
-function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
+// Whether two types are the same, function types compared by their parts.
+export function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   const left = implicitBound(typing, a);
   const right = implicitBound(typing, b);
   const x = typeof left === "string" ? undefined : typing.rec(left);
@@ -197,7 +201,9 @@ function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span
     const own = typeof type === "string" ? undefined : members.typingView().field(type, f.name);
     const arenas = members.arenas();
     const getter = own === undefined && c !== undefined ? inheritedId(arenas, arenas.classOf(c), "getters", f.name) : undefined;
+    const setter = getter !== undefined && f.readonly !== true ? inheritedId(arenas, arenas.classOf(c!), "setters", f.name) : undefined;
     if (getter !== undefined && members.arenas().bodyOf(getter).access === "public") {
+      if (members.arenas().bodyOf(getter).throws !== undefined || (setter !== undefined && members.arenas().bodyOf(setter).throws !== undefined)) return `property '${f.name}' has an accessor that can throw, and a property of '${members.typingView().show(trait)}' can't declare errors`;
       const gets = members.returnOf(getter, { start: at.start, end: at.end });
       if (!members.typing().fits(gets, f.type)) return `types of property '${f.name}' are incompatible`;
       continue;

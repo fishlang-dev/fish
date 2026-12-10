@@ -464,7 +464,7 @@ async function main() {
   E0303: {
     title: "a value that can't cross to another thread",
     long: {
-      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock.
+      text: `A value that can't safely cross to another thread is given to something that may run there: a 'spawn'ed task, a 'shared' value, a 'Channel'. A borrow of a local or a 'Cell' would let two threads reach the same memory without a lock, and a '@rust.local' Rust value stays on the thread that made it.
 
 TypeScript runs on one thread, so it has no such rule; Fish's runtime runs tasks on every core.
 
@@ -958,6 +958,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E1108: { title: "invalid @durable function" },
   E1109: { title: "a sql template that doesn't fit the schema fish.toml names" },
   E1110: { title: "a JSX class the stylesheet fish.toml names doesn't define" },
+  E1111: { title: "a zod schema with no Fish type" },
   E1120: { title: "a message catalog std:i18n can't read, or a translation that doesn't fit the source's messages" },
 
   W0001: {
@@ -979,6 +980,29 @@ To fix it, remove it, or name it with a leading '_' when it is unused on purpose
     },
   },
   W0002: { title: "unreachable code" },
+  W0013: {
+    title: "unused import",
+    long: {
+      text: `A file imports a name that nothing in it uses: no expression, type or decorator names it, and
+the file doesn't export it again. A type-only import, 'import type' or 'import { type T }', and an
+import for its side effects alone, 'import "./setup"', are never warned about. It is a warning, so
+the program still builds.
+
+TypeScript reports the same thing with 'noUnusedLocals'.
+
+To fix it, remove the name from the import, or the whole import when it names nothing else.`,
+      example: `import { basename, dirname } from "node:path";
+
+function main() {
+  console.log(basename("/tmp/a.txt"));
+}`,
+      fixed: `import { basename } from "node:path";
+
+function main() {
+  console.log(basename("/tmp/a.txt"));
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1084,7 +1108,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws' or 'must-use', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use' or 'unused-import', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.

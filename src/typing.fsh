@@ -18,8 +18,9 @@ export type TypePred = (t: ClassType | VariantType) => boolean;
 // `optional` marks a field written `name?: T`, whose type holds `null` for the value left out:
 // "added" when `?` added it, "held" when T already held it, so `Required` removes only the first.
 // "undefined" marks a field spelled `T | undefined`, which may be left out like an optional one,
-// and which printing and JSON leave out while it is empty.
-export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined" };
+// and which printing and JSON leave out while it is empty. `definite` marks a class field written
+// `name!: T`, held as `T | null` and read as `T`, panicking while it is still `null`.
+export type Field = { name: string; type: Type; access?: Access; readonly?: boolean; optional?: "added" | "held" | "undefined"; definite?: true };
 
 // How a brand is made: loose, from an idiom's field, a unit with its powers, or a refinement.
 export type BrandHow = { loose?: true; field?: string; unit?: Record<string, i64>; refine?: Refinement };
@@ -385,6 +386,14 @@ export function simdName(element: Type, size: usize): string {
 export const isFloat = (t: Type): t is "f32" | "f64" => t === "f32" || t === "f64";
 export const isNumeric = (t: Type): t is Numeric => isInteger(t) || isFloat(t);
 
+// A literal's own type, as an integer, float or boolean literal is a value of: `0` an i64.
+export function literalBase(typing: Ref<Typing>, t: Type): Type {
+  if (typeof t === "string") return t;
+  const r = typing.recOf(t);
+  if (r?.kind !== "literal" || r.owner !== undefined) return t;
+  return typeof r.value === "bigint" ? "i64" : typeof r.value === "boolean" ? "boolean" : t;
+}
+
 // A `!` on a value that can't be empty is that value itself in every stage. The checker marks
 // it where it first types the `!`, which for a generic body is its definition, so every
 // instance agrees: as in TypeScript, `x!` on a `T` never unwraps, whatever `T` stands for.
@@ -489,7 +498,7 @@ export const LIVE = "#not disposed";
 export const EMBEDDED = "#embedded base";
 
 // A Map's and a Set's methods.
-export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "keys", "values", "entries", "forEach"]);
+export const MAP_METHODS = new Set(["set", "get", "has", "delete", "clear", "update", "getOrInsert", "getOrInsertComputed", "keys", "values", "entries", "forEach"]);
 // ES2025's methods combining two Sets, and the prelude helper the checker calls for each.
 export const SET_OPERATIONS: Record<string, string> = { union: "collection union", intersection: "collection intersection", difference: "collection difference", symmetricDifference: "collection symmetric difference", isSubsetOf: "collection is subset of", isSupersetOf: "collection is superset of", isDisjointFrom: "collection is disjoint from" };
 export const SET_METHODS = new Set(["add", "has", "delete", "clear", "keys", "values", "entries", "forEach", ...Object.keys(SET_OPERATIONS)]);
@@ -4184,8 +4193,9 @@ function copyRecord(r: Ref<TypeRecord>): TypeRecord {
 }
 
 // A Rust type a class names: its crate and its path from the crate's root. Fish moves its values
-// between threads, so it must be Send, which the shim asserts.
-export type RustClass = { crate: string; path: string; name: string };
+// between threads, so it must be Send, which the shim asserts, unless it is `local`: declared
+// `@rust.local`, it stays in the task that made it, which the runtime keeps on one thread.
+export type RustClass = { crate: string; path: string; name: string; local: boolean };
 
 // The members of a C-like enum whose values all fit C's `int`, as its union holds them, so a
 // member's index there is its tag; undefined for any other type. A library's exports take and give

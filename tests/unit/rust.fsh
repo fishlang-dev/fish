@@ -491,9 +491,30 @@ function handlesD(): string {
 `;
 }
 
-// A package declaring the fixture's Rust types, its entry the imports and then `program`.
+// Whether `program` names `name` as a whole word.
+function mentions(program: string, name: string): boolean {
+  const word = /[A-Za-z0-9_$]/;
+  let at = program.indexOf(name);
+  while (at >= 0) {
+    const end = (at as usize) + name.length;
+    const before = at > 0 ? program[(at - 1) as usize]! : " ";
+    const after = end < program.length ? program[end]! : " ";
+    if (!word.test(before) && !word.test(after)) return true;
+    at = program.indexOf(name, at + 1);
+  }
+  return false;
+}
+
+// The import line of the names `program` uses, so none is warned of as unused. A program using
+// none still imports them all, so the build reads the declarations it is checking.
+function imports(names: string[], program: string): string {
+  const used = names.filter((n) => mentions(program, n));
+  return `import { ${(used.length > 0 ? used : names).join(", ")} } from "rust:demo";\n`;
+}
+
+// A package declaring the fixture's Rust types, its entry the imports it uses and then `program`.
 function handles(root: string, program: string, decls: string = handlesD()): string {
-  return pkg(root, [["src/rust.fsh", decls], ["src/main.fsh", `import { Counter, Bare, Racy, total, consume, drops, bump_counter } from "rust:demo";\n` + program]]);
+  return pkg(root, [["src/rust.fsh", decls], ["src/main.fsh", imports(["Counter", "Bare", "Racy", "total", "consume", "drops", "bump_counter"], program) + program]]);
 }
 
 test("a Rust type's constructor, statics and methods of each receiver are calls of its shim", () => {
@@ -551,8 +572,7 @@ test("what a Rust handle can't do is refused where it is written", () => {
     [`  export class A extends B {}`, "rust.fsh:2:26: error[E1004]: a Rust type's class can't extend another"],
     [`  export class A {\n    x: i64;\n  }`, "rust.fsh:3:5: error[E1004]: a Rust type's class declares a constructor, static functions and methods, without bodies; Rust fields aren't read from Fish"],
     [`  export class A {\n    get(): i64 {\n      return 1;\n    }\n  }`, "rust.fsh:3:5: error[E1004]: a Rust type's members are declared without bodies; the crate has them"],
-    [`  @rust.other export class A {}`, `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")'`],
-    [`  @rust.local export class A {}`, "rust.fsh:2:4: error[E1004]: Rust types that aren't Send aren't supported yet: Fish moves values between threads, so a Rust type must be Send"],
+    [`  @rust.other export class A {}`, `rust.fsh:2:4: error[E1004]: a Rust type takes only '@rust("path::to::Type")' and '@rust.local'`],
     [`  export class A {\n    @rust("a::b") get(): i64;\n  }`, `rust.fsh:3:11: error[E1004]: a member's Rust name is one name, as in "with_value"`],
   ];
   for (const [body, error] of declared) {
@@ -600,6 +620,85 @@ test("a Rust type that isn't Send is refused by the build, naming Send", () => {
   assert(run.code === 1, `the build exited with ${run.code}`);
   has(run.err, "cannot be sent between threads safely", "the build's stderr");
   has(run.err, "Send", "the build's stderr");
+  removed(root);
+}, { timeout: 120_000 });
+
+// The fixture's `Pinned`, which isn't Send, declared `@rust.local`, with `main` importing it.
+function pinned(root: string, main: string): string {
+  const decls = handlesD().replace("  export function total", "  @rust.local export class Pinned {\n    constructor();\n    same(): boolean;\n  }\n  export function total");
+  return pkg(root, [["src/rust.fsh", decls], ["src/main.fsh", `import { Pinned } from "rust:demo";\n${main}`]]);
+}
+
+test("a '@rust.local' Rust type stays on the thread that made it, beside tasks other workers steal", () => {
+  const root = scratch("fish-rust-");
+  const dir = pinned(root, `
+async function busy(n: i64): Promise<i64> {
+  let s = 0;
+  for (let i = 0; i < 300; i++) {
+    s += n;
+    await yieldNow();
+  }
+  return s;
+}
+
+async function holder(): Promise<boolean> {
+  const p = new Pinned();
+  let same = true;
+  for (let i = 0; i < 500; i++) {
+    await yieldNow();
+    if (!p.same()) same = false;
+  }
+  await sleep(1);
+  return same && p.same();
+}
+
+async function main() {
+  const p = new Pinned();
+  let busies: JoinHandle<i64>[] = [];
+  for (let i = 0; i < 32; i++) busies.push(spawn(busy(i)));
+  let holders: JoinHandle<boolean>[] = [];
+  for (let i = 0; i < 4; i++) holders.push(spawn(holder()));
+  let same = true;
+  for (let i = 0; i < 500; i++) {
+    await yieldNow();
+    if (!p.same()) same = false;
+  }
+  await sleep(1);
+  let kept = 0;
+  while (holders.length > 0) {
+    const h = await holders.pop()!;
+    if (h) kept++;
+  }
+  let total = 0;
+  while (busies.length > 0) {
+    const n = await busies.pop()!;
+    total += n;
+  }
+  console.log(same && p.same(), kept, total);
+}
+`);
+  clean(fishc(dir, ["build"]), "the build");
+  sameOut(program(dir, [], ["FISH_WORKERS=4"]), 0, "true 4 148800\n", "", "the program");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("a '@rust.local' Rust value can't cross to another task", () => {
+  const root = scratch("fish-rust-");
+  const local = "which is a '@rust.local' Rust type, kept on the thread that made it; make it inside the task that uses it";
+  const cases: [string, string][] = [
+    [`async function use(p: Pinned): Promise<boolean> {\n  return p.same();\n}\nasync function main() {\n  const t = spawn(use(new Pinned()));\n  const same = await t;\n  console.log(same);\n}\n`, `error[E0303]: 'spawn' runs this Promise on another thread, so it must own everything it uses; it holds a 'Pinned', ${local}`],
+    [`async function make(): Promise<Pinned> {\n  return new Pinned();\n}\nasync function main() {\n  const t = spawn(make());\n  const p = await t;\n  console.log(p.same());\n}\n`, `error[E0303]: 'spawn' gives its result to whoever awaits it, on any thread, so it can't give a 'Pinned', ${local}`],
+    [`async function main() {\n  const p = await spawnBlocking(() => new Pinned());\n  console.log(p.same());\n}\n`, `error[E0303]: 'spawnBlocking' gives its result to whoever awaits it, on any thread, so it can't give a 'Pinned', ${local}`],
+    [`function main() {\n  const c = new Channel<Pinned>(1);\n}\n`, `error[E0303]: a 'Channel' carries values to other tasks, so it can't carry a 'Pinned', ${local}`],
+    [`function main() {\n  const s = shared({ p: new Pinned() });\n}\n`, `error[E0303]: a 'shared' value is used from many threads at once, so it can't hold a 'Pinned', ${local}`],
+    [`interface Named { name(): string }\nclass Tag {\n  p: Pinned;\n  constructor(p: Pinned) { this.p = p; }\n  name(): string { return "tag"; }\n}\nfunction main() {\n  const d: Dyn<Named> = new Tag(new Pinned());\n  console.log(d.name());\n}\n`, `may cross to another thread, so it can't hold a 'Pinned', ${local}`],
+  ];
+  let wrong: string[] = [];
+  for (const [program, error] of cases) {
+    const got = refused(pinned(root, program));
+    if (!got.includes(error)) wrong.push(`--- expected it to contain\n${error}\n--- got\n${got}`);
+  }
+  assert(wrong.length === 0, wrong.join("\n"));
   removed(root);
 }, { timeout: 120_000 });
 
@@ -933,6 +1032,37 @@ function main() {
   removed(root);
 }, { timeout: 120_000 });
 
+test("a Rust function's defaults and optional parameters are filled in where a call leaves them out", () => {
+  const root = scratch("fish-rust-");
+  const dir = pkg(root, [
+    ["src/rust.fsh", `declare module "rust:demo" {
+  @rust("add") export function addTo(a: i64, b: i64 = 10): i64;
+  @rust("text::halve") export function halveOr(n?: i64): i64 | null;
+  @rust("text::greet") export function greet(name: string = "world"): string;
+}
+`],
+    ["src/main.fsh", `import { addTo, halveOr, greet } from "rust:demo";
+
+function main() {
+  console.log(addTo(1), addTo(1, 2), halveOr(), halveOr(8), greet(), greet("fish"));
+}
+`],
+  ]);
+  clean(fishc(dir, ["build"]), "the build");
+  sameOut(checked(dir), 0, "11 3 null 4 hello, world hello, fish\n", "", "the program");
+  const method = pkg(root, [
+    ["src/rust.fsh", `declare module "rust:demo" {\n  export class Counter {\n    constructor(start: i64);\n    get(by: i64 = 1): i64;\n  }\n}\n`],
+    ["src/main.fsh", `import { Counter } from "rust:demo";\nfunction main() {\n  const c = new Counter(1);\n  console.log(c.get(2));\n}\n`],
+  ]);
+  has(refused(method), "optional and default parameters on Rust methods are not supported yet", "a default on a method");
+  const named = pkg(root, [
+    ["src/rust.fsh", `const TEN: i64 = 10;\ndeclare module "rust:demo" {\n  @rust("add") export function addTo(a: i64, b: i64 = TEN): i64;\n}\n`],
+    ["src/main.fsh", `import { addTo } from "rust:demo";\nfunction main() {\n  addTo(1);\n}\n`],
+  ]);
+  has(refused(named), "a Rust function's default is given in place of the argument at each call leaving it out, so it is a literal", "a default naming a constant");
+  removed(root);
+}, { timeout: 120_000 });
+
 // The first line of the error declaring `body` in the demo crate's module gives.
 function declaredF(root: string, body: string, counter: boolean = false): string {
   const head = counter ? `  export class Counter {\n    constructor(start: i64);\n  }\n` : "";
@@ -1060,7 +1190,7 @@ function vectorsD(): string {
 
 test("arrays cross to Rust as vectors and slices and back, Rust values moved both ways and dropped once", () => {
   const root = scratch("fish-rust-");
-  const dir = pkg(root, [["src/rust.fsh", vectorsD()], ["src/main.fsh", `import { Counter, sum, lenVec, doubled, flags, words, statics, joined, ownedJoin, counters, totalAll, maybeList, countOpt, drops } from "rust:demo";
+  const dir = pkg(root, [["src/rust.fsh", vectorsD()], ["src/main.fsh", `import { sum, lenVec, doubled, flags, words, statics, joined, ownedJoin, counters, totalAll, maybeList, countOpt, drops } from "rust:demo";
 
 function main() {
   const xs: i64[] = [1, 2, 3];
@@ -1190,7 +1320,7 @@ test("a Rust value Fish holds can't borrow what the call was given, and one that
   }
   const dir = pkg(root, [
     ["src/rust.fsh", `declare module "rust:demo" {\n  @rust("borrow::Owner") export class Owner {\n    get(): string;\n  }\n  @rust("borrow::owned") export function owned(s: string): Owner[];\n  @rust("borrow::owned_err") export function ownedErr(s: string): i64 throws Owner;\n}\n`],
-    ["src/main.fsh", `import { Owner, owned, ownedErr } from "rust:demo";\nfunction main() {\n  const hs = owned("abc" + "def");\n  const junk = "zzzzzz" + "yyyyyy";\n  try {\n    console.log(ownedErr("e" + "rr"));\n  } catch (e) {\n    console.log(hs[0].get(), e.get(), junk);\n  }\n}\n`],
+    ["src/main.fsh", `import { owned, ownedErr } from "rust:demo";\nfunction main() {\n  const hs = owned("abc" + "def");\n  const junk = "zzzzzz" + "yyyyyy";\n  try {\n    console.log(ownedErr("e" + "rr"));\n  } catch (e) {\n    console.log(hs[0].get(), e.get(), junk);\n  }\n}\n`],
   ]);
   clean(fishc(dir, ["build"]), "the build");
   sameOut(checked(dir), 0, "abcdef err zzzzzzyyyyyy\n", "", "the program");
@@ -1224,7 +1354,7 @@ function borrowD(member: string, looks: boolean): string {
 function borrowBuild(root: string, member: string, use: string, looks: boolean): [string, Ran] {
   const dir = pkg(root, [
     ["src/rust.fsh", borrowD(member, looks)],
-    ["src/main.fsh", `import { Counter, Peek, Look, Item, Bag${looks ? ", looks" : ""} } from "rust:demo";\nfunction main() {\n  ${use}\n}\n`],
+    ["src/main.fsh", imports(["Counter", "Peek", "Look", "Item", "Bag", "looks"], use) + `function main() {\n  ${use}\n}\n`],
   ]);
   return [dir, fishc(dir, ["build"])];
 }

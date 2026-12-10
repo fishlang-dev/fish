@@ -48,6 +48,7 @@ export function stripBenches(loaded: Mut<Loaded>) {
       if (!benches[i]!) kept.push(s);
     }
     m.statements = kept;
+    m.stripped = true;
   }
 }
 

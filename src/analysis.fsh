@@ -19,6 +19,7 @@ export function analyze(session: Session, src: string, file: string, read?: (pat
   let compilation = newCompilation(session);
   compilation.sql = sqlSchemaOf(file);
   compilation.css = stylesheetOf(file);
+  compilation.tests = true;
   let loaded = load(compilation, file, src, read);
   let program: Stmt[] = [];
   try {

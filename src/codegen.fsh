@@ -1981,10 +1981,11 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       return this.driver(part);
     }
     // The runtime keeps the program's arguments for `process.argv`.
-    // A `main` giving an i32 gives the process's exit code.
+    // A `main` giving an i32 gives the process's exit code; otherwise it is `process.exitCode`'s.
+    // Either way the exit listeners run first and may change it.
     const coded = this.inst(this.main).returns === "i32";
     if (this.inst(this.main).throws === undefined) {
-      const call = coded ? ['  %code = call i32 @"fsh.main"()', "  ret i32 %code"] : ['  call void @"fsh.main"()', "  ret i32 0"];
+      const call = coded ? ['  %given = call i32 @"fsh.main"()', "  %code = call i32 @fsh_rt_exiting(i32 1, i32 %given)", "  ret i32 %code"] : ['  call void @"fsh.main"()', "  %code = call i32 @fsh_rt_exiting(i32 0, i32 0)", "  ret i32 %code"];
       return [this.mainHead(), "  call void @fsh_rt_args(i32 %argc, ptr %argv)", ...call, "}"];
     }
     this.current = this.main;
@@ -2000,8 +2001,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     if (coded) {
       const code = this.temp();
       this.emit(`${code} = extractvalue ${type} ${result}, 1`);
-      this.emit(`ret i32 ${code}`);
-    } else this.emit("ret i32 0");
+      this.exitWithCode(code);
+    } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${error} = extractvalue ${type} ${result}, 2`);
     // Output printed before the error stays ahead of it, as a panic's does.
@@ -2013,6 +2014,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.statements().dispose(error, part2);
     this.emit("ret i32 1");
     return [this.mainHead(), "entry:", ...this.allocas, ...this.body, "}"];
+  }
+
+  // A normal end of `main`: the exit listeners run, then the process ends with the code `main`
+  // gave, or else `process.exitCode`'s, 0 when unset, either as a listener left it.
+  exitWithCode(this: Mut<this>, given?: string): void {
+    const code = this.temp();
+    this.emit(`${code} = call i32 @fsh_rt_exiting(i32 ${given !== undefined ? 1 : 0}, i32 ${given ?? "0"})`);
+    this.emit(`ret i32 ${code}`);
   }
 
   // An async `main`, run by the runtime as its first task; an error it gives is reported as a
@@ -2036,8 +2045,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       const [given, code] = [this.temp(), this.temp()];
       this.emit(`${given} = load ${type}, ptr ${out}`);
       this.emit(`${code} = extractvalue ${type} ${given}, 1`);
-      this.emit(`ret i32 ${code}`);
-    } else this.emit("ret i32 0");
+      this.exitWithCode(code);
+    } else this.exitWithCode();
     this.startBlock(bad);
     this.emit(`${result} = load ${type}, ptr ${out}`);
     if (this.tables.typing.rec(future).throws !== undefined) {
@@ -2575,6 +2584,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return new StdCalls(this);
   }
 
+  predicateCheck(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, answer: string): void {
+    this.stdCalls().predicateCheck(e, answer);
+  }
+
   evaluation(this: Mut<this>): Evaluation<Codegen> {
     return new Evaluation(this);
   }
@@ -2614,6 +2627,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
   jsMethod(this: Mut<this>, object: string, name: string, args: Ref<Expr[]>, gives: Type | undefined, what: string, at: Ref<Expr>): string | undefined {
     return this.jsValues().jsMethod(object, name, args, gives, what, at);
+  }
+
+  jsInvoke(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, handle: string, invoking: boolean): string {
+    return this.jsValues().jsInvoke(e, handle, invoking);
   }
 
   fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string {
@@ -2656,8 +2673,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.glueCode().helper(kind, type);
   }
 
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void {
-    this.rendering().describe(at, v, type, need);
+  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64; json: boolean }>, start: string): void {
+    this.rendering().describe(at, v, type, need, start);
   }
 
   inspectTree(this: Mut<this>, v: string, type: Type, depth: string): string {
@@ -2744,8 +2761,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.futures().raised(at, error);
   }
 
-  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string): string {
-    return this.evaluation().store(targetGiven, result);
+  store(this: Mut<this>, targetGiven: Ref<Expr>, result: string, at?: Expr): string {
+    return this.evaluation().store(targetGiven, result, at);
   }
 
   holding(this: Mut<this>, v: string, type: Type): boolean {

@@ -983,6 +983,9 @@ static int32_t fsh_panic_began = 0;
 // What frees the list of tasks that waited on the shutdown signal, when the program asked for it:
 // the signal itself lives to the end, so nothing else frees it.
 static void (*fsh_shutdown_end)(void) = NULL;
+// What drops the process.on("exit") listeners still held when the program ends without running
+// them, as a panic does, when the program registered any.
+static void (*fsh_exit_hooks_end)(void) = NULL;
 
 #ifdef FSH_LEAK_SITES
 static void fsh_leak_report(void);
@@ -995,6 +998,7 @@ __attribute__((destructor)) static void fsh_leaks(void) {
   if (__atomic_load_n(&fsh_pool_busy, __ATOMIC_SEQ_CST) != 0 || __atomic_load_n(&fsh_shutdown_busy, __ATOMIC_SEQ_CST) != 0) fsh_abandoned = 1;
   if (fsh_constants_drop && !fsh_abandoned) fsh_constants_drop();
   if (fsh_shutdown_end && !fsh_abandoned) fsh_shutdown_end();
+  if (fsh_exit_hooks_end && !fsh_abandoned) fsh_exit_hooks_end();
   // A program that never allocated never asked, and has nothing to report.
   int32_t check = __atomic_load_n(&fsh_counting, __ATOMIC_RELAXED) > 0;
   if (check && fsh_engine_end && !fsh_abandoned && !fsh_panic_began) fsh_engine_end();

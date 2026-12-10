@@ -46,6 +46,18 @@ static void fsh_schedule(fsh_task *t) {
     return;
   }
   if (t->blocking) return fsh_pool_task(t);
+  // A kept task goes to its own worker, which every parked worker is woken to find, since the
+  // park has one condition for all of them.
+  // ponytail: a broadcast per wake of a kept task from another thread; give each worker its own
+  // condition if many kept tasks are woken from off their workers.
+  int64_t home = __atomic_load_n(&t->home, __ATOMIC_ACQUIRE);
+  if (home >= 0) {
+    if (!fsh_push_checked(&fsh_homes[home], t, 1) || fsh_worker == home) return;
+    pthread_mutex_lock(&fsh_park);
+    pthread_mutex_unlock(&fsh_park);
+    pthread_cond_broadcast(&fsh_parked);
+    return;
+  }
   if (fsh_worker >= 0) fsh_push(&fsh_queues[fsh_worker], t);
   else if (!fsh_push_checked(&fsh_injected, t, 1)) return;
   __atomic_fetch_add(&fsh_queued, 1, __ATOMIC_SEQ_CST);
@@ -198,6 +210,8 @@ static void fsh_unlink(fsh_task *t) {
   t->prev = t->next = NULL;
 }
 
+static void fsh_soon_flush(void);
+
 // Polls a task once. Pending, it waits for a wake, or goes round again if one came while it
 // ran. Finished, its output is kept and whoever awaits it is woken. A panic in main, or in the
 // timer task, ends the program; in a spawned task, it ends only that task, its frame dropped
@@ -241,6 +255,8 @@ static void fsh_run(fsh_task *t) {
   fsh_rt_frames = frames;
   fsh_spawned_at = spawned;
   fsh_current = current;
+  // A poll run in place inside another leaves what it queued for the outer one to hand over.
+  if (!current) fsh_soon_flush();
   fsh_tl_poll(t, traced, result, stopped);
   if (t->budget) fsh_budget_polled(t->budget, timed ? fsh_now() - began : 0);
   // The timer task registers itself in its own poll, so this sees it set by now.
@@ -293,9 +309,23 @@ static void fsh_run(fsh_task *t) {
   if (blocking) __atomic_sub_fetch(&fsh_blocking_ending, 1, __ATOMIC_RELEASE);
 }
 
-// The next task for a worker: its own queue's first, else the shared queue's, else one taken
-// from another worker's queue holding at least least tasks.
+// Keeps the task being polled on this worker from now on, as Rust's LocalSet keeps a future
+// that isn't Send: the shim calls it before a Rust call gives a value of a '@rust.local' type.
+// Code outside any task, a blocking-pool task (polled once) and a simulated run need nothing;
+// a task polled off the workers can't be kept, which gives 0.
+int32_t fsh_rt_task_pin(void) {
+  fsh_task *t = fsh_current;
+  if (!t || t->blocking || fsh_sim_active || __atomic_load_n(&t->home, __ATOMIC_RELAXED) >= 0) return 1;
+  if (fsh_worker < 0) return 0;
+  __atomic_store_n(&t->home, fsh_worker, __ATOMIC_RELEASE);
+  return 1;
+}
+
+// The next task for a worker: one kept on it, else its own queue's first, else the shared
+// queue's, else one taken from another worker's queue holding at least least tasks.
 static fsh_task *fsh_next_task(int64_t me, int64_t least) {
+  fsh_task *kept = fsh_pop(&fsh_homes[me], 1);
+  if (kept) return kept;
   fsh_task *t = fsh_pop(&fsh_queues[me], 1);
   if (!t) t = fsh_pop(&fsh_injected, 1);
   for (int64_t i = 1; !t && i < fsh_workers; i++) t = fsh_pop(&fsh_queues[(me + i) % fsh_workers], least);
@@ -354,7 +384,7 @@ static void *fsh_work(void *arg) {
     }
     pthread_mutex_lock(&fsh_park);
     __atomic_fetch_add(&fsh_idle, 1, __ATOMIC_SEQ_CST);
-    while (__atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) <= 0 && !__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) pthread_cond_wait(&fsh_parked, &fsh_park);
+    while (__atomic_load_n(&fsh_queued, __ATOMIC_SEQ_CST) <= 0 && __atomic_load_n(&fsh_homes[fsh_worker].count, __ATOMIC_SEQ_CST) == 0 && !__atomic_load_n(&fsh_stopping, __ATOMIC_ACQUIRE)) pthread_cond_wait(&fsh_parked, &fsh_park);
     __atomic_fetch_sub(&fsh_idle, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_unlock(&fsh_park);
     // Woken, it looks for the task it was woken for.
@@ -385,6 +415,7 @@ static fsh_task *fsh_task_new(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn dr
   t->drop_output = drop_output;
   t->outcome = 0;
   t->blocking = blocking;
+  t->home = -1;
   t->aborted = 0;
   t->refs = 2;
   t->joiner = NULL;
@@ -836,6 +867,13 @@ static fsh_index fsh_timeout_places = { NULL, 0, 0 };
 static fsh_task *fsh_timeouts_waiter = NULL;
 static int64_t fsh_timeouts_armed = INT64_MAX;
 static int32_t fsh_timeouts_claimed = 0, fsh_main_returned = 0;
+// process.nextTick, queueMicrotask and setImmediate: a timer of each kind is due at once, ticks
+// before microtasks before immediates and timers, as Node drains its queues. One set while a task
+// is polled waits here until that poll ends, so it runs after the code that set it, as JavaScript's
+// run once the stack empties; a poll stays on its thread, so the queue is the thread's.
+enum { FSH_TIMEOUT, FSH_INTERVAL, FSH_TICK, FSH_MICROTASK, FSH_IMMEDIATE };
+static __thread fsh_timeout *fsh_soon = NULL;
+static __thread int64_t fsh_soon_count = 0, fsh_soon_capacity = 0;
 
 static int fsh_timeout_before(int64_t a, int64_t b) {
   return fsh_timeouts[a].deadline < fsh_timeouts[b].deadline || (fsh_timeouts[a].deadline == fsh_timeouts[b].deadline && fsh_timeouts[a].seq < fsh_timeouts[b].seq);
@@ -929,14 +967,55 @@ void fsh_rt_timeouts_task(fsh_task *task) {
   pthread_mutex_unlock(&fsh_alive_lock);
 }
 
-// Sets a timer for a callable, its delay at least 1 ms, giving its id.
-int64_t fsh_rt_timeout_set(void *block, void **vtable, int64_t ms, int32_t repeat) {
-  if (ms < 1 || ms > 2147483647) ms = 1;
+// Hands the timers this thread holds to the heap, in the order set, under the timers' lock.
+// An immediate is due from now, so one set by an immediate waits for the timers already due.
+static void fsh_soon_insert(int64_t now) {
+  for (int64_t i = 0; i < fsh_soon_count; i++) {
+    fsh_timeout t = fsh_soon[i];
+    if (t.deadline == INT64_MAX) t.deadline = now;
+    fsh_timeout_insert(t);
+  }
+  fsh_soon_count = 0;
+}
+
+static void fsh_soon_flush(void) {
+  if (!fsh_soon_count) return;
   pthread_mutex_lock(&fsh_timeouts_lock);
-  int64_t id = ++fsh_timeout_ids;
+  fsh_soon_insert(fsh_now());
+  fsh_task *waiter = fsh_timeouts_changed();
+  pthread_mutex_unlock(&fsh_timeouts_lock);
+  fsh_timeouts_wake(waiter);
+}
+
+// Sets a timer of a kind for a callable, giving its id: a timeout or interval's delay at least
+// 1 ms, the other kinds due at once.
+int64_t fsh_rt_timeout_set(void *block, void **vtable, int64_t ms, int32_t kind) {
+  if (ms < 1 || ms > 2147483647) ms = 1;
+  int64_t id = __atomic_add_fetch(&fsh_timeout_ids, 1, __ATOMIC_RELAXED);
+  if (kind >= FSH_TICK) {
+    // Below any clock reading, ticks first; an immediate's time is taken when it is handed over.
+    int64_t at = kind == FSH_TICK ? INT64_MIN : kind == FSH_MICROTASK ? INT64_MIN + 1 : INT64_MAX;
+    fsh_timeout t = { at, id, 0, 0, block, vtable, 0 };
+    if (fsh_current) {
+      if (fsh_soon_count == fsh_soon_capacity) {
+        fsh_soon_capacity = fsh_soon_capacity ? fsh_soon_capacity * 2 : 8;
+        fsh_soon = realloc(fsh_soon, fsh_soon_capacity * sizeof(fsh_timeout));
+      }
+      fsh_soon[fsh_soon_count++] = t;
+      return id;
+    }
+    pthread_mutex_lock(&fsh_timeouts_lock);
+    if (t.deadline == INT64_MAX) t.deadline = fsh_now();
+    fsh_timeout_insert(t);
+    fsh_task *waiter = fsh_timeouts_changed();
+    pthread_mutex_unlock(&fsh_timeouts_lock);
+    fsh_timeouts_wake(waiter);
+    return id;
+  }
+  pthread_mutex_lock(&fsh_timeouts_lock);
   int64_t now = fsh_now();
   int64_t dl = ms > (INT64_MAX - now) / 1000000 ? INT64_MAX : now + ms * 1000000;
-  fsh_timeout_insert((fsh_timeout){ dl, id, repeat ? ms : 0, 0, block, vtable, 0 });
+  fsh_timeout_insert((fsh_timeout){ dl, id, kind == FSH_INTERVAL ? ms : 0, 0, block, vtable, 0 });
   // A timer due no sooner than the wake the timer task has set changes nothing it waits for.
   fsh_task *waiter = dl < fsh_timeouts_armed ? fsh_timeouts_changed() : NULL;
   pthread_mutex_unlock(&fsh_timeouts_lock);
@@ -964,6 +1043,15 @@ static int32_t fsh_timeouts_strong(void) {
 
 // Clears a timer, dropping its callable; one already run or cleared is left alone.
 void fsh_rt_timeout_clear(int64_t id) {
+  // One this thread still holds is dropped from its queue.
+  for (int64_t i = 0; i < fsh_soon_count; i++) {
+    if (fsh_soon[i].id != id) continue;
+    fsh_timeout t = fsh_soon[i];
+    memmove(&fsh_soon[i], &fsh_soon[i + 1], (fsh_soon_count - i - 1) * sizeof(fsh_timeout));
+    fsh_soon_count--;
+    ((void (*)(void *))t.vtable[0])(t.block);
+    return;
+  }
   pthread_mutex_lock(&fsh_timeouts_lock);
   int64_t at = fsh_timeout_find(id);
   if (at < 0) return (void)pthread_mutex_unlock(&fsh_timeouts_lock);
@@ -984,6 +1072,9 @@ int32_t fsh_rt_timeout_next(fsh_task *task, void **out) {
   fsh_task *polled = fsh_timeouts_changed();
   int32_t result = 0;
   int64_t now = fsh_now();
+  // What the callback just run queued comes before the next timer due, as Node drains its
+  // microtasks between two timers' callbacks.
+  fsh_soon_insert(now);
   if (now >= fsh_timeouts_armed) fsh_timeouts_armed = INT64_MAX;
   if (fsh_timeout_count > 0 && fsh_timeouts[0].deadline <= now) {
     fsh_timeout t = fsh_timeout_take(0);

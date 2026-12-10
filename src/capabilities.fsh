@@ -2,7 +2,7 @@
 // each stays within what its own fish.toml states and what the program grants it.
 import { catalogued, CompileError } from "./diag.fsh";
 import type { Package } from "./dependencies.fsh";
-import type { Capability } from "./manifest.fsh";
+import type { Capability, Dependency } from "./manifest.fsh";
 import type { Loaded, Module } from "./modules.fsh";
 import { specifierOf } from "./modules.fsh";
 import type { Stmt } from "./parser.fsh";
@@ -16,7 +16,7 @@ type Uses = Map<Capability, Use>;
 
 // The std modules that reach outside the program, by the name `stdModule` gives.
 const BY_MODULE = new Map<string, Capability>([
-  ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
+  ["fs", "fs"], ["fs/promises", "fs"], ["sqlite", "fs"], ["bun:sqlite", "fs"], ["tar", "fs"], ["zip", "fs"], ["sim", "fs"],
   ["child_process", "spawn"],
   ["tls", "net"], ["net", "net"], ["jsonrpc", "net"], ["oauth", "net"], ["postgres", "net"], ["redis", "net"], ["grpc", "net"], ["s3", "net"],
   ["kafka", "net"], ["nats", "net"], ["mqtt", "net"],
@@ -141,10 +141,10 @@ function quoted(cs: Ref<Capability[]>): string {
 }
 
 // The refusal `capabilities.<kind><how>`, or `...Through` when a dependency's dependency uses
-// it, with the package, the capability, what was used, the list to write and the dependency.
-function refusal(kind: string, pkg: string, c: Capability, wanted: Ref<Capability[]>, u: Ref<Use>): CompileError {
-  let args = [pkg, c, u.name, quoted(wanted)];
-  if (u.through !== undefined) args.push(u.through!);
+// it, with the package, the capability, what was used, the list to write, the dependency and the
+// fish.toml table granting it.
+function refusal(kind: string, pkg: string, c: Capability, wanted: Ref<Capability[]>, u: Ref<Use>, table: string = "dependencies"): CompileError {
+  const args = [pkg, c, u.name, quoted(wanted), u.through ?? "", table];
   return catalogued("E0910", `capabilities.${kind}${u.how}${u.through !== undefined ? "Through" : ""}`, args, u.start, u.end);
 }
 
@@ -186,15 +186,18 @@ export function checkCapabilities(loaded: Ref<Loaded>): void {
       throw refusal("undeclared", p.manifest.name, c, wanted, u);
     }
   }
-  for (const dep of root.manifest.dependencies) {
-    const dir = root.deps.get(dep.name);
-    if (dir === undefined) continue;
+  let granting: [Dependency, string, string][] = [];
+  for (const dep of root.manifest.dependencies) granting.push([dep.clone(), root.deps.get(dep.name) ?? "", "dependencies"]);
+  const dev: Ref<Dependency[] | undefined> = root.manifest.devDependencies;
+  if (dev !== undefined) for (const dep of dev) granting.push([dep.clone(), root.devDeps.get(dep.name) ?? "", "dev-dependencies"]);
+  for (const [dep, dir, table] of granting) {
+    if (dir === "") continue;
     const given: Ref<Capability[] | undefined> = dep.capabilities;
     const granted: Capability[] = given !== undefined ? [...given] : [];
     for (const [c, u] of effective(dir, packages, own)) {
       if (granted.includes(c)) continue;
       const wanted: Capability[] = [...granted, c];
-      throw refusal("ungranted", dep.name, c, wanted, u);
+      throw refusal("ungranted", dep.name, c, wanted, u, table);
     }
   }
 }

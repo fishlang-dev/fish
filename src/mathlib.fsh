@@ -5,6 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { runBuildScript } from "./buildscript.fsh";
 import { newSession, type Session } from "./compilation.fsh";
 import { scalarUses } from "./layout.fsh";
+import { joinBuilds } from "./objectcache.fsh";
 import { cacheDir } from "./target.fsh";
 
 // The runtime's `Math` functions: src/runtime/math.cpp over LLVM libc's correctly rounded ones,
@@ -68,7 +69,7 @@ const isNative = (u: Ref<Unit>): boolean => u.args.length === 1 && u.args[0]! ==
 // `digests`: each source a cached object depends on, hashed, by path, size and modification time.
 // `mathUnits`: the Math runtime's objects to compile.
 // `backend`: what compiles a dev build's IR, `native` or `llvm`, when one was chosen.
-export type BuildSession = Session & { clang?: string; clangCc?: string; cc?: string; digests: Map<string, string>; mathUnits?: Unit[]; backend?: string };
+export type BuildSession = Session & { clang?: string; clangCc?: string; cc?: string; digests: Map<string, string>; mathUnits?: Unit[]; backend?: string; joined?: boolean };
 
 // `session` given the caches building needs, keeping any it already has.
 export function buildSession(session: Session & { clang?: string; clangCc?: string; cc?: string; digests?: Map<string, string>; mathUnits?: Unit[] }): BuildSession {
@@ -117,6 +118,10 @@ function digestOf(session: Mut<BuildSession>, path: string): string {
 // text, so a change to any of them is a new object rather than a stale one.
 /** @throws {Error | IoError} */
 export function objectPath(session: Mut<BuildSession>, u: Ref<Unit>): string {
+  if (session.joined !== true) {
+    joinBuilds();
+    session.joined = true;
+  }
   const version = clangVersion(session);
   let hash = createHash("sha256");
   hash.update(version).update(u.args.join("\0")).update("\0").update(u.stdin ?? "").update("\0");

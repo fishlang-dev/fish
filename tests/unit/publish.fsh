@@ -6,7 +6,7 @@
 // parse.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { untar } from "../../src/tar.fsh";
@@ -54,7 +54,7 @@ function gone(path: string): void {
 }
 
 function defaultToml(name: string): string {
-  return `[package]\nname = "${name}"\nversion = "1.0.0"\n`;
+  return `[package]\nname = "${name}"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n`;
 }
 
 // A package `name` under `root` in its own git repository holding `files`, committed.
@@ -120,7 +120,7 @@ test("uncommitted changes, packages outside git, missing libs, links and non-reg
   const allowed = fishc(root, dirty, ["publish", "--dry-run", "--allow-dirty"]);
   assert(allowed.code === 0, `--allow-dirty exited with ${allowed.code}: ${allowed.err}`);
   const loose = join(root, "loose");
-  write(join(loose, "fish.toml"), `[package]\nname = "loose"\nversion = "1.0.0"\n`);
+  write(join(loose, "fish.toml"), `[package]\nname = "loose"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n`);
   write(join(loose, "src/lib.fsh"), "");
   same(fishc(root, loose, ["publish", "--dry-run"]).err, `fishc publish: the package at ${loose} isn't in a git repository; publishing packs the files git tracks`, "a package outside git");
   const nolib = pkg(root, "nolib", [["src/main.fsh", ""]]);
@@ -130,11 +130,20 @@ test("uncommitted changes, packages outside git, missing libs, links and non-reg
   gitIn(linked, ["add", "."]);
   gitIn(linked, ["commit", "-q", "-m", "link"]);
   same(fishc(root, linked, ["publish", "--dry-run"]).err, "fishc publish: 'hosts' is a symbolic link, which a package can't hold", "a link");
-  const pathed = pkg(root, "pathed", [["src/lib.fsh", ""]], `[package]\nname = "pathed"\nversion = "1.0.0"\n[dependencies]\nutil = { path = "../util" }\n`);
+  const pathed = pkg(root, "pathed", [["src/lib.fsh", ""]], `[package]\nname = "pathed"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\nutil = { path = "../util" }\n`);
   same(fishc(root, pathed, ["publish", "--dry-run"]).err, "fishc publish: 'util' is a path or git dependency, and a published package depends only on the registry; give it a version range", "a path dependency");
   same(fishc(root, pathed, ["publish", "--yes"]).err, "usage: fishc publish [-p <member>] [--dry-run] [--allow-dirty] [--submit [--fork <url>] [--yes]]", "--yes without --submit");
   removed(root);
 }, { timeout: 60_000 });
+
+test("a package with no description or no license is refused before anything is packed", () => {
+  const root = scratch("fish-publish-");
+  const bare = pkg(root, "bare", [["src/lib.fsh", ""]], `[package]\nname = "bare"\nversion = "1.0.0"\n`);
+  same(fishc(root, bare, ["publish", "--dry-run"]).err, `fishc publish: a published package says what it is and how it is licensed; add description = "what the package does" and license = "MIT", or another SPDX expression under [package] in fish.toml`, "neither");
+  const unlicensed = pkg(root, "unlicensed", [["src/lib.fsh", ""]], `[package]\nname = "unlicensed"\nversion = "1.0.0"\ndescription = "x"\n`);
+  same(fishc(root, unlicensed, ["publish", "--dry-run"]).err, `fishc publish: a published package says what it is and how it is licensed; add license = "MIT", or another SPDX expression under [package] in fish.toml`, "no license");
+  same(existsSync(join(bare, "target")) ? "packed" : "absent", "absent", "nothing packed");
+});
 
 test("every unsafe block, unsafe expression and C declaration is found with its place", () => {
   const root = scratch("fish-publish-");
@@ -172,7 +181,7 @@ test("publish reports its own unsafe and dependencies the index marks, and fishc
   const root = scratch("fish-publish-");
   const sha = "a".repeat(64);
   const url = index(root, "unsafe-index", [["ffi", [entry("ffi", "1.2.0", sha, true)]], ["pure", [entry("pure", "1.0.0", sha, null)]]]);
-  const dir = pkg(root, "cbind", [["src/lib.fsh", `declare function abs(n: i32): i32;\nexport function a(): i32 { return unsafe { abs(-5) }; }\n`]], `[package]\nname = "cbind"\nversion = "1.0.0"\n[dependencies]\nffi = { version = "^1.0.0" }\npure = { version = "^1.0.0" }\n`);
+  const dir = pkg(root, "cbind", [["src/lib.fsh", `declare function abs(n: i32): i32;\nexport function a(): i32 { return unsafe { abs(-5) }; }\n`]], `[package]\nname = "cbind"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\nffi = { version = "^1.0.0" }\npure = { version = "^1.0.0" }\n`);
   const vars = [`FISH_CACHE_DIR=${join(root, "cache-u")}`, `FISH_REGISTRY=${url}`];
   const r = run(dir, ["publish", "--dry-run"], vars);
   same(r.out.split("\n").filter((l) => l.startsWith("unsafe:")).join("\n"), ["unsafe: src/lib.fsh:1:1 C declaration of 'abs'", "unsafe: src/lib.fsh:2:35 unsafe expression", "unsafe: the dependency 'ffi' 1.2.0 uses unsafe"].join("\n"), `the uses found (stderr: ${r.err})`);
@@ -188,7 +197,7 @@ test("a build that brings a package marked unsafe into the lock says so, and rec
   const archive = spawnSync("env", ["COPYFILE_DISABLE=1", "tar", "-cz", "-C", src, "fish.toml", "src"]).stdout;
   writeBytes(join(root, "archives", "marked", "1.0.0.tar.gz"), archive);
   const url = index(root, "marked-index", [["marked", [entry("marked", "1.0.0", sha256(archive), true)]]]);
-  const app = pkg(root, "uses-marked", [["src/main.fsh", `import { m } from "marked";\nfunction main() { console.log(m()); }\n`]], `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\nmarked = { version = "^1.0.0" }\n`);
+  const app = pkg(root, "uses-marked", [["src/main.fsh", `import { m } from "marked";\nfunction main() { console.log(m()); }\n`]], `[package]\nname = "app"\nversion = "0.1.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\nmarked = { version = "^1.0.0" }\n`);
   const vars = [`FISH_CACHE_DIR=${join(root, "cache-m")}`, `FISH_REGISTRY=${url}`];
   same(run(app, ["build"], vars).err, "note: 'marked' 1.0.0 from the registry uses unsafe\n", "the first build");
   const lock = read(join(app, "fish.lock"));
@@ -242,7 +251,7 @@ test("publish prepares the archive and its line on a branch of the index, and a 
   write(join(clone, "config.json"), JSON.stringify({ dl: `file://${clone}/archives/{name}/{version}.tar.gz` }));
   gitIn(clone, ["commit", "-qam", "point dl at this clone"]);
   assert(/^[0-9a-f]{12}$/.test(hash), `the clone's hash: ${hash}`);
-  const app = pkg(root, "installs", [["src/main.fsh", `import { greet } from "greet";\nfunction main() { console.log(greet()); }\n`]], `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\ngreet = { version = "^1.0.0" }\n`);
+  const app = pkg(root, "installs", [["src/main.fsh", `import { greet } from "greet";\nfunction main() { console.log(greet()); }\n`]], `[package]\nname = "app"\nversion = "0.1.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\ngreet = { version = "^1.0.0" }\n`);
   const b = run(app, ["build"], [`FISH_CACHE_DIR=${join(root, "cache-q")}`, `FISH_REGISTRY=file://${clone}`, `HOME=${home(root)}`]);
   assert(b.code === 0 && b.err === "", `the build exited with ${b.code}: ${b.err}`);
   same(text(spawnSync(join(app, "target", "debug", "app"), []).stdout), "hi from the registry\n", "the program");
@@ -283,7 +292,7 @@ test("--submit asks, pushes the prepared branch to the fork and opens a pull req
     const r = run(dir, ["publish", "--submit", "--fork", fork, ...args], vars(path), "n\n");
     return { code: r.code, out: r.out, err: r.err.trim() };
   };
-  const kept = "the release is still prepared on publish/sent-1.0.0";
+  const kept = "the change is still prepared on publish/sent-1.0.0";
   same(submit(bin(root, "bin-none", log, null), ["--yes"]).err, "fishc publish: submitting needs GitHub's gh command, which isn't on PATH; install it, or push the prepared branch and open the pull request yourself", "no gh");
   const ok = bin(root, "bin-ok", log, "echo https://github.com/fishlang-dev/registry/pull/7");
   same(submit(ok, []).err, `fishc publish: nothing was pushed; ${kept}`, "declining");
@@ -341,7 +350,7 @@ test("a lib or import git doesn't track, and a dirty link or deleted file, are r
 
 test("include and exclude in fish.toml choose the files packed, never fish.toml, and the lib and its imports must stay", () => {
   const root = scratch("fish-publish-");
-  const toml = `[package]\nname = "picked"\nversion = "1.0.0"\ninclude = ["src", "README.md"]\nexclude = ["src/**/*.test.fsh"]\n`;
+  const toml = `[package]\nname = "picked"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\ninclude = ["src", "README.md"]\nexclude = ["src/**/*.test.fsh"]\n`;
   const dir = pkg(root, "picked", [["src/lib.fsh", `import { g } from "./util/g";\nexport function f(): i64 { return g(); }\n`], ["src/util/g.fsh", "export function g(): i64 { return 1; }\n"], ["src/util/g.test.fsh", ""], ["README.md", "hi\n"], ["docs/guide.md", "guide\n"]], toml);
   spawnSync("ln", ["-s", "/etc/hosts", join(dir, "hosts")]);
   gitIn(dir, ["add", "."]);
@@ -350,14 +359,14 @@ test("include and exclude in fish.toml choose the files packed, never fish.toml,
   const packed = fishc(root, dir, ["publish", "--dry-run"]);
   assert(packed.code === 0, `the dry run exited with ${packed.code}: ${packed.err}`);
   assert(/^packed picked 1\.0\.0: 4 files, \d+ KiB, sha256 [0-9a-f]{64}\n  README\.md\n  fish\.toml\n  src\/lib\.fsh\n  src\/util\/g\.fsh\n/.test(packed.out), `the dry run printed:\n${packed.out}`);
-  const noimport = pkg(root, "excluded-import", [["src/lib.fsh", `import { g } from "./g";\nexport function f(): i64 { return g(); }\n`], ["src/g.fsh", "export function g(): i64 { return 1; }\n"]], `[package]\nname = "excluded-import"\nversion = "1.0.0"\nexclude = ["src/g.fsh"]\n`);
+  const noimport = pkg(root, "excluded-import", [["src/lib.fsh", `import { g } from "./g";\nexport function f(): i64 { return g(); }\n`], ["src/g.fsh", "export function g(): i64 { return 1; }\n"]], `[package]\nname = "excluded-import"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\nexclude = ["src/g.fsh"]\n`);
   same(fishc(root, noimport, ["publish", "--dry-run"]).err, "fishc publish: 'src/lib.fsh' imports './g', which the archive doesn't hold; if the manifest's include or exclude leaves it out, change them; if git doesn't track it, add and commit it", "an excluded import");
-  const nolib = pkg(root, "excluded-lib", [["src/lib.fsh", ""]], `[package]\nname = "excluded-lib"\nversion = "1.0.0"\ninclude = ["README.md"]\n`);
+  const nolib = pkg(root, "excluded-lib", [["src/lib.fsh", ""]], `[package]\nname = "excluded-lib"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\ninclude = ["README.md"]\n`);
   same(fishc(root, nolib, ["publish", "--dry-run"]).err, "fishc publish: the archive would leave out the lib 'src/lib.fsh'; if the manifest's include or exclude leaves it out, change them; if git doesn't track it, add and commit it", "an excluded lib");
-  const notList = pkg(root, "not-list", [["src/lib.fsh", ""]], `[package]\nname = "not-list"\nversion = "1.0.0"\nexclude = "docs"\n`);
+  const notList = pkg(root, "not-list", [["src/lib.fsh", ""]], `[package]\nname = "not-list"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\nexclude = "docs"\n`);
   const said = fishc(root, notList, ["publish", "--dry-run"]).err.split("\n")[0]!;
   assert(said.includes("error[E0905]: 'exclude' is a list of globs relative to the package"), `a glob that isn't a list: ${said}`);
-  const outside = pkg(root, "outside", [["src/lib.fsh", ""]], `[package]\nname = "outside"\nversion = "1.0.0"\ninclude = ["../x"]\n`);
+  const outside = pkg(root, "outside", [["src/lib.fsh", ""]], `[package]\nname = "outside"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\ninclude = ["../x"]\n`);
   const reached = fishc(root, outside, ["publish", "--dry-run"]).err.split("\n")[0]!;
   assert(reached.includes("'../x' reaches outside the package"), `a glob reaching out: ${reached}`);
   removed(root);
@@ -380,7 +389,7 @@ test("--submit to a GitHub index asks before forking, and pushes the same releas
     return { code: r.code, out: r.out, err: r.err.trim() };
   };
   write(log, "");
-  same(submit([]).err, "fishc publish: nothing was pushed; the release is still prepared on publish/forked-1.0.0", "declining");
+  same(submit([]).err, "fishc publish: nothing was pushed; the change is still prepared on publish/forked-1.0.0", "declining");
   assert(!read(log).includes("fork"), `gh was asked to fork:\n${read(log)}`);
   const sent = submit(["--yes"]);
   assert(sent.code === 0 && sent.err === "", `submitting exited with ${sent.code}: ${sent.err}`);
@@ -414,9 +423,9 @@ test("publishing a workspace's member names its sibling members and inherited en
   const root = scratch("fish-publish-");
   const ws = join(root, "ws");
   write(join(ws, "fish.toml"), `[workspace]\nmembers = ["core", "app"]\n\n[workspace.dependencies]\npure = { version = "^1.0.0" }\n`);
-  write(join(ws, "core", "fish.toml"), `[package]\nname = "core"\nversion = "1.2.0"\n`);
+  write(join(ws, "core", "fish.toml"), `[package]\nname = "core"\nversion = "1.2.0"\ndescription = "a test package"\nlicense = "MIT"\n`);
   write(join(ws, "core", "src", "lib.fsh"), `export function c(): i64 { return 1; }\n`);
-  write(join(ws, "app", "fish.toml"), `[package]\nname = "app"\nversion = "1.0.0"\n[dependencies]\ncore = { path = "../core" }\n\n[dependencies.pure]\nworkspace = true\n`);
+  write(join(ws, "app", "fish.toml"), `[package]\nname = "app"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\ncore = { path = "../core" }\n\n[dependencies.pure]\nworkspace = true\n`);
   write(join(ws, "app", "src", "lib.fsh"), `export function a(): i64 { return 2; }\n`);
   gitIn(ws, ["init", "-q"]);
   gitIn(ws, ["add", "."]);
@@ -428,7 +437,7 @@ test("publishing a workspace's member names its sibling members and inherited en
   try {
     const archive = readFileSync(join(ws, "app", "target", "publish", "app-1.0.0.tar.gz"));
     const inside = untar(new Uint8Array(gunzipSync(archive)), 1 << 30).find((f) => f.path === "fish.toml")!;
-    same(new TextDecoder().decode(inside.data.slice()), `[package]\nname = "app"\nversion = "1.0.0"\n[dependencies]\ncore = { version = "^1.2.0" }\n\n[dependencies.pure]\nversion = "^1.0.0"\n`, "the packed manifest");
+    same(new TextDecoder().decode(inside.data.slice()), `[package]\nname = "app"\nversion = "1.0.0"\ndescription = "a test package"\nlicense = "MIT"\n[dependencies]\ncore = { version = "^1.2.0" }\n\n[dependencies.pure]\nversion = "^1.0.0"\n`, "the packed manifest");
   } catch (e) {
     assert(false, `can't read the archive: ${e.message}`);
   }
@@ -439,14 +448,59 @@ test("publishing a workspace's member names its sibling members and inherited en
   removed(root);
 }, { timeout: 60_000 });
 
+test("yank marks a version yanked on a branch of the index, refuses what it can't yank, and --submit opens a pull request", () => {
+  const root = scratch("fish-publish-");
+  const sha = "a".repeat(64);
+  const indexDir = emptyIndex(root, "yank-index", "file:///nowhere/{name}/{version}.tar.gz");
+  const first = entry("greet", "1.0.0", sha, null);
+  const bare = `{"name":"greet","version":"1.2.0","sha256":"${sha}"}`;
+  write(join(indexDir, "gr", "greet"), [first, entry("greet", "1.1.0", sha, false), bare].join("\n") + "\n");
+  gitIn(indexDir, ["add", "."]);
+  gitIn(indexDir, ["commit", "-q", "-m", "greet"]);
+  const fork = join(root, "yank-fork.git");
+  gitIn(root, ["init", "-q", "--bare", fork]);
+  const log = join(root, "gh.log");
+  const path = bin(root, "bin-yank", log, "echo https://github.com/fishlang-dev/registry/pull/9");
+  const vars = [`PATH=${path}`, `FISH_CACHE_DIR=${join(root, "cache-y")}`, `FISH_REGISTRY=file://${indexDir}`, `HOME=${home(root)}`];
+  const yank = (args: string[]): Ran => {
+    const r = run(root, ["yank", ...args], vars, "n\n");
+    return { code: r.code, out: r.out, err: r.err.trim() };
+  };
+  same(yank(["greet"]).err, "fishc yank: name the version to yank as <name>@<version>, as in 'greet@1.0.0'", "no version");
+  same(yank(["greet@2.0.0"]).err, "fishc yank: the registry has no version 2.0.0 of 'greet'", "a missing version");
+  same(yank(["nope@1.0.0"]).err, "fishc yank: the registry has no package 'nope'", "a missing package");
+  same(yank(["greet@1.1.0", "--yes"]).err, "usage: fishc yank <name>@<version> [--submit [--fork <url>] [--yes]]", "--yes without --submit");
+  const made = yank(["greet@1.1.0"]);
+  assert(made.code === 0 && made.err === "", `yank exited with ${made.code}: ${made.err}`);
+  const m = /^prepared yank\/greet-1\.1\.0 in (\S+): greet 1\.1\.0 marked yanked in its index line\nrun 'fishc yank greet@1\.1\.0 --submit' to push it to your fork and open a pull request\n$/.exec(made.out);
+  assert(m !== null, `yank printed:\n${made.out}`);
+  const clone = m![1];
+  same(gitIn(clone, ["log", "-1", "--format=%an %s"]), "Author yank greet 1.1.0", "the commit");
+  same(read(join(clone, "gr", "greet")), [first, entry("greet", "1.1.0", sha, false).replace(`"yanked":false`, `"yanked":true`), bare].join("\n") + "\n", "the index file");
+  const added = yank(["greet@1.2.0"]);
+  assert(added.code === 0, `yanking a line without the field exited with ${added.code}: ${added.err}`);
+  same(read(join(clone, "gr", "greet")).split("\n")[2], `{"name":"greet","version":"1.2.0","sha256":"${sha}","yanked":true}`, "a line without the field");
+  same(yank(["greet@1.1.0", "--submit", "--fork", fork]).err, "fishc yank: nothing was pushed; the change is still prepared on yank/greet-1.1.0", "declining");
+  write(log, "");
+  const sent = yank(["greet@1.1.0", "--submit", "--fork", fork, "--yes"]);
+  assert(sent.code === 0 && sent.err === "", `submitting exited with ${sent.code}: ${sent.err}`);
+  assert(sent.out.endsWith("opened https://github.com/fishlang-dev/registry/pull/9\n"), `submitting printed:\n${sent.out}`);
+  same(gitIn(fork, ["log", "-1", "--format=%s", "yank/greet-1.1.0"]), "yank greet 1.1.0", "the pushed commit");
+  same(read(log).split("\n").slice(0, 8).join(" "), "pr create --base main --head yank/greet-1.1.0 --title yank greet 1.1.0", "gh's arguments");
+  gitIn(indexDir, ["fetch", "-q", fork, "yank/greet-1.1.0"]);
+  gitIn(indexDir, ["merge", "-q", "--ff-only", "FETCH_HEAD"]);
+  same(yank(["greet@1.1.0"]).err, "fishc yank: 'greet' 1.1.0 is already yanked", "yanking again");
+  removed(root);
+}, { timeout: 60_000 });
+
 test("a release that breaks the public API of the version before it is refused until its major version is raised", () => {
   const root = scratch("fish-publish-");
-  const before = pkg(root, "shapes-1.2.0", [["src/lib.fsh", `export function area(w: i64, h: i64): i64 { return w * h; }\nexport function unit(): i64 { return 1; }\n`]], `[package]\nname = "shapes"\nversion = "1.2.0"\n`);
+  const before = pkg(root, "shapes-1.2.0", [["src/lib.fsh", `export function area(w: i64, h: i64): i64 { return w * h; }\nexport function unit(): i64 { return 1; }\n`]], `[package]\nname = "shapes"\nversion = "1.2.0"\ndescription = "a test package"\nlicense = "MIT"\n`);
   const archive = spawnSync("env", ["COPYFILE_DISABLE=1", "tar", "-cz", "-C", before, "fish.toml", "src"]).stdout;
   writeBytes(join(root, "archives", "shapes", "1.2.0.tar.gz"), archive);
   const url = index(root, "compat-index", [["shapes", [entry("shapes", "1.2.0", sha256(archive), null)]]]);
   const vars = [`FISH_CACHE_DIR=${join(root, "cache-c")}`, `FISH_REGISTRY=${url}`, `HOME=${home(root)}`];
-  const dir = pkg(root, "shapes", [["src/lib.fsh", `export function area(w: i64, h: i64, d: i64): i64 { return w * h * d; }\n`]], `[package]\nname = "shapes"\nversion = "1.3.0"\n`);
+  const dir = pkg(root, "shapes", [["src/lib.fsh", `export function area(w: i64, h: i64, d: i64): i64 { return w * h * d; }\n`]], `[package]\nname = "shapes"\nversion = "1.3.0"\ndescription = "a test package"\nlicense = "MIT"\n`);
   const dry = run(dir, ["publish", "--dry-run"], vars);
   assert(dry.code === 0, `a dry run exited with ${dry.code}: ${dry.err}`);
   same(run(dir, ["publish"], vars).err.trim(), "fishc publish: shapes 1.3.0 breaks the public API of 1.2.0, which a caret range on 1.2.0 would still pick up:\n  function 'area' takes a new required parameter 3\n  removed function 'unit'\nraise the version in fish.toml to 2.0.0 or later to publish it", "a breaking minor release");
@@ -454,7 +508,7 @@ test("a release that breaks the public API of the version before it is refused u
   gitIn(dir, ["commit", "-qam", "compatible"]);
   const compatible = run(dir, ["publish"], vars);
   assert(compatible.code === 0 && compatible.out.includes("prepared publish/shapes-1.3.0"), `a compatible release exited with ${compatible.code}: ${compatible.err}`);
-  write(join(dir, "fish.toml"), `[package]\nname = "shapes"\nversion = "2.0.0"\n`);
+  write(join(dir, "fish.toml"), `[package]\nname = "shapes"\nversion = "2.0.0"\ndescription = "a test package"\nlicense = "MIT"\n`);
   write(join(dir, "src/lib.fsh"), `export function area(w: string): i64 { return 0; }\n`);
   gitIn(dir, ["commit", "-qam", "major"]);
   const major = run(dir, ["publish"], vars);

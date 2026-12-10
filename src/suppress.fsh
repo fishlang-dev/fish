@@ -6,15 +6,16 @@ import type { Expr, Span, Stmt } from "./parser.fsh";
 // warning's, as `LINTS` gives it, its code, or a `fishc lint` rule's id. A name that turns nothing
 // off is reported, as ESLint's `--report-unused-disable-directives` does, so stale ones don't pile up.
 
-// Every `fishc lint` rule's id, as `fishc lint --rule` takes it: the migration rules in
-// `src/migrate.fsh`, then the ownership rules `src/needless.fsh` applies to native files. They live
-// here so the checker can tell a rule from a warning without reaching the migration lint.
+// Every `fishc lint` rule's id, as `fishc lint --rule` takes it, in the order of the rules' catalog
+// in `src/lintrules.fsh`; a unit test keeps the two the same. Written out because a constant is
+// computed while compiling, where `map` isn't available.
 export const RULES = ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "A9", "A10", "A11", "A12", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "G10", "G11", "G12", "G13", "R1", "R2", "R3", "R5", "R6", "R7", "O1", "O2", "O3"];
 
 // Each warning's name, by its code.
 export const LINTS = new Map<string, string>([
   ["unused", "W0001"], ["unreachable", "W0002"], ["blocking", "W0004"], ["rc-cycle", "W0005"],
   ["deprecated", "W0006"], ["unused-throws", "W0007"], ["must-use", "W0008"], ["shadow", "W0010"], ["rust-borrow", "W0011"], ["cancel-hazard", "W0012"],
+  ["unused-import", "W0013"],
 ]);
 
 // The warnings a program has to turn on, with `// fish-warn <name>...` for the rest of its file or

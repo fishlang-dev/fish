@@ -8,7 +8,7 @@ import { movedOffset, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import { walk, type Callee, type Site } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
-import type { Expr, Stmt } from "./parser.fsh";
+import type { Expr, Pattern, Stmt } from "./parser.fsh";
 import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { builtinMembers } from "./context.fsh";
 
@@ -26,12 +26,16 @@ export class Index {
   decls: Map<usize, Declared>;
   // The program's files as they read now, which locate this index's offsets with no moves to apply.
   files: Source[];
+  // Where each shorthand property or destructured name, as in `{ x }`, starts: its key and its
+  // value are one name, so renaming one keeps the other by writing `x: y`.
+  shorthands: Set<usize>;
 
   constructor(checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>) {
     this.typed = [];
     this.uses = [];
     this.decls = new Map<usize, Declared>();
     this.files = [];
+    this.shorthands = new Set<usize>();
     for (const f of sources) this.files.push({ base: f.base, src: f.src, file: f.file });
     this.read(checked, modules, sources);
   }
@@ -97,6 +101,17 @@ export class Index {
     for (const m of modules) {
       this.imports(seen, modules, sources, m);
       this.types(seen, modules, sources, m);
+      if (m.path.startsWith("std:")) continue;
+      let found: usize[] = [];
+      for (const s of m.statements) {
+        walk({ of: "stmt", node: s }, (n) => {
+          if (n.of === "objectProp" && n.node.kind === "shorthand") found.push(n.node.start);
+          if (n.of !== "patternProp" || typeof n.node.key !== "string") return;
+          const value: Ref<Pattern> = n.node.value.kind === "default" ? n.node.value.target : n.node.value;
+          if (value.kind === "ident" && value.start === n.node.start) found.push(value.start);
+        });
+      }
+      for (const at of found) this.shorthands.add(here(sources, at));
     }
   }
 
@@ -359,7 +374,7 @@ function heritage(e: Ref<Expr>): { name: string; start: usize; end: usize } | un
 
 // What `name` names in module `m`: its own top-level declaration, or the declaration of the name it
 // imports as `name`.
-function declaredFor(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string, depth: usize = 0): Declared | undefined {
+export function declaredFor(modules: Ref<Module[]>, sources: Ref<Source[]>, m: Ref<Module>, name: string, depth: usize = 0): Declared | undefined {
   const own = topLevel(modules, sources, m, name);
   if (own !== undefined) return own;
   for (const s of m.statements) {

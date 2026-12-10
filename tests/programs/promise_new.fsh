@@ -338,3 +338,72 @@ async function main(): Promise<void> {
   const q = p.clone();
   await Promise.all([p, q]);
 }
+// case: promise_try
+// Promise.try runs its function at once; the promise gives its value or throws its error.
+// expect: parsing one
+// expect: parsing two
+// expect: before await
+// expect: 1
+// expect: caught two
+// expect: safe
+class ParseError { constructor(public text: string) {} }
+function parse(s: string): i64 throws ParseError {
+  console.log("parsing", s);
+  if (s === "one") return 1;
+  throw new ParseError(s);
+}
+async function main(): Promise<void> throws ParseError {
+  const ok = Promise.try(() => parse("one"));
+  const bad = Promise.try(() => parse("two"));
+  console.log("before await");
+  const n = await ok;
+  console.log(n);
+  try {
+    const m = await bad;
+    console.log(m);
+  } catch (e) {
+    console.log("caught", e.text);
+  }
+  const s = await Promise.try(() => "safe");
+  console.log(s);
+}
+// case: promise_try_void
+// A function giving nothing gives a Promise<void>; a named function is run as an arrow is.
+// expect: ran
+// expect: then
+// expect: caught bad
+function fail(): void throws string { throw "bad"; }
+async function main(): Promise<void> {
+  const quiet = Promise.try(() => { console.log("ran"); });
+  console.log("then");
+  await quiet;
+  try {
+    await Promise.try(fail);
+  } catch (e) {
+    console.log("caught", e);
+  }
+}
+// case: promise_try_throws_typed
+// error: 'main' must declare 'throws string'
+function fail(): i64 throws string { throw "bad"; }
+async function main(): Promise<void> {
+  const n = await Promise.try(fail);
+}
+// case: promise_try_arguments
+// error: 'Promise.try' takes the function it runs, as in 'Promise.try(() => parse(text))'
+function f(x: i64): i64 { return x; }
+async function main() { const n = await Promise.try(f, 1); }
+// case: promise_try_parameters
+// error: 'Promise.try' calls its function with no arguments, but this one takes 1
+function f(x: i64): i64 { return x; }
+async function main() { const n = await Promise.try(f); }
+// case: promise_try_not_function
+// error: 'Promise.try' needs a function taking no arguments
+async function main() { const n = await Promise.try(3); }
+// case: promise_try_async
+// error: 'Promise.try' of a function giving a Promise would hold one Promise inside another
+async function work(): Promise<i64> { return 1; }
+async function main() { const n = await Promise.try(work); }
+// case: promise_try_type_arguments
+// error: 'Promise.try' takes no type arguments
+async function main() { const n = await Promise.try<i64>(() => 1); }

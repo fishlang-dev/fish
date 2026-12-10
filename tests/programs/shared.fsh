@@ -247,3 +247,52 @@ function main() {
   r.update((v) => { r = shared({ s: "q" + "" }); v.s = "x" + "y"; });
   console.log(r.s);
 }
+// case: shared_update_named
+// expect: 3 2
+type Counter = { hits: i64; names: string[] };
+function bump(c: Mut<Counter>) {
+  c.hits++;
+}
+function count(c: Mut<Counter>): i64 {
+  c.names.push("x" + "");
+  return c.names.length as i64;
+}
+function main() {
+  const state = shared<Counter>({ hits: 0, names: [] });
+  state.update(bump);
+  state.update(bump);
+  state.update(bump);
+  state.update(count);
+  console.log(state.update((c) => c.hits), state.update(count));
+}
+// case: shared_update_named_interior
+// error: a shared value's 'update' lends its callback only the fields of a value with interior-mutable parts, which 'bump' would get whole
+type State = { hits: i64; seen: Atomic<i64> };
+function bump(s: Mut<State>) {
+  s.hits++;
+}
+function main() {
+  const state = shared<State>({ hits: 0, seen: new Atomic(0) });
+  state.update(bump);
+}
+// case: shared_update_named_owned
+// error: and 'take' takes its own '{ hits: i64 }'
+type Counter = { hits: i64 };
+function take(c: Counter): i64 {
+  return c.hits;
+}
+function main() {
+  const state = shared<Counter>({ hits: 0 });
+  console.log(state.update(take));
+}
+// case: rc_update_named
+// expect: 2
+type Counter = { hits: i64 };
+function bump(c: Mut<Counter>) {
+  c.hits += 2;
+}
+function main() {
+  const r = new Rc<Counter>({ hits: 0 });
+  r.update(bump);
+  console.log(r.hits);
+}

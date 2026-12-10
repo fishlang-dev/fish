@@ -1784,6 +1784,9 @@ export class Statements<H extends CodegenHost> {
       return;
     }
     const result = this.transfers().call(e);
+    // An assertion of `x is T` narrows what follows, so x is checked to be a T, as a type
+    // predicate's answer "true" is.
+    if (this.host.cur().predicates?.has(e) === true) this.host.predicateCheck(e, "true");
     // A call whose value goes unused has no type of its own recorded.
     const called = this.host.callOf(e);
     const type = this.host.cur().types.get(e) ?? (called !== undefined ? this.host.inst(called).returns : undefined);

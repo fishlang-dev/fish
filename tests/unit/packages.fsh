@@ -72,7 +72,7 @@ export function mode() { return "slow"; }
 export function badColor() { return 7; }
 let made = 0;
 export class Box {
-  constructor(size, name) { this.size = size; this.id = (name ?? "box") + (++made); }
+  constructor(size, name) { this.size = size; this.open = true; this.id = (name ?? "box") + (++made); }
   grow(by) { this.size += by; return this.size; }
   describe() { return this.id + ":" + this.size; }
   static make() { return new Box(1, "made"); }
@@ -150,6 +150,7 @@ export declare class Store {
 export declare class Box {
   constructor(size: number, name?: string);
   size: number;
+  open: boolean;
   readonly id: string;
   grow(by: number): number;
   describe(): string;
@@ -160,6 +161,8 @@ export declare class Box {
     ["node_modules/cjs/package.json", "{\"name\":\"cjs\",\"main\":\"lib.js\",\"types\":\"lib.d.ts\"}"],
     ["node_modules/cjs/lib.js", "exports.n = 3;\nexports.name = 'cjs';\n"],
     ["node_modules/cjs/lib.d.ts", "export declare const n: number;\nexport declare const name: string;\n"],
+    ["node_modules/plain/package.json", "{\"name\":\"plain\",\"main\":\"i.js\"}"],
+    ["node_modules/plain/i.js", "exports.greet = (who) => 'hi ' + who;\nexports.counter = { n: 0, bump(by) { this.n += by; return this.n; } };\nexports.boom = () => { throw new RangeError('too far'); };\n"],
     ["node_modules/needsfs/package.json", "{\"name\":\"needsfs\",\"main\":\"i.js\",\"types\":\"i.d.ts\"}"],
     ["node_modules/needsfs/i.js", "const fs = require('fs');\nexports.size = fs.statSync('.').size;\n"],
     ["node_modules/needsfs/i.d.ts", "export declare const size: number;\n"],
@@ -263,6 +266,30 @@ function sanitized(dir: string, main: string): Out {
 function ok(stdout: string): Out {
   return { stdout, stderr: "", exitCode: 0 };
 }
+
+test("a package with no declarations imports as JsValues, called and invoked, a throw caught as a JsError", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { greet, counter, boom } from "plain";
+import * as plain from "plain";
+function main() {
+  try {
+    const g = greet.call("fish");
+    if (typeof g === "string") console.log(g);
+    const again = plain.greet.call("again");
+    if (typeof again === "string") console.log(again);
+    counter.invoke("bump", 2);
+    const n = counter.invoke("bump", 3);
+    if (typeof n === "number") console.log(n);
+    boom.call();
+    console.log("not reached");
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("hi fish\nhi again\n5\nJsError too far\n"), "the program");
+  removed(root);
+}, { timeout: 30_000 });
 
 test("a package's consts are read from its JS, ESM and CommonJS alike", () => {
   const root = scratch("fish-packages-");
@@ -395,9 +422,37 @@ function main() {
   removed(root);
 }, { timeout: 90_000 });
 
-test("a compound assignment to a handle's property waits", () => {
+test("compound assignments and updates read a handle's property from JS and write it back", () => {
   const root = scratch("fish-packages-");
-  same(refusal(root, "p", `import { Box } from "esm";\nfunction main() {\n  const b = new Box(1);\n  b.size += 1;\n}\n`), "main.fsh:4:3: error[E0801]: compound assignments to a package's properties are not supported yet", "the refusal");
+  const main = `import { Box, make } from "esm";
+function main() {
+  const b = new Box(3);
+  b.size += 2;
+  b.size -= 1;
+  b.size *= 3;
+  b.size /= 4;
+  console.log(b.size, b.size++, ++b.size, b.size--, b.size);
+  const grown = (b.size += 6);
+  console.log(grown, b.describe());
+  b.open &&= false;
+  const was = b.open;
+  b.open ||= true;
+  console.log(was, b.open);
+  const r = make(5);
+  r.label += "!";
+  r.label += r.count;
+  r.count %= 3;
+  r.count **= 3;
+  console.log(r.label, r.count);
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("3 3 5 5 4\n10 box1:10\nfalse true\nmade!5 8\n"), "the program");
+  removed(root);
+}, { timeout: 90_000 });
+
+test("a compound assignment to a read-only property of a package's object is refused", () => {
+  const root = scratch("fish-packages-");
+  same(refusal(root, "p", `import { Box } from "esm";\nfunction main() {\n  const b = new Box(1);\n  b.id += "x";\n}\n`), "main.fsh:4:3: error[E0208]: 'id' is read-only in its declaration", "the refusal");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -501,6 +556,31 @@ function main() {
   sameOut(sanitized(dir, main), ok("made2 made 2 true\n"), "the program");
   removed(root);
 }, { timeout: 90_000 });
+
+test("export * from a package re-exports every name it declares, its types and classes included", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { shout, add, Box, COUNT, type Result, make } from "./lib.fsh";
+function main() {
+  const r: Result = make(2);
+  const b = new Box(3);
+  console.log(shout("hi"), add(1, 2), b.grow(1), COUNT, r.label);
+}
+`;
+  const dir = project(root, "p", main, [["lib.fsh", `export * from "esm";\n`]]);
+  sameOut(sanitized(dir, main), ok("HI! 3 4 2.5 made\n"), "the program");
+  removed(root);
+}, { timeout: 90_000 });
+
+test("export * from a package with no declarations, or of a name it lacks, is refused", () => {
+  const root = scratch("fish-packages-");
+  const untyped = project(root, "p0", `import { greet } from "./lib.fsh";\nfunction main() {}\n`, [["lib.fsh", `export * from "plain";\n`]]);
+  const b = fishc(untyped, ["build", "main.fsh", "-o", "main"]);
+  same(b.err.split("\n")[0].replaceAll(`${untyped}/`, ""), `lib.fsh:1:1: error[E0902]: 'plain' has no declarations, so the names it has are known only once its JS runs; re-export the ones you use by name, as in 'export { a, b } from "plain"'`, "an untyped package");
+  const lacking = project(root, "p1", `import { absent } from "./lib.fsh";\nfunction main() {}\n`, [["lib.fsh", `export * from "cjs";\n`]]);
+  const c = fishc(lacking, ["build", "main.fsh", "-o", "main"]);
+  assert(c.code !== 0 && c.err.includes("has no export named 'absent'"), `a name the package lacks:\n${c.err}`);
+  removed(root);
+}, { timeout: 30_000 });
 
 test("a Fish type holding itself has no JS form yet", () => {
   const root = scratch("fish-packages-");

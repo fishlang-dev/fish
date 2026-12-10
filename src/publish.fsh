@@ -7,7 +7,7 @@ import type { ZlibError } from "node:zlib";
 import { MAX_DOWNLOAD, MAX_UNPACKED, unpacked } from "./dependencies.fsh";
 import { breakingChanges, publicApi, type ApiEntry } from "./compat.fsh";
 import { firstLine, git } from "./git.fsh";
-import { MANIFEST, readManifest, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
+import { MANIFEST, readManifest, withoutDependency, type Capability, type Dependency, type Manifest } from "./manifest.fsh";
 import { workspaceOf, type Member, loadManifest } from "./workspace.fsh";
 import { MAX_ENTRIES, tar, untar, type TarFile } from "./tar.fsh";
 import { CompileError, locate } from "./diag.fsh";
@@ -31,6 +31,8 @@ export type Packed = { manifest: Manifest; bytes: Uint8Array; sha256: string; fi
 export function pack(file: string, dirty = false): Packed {
   let manifest = loadManifest(file, "lib");
   const dir = manifest.dir;
+  const missing = [manifest.description === undefined ? `description = "what the package does"` : "", manifest.license === undefined ? `license = "MIT", or another SPDX expression` : ""].filter((m) => m !== "");
+  if (missing.length > 0) throw new Error(`a published package says what it is and how it is licensed; add ${missing.join(" and ")} under [package] in ${MANIFEST}`);
   const shipped = publishedManifest(file, manifest);
   const outside = readManifest(shipped, dir).dependencies.find((d) => !("version" in d));
   if (outside !== undefined) throw new Error(`'${outside.name}' is a path or git dependency, and a published package depends only on the registry; give it a version range`);
@@ -111,7 +113,8 @@ function sourceOf(dir: string): string | undefined {
 
 // The fish.toml a package publishes: a path dependency on a member of its workspace written as
 // `^<that member's version>`, once the registry has that version, and an entry taken from the
-// workspace written as the workspace gives it. Every other byte is as the file stands.
+// workspace written as the workspace gives it. Its dev-dependencies are left out, as nothing
+// depending on it resolves them. Every other byte is as the file stands.
 /** @throws {CompileError | Error | IoError} */
 function publishedManifest(file: string, manifest: Ref<Manifest>): string {
   const src = readFileSync(file, "utf8");
@@ -134,6 +137,11 @@ function publishedManifest(file: string, manifest: Ref<Manifest>): string {
   edits.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
   let out = src;
   for (const e of edits) out = `${out.slice(0, e.start as i64)}${e.text}${out.slice(e.end as i64)}`;
+  const dev = readManifest(out, manifest.dir).devDependencies;
+  if (dev === undefined) return out;
+  let gone = [...dev!];
+  gone.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
+  for (const d of gone) out = withoutDependency(out, d);
   return out;
 }
 
@@ -341,31 +349,47 @@ function breakingVersion(v: Ref<Version>): string {
 // A release prepared in a working clone of the index: its branch, and where the clone is.
 export type Prepared = { branch: string; clone: string; archive: string; line: string };
 
+/** @throws {Error | IoError} */
+function inClone(clone: string, args: string[]): string {
+  const done = git(clone, ...args);
+  if (done.exitCode !== 0) throw new Error(`git ${args[0]} in the index's clone failed: ${firstLine(text(done.stderr))}`);
+  return text(done.stdout).trim();
+}
+
+// The full clone of the index at `url` that changes to `name` are prepared in, fetched, with
+// `branch` checked out fresh from the index's default branch; gives the clone and the commit
+// `branch` was at before, if it was.
+/** @throws {Error | IoError} */
+function freshBranch(url: string, name: string, branch: string): { clone: string; earlier: string } {
+  if (Bun.which("git") === null) throw new Error("publishing needs the git command, which isn't on PATH; install git");
+  const clone = join(cacheDir(), "publish", `${name}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+  if (!existsSync(join(clone, ".git"))) {
+    mkdirSync(clone, { recursive: true });
+    inClone(clone, ["clone", "--quiet", "--", url, "."]);
+  } else {
+    inClone(clone, ["fetch", "--quiet", "origin"]);
+    inClone(clone, ["remote", "set-head", "origin", "--auto"]);
+  }
+  const earlier = text(git(clone, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`).stdout).trim();
+  inClone(clone, ["checkout", "--quiet", "--force", "-B", branch, "origin/HEAD"]);
+  inClone(clone, ["clean", "--quiet", "-fdx"]);
+  return { clone, earlier };
+}
+
+/** @throws {Error | IoError} */
+function commitIn(clone: string, message: string): void {
+  const committed = git(clone, "commit", "--quiet", "-m", message);
+  if (committed.exitCode !== 0) throw new Error(`can't commit in the index's clone: ${firstLine(text(committed.stderr))}; set git's user.name and user.email`);
+}
+
 // The archive and its index line committed on a branch of a full clone of the index, brought up
 // to the index's default branch first, so a version already published there is refused.
 /** @throws {Error | IoError} */
 export function prepare(packed: Ref<Packed>): Prepared {
   const { name, version } = packed.manifest;
   const url = registryUrl(packed.manifest);
-  if (Bun.which("git") === null) throw new Error("publishing needs the git command, which isn't on PATH; install git");
-  const clone = join(cacheDir(), "publish", `${name}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
-  /** @throws {Error | IoError} */
-  function run(args: string[]): string {
-    const done = git(clone, ...args);
-    if (done.exitCode !== 0) throw new Error(`git ${args[0]} in the index's clone failed: ${firstLine(text(done.stderr))}`);
-    return text(done.stdout).trim();
-  }
-  if (!existsSync(join(clone, ".git"))) {
-    mkdirSync(clone, { recursive: true });
-    run(["clone", "--quiet", "--", url, "."]);
-  } else {
-    run(["fetch", "--quiet", "origin"]);
-    run(["remote", "set-head", "origin", "--auto"]);
-  }
   const branch = `publish/${name}-${version}`;
-  const earlier = text(git(clone, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`).stdout).trim();
-  run(["checkout", "--quiet", "--force", "-B", branch, "origin/HEAD"]);
-  run(["clean", "--quiet", "-fdx"]);
+  const { clone, earlier } = freshBranch(url, name, branch);
   if (existsSync(join(clone, name.slice(0, 2), name)) && versions(url, clone, name).some((e) => e.text === version)) {
     throw new Error(`'${name}' ${version} is already in the registry; raise the version in ${MANIFEST} to publish again`);
   }
@@ -374,14 +398,13 @@ export function prepare(packed: Ref<Packed>): Prepared {
   writeFileSync(join(clone, archive), packed.bytes.slice());
   let dependencies: { [name: string]: string } = {};
   for (const d of packed.manifest.dependencies) if ("version" in d) dependencies[d.name] = d.version;
-  const line = JSON.stringify({ name, version, dependencies, sha256: packed.sha256, yanked: false, unsafe: packed.unsafe.length > 0 });
+  const line = JSON.stringify({ name, version, dependencies, sha256: packed.sha256, yanked: false, unsafe: packed.unsafe.length > 0, description: packed.manifest.description });
   const file = join(name.slice(0, 2), name);
   mkdirSync(join(clone, name.slice(0, 2)), { recursive: true });
   const before = existsSync(join(clone, file)) ? readFileSync(join(clone, file), "utf8") : "";
   writeFileSync(join(clone, file), `${before}${before === "" || before.endsWith("\n") ? "" : "\n"}${line}\n`);
-  run(["add", "--", archive, file]);
-  const committed = git(clone, "commit", "--quiet", "-m", `${name} ${version}`);
-  if (committed.exitCode !== 0) throw new Error(`can't commit the release in the index's clone: ${firstLine(text(committed.stderr))}; set git's user.name and user.email`);
+  inClone(clone, ["add", "--", archive, file]);
+  commitIn(clone, `${name} ${version}`);
   // The same release prepared again keeps its earlier commit, even on an older base, so a branch
   // already pushed to the fork can be pushed again after a failed submit.
   // An earlier commit that never got the release, as when its commit failed, holds no archive.
@@ -390,40 +413,85 @@ export function prepare(packed: Ref<Packed>): Prepared {
     return text(git(clone, "rev-parse", "--verify", "--quiet", `${rev}:${archive}`).stdout).trim();
   }
   if (earlier !== "" && blob(earlier) !== "" && blob(earlier) === blob("HEAD") && text(git(clone, "show", `${earlier}:${file}`).stdout).endsWith(`${line}\n`)) {
-    run(["reset", "--quiet", "--hard", earlier]);
+    inClone(clone, ["reset", "--quiet", "--hard", earlier]);
   }
   return { branch, clone, archive, line };
 }
 
-// Sends a release to a registry server, authorized by FISH_REGISTRY_TOKEN, its index line's fields
-// as headers beside the archive; gives the package's URL there. The token goes to curl in a file in
-// a directory only this user can read, so no other process sees it in curl's arguments.
+// `version` of `name` marked yanked in its index line, committed on a branch of the same clone
+// publishing prepares in. The line is edited in place, so its other fields keep their text.
 /** @throws {Error | IoError} */
-export function upload(packed: Ref<Packed>): string {
-  const url = registryUrl(packed.manifest);
+export function prepareYank(url: string, name: string, version: string): Prepared {
+  const branch = `yank/${name}-${version}`;
+  const { clone, earlier } = freshBranch(url, name, branch);
+  const listed = versions(url, clone, name).find((e) => e.text === version);
+  if (listed === undefined) throw new Error(`the registry has no version ${version} of '${name}'`);
+  if (listed.yanked) throw new Error(`'${name}' ${version} is already yanked`);
+  const file = join(name.slice(0, 2), name);
+  let lines = readFileSync(join(clone, file), "utf8").split("\n");
+  let line = "";
+  for (let i: usize = 0; i < lines.length; i++) {
+    const found = /"version"\s*:\s*"([^"]*)"/.exec(lines[i]!);
+    if (found === null || found[1] !== version) continue;
+    const was = lines[i]!;
+    line = /"yanked"\s*:/.test(was) ? was.replace(/"yanked"\s*:\s*(false|null)/, `"yanked":true`) : was.replace(/\}\s*$/, `,"yanked":true}`);
+    lines[i] = line;
+  }
+  writeFileSync(join(clone, file), lines.join("\n"));
+  if (versions(url, clone, name).find((e) => e.text === version)?.yanked !== true) throw new Error(`can't mark ${version} yanked in the index's line for '${name}': ${line}`);
+  inClone(clone, ["add", "--", file]);
+  commitIn(clone, `yank ${name} ${version}`);
+  // As for a release, the same yank prepared again keeps its earlier commit, so it pushes again.
+  if (earlier !== "" && text(git(clone, "show", `${earlier}:${file}`).stdout) === text(git(clone, "show", `HEAD:${file}`).stdout)) {
+    inClone(clone, ["reset", "--quiet", "--hard", earlier]);
+  }
+  return { branch, clone, archive: "", line };
+}
+
+// Sends `method` to a registry server's `path` below its base, authorized by FISH_REGISTRY_TOKEN,
+// with `headers` and the body in `body`, if any. The token goes to curl in a file in a directory
+// only this user can read, so no other process sees it in curl's arguments.
+/** @throws {Error | IoError} */
+function toServer(url: string, method: string, path: string, headers: string, body: string | undefined, refused: string): string {
   const base = sparseBase(url)!.replace(/\/index$/, "");
   const token = process.env.FISH_REGISTRY_TOKEN ?? "";
   if (token === "") throw new Error(`publishing to '${url}' needs FISH_REGISTRY_TOKEN set to a token the registry gave you`);
   if (/[\r\n]/.test(token)) throw new Error("FISH_REGISTRY_TOKEN holds a line break");
   if (Bun.which("curl") === null) throw new Error("publishing needs the curl command, which isn't on PATH; install curl");
-  const { name, version } = packed.manifest;
-  let dependencies: { [name: string]: string } = {};
-  for (const d of packed.manifest.dependencies) if ("version" in d) dependencies[d.name] = d.version;
   const dir = mkdtempSync(join(tmpdir(), "fish-publish-"));
-  const headers = join(dir, "headers");
+  const file = join(dir, "headers");
   try {
-    writeFileSync(headers, `authorization: Bearer ${token}\nfish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}content-type: application/gzip\n`);
-    const target = `${base}/api/v1/packages/${name}/${version}`;
-    const sent = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--fail-with-body", "--proto", "=https,http", "--max-time", "600", "-X", "PUT", "-H", `@${headers}`, "--data-binary", `@${packed.file}`, "--", target], { stdout: "pipe", stderr: "pipe" });
+    writeFileSync(file, `authorization: Bearer ${token}\n${headers}`);
+    let data: string[] = [];
+    if (body !== undefined) data = ["--data-binary", `@${body}`];
+    const sent = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--fail-with-body", "--proto", "=https,http", "--max-time", "600", "-X", method, "-H", `@${file}`, ...data, "--", `${base}${path}`], { stdout: "pipe", stderr: "pipe" });
     if (sent.exitCode !== 0) {
-      const body = text(sent.stdout).trim();
-      const said = body !== "" ? body : text(sent.stderr).trim().replace(/^curl: \(\d+\) /, "");
-      throw new Error(`the registry refused ${name} ${version}: ${said}`);
+      const said = text(sent.stdout).trim();
+      throw new Error(`the registry refused ${refused}: ${said !== "" ? said : text(sent.stderr).trim().replace(/^curl: \(\d+\) /, "")}`);
     }
-    return `${base}/api/v1/packages/${name}`;
+    return base;
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// Sends a release to a registry server, its index line's fields as headers beside the archive;
+// gives the package's URL there.
+/** @throws {Error | IoError} */
+export function upload(packed: Ref<Packed>): string {
+  const { name, version } = packed.manifest;
+  let dependencies: { [name: string]: string } = {};
+  for (const d of packed.manifest.dependencies) if ("version" in d) dependencies[d.name] = d.version;
+  const headers = `fish-dependencies: ${JSON.stringify(dependencies)}\nfish-unsafe: ${packed.unsafe.length > 0 ? "true" : "false"}\n${packed.source !== undefined ? `fish-source: ${packed.source}\n` : ""}content-type: application/gzip\n`;
+  const base = toServer(registryUrl(packed.manifest), "PUT", `/api/v1/packages/${name}/${version}`, headers, packed.file, `${name} ${version}`);
+  return `${base}/api/v1/packages/${name}`;
+}
+
+// Marks a version yanked on a registry server; gives the package's URL there.
+/** @throws {Error | IoError} */
+export function yankOnServer(url: string, name: string, version: string): string {
+  const base = toServer(url, "POST", `/api/v1/packages/${name}/${version}/yank`, "", undefined, `yanking ${name} ${version}`);
+  return `${base}/api/v1/packages/${name}`;
 }
 
 // A GitHub repository's owner/name, from an https or ssh URL, when it is one.
@@ -432,18 +500,17 @@ function githubSlug(url: string): string | undefined {
   return found === null ? undefined : found[1];
 }
 
-// Pushes a prepared release to the author's fork and opens a pull request against the index with
-// gh, after `confirm` agrees; the prepared branch stays either way, so a failed submit can be
-// tried again.
+// Pushes a prepared change to the index at `index` to the author's fork and opens a pull request
+// against the index with gh, titled `title`, after `confirm` agrees; the prepared branch stays
+// either way, so a failed submit can be tried again.
 /** @throws {Error | IoError} */
-export function submit(prepared: Ref<Prepared>, manifest: Ref<Manifest>, fork: string | undefined, confirm: (question: string) => boolean): string {
+export function submit(prepared: Ref<Prepared>, index: string, title: string, body: string, fork: string | undefined, confirm: (question: string) => boolean): string {
   if (Bun.which("gh") === null) throw new Error("submitting needs GitHub's gh command, which isn't on PATH; install it, or push the prepared branch and open the pull request yourself");
-  const index = registryUrl(manifest);
   const slug = githubSlug(index);
   /** @throws {Error | IoError} */
   function gh(args: string[]): string {
     const done = Bun.spawnSync(["gh", ...args], { cwd: prepared.clone, stdout: "pipe", stderr: "pipe" });
-    if (done.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${firstLine(text(done.stderr))}; the release is still prepared on ${prepared.branch}`);
+    if (done.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed: ${firstLine(text(done.stderr))}; the change is still prepared on ${prepared.branch}`);
     return text(done.stdout).trim();
   }
   // An empty --fork names no fork to make, though the push still goes to it.
@@ -454,18 +521,15 @@ export function submit(prepared: Ref<Prepared>, manifest: Ref<Manifest>, fork: s
   const head = text(git(prepared.clone, "rev-parse", "--abbrev-ref", "origin/HEAD").stdout).trim().replace(/^origin\//, "");
   const base = head !== "" ? head : "main";
   const forking = !forked && slug !== undefined ? `fork ${slug} to your account, ` : "";
-  if (!confirm(`${forking}push ${prepared.branch} to ${target} and open a pull request against ${index} (${base})? [y/N] `)) throw new Error(`nothing was pushed; the release is still prepared on ${prepared.branch}`);
+  if (!confirm(`${forking}push ${prepared.branch} to ${target} and open a pull request against ${index} (${base})? [y/N] `)) throw new Error(`nothing was pushed; the change is still prepared on ${prepared.branch}`);
   if (!forked && slug !== undefined) gh(["repo", "fork", slug, "--clone=false", "--remote=false"]);
   // gh's credentials, since builds' git leaves out the system config where a keychain helper lives.
   const credentials = ["-c", "credential.helper=!gh auth git-credential"];
   const pushed = git(prepared.clone, ...credentials, "push", "--quiet", "--", target, `${prepared.branch}:${prepared.branch}`);
-  if (pushed.exitCode !== 0) throw new Error(`can't push to ${target}: ${firstLine(text(pushed.stderr))}; the release is still prepared on ${prepared.branch}`);
+  if (pushed.exitCode !== 0) throw new Error(`can't push to ${target}: ${firstLine(text(pushed.stderr))}; the change is still prepared on ${prepared.branch}`);
   const pushedTo = githubSlug(target);
   const owner = pushedTo === undefined ? undefined : pushedTo.split("/")[0];
-  const { name, version } = manifest;
   const branch = owner !== undefined ? `${owner}:${prepared.branch}` : prepared.branch;
-  const title = `${name} ${version}`;
-  const body = `Publishes ${name} ${version}: its archive and index line, prepared by fishc publish.\n\n${prepared.line}`;
   if (slug !== undefined) return gh(["pr", "create", "--repo", slug, "--base", base, "--head", branch, "--title", title, "--body", body]);
   return gh(["pr", "create", "--base", base, "--head", branch, "--title", title, "--body", body]);
 }
