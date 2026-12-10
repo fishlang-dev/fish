@@ -145,6 +145,23 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | P
 `;
 }
 
+// Listens on a channel until three notifications came, then notifies another.
+function listen(): string {
+  return `import { Pool, PostgresError } from "postgres";
+
+async function main(): Promise<void> throws IoError | AbortError | TypeError | PostgresError {
+  const pool = await Pool.connect(process.argv[2]);
+  let n: i64 = 0;
+  for await (const note of pool.listen("jobs \\"a\\"")) {
+    console.log(note.channel, note.payload, note.processId);
+    n++;
+    if (n === 3) break;
+  }
+  await pool.notify("done", "all three");
+}
+`;
+}
+
 // The build's stderr and exit code for `entry` in `dir`.
 function refusal(dir: string, entry: string): string {
   const run = fishc(dir, ["build", join(dir, entry), "-o", join(dir, "out")]);
@@ -221,7 +238,7 @@ const lengthOnly = (kind: string, length: number) => {
 
 type Answer = { columns?: [string, number][]; rows?: (string | null)[][]; tag?: string; error?: [string, string, string?]; drop?: boolean; status?: string; delay?: number; raw?: Buffer };
 type Seen = { conn: number; sql: string; params: (string | null)[] } | { conn: number; simple: string };
-type Script = { auth: "trust" | "cleartext" | "md5" | "scram"; user?: string; password?: string; forgeSignature?: boolean; challenge?: (nonce: string) => string; answer?: (sql: string, params: (string | null)[]) => Answer };
+type Script = { auth: "trust" | "cleartext" | "md5" | "scram"; user?: string; password?: string; forgeSignature?: boolean; challenge?: (nonce: string) => string; answer?: (sql: string, params: (string | null)[]) => Answer; listened?: (conn: number) => { notes: [string, string][]; drop?: boolean } };
 
 function fakeServer(script: Script) {
   const seen: Seen[] = [];
@@ -323,6 +340,11 @@ function fakeServer(script: Script) {
       const sql = body.toString("utf8", 0, body.length - 1);
       seen.push({ conn: st.id, simple: sql });
       s.write(Buffer.concat([message("C", cstring(sql)), ready()]));
+      const after = sql.startsWith("LISTEN ") ? script.listened?.(st.id) : undefined;
+      if (after) {
+        s.write(Buffer.concat(after.notes.map(([channel, payload]) => message("A", int32(4242), cstring(channel), cstring(payload)))));
+        if (after.drop) s.end();
+      }
     }
   };
   const server = Bun.listen<State>({
@@ -712,5 +734,15 @@ test("COPY FROM STDIN is answered with CopyFail, and the connection goes on", ()
   same(ran(binary, [peer.url]), "PostgresError 57014 COPY from stdin failed\nafter 0\n", "the client's output");
   const state = stopped(peer);
   same(JSON.stringify(state.sqls), JSON.stringify(["copy", "CopyFail: COPY FROM STDIN isn't supported by Fish's postgres module", "after"]), "the statements the server saw");
+  removed(tmp);
+}, { timeout: 60_000 });
+
+test("listen yields notifications on a connection of its own, listening again after it breaks, and notify sends one", () => {
+  const tmp = scratch("fish-postgres-");
+  const binary = built(tmp, "listen", listen());
+  const peer = started(`{ auth: "trust", listened: (conn) => (conn === 2 ? { notes: [["jobs", "one"], ["jobs", "two"]], drop: true } : { notes: [["jobs", "three"]] }) }`, 0);
+  same(ran(binary, [peer.url]), "jobs one 4242\njobs two 4242\njobs three 4242\n", "the client's output");
+  const state = stopped(peer);
+  same(JSON.stringify(state.order), JSON.stringify(['2: LISTEN "jobs ""a"""', '3: LISTEN "jobs ""a"""', "1: select pg_notify($1, $2)"]), "the statements in order");
   removed(tmp);
 }, { timeout: 60_000 });
