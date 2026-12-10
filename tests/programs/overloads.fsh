@@ -253,7 +253,7 @@ function ticks(n: i64): AsyncGenerator<i64>;
 function ticks(s: string): AsyncGenerator<i64>;
 async function* ticks(x: i64 | string): AsyncGenerator<i64> {
   if (typeof x === "string") {
-    yield x.length;
+    yield x.length as i64;
   } else {
     yield x;
     yield x + 1;
@@ -285,14 +285,14 @@ class Store {
   async get(k: i64): Promise<string>;
   get(k: string): Promise<i64>;
   async get(k: i64 | string): Promise<string | i64> {
-    if (typeof k === "string") return k.length;
+    if (typeof k === "string") return k.length as i64;
     return `#${k}`;
   }
   items(n: i64): Generator<i64>;
   items(s: string): Generator<i64>;
   *items(x: i64 | string): Generator<i64> {
     if (typeof x === "string") {
-      yield x.length;
+      yield x.length as i64;
     } else {
       yield x;
       yield x + 1;
@@ -335,13 +335,8 @@ class Point {
   constructor(text: string);
   constructor(x: i64, y: i64);
   constructor(a: string | i64, b?: i64) {
-    if (typeof a === "string") {
-      this.x = a.length;
-      this.y = a.length;
-    } else {
-      this.x = a;
-      this.y = b ?? 0;
-    }
+    this.x = typeof a === "string" ? a.length as i64 : a;
+    this.y = typeof a === "string" ? a.length as i64 : b ?? 0;
   }
 }
 function main() {
@@ -412,7 +407,7 @@ class A {
 }
 function main() { new A(); }
 // case: overload_constructor_super_no_match
-// error: no overload of 'new A' takes (string); its overloads are (x: i64)
+// error: no overload of 'new A' takes ("no"); its overloads are (x: i64)
 class A {
   constructor(x: i64);
   constructor(x: i64 | string) {}
@@ -422,7 +417,7 @@ class B extends A {
 }
 function main() { new B(); }
 // case: overload_constructor_derived_no_match
-// error: no overload of 'new A' takes (string); its overloads are (x: i64)
+// error: no overload of 'new A' takes ("no"); its overloads are (x: i64)
 class A {
   constructor(x: i64);
   constructor(x: i64 | string) {}

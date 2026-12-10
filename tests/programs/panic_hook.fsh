@@ -32,7 +32,7 @@ function main() {
 // stderr: stop
 // panic: stop
 // case: panic_hook_bounds
-function at(xs: i64[], i: i64): i64 {
+function at(xs: i64[], i: usize): i64 {
   return xs[i];
 }
 

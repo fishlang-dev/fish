@@ -160,7 +160,9 @@ export class Expressions<C extends Context> implements Union<C> {
       const constructor = base.constructor;
       const baseType = base.type;
       this.ctx.types().set(callee, baseType);
-      this.interop().constructorOverload(e, e.args, baseType, undefined);
+      // A class with no constructor of its own passes the implementation's parameters on; its
+      // `new` was already checked against the base's signatures.
+      if (this.expecting().cls(this.ctx.st.self!.type).node.members.some((m) => m.kind === "constructor")) this.interop().constructorOverload(e, e.args, baseType, undefined);
       const params = this.ctx.view().arenas.bodyOf(constructor).params;
       if (params.length > 0 && params[params.length - 1]!.rest) {
         const packed = this.builtins().packRest(e, e.args, params);

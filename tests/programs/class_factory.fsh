@@ -31,7 +31,7 @@ function main() {
 function Counted(Base: typeof Object) {
   return class extends Base {
     count: i64 = 0;
-    bump(): i64 {
+    bump(this: Mut<this>): i64 {
       this.count += 1;
       return this.count;
     }
