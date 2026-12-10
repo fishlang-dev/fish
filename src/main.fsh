@@ -119,13 +119,15 @@ export type Panic = "unwind" | "abort";
 const HINTED = new Atomic(false);
 // Whether errors and warnings print as GitHub Actions annotations, as `--error-format github` asks.
 const GITHUB = new Atomic(false);
+// Whether a build shows the errors that follow from others, as `--all-errors` asks.
+const ALL_ERRORS = new Atomic(false);
 
 // `formatError` for stderr, painted on a terminal unless NO_COLOR is set, or whenever FORCE_COLOR is.
 // The first error a run shows ends with a line naming `fishc explain` for its code, apart from the
 // message so nothing matching messages sees it.
 function painted(e: Ref<CompileError>, path: string, program: string, kind = "error"): string {
   if (GITHUB.load()) return githubAnnotations(e, path, program, kind);
-  const shown = formatError(e, path, program, kind, colourOn());
+  const shown = formatError(e, path, program, kind, colourOn(), ALL_ERRORS.load());
   return kind !== "error" || HINTED.exchange(true) ? shown : `${shown}${explainHint(e)}`;
 }
 
@@ -4694,6 +4696,7 @@ async function main(): Promise<void> {
           timings: { type: "boolean" },
           "timings-json": { type: "string" },
           "error-format": { type: "string" },
+          "all-errors": { type: "boolean" },
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
@@ -4802,6 +4805,10 @@ async function main(): Promise<void> {
     if (command !== "build") fail(`fishc: '--error-format' chooses how a build prints its errors; 'fishc ${command ?? ""}' takes no '--error-format'`);
     if (errorFormat !== "human" && errorFormat !== "github") fail(`fishc build: '--error-format' takes human or github, not '${errorFormat!}'`);
     GITHUB.store(errorFormat === "github");
+  }
+  if (values["all-errors"] === true) {
+    if (command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--all-errors' shows every error a build, check or run found; 'fishc ${command ?? ""}' takes no '--all-errors'`);
+    ALL_ERRORS.store(true);
   }
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1) fail("usage: fishc native-object -o <out.o> < <unit.ll>");

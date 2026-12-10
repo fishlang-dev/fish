@@ -115,6 +115,9 @@ export class CompileError extends Error {
   // after the message as `, found <token>`; empty for any other error.
   found: string = "";
   foundArgs: string[] = [];
+  // For an error reported only because another failed first, that error, also its last note. A
+  // group shows such errors only when `--all-errors` asks.
+  causedBy: Note | undefined = undefined;
 
   constructor(code: string, message: string, start: usize, end: usize = start + 1, note?: Note) {
     super(message);
@@ -138,6 +141,7 @@ export class CompileError extends Error {
     out.args = [...this.args];
     out.found = this.found;
     out.foundArgs = [...this.foundArgs];
+    if (this.causedBy !== undefined) out.causedBy = copyNote(this.causedBy!);
     return out;
   }
 }
@@ -300,15 +304,21 @@ export class Lines {
 // Renders `file:line:col: error[E0201]: msg`, or another `kind` than `error`, followed by the
 // source line with a caret underline, then the same for each of its notes. Only errors and warnings show
 // the code: lint findings render through here under their rule's name. A group renders each
-// error, a blank line apart, then a line counting them, as Rust's does. With `colour`, the
-// location, label, message and caret line are painted for a terminal, as rustc paints them.
-export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false): string {
+// error, a blank line apart, then a line counting them, as Rust's does. Errors with a cause are
+// folded into a line counting them unless `all` asks for them. With `colour`, the location,
+// label, message and caret line are painted for a terminal, as rustc paints them.
+export function formatError(e: Ref<CompileError>, path: string, program: string, kind = "error", colour = false, all = false): string {
   let lines = new Lines();
   if (e.errors.length > 1) {
-    const summary = `${paint("error", RED, colour)}${paint(`: could not compile due to ${e.errors.length} previous errors`, BOLD, colour)}`;
+    let caused: usize = 0;
+    for (const x of e.errors) if (x.causedBy !== undefined) caused++;
+    // Errors are never all folded away.
+    const folded = all || caused === e.errors.length ? 0 : caused;
+    const shown = e.errors.length - folded;
     let out: string[] = [];
-    for (const x of e.errors) out.push(rendered(x, e, path, program, kind, colour, lines));
-    out.push(summary);
+    for (const x of e.errors) if (folded === 0 || x.causedBy === undefined) out.push(rendered(x, e, path, program, kind, colour, lines));
+    if (folded > 0) out.push(`${paint("note", BOLD, colour)}: ${folded === 1 ? message("diag.foldedOne", []) : message("diag.folded", [`${folded}`])}`);
+    if (shown > 1) out.push(`${paint("error", RED, colour)}${paint(`: could not compile due to ${shown} previous errors`, BOLD, colour)}`);
     return out.join("\n\n");
   }
   return rendered(e, e, path, program, kind, colour, lines);

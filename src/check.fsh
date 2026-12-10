@@ -3,7 +3,7 @@ import { didYouMean } from "./suggest.fsh";
 import { cloneBody, cloneSignature, declareClass, inherited, inheritedId, instanceCopy, instantiated, isLifetime, shownName, staticBlockConst, staticBlocks } from "./classes.fsh";
 import { crossingOf, rustClassOf } from "./rust.fsh";
 import { fileEnd, fileStart, newDeclarations, newTables, timingEnd, tookNotes, timingStart, type Compilation, type Declarations, type Tables, type Value } from "./compilation.fsh";
-import { catalogued, copyNames, copyNotes, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
+import { catalogued, copyNames, copyNote, copyNotes, CompileError, compileErrors, named, noted, withFixes, type Fix } from "./diag.fsh";
 import { taint } from "./taint.fsh";
 import { refuseUnstable, warnings } from "./warnings.fsh";
 import { checkNoPanic } from "./nopanic.fsh";
@@ -163,6 +163,11 @@ function hasOwnTypeParams(f: Ref<Body>): boolean {
 }
 
 // Whether two errors are the same one: a build reports an error once for its place and message.
+// Source order of errors, by where each starts and then ends.
+function bySpan(a: Ref<CompileError>, b: Ref<CompileError>): i64 {
+  return a.start !== b.start ? (a.start < b.start ? -1 : 1) : a.end < b.end ? -1 : a.end > b.end ? 1 : 0;
+}
+
 function sameError(a: Ref<CompileError>, b: Ref<CompileError>): boolean {
   return a.code === b.code && a.start === b.start && a.end === b.end && a.message === b.message;
 }
@@ -1627,13 +1632,18 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     this.errors.push(e);
   }
 
-  // A callee only accounts for a `try` when its failure is reported itself: a recursive function's
-  // failure may be that very `try`'s.
-  private followsOn(e: Ref<CompileError>): boolean {
+  // The error `e` is reported only because of: a class's refused `implements` claim, which a use
+  // repeats, or the failure of a function a `try` calls, which left its throws unknown. A callee
+  // only accounts for a `try` when its failure is reported itself: a recursive function's failure
+  // may be that very `try`'s.
+  private causeOf(e: Ref<CompileError>): CompileError | undefined {
     let claimed = false;
     for (const x of this.claimErrors) if (sameError(x, e)) claimed = true;
     if (!claimed) {
-      for (const r of this.refused) if (e.message.includes(`'${r.type}'`) && e.message.includes(`'${r.trait}'`) && e.message.includes(r.reason)) return true;
+      for (const r of this.refused) {
+        if (!e.message.includes(`'${r.type}'`) || !e.message.includes(`'${r.trait}'`) || !e.message.includes(r.reason)) continue;
+        for (const x of this.claimErrors) if (x.message.includes(`'${r.trait}'`) && x.message.includes(r.reason)) return x.clone();
+      }
     }
     for (const [x, callees] of this.tryCallees) {
       if (!sameError(x, e)) continue;
@@ -1642,29 +1652,35 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
         if (failure === undefined || this.tables.arenas.bodyOf(b).throws !== undefined) continue;
         let tried = false;
         for (const [y] of this.tryCallees) if (sameError(y, failure)) tried = true;
-        if (!tried) return true;
+        if (!tried) return failure.clone();
       }
-      return false;
+      return undefined;
     }
-    return false;
+    return undefined;
   }
 
+  // Reports the errors checking found: those with a cause after the rest, each pointing at its cause.
   /** @throws {CompileError} */
   stopOnErrors(this: Mut<this>): void {
-    let held: CompileError[] = [];
-    let rest: CompileError[] = [];
+    let roots: CompileError[] = [];
+    let caused: CompileError[] = [];
     while (this.errors.length > 0) {
-      const e = this.errors.shift()!;
-      if (this.followsOn(e)) rest.push(e);
-      else held.push(e);
+      let e = this.errors.shift()!;
+      const cause = this.causeOf(e);
+      if (cause === undefined) {
+        roots.push(e);
+        continue;
+      }
+      const note = noted("diag.followsFrom", [cause.message], cause.start, cause.end);
+      e.notes.push(copyNote(note));
+      e.causedBy = note;
+      caused.push(e);
     }
-    // Errors are never all held back, or a program that failed would build.
-    let reported = held.length > 0 ? held : rest;
-    if (reported.length === 1) throw reported.shift()!;
-    if (reported.length > 1) {
-      reported.sort((a, b) => (a.start !== b.start ? (a.start < b.start ? -1 : 1) : a.end < b.end ? -1 : a.end > b.end ? 1 : 0));
-      throw compileErrors(reported);
-    }
+    roots.sort(bySpan);
+    caused.sort(bySpan);
+    while (caused.length > 0) roots.push(caused.shift()!);
+    if (roots.length === 1) throw roots.shift()!;
+    if (roots.length > 1) throw compileErrors(roots);
   }
 
   // The error a body's check failed with, when it did.
