@@ -1,5 +1,6 @@
-// What the language server reads from a check to answer hover, definition and references: each
-// expression's type, and the declaration each name use, call, member read and import names.
+// What the language server reads from a check to answer hover, definition, references and the call
+// hierarchy: each expression's type, the declaration each name use, call, member read and import
+// names, and the calls between the program's functions.
 // Offsets are the program's as its text reads now: a kept check's spans are mapped through its
 // sources' moves, so an edited body's spilled spans land where the body is written now.
 import type { Arenas, BodyId, ClassId, InstanceId, ClassInfo } from "./arenas.fsh";
@@ -11,6 +12,7 @@ import type { AnyNode } from "./walk.fsh";
 import type { Expr, Stmt } from "./parser.fsh";
 import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { builtinMembers } from "./context.fsh";
+import { STD_BASE } from "./std.fsh";
 
 // A declaration, by where its name is written.
 export type Declared = { start: usize; end: usize };
@@ -18,6 +20,11 @@ export type Declared = { start: usize; end: usize };
 export type Use = { start: usize; end: usize; decl: Declared };
 // An expression and its type; `name` is set when the expression is a name or a member read.
 export type Typed = { start: usize; end: usize; type: Type; name?: string };
+// A named function as the call hierarchy shows it: its name, its LSP symbol kind (12 a function, 6 a
+// method, 9 a constructor), where its name is written and its whole span.
+export type Fn = { name: string; kind: usize; decl: Declared; span: Declared };
+// A call from one function to another, each by where its name starts, and where the callee is named.
+export type Call = { caller: usize; callee: usize; at: Declared };
 
 export class Index {
   typed: Typed[];
@@ -26,12 +33,17 @@ export class Index {
   decls: Map<usize, Declared>;
   // The program's files as they read now, which locate this index's offsets with no moves to apply.
   files: Source[];
+  // The program's own functions by where their names start, and the calls between them.
+  fns: Map<usize, Fn>;
+  calls: Call[];
 
   constructor(checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>) {
     this.typed = [];
     this.uses = [];
     this.decls = new Map<usize, Declared>();
     this.files = [];
+    this.fns = new Map<usize, Fn>();
+    this.calls = [];
     for (const f of sources) this.files.push({ base: f.base, src: f.src, file: f.file });
     this.read(checked, modules, sources);
   }
@@ -68,6 +80,7 @@ export class Index {
     let seen = new Set<string>();
     for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
       const instance = arenas.instanceOf(i as InstanceId);
+      const caller = callerOf(arenas, instance.body, modules, sources);
       for (const [e, t] of instance.types.entries()) this.statics(seen, checked, modules, sources, e, t);
       for (const [node, local] of instance.locals.entries()) {
         if (checked.tables.declarations.has(node.id)) continue;
@@ -78,13 +91,17 @@ export class Index {
         const target = targetOf(arenas, called, modules, sources);
         if (target === undefined) continue;
         const at = siteCallee(modules, sources, site, target!.name);
-        if (at !== undefined) this.use(seen, at!, target!.decl);
+        if (at === undefined) continue;
+        this.call(seen, caller, target!, at!.clone());
+        this.use(seen, at!, target!.decl);
       }
       for (const [e, called] of instance.setters.entries()) {
         const target = targetOf(arenas, called, modules, sources);
         if (target === undefined) continue;
         const at = calleeOf(modules, sources, e, target!.name);
-        if (at !== undefined) this.use(seen, at!, target!.decl);
+        if (at === undefined) continue;
+        this.call(seen, caller, target!, at!.clone());
+        this.use(seen, at!, target!.decl);
       }
       for (const [e] of instance.types.entries()) {
         if (e.kind !== "member" || e.object === undefined || e.name === undefined || instance.calls.getById(e.id) !== undefined) continue;
@@ -131,6 +148,17 @@ export class Index {
     seen.add(key);
     this.decls.set(decl.start, { start: decl.start, end: decl.end });
     this.uses.push({ start: at.start, end: at.end, decl });
+  }
+
+  // A call between two of the program's own functions, once however many instances of either make it.
+  call(this: Mut<this>, seen: Mut<Set<string>>, caller: Ref<Fn | undefined>, callee: Ref<Fn>, at: Declared) {
+    if (caller === undefined || caller!.decl.start >= STD_BASE || callee.decl.start >= STD_BASE) return;
+    const key = `call:${caller!.decl.start}:${callee.decl.start}:${at.start}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (!this.fns.has(caller!.decl.start)) this.fns.set(caller!.decl.start, caller!.clone());
+    if (!this.fns.has(callee.decl.start)) this.fns.set(callee.decl.start, callee.clone());
+    this.calls.push({ caller: caller!.decl.start, callee: callee.decl.start, at });
   }
 
   // An import's module string names the file it loads, and each name it imports that file's
@@ -227,6 +255,32 @@ export class Index {
     return undefined;
   }
 
+  // The function whose name is written at `offset`, or which the name there calls.
+  fnAt(offset: usize): Fn | undefined {
+    for (const f of this.fns.values()) if (f.decl.start <= offset && offset <= f.decl.end) return f.clone();
+    const decl = this.declAt(offset);
+    return decl === undefined ? undefined : this.fns.get(decl!.start)?.clone();
+  }
+
+  // The functions calling the one named at `start`, when `incoming`, or those it calls, each with
+  // where the calls name the callee, in the order they were found.
+  callsOf(start: usize, incoming: boolean): { fn: Fn; at: Declared[] }[] {
+    let out: { fn: Fn; at: Declared[] }[] = [];
+    let place = new Map<usize, usize>();
+    for (const c of this.calls) {
+      if ((incoming ? c.callee : c.caller) !== start) continue;
+      const other = incoming ? c.caller : c.callee;
+      const fn = this.fns.get(other);
+      if (fn === undefined) continue;
+      const i = place.get(other);
+      if (i === undefined) {
+        place.set(other, out.length);
+        out.push({ fn: fn!.clone(), at: [{ start: c.at.start, end: c.at.end }] });
+      } else out[i!]!.at.push({ start: c.at.start, end: c.at.end });
+    }
+    return out;
+  }
+
   // Every place naming `decl`.
   usesOf(decl: Ref<Declared>): Declared[] {
     let out: Declared[] = [];
@@ -243,16 +297,30 @@ function memberName(name: string): string {
   return last;
 }
 
-// The body an instance runs, by the member it copies when it is a copy, and its declared name;
-// undefined for a closure, whose calls are calls of the local holding it, which `locals` covers.
-function targetOf(arenas: Ref<Arenas>, called: InstanceId, modules: Ref<Module[]>, sources: Ref<Source[]>): { name: string; decl: Declared } | undefined {
-  let bodyId = arenas.instanceOf(called).body;
+// The body an instance runs, by the member it copies when it is a copy, as a function; undefined
+// for a closure, whose calls are calls of the local holding it, which `locals` covers.
+function targetOf(arenas: Ref<Arenas>, called: InstanceId, modules: Ref<Module[]>, sources: Ref<Source[]>): Fn | undefined {
+  return fnOf(arenas, arenas.instanceOf(called).body, modules, sources);
+}
+
+// The function whose code a body is: a closure's calls are the function's it is written in.
+function callerOf(arenas: Ref<Arenas>, id: BodyId, modules: Ref<Module[]>, sources: Ref<Source[]>): Fn | undefined {
+  let at = id;
+  while (arenas.bodyOf(at).closure !== undefined) at = arenas.instanceOf(arenas.bodyOf(at).closure!.parent).body;
+  return fnOf(arenas, at, modules, sources);
+}
+
+// A body as a function, by the member it copies when it is a copy, so a generic's instances and a
+// template's copies are one function; undefined for a closure.
+function fnOf(arenas: Ref<Arenas>, id: BodyId, modules: Ref<Module[]>, sources: Ref<Source[]>): Fn | undefined {
+  let bodyId = id;
   const copied = arenas.bodyOf(bodyId).copyOf;
   if (copied !== undefined) bodyId = copied!;
   const body = arenas.bodyOf(bodyId);
   if (body.closure !== undefined) return undefined;
   const name = memberName(body.name);
-  return { name, decl: named(modules, sources, body.start, body.end, name) };
+  const kind: usize = body.self?.constructor === true ? 9 : body.owner !== undefined ? 6 : 12;
+  return { name, kind, decl: named(modules, sources, body.start, body.end, name), span: { start: here(sources, body.start), end: here(sources, body.end) } };
 }
 
 // Where a call, `new` or accessor read the calls table keeps names what it runs.
