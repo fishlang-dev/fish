@@ -7,6 +7,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
+import { actorClasses } from "./actors.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
 import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern, type PropertyName, type Span, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
@@ -227,13 +228,13 @@ export class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary` or `@component.export` or
+// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@actor`, `@binary` or `@component.export` or
 // `.import`, which the compiler gives
 // unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
   if (componentMark(d) !== undefined) return !macros.has("component");
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
-  return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
+  return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident") || callee.name === "actor") && !macros.has(callee.name);
 }
 
 // `@derive(Eq, Json)`: a mark on the class or enum that `===` and `JSON` read, and on a class
@@ -246,6 +247,8 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (mark === "import") return componentImport(compilation, d, exported, pending, file);
   if (at.kind === "ident" && at.name === "c") return cStruct(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
+  const named: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  if (named.kind === "ident" && named.name === "actor") return actor(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
   if (callee.kind === "ident" && callee.name === "binary") return binaryField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
@@ -370,6 +373,21 @@ function durable(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const start = decl.start;
   const end = decl.end;
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// `@actor`: a class whose calls run one at a time on a task of its own, lowered in `src/actors.fsh`
+// into its state and the handle callers hold.
+/** @throws {CompileError | Error} */
+function actor(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own") throw catalogued("E1104", "macros.actorTarget", [], at.start, at.end);
+  let out = actorClasses(compilation, d, at);
+  if (!exported) return out;
+  const handle = out.pop()!;
+  const start = handle.start;
+  const end = handle.end;
+  out.push({ id: nextId(compilation.ids), kind: "export", body: handle, start, end });
+  return out;
 }
 
 // `@binary(...)` on a field of a class deriving Binary: the field's byte order and length prefixes,
@@ -798,7 +816,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
   if (callee.kind !== "ident") throw catalogued("E1104", "macros.decoratorName", [], d.start, d.end);
   const macro = macros.get(callee.name);
   if (macro === undefined) {
-    const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "blocking", "noPanic", "probe"]));
+    const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "actor", "blocking", "noPanic", "probe"]));
     throw hint !== "" ? catalogued("E1104", "macros.notMacroHint", [written(callee.name), hint], callee.start, callee.end) : catalogued("E1104", "macros.notMacro", [written(callee.name)], callee.start, callee.end);
   }
   return macro;
