@@ -3,7 +3,7 @@
 // loads, with the refusals a package gets.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { browserBundle, bundle } from "../../src/bundle.fsh";
+import { browserBundle, bundle, bundleKept, npmPartsIn, NPM_MARK, type NpmPart } from "../../src/bundle.fsh";
 import { eraseTypes } from "../../src/erase.fsh";
 import { scanJs } from "../../src/jsimports.fsh";
 import { resolveJs } from "../../src/noderesolve.fsh";
@@ -235,4 +235,53 @@ test("a frontend importing one of Node's own modules is refused", () => {
   const dir = project([["web/main.ts", `import { readFileSync } from "node:fs";\n`]]);
   same(browserFiles(dir), "refused: 'main.ts' imports 'node:fs', one of Node's own modules, which a browser doesn't have; use a package written for the browser, or move that code to the server", "the refusal");
   removed(dir);
+});
+
+// The npm packages the bundle of `specifiers` from `dir` kept, as `name@version direct -> deps`.
+function kept(dir: string, specifiers: string[]): string[] {
+  let packages: { specifier: string; dir: string; at: { start: usize; end: usize } }[] = [];
+  for (const specifier of specifiers) packages.push({ specifier, dir, at: { start: AT.start, end: AT.end } });
+  let used: usize[] = [];
+  for (let i: usize = 0; i < packages.length; i++) used.push(i);
+  try {
+    return bundleKept(packages, used).npm.map((p) => `${p.name}@${p.version}${p.direct ? " direct" : ""} -> ${p.dependsOn.join(",")}`);
+  } catch (e) {
+    return [`refused: ${e.message}`];
+  }
+}
+
+function keptHashes(dir: string, specifier: string): string[] {
+  let packages = [{ specifier, dir, at: { start: AT.start, end: AT.end } }];
+  let used: usize[] = [0];
+  try {
+    return bundleKept(packages, used).npm.map((p) => p.sha256);
+  } catch (e) {
+    return [`refused: ${e.message}`];
+  }
+}
+
+test("a bundle names the npm packages it kept, with what imports what, and not those it left out", () => {
+  const dir = project([
+    ["node_modules/app-lib/package.json", `{"name":"app-lib","version":"2.1.0","main":"index.js"}`],
+    ["node_modules/app-lib/index.js", `exports.x = require("@scope/dep").y;\n`],
+    ["node_modules/app-lib/unused.js", `exports.never = 1;\n`],
+    ["node_modules/@scope/dep/package.json", `{"name":"@scope/dep","version":"1.0.3","main":"main.js"}`],
+    ["node_modules/@scope/dep/main.js", `exports.y = 1;\n`],
+    ["node_modules/declared-only/package.json", `{"name":"declared-only","version":"9.9.9"}`],
+    ["node_modules/declared-only/index.js", ""],
+  ]);
+  same(kept(dir, ["app-lib"]).join("\n"), "@scope/dep@1.0.3 -> \napp-lib@2.1.0 direct -> @scope/dep@1.0.3", "the kept packages");
+  const before = keptHashes(dir, "app-lib");
+  writeFileSync(join(dir, "node_modules/app-lib/unused.js"), "exports.never = 2;\n");
+  same(keptHashes(dir, "app-lib").join(","), before.join(","), "a file the bundle left out doesn't change the hash");
+  writeFileSync(join(dir, "node_modules/@scope/dep/main.js"), "exports.y = 2;\n");
+  assert(keptHashes(dir, "app-lib")[0] !== before[0], "a kept file's change changes its package's hash");
+  removed(dir);
+});
+
+test("the kept packages read back from the IR lines that carry them, each once", () => {
+  const part: NpmPart = { name: "a", version: "1.0.0", sha256: "ff", direct: true, dependsOn: [] };
+  const line = `${NPM_MARK}${JSON.stringify(part)}`;
+  const parts = npmPartsIn([line, "; other", line, `${NPM_MARK}not json`]);
+  same(parts.map((p) => `${p.name}@${p.version} ${p.sha256}`).join(","), "a@1.0.0 ff", "the parts");
 });

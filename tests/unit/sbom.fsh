@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { cycloneDx, timestampOf, type Part } from "../../src/sbom.fsh";
+import { cycloneDx, npmPurl, timestampOf, withNpm, type Part } from "../../src/sbom.fsh";
 import { checksumOf } from "../../src/dependencies.fsh";
 import { VERSION } from "../../src/commands.fsh";
 import { fishcPath, removed, same, scratch, text } from "./support.fsh";
@@ -46,6 +46,19 @@ test("a bill names the application, then each library, with hashes, sources and 
     "the bill",
   );
   assert(cycloneDx(parts, "2020-01-01T00:00:00.000Z").includes(`"metadata":{"timestamp":"2020-01-01T00:00:00.000Z","tools"`), "the timestamp");
+});
+
+test("npm packages a bundle kept are libraries with package URLs, the direct ones the application's", () => {
+  same(npmPurl("@scope/dep", "1.0.3"), "pkg:npm/%40scope/dep@1.0.3", "a scoped purl");
+  let parts: Part[] = [{ ref: "app", name: "app", version: undefined, sha256: "aa", source: undefined, dependsOn: [] }];
+  withNpm(parts, [
+    { name: "@scope/dep", version: "1.0.3", sha256: "cc", direct: false, dependsOn: [] },
+    { name: "lib", version: "2.1.0", sha256: "dd", direct: true, dependsOn: ["@scope/dep@1.0.3"] },
+  ]);
+  const bill = cycloneDx(parts, undefined);
+  assert(bill.includes(`{"type":"library","bom-ref":"pkg:npm/lib@2.1.0","name":"lib","version":"2.1.0","purl":"pkg:npm/lib@2.1.0","hashes":[{"alg":"SHA-256","content":"dd"}],"properties":[{"name":"fish:source","value":"npm"}]}`), `the library: ${bill}`);
+  assert(bill.includes(`{"ref":"app","dependsOn":["pkg:npm/lib@2.1.0"]}`), `the application's dependencies: ${bill}`);
+  assert(bill.includes(`{"ref":"pkg:npm/lib@2.1.0","dependsOn":["pkg:npm/%40scope/dep@1.0.3"]}`), `the package's dependencies: ${bill}`);
 });
 
 test("SOURCE_DATE_EPOCH stamps the bill, and a value that isn't seconds is refused", () => {

@@ -117,7 +117,7 @@ export function readCheck(path: string, key: string): { envelope: Envelope; stat
 // every input only ever matches an unchanged program, whose output is all a build needs.
 export type Output = { units: Unit[]; program: string; marks: string; names: string; warnings: CompileError[] };
 
-const OUTPUT_FORMAT: usize = 3;
+const OUTPUT_FORMAT: usize = 4;
 const OUTPUT_MAGIC = "fshout";
 
 // The key of a build's output: its check's key and every flag that changes the IR, the split or the
