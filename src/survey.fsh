@@ -85,7 +85,6 @@ const RULES: Rule[] = [
   { id: "declarators", action: "guided", title: "a let with neither a type nor a value: write its type, as in 'let x: string', since Fish doesn't work it out from later assignments" },
   { id: "tuples", action: "unsupported", title: "a rest element beside optional elements in a tuple type" },
   { id: "spread", action: "guided", title: "spread arguments: Fish spreads an array argument only into a rest parameter, push, unshift, Math.max, Math.min and console's prints, or a tuple held in a variable into any parameters" },
-  { id: "collections", action: "unsupported", title: "WeakMap and WeakSet", feature: "WeakMap and WeakSet over Rc" },
   { id: "forAwaitArrays", action: "guided", title: "for await over an array of promises: Fish loops with for await over an async generator or a Channel, so await Promise.all(...) and loop over its result with for...of" },
   { id: "dynamicRegex", action: "reject", title: "regexes built while the program runs: Fish compiles every regex while compiling" },
   { id: "regexStrings", action: "guided", title: "match, matchAll and search given a string, and next() on matchAll: Fish takes a regex literal there, and matchAll gives an array" },
@@ -716,7 +715,6 @@ function exprRules(e: Ref<Expr>, s: Mut<Scan>) {
   else if (e.kind === "new") {
     const args: Ref<Expr[] | undefined> = e.args;
     if (args !== undefined) for (const a of args) if (a.kind === "spread") s.spreads.push({ at: a.start, name: identName(a.value) });
-    if (named(e.callee, "WeakMap") || named(e.callee, "WeakSet")) note(s, "collections", e.start);
     if (named(e.callee, "RegExp") && args !== undefined && !args.every(literalString)) note(s, "dynamicRegex", e.start);
   } else if (e.kind === "member") memberRules(e, s);
   else if (e.kind === "unary") {
@@ -917,7 +915,6 @@ function typeRules(t: Ref<TypeNode>, s: Mut<Scan>) {
   switch (t.kind) {
     case "ref":
       if (t.name === "null" || t.name === "undefined") note(s, "A2", t.start);
-      if (t.name === "WeakMap" || t.name === "WeakSet") note(s, "collections", t.start);
       break;
     case "tuple":
       if (restMidway(t.elements)) note(s, "tuples", t.start);

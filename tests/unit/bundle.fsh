@@ -3,7 +3,7 @@
 // loads, with the refusals a package gets.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { bundle } from "../../src/bundle.fsh";
+import { browserBundle, bundle } from "../../src/bundle.fsh";
 import { eraseTypes } from "../../src/erase.fsh";
 import { scanJs } from "../../src/jsimports.fsh";
 import { resolveJs } from "../../src/noderesolve.fsh";
@@ -201,5 +201,38 @@ test("a package needing a Node built-in, directly or through another, or with no
   same(bundled(dir, ["bunny"]), "refused: 'bunny' needs Bun's own 'bun:sqlite' module, which a package's JS can't use in Fish yet", "Bun's");
   same(bundled(dir, ["typesonly"]), "refused: 'typesonly' has no JS Fish could bundle: its package.json gives no 'main', and it has no index.js", "no JS");
   assert(bundled(dir, ["broken"]).startsWith("refused: 'broken' has no JS Fish could bundle: './gone.js', imported by 'node_modules/broken/i.js', can't be found"), "a missing import");
+  removed(dir);
+});
+
+// A frontend's files as the browser bundle gives them, `path:` then the source, or the refusal.
+function browserFiles(dir: string): string {
+  try {
+    return browserBundle(join(dir, "web", "main.ts"), "web/main.ts", { start: 0, end: 0 }).files.map(([path, source]) => `${path}:\n${source}`).join("");
+  } catch (e) {
+    return `refused: ${e.message}`;
+  }
+}
+
+test("a frontend bundles as native ES modules, each import rewritten to its module's URL, under the browser conditions", () => {
+  const dir = project([
+    ["web/main.ts", `import { a } from "./a.ts";\nimport kit from 'kit';\nconst n: number = a + kit.v;\nexport const later = () => import("./a.ts");\n`],
+    ["web/a.ts", `export const a: number = 1;\n`],
+    ["node_modules/kit/package.json", `{"name":"kit","exports":{"node":"./node.js","browser":"./browser.js"}}`],
+    ["node_modules/kit/browser.js", `module.exports = { v: 2 };\n`],
+    ["node_modules/kit/node.js", `module.exports = { v: 3 };\n`],
+  ]);
+  const files = browserFiles(dir);
+  assert(files.startsWith(`main.js:\nimport "./_fish/globals.js";\nimport { a } from "./_fish/1.js";\nimport kit from "./_fish/2.js";\n`), `the entry: ${files}`);
+  assert(files.includes(`import("./_fish/1.js")`), `a dynamic import: ${files}`);
+  assert(files.includes(`_fish/1.js:\nexport const a`), `the module: ${files}`);
+  assert(files.includes(`_fish/2.js:\nimport { load } from "./cjs.js";`), `the facade: ${files}`);
+  assert(files.includes("browser.js") && !files.includes("node.js"), `the browser condition: ${files}`);
+  assert(files.includes(`_fish/globals.js:\nglobalThis.process ??= { env: { NODE_ENV: "production" } };`), `the globals: ${files}`);
+  removed(dir);
+});
+
+test("a frontend importing one of Node's own modules is refused", () => {
+  const dir = project([["web/main.ts", `import { readFileSync } from "node:fs";\n`]]);
+  same(browserFiles(dir), "refused: 'main.ts' imports 'node:fs', one of Node's own modules, which a browser doesn't have; use a package written for the browser, or move that code to the server", "the refusal");
   removed(dir);
 });

@@ -107,6 +107,7 @@ import { dialectOf, PULL_PROGRAM, tableTypes, type DbColumn, type Dialect } from
 import { buildSiteOnce, notSite, watchSite } from "./site.fsh";
 import { type Kept } from "./incremental.fsh";
 import { checkedProgram, checkedSource, Queries, type Prepared } from "./queries.fsh";
+import { portableErrors } from "./portable.fsh";
 import { astDump, typesDump } from "./dumps.fsh";
 import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
@@ -242,6 +243,18 @@ function checkedFile(session: Session, file: string): { warnings: CompileError[]
   const kept = queries.checkedPrepared(prepared);
   let { checked } = kept;
   return { warnings: checked.warnings, session: checked.tables.session };
+}
+
+// `fishc check --portable`: prints each form in the program's own files that Bun can't run, and
+// whether there were none.
+/** @throws {CompileError | IoError} */
+function portableReported(entry: string): boolean {
+  let clean = true;
+  for (const f of portableErrors(entry)) {
+    for (const e of f.errors) console.error(painted(e, relative(process.cwd(), f.file), f.src));
+    if (f.errors.length > 0) clean = false;
+  }
+  return clean;
 }
 
 // The program checked and turned into IR, timed as the codegen stage, its packages bundled in and,
@@ -4893,6 +4906,7 @@ async function main(): Promise<void> {
           "timings-json": { type: "string" },
           "error-format": { type: "string" },
           "all-errors": { type: "boolean" },
+          portable: { type: "boolean" },
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
@@ -5006,6 +5020,7 @@ async function main(): Promise<void> {
     if (command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--all-errors' shows every error a build, check or run found; 'fishc ${command ?? ""}' takes no '--all-errors'`);
     ALL_ERRORS.store(true);
   }
+  if (values.portable === true && command !== "check") fail(`fishc ${command ?? ""}: '--portable' checks that a package runs under Bun as well as natively; run it as 'fishc check --portable'`);
   if (command === "native-object") {
     if (values.out === undefined || positionals.length !== 1) fail("usage: fishc native-object -o <out.o> < <unit.ll>");
     writeFileSync(values.out!, objectOf(readFileSync(0)));
@@ -5836,6 +5851,7 @@ async function main(): Promise<void> {
       const made = checkedFile(plain(sessionFor()), target);
       reportTimings(made.session, FRONT_END, start);
       for (const w of made.warnings) console.error(painted(w, target, readFileSync(target, "utf8"), "warning"));
+      if (values.portable === true && !portableReported(target)) process.exit(1);
     } catch (e) {
       if (e instanceof CompileError) console.error(painted(e, target, readFileSync(target, "utf8")));
       else console.error((e as { message: string }).message);

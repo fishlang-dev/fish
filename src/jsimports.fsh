@@ -4,7 +4,8 @@
 
 // An import of another module. `names` are those a static import or re-export takes from it:
 // "default", "*" for its whole namespace, or an exported name.
-export type JsImport = { specifier: string; kind: "import" | "dynamic" | "require"; names: string[] };
+// `start` and `end` are the byte offsets of the specifier's string literal, quotes included.
+export type JsImport = { specifier: string; kind: "import" | "dynamic" | "require"; names: string[]; start: usize; end: usize };
 
 // `esm`: the file has a top-level import or export, or reads `import.meta`, as Node detects an
 // ES module. `exported` and `reexported` are a CommonJS file's names and the modules it exports
@@ -12,8 +13,9 @@ export type JsImport = { specifier: string; kind: "import" | "dynamic" | "requir
 export type JsScan = { imports: JsImport[]; esm: boolean; exported: string[]; reexported: string[] };
 
 // A token: an identifier or keyword, a string's value, a punctuator, or anything else (numbers,
-// regexes and template pieces). `top` marks one outside every brace.
-type Tok = { kind: "ident" | "string" | "punct" | "other"; text: string; top: boolean };
+// regexes and template pieces). `top` marks one outside every brace; `start` and `end` are its
+// byte offsets.
+type Tok = { kind: "ident" | "string" | "punct" | "other"; text: string; top: boolean; start: usize; end: usize };
 
 // The punctuators the scan tells apart, longest first; any other character is one of its own.
 const PUNCT = ["...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "**", "<<", ">>"];
@@ -49,9 +51,10 @@ function tokens(bytes: Ref<u8[]>): Tok[] {
     if (resumeTemplate) {
       resumeTemplate = false;
       const [end, more] = templateEnd(bytes, i);
+      const resumed = i;
       i = end;
       if (more) braces.push("template");
-      out.push({ kind: "other", text: "`", top: braces.length === 0 });
+      out.push({ kind: "other", text: "`", top: braces.length === 0, start: resumed, end });
       continue;
     }
     const c = bytes[i]!;
@@ -75,35 +78,36 @@ function tokens(bytes: Ref<u8[]>): Tok[] {
       continue;
     }
     const top = braces.length === 0;
+    const from = i;
     if (c === 34 || c === 39) {
       const start = i + 1;
       i++;
       while (i < n && bytes[i]! !== c && bytes[i]! !== 10) i += bytes[i]! === 92 ? 2 : 1;
-      out.push({ kind: "string", text: unescaped(decoder.decode(bytes.slice(start as i64, (i < n ? i : n) as i64))), top });
       i++;
+      out.push({ kind: "string", text: unescaped(decoder.decode(bytes.slice(start as i64, (i - 1 < n ? i - 1 : n) as i64))), top, start: from, end: i < n ? i : n });
       continue;
     }
     if (c === 96) {
       const [end, more] = templateEnd(bytes, i + 1);
       i = end;
       if (more) braces.push("template");
-      out.push({ kind: "other", text: "`", top });
+      out.push({ kind: "other", text: "`", top, start: from, end: i });
       continue;
     }
     if (identByte(c) && !(c >= 48 && c <= 57)) {
       const start = i;
       while (i < n && identByte(bytes[i]!)) i++;
-      out.push({ kind: "ident", text: decoder.decode(bytes.slice(start as i64, i as i64)), top });
+      out.push({ kind: "ident", text: decoder.decode(bytes.slice(start as i64, i as i64)), top, start, end: i });
       continue;
     }
     if ((c >= 48 && c <= 57) || (c === 46 && next >= 48 && next <= 57)) {
       while (i < n && (identByte(bytes[i]!) || bytes[i]! === 46 || ((bytes[i]! === 43 || bytes[i]! === 45) && (bytes[i - 1]! === 101 || bytes[i - 1]! === 69)))) i++;
-      out.push({ kind: "other", text: "0", top });
+      out.push({ kind: "other", text: "0", top, start: from, end: i });
       continue;
     }
     if (c === 47 && regexAllowed(out, closedCondition, closedBlock)) {
       i = regexEnd(bytes, i + 1);
-      out.push({ kind: "other", text: "/", top });
+      out.push({ kind: "other", text: "/", top, start: from, end: i });
       continue;
     }
     let p = String.fromCharCode(c as u16);
@@ -131,9 +135,9 @@ function tokens(bytes: Ref<u8[]>): Tok[] {
       }
       closedBlock = open !== "object";
     }
-    out.push({ kind: "punct", text: p, top: braces.length === 0 });
+    out.push({ kind: "punct", text: p, top: braces.length === 0, start: from, end: i });
   }
-  out.push({ kind: "other", text: "", top: true });
+  out.push({ kind: "other", text: "", top: true, start: n, end: n });
   return out;
 }
 
@@ -243,7 +247,7 @@ export function scanJs(src: string): JsScan {
     if (t.text === "import") {
       const next = tokAt(ts, i + 1);
       if (isPunct(next, "(")) {
-        if (tokAt(ts, i + 2).kind === "string" && (isPunct(tokAt(ts, i + 3), ")") || isPunct(tokAt(ts, i + 3), ","))) scan.imports.push({ specifier: tokAt(ts, i + 2).text, kind: "dynamic", names: [] });
+        if (tokAt(ts, i + 2).kind === "string" && (isPunct(tokAt(ts, i + 3), ")") || isPunct(tokAt(ts, i + 3), ","))) scan.imports.push({ specifier: tokAt(ts, i + 2).text, kind: "dynamic", names: [], start: tokAt(ts, i + 2).start, end: tokAt(ts, i + 2).end });
       } else if (isPunct(next, ".")) {
         if (isIdent(tokAt(ts, i + 2), "meta")) scan.esm = true;
       } else if (t.top) {
@@ -254,7 +258,7 @@ export function scanJs(src: string): JsScan {
       const next = tokAt(ts, i + 1);
       if (isPunct(next, "*") || isPunct(next, "{")) staticImport(ts, i + 1, false, scan);
     } else if (t.text === "require" && isPunct(tokAt(ts, i + 1), "(") && tokAt(ts, i + 2).kind === "string" && isPunct(tokAt(ts, i + 3), ")") && !(i > 0 && isIdent(ts[i - 1]!, "function"))) {
-      scan.imports.push({ specifier: tokAt(ts, i + 2).text, kind: "require", names: [] });
+      scan.imports.push({ specifier: tokAt(ts, i + 2).text, kind: "require", names: [], start: tokAt(ts, i + 2).start, end: tokAt(ts, i + 2).end });
     } else {
       commonJsExport(ts, i, scan);
     }
@@ -270,7 +274,7 @@ function staticImport(ts: Ref<Tok[]>, from: usize, importing: boolean, scan: Mut
   let k = from;
   if (importing && k < ts.length && ts[k]!.kind === "string") {
     scan.esm = true;
-    scan.imports.push({ specifier: ts[k]!.text, kind: "import", names });
+    scan.imports.push({ specifier: ts[k]!.text, kind: "import", names, start: ts[k]!.start, end: ts[k]!.end });
     return;
   }
   for (; k < ts.length; k++) {
@@ -284,7 +288,7 @@ function staticImport(ts: Ref<Tok[]>, from: usize, importing: boolean, scan: Mut
     else if (isPunct(t, "*")) names.push("*");
     else if (isIdent(t, "from") && k + 1 < ts.length && ts[k + 1]!.kind === "string") {
       scan.esm = true;
-      scan.imports.push({ specifier: ts[k + 1]!.text, kind: "import", names });
+      scan.imports.push({ specifier: ts[k + 1]!.text, kind: "import", names, start: ts[k + 1]!.start, end: ts[k + 1]!.end });
       return;
     } else if (t.kind === "ident" && importing && k === from) names.push("default");
     else if (isPunct(t, ";") || (t.kind !== "ident" && !isPunct(t, ","))) {

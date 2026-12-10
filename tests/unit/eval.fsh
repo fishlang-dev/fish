@@ -136,7 +136,7 @@ test("a failed assert in a config is a compile error at the assert", () => {
 
 test("a config without a default value, or a value TOML can't hold, is refused", () => {
   const cases: [string, string[], string][] = [
-    ["export const x = 1;\n", [], "error[E1123]"],
+    ["export const x = 1;\n", [], "error[E1124]"],
     ["export default function f(): i64 {\n  return 1;\n}\n", [], "prints a value"],
     ["export default [1, 2];\n", ["--format", "toml"], "a TOML document is a table"],
   ];

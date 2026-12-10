@@ -749,8 +749,8 @@ export class Expressions<C extends Context> implements Union<C> {
       this.value(e.args[0]!);
       return { type: "void", what: "'unixUnlink'" };
     }
-    // A Map key's hash, for std's ConcurrentMap to pick a shard by.
-    if (callee.kind === "ident" && callee.name === "__keyHash" && e.start >= STD_BASE && e.args.length === 1) {
+    // A Map key's hash, for std's ConcurrentMap to pick a shard by and std:collections' hash tries.
+    if (callee.kind === "ident" && callee.name === "__keyHash" && (e.start >= STD_BASE || stdModuleAt(this.ctx.tables().files, e.start) !== undefined) && e.args.length === 1) {
       this.value(e.args[0]!);
       return { type: "u64", what: "'__keyHash'" };
     }

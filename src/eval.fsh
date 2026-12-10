@@ -50,14 +50,14 @@ export function evaluate(session: Session, file: string, src: string, format: Fo
     throw e;
   }
   const at = defaultAt(loaded.modules[0]!.statements);
-  if (at === undefined) throw catalogued("E1123", "eval.noDefault", [file], 0, 0);
+  if (at === undefined) throw catalogued("E1124", "eval.noDefault", [file], 0, 0);
   const name = exportedName(loaded.links!, 0, "default");
   try {
     const checked = check(compilation, program, false, false, true);
     let id: InstanceId | undefined = undefined;
     for (const i of checked.instances) if (bodyOf(checked.tables.arenas, checked.tables.arenas.instanceOf(i)).name === `const ${name ?? ""}`) id = i;
     let host = new EvalHost(checked);
-    if (id === undefined) throw catalogued("E1123", "eval.notValue", [], at!.start, at!.end);
+    if (id === undefined) throw catalogued("E1124", "eval.notValue", [], at!.start, at!.end);
     const value = comptimeBody(host, id!);
     return written(dataOf(host.tables, value, at!), format, at!);
   } catch (e) {
@@ -89,7 +89,7 @@ export function dataOf(tables: Ref<Tables>, v: Ref<Value>, at: Ref<Span>): Data 
   if (typeof v === "string") return { kind: "string", value: `${v}` };
   if (typeof v === "bigint") return { kind: "number", text: v.toString(), float: false };
   if (typeof v === "number") {
-    if (v - v !== 0) throw catalogued("E1123", "eval.notFinite", [display(v, undefined)], at.start, at.end);
+    if (v - v !== 0) throw catalogued("E1124", "eval.notFinite", [display(v, undefined)], at.start, at.end);
     return { kind: "number", text: display(v, undefined), float: true };
   }
   if (isItems(v)) return { kind: "list", items: v.items.map((x) => dataOf(tables, x, at)) };
@@ -106,20 +106,20 @@ export function dataOf(tables: Ref<Tables>, v: Ref<Value>, at: Ref<Span>): Data 
     for (const [k, x] of v.entries.values()) {
       if (r.kind === "map" && r.set) items.push(dataOf(tables, k, at));
       else if (typeof k === "string") entries.push({ key: `${k}`, value: dataOf(tables, x, at) });
-      else throw catalogued("E1123", "eval.mapKey", [], at.start, at.end);
+      else throw catalogued("E1124", "eval.mapKey", [], at.start, at.end);
     }
     const list: Data = { kind: "list", items: items };
     const table: Data = { kind: "table", entries: entries };
     return r.kind === "map" && r.set ? list : table;
   }
-  throw catalogued("E1123", "eval.unwritable", [], at.start, at.end);
+  throw catalogued("E1124", "eval.unwritable", [], at.start, at.end);
 }
 
 /** @throws {CompileError} */
 export function written(d: Ref<Data>, format: Format, at: Ref<Span>): string {
   if (format === "json") return `${json(d, "")}\n`;
   if (format === "yaml") return `${yaml(d, "").join("\n")}\n`;
-  if (d.kind !== "table") throw catalogued("E1123", "eval.tomlRoot", [], at.start, at.end);
+  if (d.kind !== "table") throw catalogued("E1124", "eval.tomlRoot", [], at.start, at.end);
   let out: string[] = [];
   toml(d, [], out, at);
   return out.length === 0 ? "" : `${out.join("\n")}\n`;
@@ -197,7 +197,7 @@ function tableList(d: Ref<Data>): boolean {
 
 /** @throws {CompileError} */
 function tomlInline(d: Ref<Data>, at: Ref<Span>): string {
-  if (d.kind === "null") throw catalogued("E1123", "eval.tomlNull", [], at.start, at.end);
+  if (d.kind === "null") throw catalogued("E1124", "eval.tomlNull", [], at.start, at.end);
   if (d.kind === "number" && d.float && /^-?\d+$/.test(d.text)) return `${d.text}.0`;
   if (d.kind === "list") return `[${d.items.map((x) => tomlInline(x, at)).join(", ")}]`;
   if (d.kind === "table") {
