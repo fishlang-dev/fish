@@ -26,16 +26,32 @@ export class Index {
 
   /** @throws {Error | IoError} */
   versions(name: string): IndexEntry[] {
-    if (sparseBase(this.url) !== undefined && validName(name)) fetchSparse(this.url, this.dir, join(name.slice(0, 2), name));
+    this.fetch(name);
     return versions(this.url, this.dir, name);
   }
 
   // The package's versions, none when the index doesn't have the package.
   /** @throws {Error | IoError} */
   listed(name: string): IndexEntry[] {
-    if (sparseBase(this.url) !== undefined && validName(name)) fetchSparse(this.url, this.dir, join(name.slice(0, 2), name));
+    this.fetch(name);
     if (validName(name) && !existsSync(join(this.dir, name.slice(0, 2), name))) return [];
     return versions(this.url, this.dir, name);
+  }
+
+  // The security advisories the index has on the package, none when it has none.
+  /** @throws {Error | IoError} */
+  advisories(name: string): Advisory[] {
+    this.fetch(name);
+    return advisoriesIn(this.dir, name);
+  }
+
+  // A sparse index's files for the package, its versions and its advisories, read again, so a
+  // build that resolves through the index sees the advisories it would warn about.
+  /** @throws {Error | IoError} */
+  private fetch(name: string): void {
+    if (sparseBase(this.url) === undefined || !validName(name)) return;
+    fetchSparse(this.url, this.dir, join(name.slice(0, 2), name));
+    fetchSparse(this.url, this.dir, advisoryPath(name));
   }
 }
 
@@ -64,7 +80,7 @@ export function registryUrl(root: Ref<Manifest>): string {
 /** @throws {Error | IoError} */
 export function openIndex(url: string, refresh: boolean = false): Index {
   if (url.startsWith("-")) throw new Error(`the registry '${url}' can't start with '-'`);
-  const base = join(cacheDir(), "index", `${url.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+  const base = indexBase(url);
   const current = join(base, "current");
   const sparse = sparseBase(url) !== undefined;
   if (sparse) {
@@ -75,6 +91,25 @@ export function openIndex(url: string, refresh: boolean = false): Index {
   const dir = realpathSync(current);
   // A clone in use is kept fresh, so another build's cleanup of hour-old clones leaves it alone.
   utimesSync(dir, new Date(), new Date());
+  return readIndex(url, dir);
+}
+
+// Where the cache keeps the index at `url`.
+function indexBase(url: string): string {
+  return join(cacheDir(), "index", `${url.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+}
+
+// The index at `url` as the cache last held it, read without the network; undefined when the
+// cache has never held it.
+/** @throws {Error | IoError} */
+export function cachedIndex(url: string): Index | undefined {
+  const current = join(indexBase(url), "current");
+  if (!existsSync(join(current, "config.json"))) return undefined;
+  return readIndex(url, realpathSync(current));
+}
+
+/** @throws {Error | IoError} */
+function readIndex(url: string, dir: string): Index {
   let dl: unknown = undefined;
   try {
     dl = JSON.parse<{ dl?: string }>(readFileSync(join(dir, "config.json"), "utf8")).dl;
@@ -212,6 +247,67 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     entries.push({ name, version, text, dependencies, sha256: sum, yanked: raw.yanked === true, unsafe: unsafe === true });
   }
   return entries;
+}
+
+// How bad an advisory is, least first, as npm and GitHub's advisories grade them.
+export const SEVERITIES = ["low", "moderate", "high", "critical"];
+
+// A security advisory on a package: its id, how bad it is, the version range it affects, what it
+// is, and where to read more.
+export type Advisory = { id: string; severity: string; affected: string; title: string; url: string | undefined };
+
+type AdvisoryLine = { id?: string; severity?: string; affected?: string; title?: string; url?: string };
+
+// Where an index keeps a package's advisories: under advisories/, two letters deep as its versions are.
+export function advisoryPath(name: string): string {
+  return join("advisories", name.slice(0, 2), name);
+}
+
+// A package's advisories from the index at `dir`, each line one; a line that isn't one is refused
+// naming where it is.
+/** @throws {Error | IoError} */
+export function advisoriesIn(dir: string, name: string): Advisory[] {
+  if (!validName(name)) throw new Error(`'${name}' isn't a package name`);
+  const file = join(dir, advisoryPath(name));
+  if (!existsSync(file)) return [];
+  let seen = new Set<string>();
+  let found: Advisory[] = [];
+  const lines = readFileSync(file, "utf8").split("\n");
+  for (let i: usize = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === "") continue;
+    const at = `the registry's advisories for '${name}' are malformed at line ${i + 1}`;
+    if (!line.trimStart().startsWith("{")) throw new Error(`${at}: it isn't a JSON object`);
+    let raw: AdvisoryLine = {};
+    try {
+      raw = JSON.parse<AdvisoryLine>(line);
+    } catch (_e) {
+      throw new Error(`${at}: it isn't JSON, or its fields aren't the types an advisory's are`);
+    }
+    const id = raw.id;
+    if (id === undefined || !isString(id) || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id)) throw new Error(`${at}: its id isn't letters, digits and . _ : -`);
+    if (seen.has(id)) throw new Error(`${at}: ${id} is listed twice`);
+    seen.add(id);
+    const severity = raw.severity;
+    if (severity === undefined || !isString(severity) || !SEVERITIES.includes(severity)) throw new Error(`${at}: its severity isn't ${SEVERITIES.join(", ")}`);
+    const affected = raw.affected;
+    if (affected === undefined || !isString(affected) || parseRange(affected) === undefined) throw new Error(`${at}: its affected versions aren't a version range, as in ">=1.0.0 <1.4.2"`);
+    const title = raw.title;
+    if (title === undefined || !isString(title) || title.trim() === "" || /[\n\r]/.test(title)) throw new Error(`${at}: its title isn't one line of text`);
+    const link = raw.url;
+    if (present(link) && (link === undefined || !isString(link) || !/^https?:\/\/\S+$/.test(link))) throw new Error(`${at}: its url isn't an http or https address`);
+    found.push({ id, severity, affected, title, url: link });
+  }
+  return found;
+}
+
+// The advisories among `all` whose affected range holds `version`.
+export function affecting(all: Ref<Advisory[]>, version: string): Advisory[] {
+  const v = parseVersion(version);
+  if (v === undefined) return [];
+  let hit: Advisory[] = [];
+  for (const a of all) if (satisfies(v, parseRange(a.affected)!)) hit.push(a.clone());
+  return hit;
 }
 
 // A range on a package, and who asked for it, for saying so when no version fits.
