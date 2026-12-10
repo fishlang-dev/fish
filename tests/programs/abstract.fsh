@@ -309,12 +309,95 @@ function main() {
   print(c.n)
 }
 // case: abstract_generic
-abstract class Source<T> {
-  abstract next(): T
+// expect: first ann
+// expect: first 3
+// expect: 2 found
+// A generic abstract class's instances each declare its abstract members, supplied by a generic
+// subclass and by one extending a concrete instance, and reached through the base's templates.
+abstract class Repo<T> {
+  abstract find(id: i64): T
+  abstract count(): usize
+  first(): T { return this.find(0) }
+  summary(): string { return `${this.count()} found` }
+}
+
+class ListRepo<T> extends Repo<T> {
+  constructor(public items: T[]) { super() }
+  find(id: i64): T { return this.items[id].clone() }
+  count(): usize { return this.items.length }
+}
+
+class Numbers extends Repo<i64> {
+  find(id: i64): i64 { return id + 3 }
+  count(): usize { return 2 }
+}
+
+function main() {
+  const names = new ListRepo<string>(["ann", "bob"])
+  print(`first ${names.first()}`)
+  print(`first ${new Numbers().first()}`)
+  print(new Numbers().summary())
+}
+// case: abstract_generic_signature
+abstract class Repo<T> {
+  abstract find(id: i64): T
+}
+
+class Words extends Repo<string> {
+  find(id: i64): i64 { return id }
+}
+
+function main() {
+  print(new Words().find(1))
+}
+// error: 6:3: error[E0701]: 'find' must return 'string', not 'i64', as 'Repo<string>' declares it abstract
+// case: abstract_generic_subclass_signature
+// A generic subclass's implementation is checked at its definition, against the base's instance.
+abstract class Repo<T> {
+  abstract find(id: i64): T
+}
+
+class Wrong<T> extends Repo<T> {
+  constructor(public v: T) { super() }
+  find(id: i64): string { return "x" }
 }
 
 function main() {}
-// error: 1:1: error[E0801]: generic abstract classes are not supported yet
+// error: 7:3: error[E0701]: 'find' must return
+// case: abstract_generic_method
+// expect: 2
+// expect: 4
+// expect: x
+// A generic abstract method is implemented by a generic method, whatever its type parameter is named.
+abstract class Boxer {
+  abstract wrap<U>(value: U): U[]
+  pair<U>(a: U, b: U): usize { return this.wrap(a).length + this.wrap(b).length }
+}
+
+class Single extends Boxer {
+  wrap<U>(value: U): U[] { return [value] }
+}
+
+class Double extends Boxer {
+  wrap<V>(value: V): V[] { return [value.clone(), value] }
+}
+
+function main() {
+  print(new Single().pair(1, 2))
+  print(new Double().pair("a", "b"))
+  print(new Single().wrap("x")[0])
+}
+// case: abstract_generic_method_type_params
+abstract class Boxer {
+  abstract wrap<U>(value: U): U[]
+}
+
+class Ints extends Boxer {
+  wrap(value: i64): i64[] { return [value] }
+}
+
+function main() {}
+// error: 6:3: error[E0701]: 'wrap' must take 1 type parameter(s), as 'Boxer' declares it abstract
 // case: abstract_generic_subclass
 // expect: area 9 x
 // expect: area 4 2

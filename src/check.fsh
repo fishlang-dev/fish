@@ -2010,7 +2010,21 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
           const placeholder = !this.instancingState.concreteness.concrete(this.tables.typing, this.tables.arenas.classOf(next).type);
           const defining = placeholder || [...this.genericClassesState.defined.values()].includes(next);
           const literal = this.tables.typing.rec(this.tables.arenas.classOf(next).type).name.startsWith(OBJECT_CLASS);
-          for (const f of this.registry().settle(next)) {
+          const members = this.registry().settle(next);
+          // A generic class's implementations of abstract members are checked per instance: its
+          // definition's and each concrete one's. One made with another body's placeholders
+          // stands for no code.
+          if (this.tables.arenas.classOf(next).scope.size > 0 && (!placeholder || [...this.genericClassesState.defined.values()].includes(next))) {
+            this.definingGeneric = defining;
+            this.tables.typing.openWithin = this.definingGeneric;
+            try {
+              this.implementsSignatures(next);
+            } finally {
+              this.definingGeneric = false;
+              this.tables.typing.openWithin = this.definingGeneric;
+            }
+          }
+          for (const f of members) {
             const reported = this.errors.length;
             // An object literal's class has a field type only in each instance.
             if (defining && literal) {
@@ -3389,13 +3403,22 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     const declared = cloneSignature(this.tables.arenas.bodyOf(declaredId));
     const base = this.tables.typing.rec(this.tables.arenas.classOf(b).type).name;
     const why = (key: string, args: string[]) => catalogued("E0701", key, [declared.name.slice((base.length + 1) as i64), base, ...args], f.start, f.end);
-    const want = this.instancing().declaredParams(declared);
+    // A generic declaration is compared as its definition, its type parameters as placeholders.
+    const own = typeParamsOf(declared);
+    const declaredFor = own.length > 0 ? this.definition(declaredId) : this.instanceOf(declaredId);
+    const want = own.length > 0 ? this.instancing().paramTypes(declaredFor) : this.instancing().declaredParams(declared);
     const rest = f.params.find((p) => p.rest);
     if (rest !== undefined && !declared.params.some((p) => p.rest)) throw catalogued("E0801", "check.abstractRest", [f.name.slice((this.tables.typing.rec(f.owner!).name.length + 1) as i64), base], rest.start, rest.end);
-    // A generic implementation is the instance its type parameters take from the declaration's.
-    const names = new Set(typeParamsOf(f).map((p) => p.name));
+    // A generic implementation is the instance its type parameters take from the declaration's:
+    // of a generic declaration, each in order stands for the declaration's own.
+    const theirs = typeParamsOf(f);
+    const names = new Set(theirs.map((p) => p.name));
     let bindings = new Map<string, Type>();
-    if (names.size > 0) {
+    if (own.length > 0) {
+      if (theirs.length !== own.length) throw why("check.abstractTypeParams", [`${own.length}`]);
+      const placed = copyScope(this.tables.arenas.instanceOf(declaredFor).bindings);
+      for (let i: usize = 0; i < own.length; i++) bindings.set(theirs[i]!.name, placed.get(own[i]!.name)!);
+    } else if (names.size > 0) {
       for (let i: usize = 0; i < f.params.length && i < want.length; i++) {
         const p: Ref<Param> = f.params[i]!;
         if (p.type !== undefined) infer(this.tables, this.decls, p.type!, want[i]!, names, bindings, f);
@@ -3417,11 +3440,9 @@ class Checker implements CheckerHost, RegistryHost, GenericClassesHost, Instanci
     if (f.self!.mutable && !declared.self!.mutable) throw why("check.abstractCantChangeThis", []);
     if ((f.self!.owned === true) !== (declared.self!.owned === true)) throw why(declared.self!.owned === true ? "check.abstractMustOwnThis" : "check.abstractCantOwnThis", []);
     const error = this.errorOf(instance);
-    const declaredInstance = this.instanceOf(declaredId);
-    const allowed = this.errorOf(declaredInstance);
+    const allowed = this.errorOf(declaredFor);
     if (error !== undefined && (allowed === undefined || !this.tables.typing.fits(error, allowed))) throw why(allowed !== undefined ? "check.abstractCanOnlyThrow" : "check.abstractCantThrow", allowed !== undefined ? [this.tables.typing.show(allowed)] : []);
     const gives = this.returnOf(instance, { start: f.start, end: f.end });
-    const declaredFor = this.instanceOf(declaredId);
     const wanted = this.returnOf(declaredFor, { start: declared.start, end: declared.end });
     if (!this.tables.typing.fits(gives, wanted)) throw why("check.abstractMustReturn", [this.tables.typing.show(wanted), this.tables.typing.show(gives)]);
   }

@@ -40,9 +40,6 @@ type Declaring = {
 /** @throws {CompileError} */
 export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: string }>, name: string = node.name, scope: Map<string, Type> = new Map<string, Type>()): ClassId {
   if (node.decorators.length > 0) throw unsupported("unsupported.decorators", { start: node.decorators[0]!.start, end: node.decorators[0]!.end });
-  // A template is copied into each concrete class by the abstract class's one declaration, which a
-  // generic class doesn't have.
-  if (node.abstract && node.typeParams.length > 0) throw unsupported("unsupported.genericAbstractClasses", { start: node.start, end: node.end });
   if (node.extends !== undefined && node.extends.kind !== "ident" && !(node.extends.kind === "instantiation" && node.extends.expr.kind === "ident")) {
     throw unsupported("unsupported.baseClassExpressions", { start: node.extends.start, end: node.extends.end });
   }
@@ -323,7 +320,6 @@ function abstractMember(tables: Mut<Tables>, node: Ref<ClassNode>, d: Mut<Declar
   if (m.modifiers.includes("private") || name.startsWith("#")) throw catalogued("E0701", "classes.abstractPrivate", [], m.start, m.end);
   if (hasBody(m)) throw catalogued("E0701", "classes.abstractBody", [name], m.start, m.end);
   if (m.kind === "method" && m.optional) throw unsupported("unsupported.optionalMethods", at);
-  if (m.kind === "method" && m.typeParams.length > 0) throw unsupported("unsupported.genericAbstractMethods", at);
   if (m.kind !== "set" && m.returnType === undefined) throw catalogued("E0701", "classes.abstractReturnType", [name], m.start, m.end);
   const access = modifiers(m.modifiers.filter((x) => x !== "abstract" && x !== "async"), { start: m.start, end: m.end }, name);
   const table: Table = m.kind === "method" ? "methods" : m.kind === "get" ? "getters" : "setters";
