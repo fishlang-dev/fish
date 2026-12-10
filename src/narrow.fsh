@@ -49,14 +49,14 @@ export function ofKind(typing: Ref<Typing>, t: Type, kind: Kind): boolean {
   return kind === "Array" ? r.kind === "array" : r.kind === "map" && r.set === (kind === "Set");
 }
 
-// Whether a type is one `Error.isError` holds for: std's Error, TypeError, URIError or
-// AggregateError, or a class extending one.
+// Whether a type is one `Error.isError` holds for: std's Error, TypeError or AggregateError, or
+// a class extending one, as std's other Error classes do.
 function isError(typing: Ref<Typing>, t: Type): boolean {
   let c: Type | undefined = t;
   while (c !== undefined && typeof c !== "string") {
     const r = typing.rec(c);
     if (r.kind !== "class") return false;
-    if (r.generic !== undefined ? r.generic.name === "AggregateError" : r.name === "Error" || r.name === "TypeError" || r.name === "URIError") return true;
+    if (r.generic !== undefined ? r.generic.name === "AggregateError" : r.name === "Error" || r.name === "TypeError") return true;
     c = r.base;
   }
   return false;

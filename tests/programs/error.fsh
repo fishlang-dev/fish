@@ -404,3 +404,64 @@ function main() {
   const d: Dyn<Named> = new Thing();
   console.log(Error.isError(d));
 }
+// case: error_standard_classes
+// RangeError, SyntaxError, ReferenceError, URIError and EvalError are Errors by their names.
+// expect: RangeError r true true
+// expect: SyntaxError s true true
+// expect: ReferenceError f true true
+// expect: URIError u true true
+// expect: EvalError e true true
+// expect: [RangeError: plain]
+// expect: [SyntaxError: bad] { [cause]: [Error: root] }
+// expect: 0 ReferenceError
+// expect: SyntaxError: x
+function main() {
+  const r = new RangeError("r");
+  const s = new SyntaxError("s");
+  const f = new ReferenceError("f");
+  const u = new URIError("u");
+  const e = new EvalError("e");
+  console.log(r.name, r.message, r instanceof Error, Error.isError(r));
+  console.log(s.name, s.message, s instanceof Error, Error.isError(s));
+  console.log(f.name, f.message, f instanceof Error, Error.isError(f));
+  console.log(u.name, u.message, u instanceof Error, Error.isError(u));
+  console.log(e.name, e.message, e instanceof Error, Error.isError(e));
+  console.log(new RangeError("plain"));
+  console.log(new SyntaxError("bad", { cause: new Error("root") }));
+  const empty = new ReferenceError();
+  console.log(empty.message.length, empty.name);
+  console.log(new SyntaxError("x").stack.split("\n")[0]);
+}
+// case: error_standard_classes_thrown
+// A function throwing two of them is caught and told apart by instanceof.
+// expect: range 5 is out of range
+// expect: syntax unexpected token
+// expect: 1
+function parse(n: i64): i64 throws RangeError | SyntaxError {
+  if (n > 3) throw new RangeError(String(n) + " is out of range");
+  if (n < 0) throw new SyntaxError("unexpected token");
+  return n;
+}
+function main() {
+  for (const n of [5, -1, 1]) {
+    try {
+      console.log(parse(n));
+    } catch (e) {
+      if (e instanceof RangeError) console.log("range", e.message);
+      else console.log("syntax", e.message);
+    }
+  }
+}
+// case: error_own_range_error_class
+// A program's own RangeError class is the one it names, beside std's for Buffer.
+// expect: mine 3
+// expect: RangeError ERR_BUFFER_OUT_OF_BOUNDS
+class RangeError { constructor(public at: i64) {} }
+function main() {
+  console.log("mine", new RangeError(3).at);
+  try {
+    Buffer.from([1, 2]).readUInt32LE(0);
+  } catch (e) {
+    console.log(e.name, e.code);
+  }
+}
