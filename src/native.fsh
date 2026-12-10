@@ -85,6 +85,10 @@ export function imageStub(why: string): string {
   return IMAGE_STUB.split("FSH_STUB_REASON").join(JSON.stringify(why + "\n"));
 }
 
+// std:wasm's glue over the vendored WebAssembly runtime, a unit of its own compiled with the
+// runtime's sources into a program only when its IR calls it.
+export const WASM_NATIVE = readText("src/runtime/wasm.c");
+
 // The SQLite half of the runtime, a unit of its own compiled into a program, with -lsqlite3
 // linked, only when its IR calls it. Std's sqlite module runs every call here on the blocking
 // pool, a statement at a time for each connection.

@@ -115,6 +115,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["sanitize-html", "dompurify"], IN_STD("std:sanitize's sanitizeHtml"));
   add(m, ["decimal.js", "big.js", "bignumber.js"], IN_STD("std:decimal's Decimal"));
   add(m, ["sharp", "jimp", "pngjs", "jpeg-js"], IN_STD("std:image's Image: decode, resize, crop and encode JPEG, PNG and WebP"));
+  add(m, ["@extism/extism"], IN_STD("std:wasm's Plugin: core WebAssembly plugins called with numbers under memory and fuel limits"));
   add(m, ["seedrandom", "random-seed", "pure-rand"], IN_STD("std:random's Random, seeded and repeatable"));
   add(m, ["csv-parse", "csv-stringify", "papaparse"], IN_STD("std:csv's parseCsv<Row>, toCsv and CsvReader"));
   add(m, ["peggy", "pegjs"], IN_STD("std:peg's @grammar, typed from labels rather than actions"));
