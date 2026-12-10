@@ -2172,6 +2172,9 @@ class Interpreter<H extends ComptimeHost> {
       }
       case "template":
         return typeof v === "string" && templateBounds(v, info.quasis) !== undefined;
+      // The interpreter holds a regex as its text, with no engine to run it.
+      case "regex":
+        return this.unsupported("comptime.regexPattern", p);
       case "typed":
         return !union || tag === undefined || info.held.includes(tag);
       case "array": {

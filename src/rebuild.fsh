@@ -1711,6 +1711,18 @@ export function rebuiltPattern(n: Pattern, r: Ref<Replacements>): Pattern {
         }
       }
       break;
+    case "regex":
+      m.value = rebuiltExpr(m.value, r);
+      if (m.holes.length > 0) {
+        let i7 = m.holes.splice(0);
+        i7.reverse();
+        while (i7.length > 0) {
+          let e7 = i7.pop()!;
+          e7 = rebuiltPattern(e7, r);
+          m.holes.push(e7);
+        }
+      }
+      break;
     case "typed":
       m.target = rebuiltPattern(m.target, r);
       m.type = rebuiltTypeNode(m.type, r);
@@ -1721,27 +1733,27 @@ export function rebuiltPattern(n: Pattern, r: Ref<Replacements>): Pattern {
       break;
     case "variant":
       if (m.args !== undefined) {
-        let o7 = m.args!;
-        if (o7.length > 0) {
-          let i8 = o7.splice(0);
-          i8.reverse();
-          while (i8.length > 0) {
-            let e8 = i8.pop()!;
-            e8 = rebuiltPattern(e8, r);
-            o7.push(e8);
+        let o8 = m.args!;
+        if (o8.length > 0) {
+          let i9 = o8.splice(0);
+          i9.reverse();
+          while (i9.length > 0) {
+            let e9 = i9.pop()!;
+            e9 = rebuiltPattern(e9, r);
+            o8.push(e9);
           }
         }
-        m.args = o7;
+        m.args = o8;
       }
       break;
     case "or":
       if (m.patterns.length > 0) {
-        let i9 = m.patterns.splice(0);
-        i9.reverse();
-        while (i9.length > 0) {
-          let e9 = i9.pop()!;
-          e9 = rebuiltPattern(e9, r);
-          m.patterns.push(e9);
+        let i10 = m.patterns.splice(0);
+        i10.reverse();
+        while (i10.length > 0) {
+          let e10 = i10.pop()!;
+          e10 = rebuiltPattern(e10, r);
+          m.patterns.push(e10);
         }
       }
       break;
@@ -2165,6 +2177,8 @@ export function rebuiltOneOf1(n: Stmt | Pattern, r: Ref<Replacements>): Stmt | P
     case "range":
       return rebuiltPattern(n, r) as Stmt | Pattern;
     case "template":
+      return rebuiltPattern(n, r) as Stmt | Pattern;
+    case "regex":
       return rebuiltPattern(n, r) as Stmt | Pattern;
     case "typed":
       return rebuiltPattern(n, r) as Stmt | Pattern;
@@ -4192,6 +4206,16 @@ export function withIdPattern(n: Pattern, id: usize, by: i64, at?: [usize, usize
         n.end = ((n.end as i64) + by) as usize;
       }
       return n;
+    case "regex":
+      n.id = id;
+      if (at !== undefined) {
+        n.start = at[0];
+        n.end = at[1];
+      } else if (by !== 0) {
+        n.start = ((n.start as i64) + by) as usize;
+        n.end = ((n.end as i64) + by) as usize;
+      }
+      return n;
     case "typed":
       n.id = id;
       if (at !== undefined) {
@@ -4257,6 +4281,8 @@ export function idOfPattern(n: Ref<Pattern>): usize {
       return n.id;
     case "template":
       return n.id;
+    case "regex":
+      return n.id;
     case "typed":
       return n.id;
     case "at":
@@ -4287,6 +4313,8 @@ export function markPattern(n: Ref<Pattern>): [usize, usize] {
     case "range":
       return [n.id, n.start * 1048576 + n.end];
     case "template":
+      return [n.id, n.start * 1048576 + n.end];
+    case "regex":
       return [n.id, n.start * 1048576 + n.end];
     case "typed":
       return [n.id, n.start * 1048576 + n.end];
@@ -4809,6 +4837,8 @@ export function clonePattern(n: Ref<Pattern>): Pattern {
       return { kind: "range" as const, start: n.start, end: n.end, id: n.id, low: cloneExpr(n.low), high: cloneExpr(n.high) };
     case "template":
       return { kind: "template" as const, start: n.start, end: n.end, id: n.id, quasis: [...n.quasis], holes: n.holes.map((x1) => clonePattern(x1)) };
+    case "regex":
+      return { kind: "regex" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value), holes: n.holes.map((x1) => clonePattern(x1)) };
     case "typed":
       return { kind: "typed" as const, start: n.start, end: n.end, id: n.id, target: clonePattern(n.target), type: cloneTypeNode(n.type) };
     case "at":
@@ -4965,6 +4995,8 @@ export function cloneOneOf1(n: Ref<Stmt | Pattern>): Stmt | Pattern {
       return { kind: "range" as const, start: n.start, end: n.end, id: n.id, low: cloneExpr(n.low), high: cloneExpr(n.high) };
     case "template":
       return { kind: "template" as const, start: n.start, end: n.end, id: n.id, quasis: [...n.quasis], holes: n.holes.map((x1) => clonePattern(x1)) };
+    case "regex":
+      return { kind: "regex" as const, start: n.start, end: n.end, id: n.id, value: cloneExpr(n.value), holes: n.holes.map((x1) => clonePattern(x1)) };
     case "typed":
       return { kind: "typed" as const, start: n.start, end: n.end, id: n.id, target: clonePattern(n.target), type: cloneTypeNode(n.type) };
     case "at":

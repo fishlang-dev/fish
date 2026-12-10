@@ -941,6 +941,8 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "range", member: test.member, low: test.low, high: test.high };
     case "template":
       return { type, kind: "template", quasis: test.quasis, holes: test.holes };
+    case "regex":
+      return { type, kind: "regex", regex: test.regex, holes: test.holes };
     case "typed":
       return { type, kind: "typed", held: test.held, inner: test.inner, arg: test.arg };
     case "at":

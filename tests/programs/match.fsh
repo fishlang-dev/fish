@@ -2385,3 +2385,138 @@ function main() {
   console.log(count({ kind: "a", n: 1 }));
 }
 // error: '...' takes the other fields of one shape, and this pattern can match several
+// case: match_regex
+function who(s: string): string {
+  return match (s) {
+    case /^(?<user>\w+)@(?<host>[\w.]+)$/ => user + " at " + host,
+    case /^\d+$/ => "number",
+    case /^hello$/i => "greeting",
+    case _ => "other",
+  };
+}
+
+function main() {
+  for (const s of ["ann@example.com", "42", "HeLLo", "hi there", "@x"]) console.log(who(s));
+}
+// expect: ann at example.com
+// expect: number
+// expect: greeting
+// expect: other
+// expect: other
+// case: match_regex_optional
+function pair(s: string): string {
+  return match (s) {
+    case /^(?<key>\w+)(?:=(?<value>\w*))?$/ => `${key}:${value ?? "none"}`,
+    case _ => "bad",
+  };
+}
+
+function digit(s: string): string {
+  return match (s) {
+    case /^(?:(?<d>\d)x|y(?<d>\d))$/ => d ?? "?",
+    case _ => "-",
+  };
+}
+
+function main() {
+  console.log(pair("a=1"), pair("b"), pair("c="), pair("=d"));
+  console.log(digit("1x"), digit("y2"), digit("yx"));
+}
+// expect: a:1 b:none c: bad
+// expect: 1 2 -
+// case: match_regex_union
+function kind(v: string | i64 | null): string {
+  return match (v) {
+    case null => "nothing",
+    case /^(?<first>\w)/ => "word starting " + first,
+    case n: i64 => `number ${n}`,
+    case _ => "text",
+  };
+}
+
+function main() {
+  console.log(kind(null), "|", kind("fish"), "|", kind(7), "|", kind(" "));
+}
+// expect: nothing | word starting f | number 7 | text
+// case: match_regex_guard_or
+function size(s: string): string {
+  return match (s) {
+    case /^(?<n>\d+)$/ if n.length > 2 => "long " + n,
+    case /^(?<n>\d+)$/ => "short " + n,
+    case /^a(?<x>\d)$/ | /^b(?<x>\d)$/ => "tagged " + x,
+    case _ => "none",
+  };
+}
+
+function main() {
+  for (const s of ["12345", "12", "a1", "b2", "c3"]) console.log(size(s));
+}
+// expect: long 12345
+// expect: short 12
+// expect: tagged 1
+// expect: tagged 2
+// expect: none
+// case: match_regex_owned
+function users(lines: string[]): string[] {
+  let out: string[] = [];
+  for (const line of lines) {
+    const u = match (line) {
+      case /^(?<name>[a-z]+)@/ => name,
+      case _ => "?",
+    };
+    out.push(u);
+  }
+  return out;
+}
+
+function main() {
+  console.log(users(["ann@a", "bob@b", "nope"]).join(","));
+}
+// expect: ann,bob,?
+// case: match_regex_escapes
+function f(s: string): string {
+  return match (s) {
+    case /^\(?<x>[(?<y>)]$/ => "literal",
+    case _ => "no",
+  };
+}
+
+function main() {
+  console.log(f("(<x>y"), f("<x>)"), f("x"));
+}
+// expect: literal literal no
+// case: match_regex_not_string
+function f(n: i64): string {
+  return match (n) {
+    case /^(?<x>\d+)$/ => x,
+    case _ => "",
+  };
+}
+
+function main() {
+  console.log(f(1));
+}
+// error: this pattern can never match a 'i64'
+// case: match_regex_cover
+function f(s: string): string {
+  return match (s) {
+    case /(?<x>.*)/ => x,
+  };
+}
+
+function main() {
+  console.log(f("ab"));
+}
+// error: this match doesn't cover every 'string'
+// case: match_regex_comptime
+function f(s: string): string {
+  return match (s) {
+    case /^a/ => "a",
+    case _ => "other",
+  };
+}
+
+function main() {
+  console.log(comptime f("abc"));
+}
+// error: regex patterns in a match aren't supported in comptime code yet

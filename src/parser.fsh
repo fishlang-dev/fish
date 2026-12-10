@@ -265,6 +265,9 @@ export type Pattern = Span & Id & (
   // `` `get ${path}` ``: a string with these pieces around its holes, each hole a name binding
   // the text there, or `_`.
   | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // `/^(?<user>\w+)@/`: a string the regex finds a match in, `holes` binding each named group by
+  // its name, in the order the names first appear.
+  | { kind: "regex"; value: Expr; holes: Pattern[] }
   // `n: i64` or `_: string`: the members of a union that are the written type, `target` binding
   // the value as that type.
   | { kind: "typed"; target: Pattern; type: TypeNode }

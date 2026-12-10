@@ -4,7 +4,7 @@ import { didYouMean } from "./suggest.fsh";
 import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt } from "./parser.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
-import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
+import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type RegexType, type Typing } from "./typing.fsh";
 import type { Integer, Access, ArrayType, Field, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
@@ -871,6 +871,14 @@ export class Expecting<C extends Context> {
     else this.ctx.borrowsFrom().setId(e.id, from);
   }
 
+  // Each named group of a regex, with the type its match gives it.
+  private groupTypes(this: Mut<this>, regex: RegexType): [string, Type][] {
+    const match = this.ctx.tables().typing.matchType(regex);
+    const groups = this.typing().field(match, "groups");
+    if (groups === undefined) return [];
+    return this.typing().fieldsOf(groups!.type as ObjectType).map((f): [string, Type] => [f.name, f.type]);
+  }
+
   private neverMatches(this: Mut<this>, p: Ref<Pattern>, type: Type): CompileError {
     return catalogued("E0607", "expr.patternNeverMatches", [this.typing().show(type)], p.start, p.end);
   }
@@ -966,6 +974,22 @@ export class Expecting<C extends Context> {
           holes.push(clonePattern(hole));
         }
         { this.recordPattern(p, type, { kind: "template", quasis: p.quasis.slice(), holes }); return; }
+      }
+      // A regex tests that it finds a match in a string, and each named group binds what it
+      // took, typed as the match's `groups` types it.
+      case "regex": {
+        if (!members.includes("string")) throw this.neverMatches(p, type);
+        const regex = this.ctx.value(p.value) as RegexType;
+        const named = this.groupTypes(regex);
+        if (named.length !== p.holes.length) throw catalogued("E0607", "expr.regexPatternGroups", [], p.start, p.end);
+        let holes: Pattern[] = [];
+        for (const hole of p.holes) {
+          const found = hole.kind === "ident" ? named.find(([name]) => name === hole.name) : undefined;
+          if (found === undefined) throw catalogued("E0607", "expr.regexPatternGroups", [], p.start, p.end);
+          this.pattern(hole, found![1], false, false);
+          holes.push(clonePattern(hole));
+        }
+        { this.recordPattern(p, type, { kind: "regex", regex, holes }); return; }
       }
       // `n: i64` tests for the members of the matched union that are the written type, and binds
       // the value as the union of them.
