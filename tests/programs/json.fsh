@@ -1,9 +1,9 @@
 // case: json_stringify
 // expect: 1 -2.5 true "a\"b\\c\n\u0001é😀"
 // expect: 0.30000000000000004 1e+21 null 1.5
-// expect: {"x":1,"y":2} [{"x":1,"y":2},{"x":1,"y":2}] []
-// expect: {"kids":[{"kids":[],"v":2},{"kids":[],"v":3}],"v":1}
-// expect: {"kind":"circle","r":2.5} {"h":2,"kind":"rect","w":1}
+// expect: {"y":2,"x":1} [{"y":2,"x":1},{"y":2,"x":1}] []
+// expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[]}]}
+// expect: {"kind":"circle","r":2.5} {"kind":"rect","w":1,"h":2}
 // expect: [1,"a",false] "red"
 // expect: null "x" {"a":null,"b":"x"}
 // expect: {"id":7,"name":"ann","tags":["x","y"],"age":null}
@@ -208,8 +208,8 @@ function main() {
   }
 }
 // case: json_parse_composites
-// expect: {"kids":[{"kids":[],"v":2},{"kids":[{"kids":[],"v":4}],"v":3}],"v":1}
-// expect: [{"h":2,"kind":"rect","w":1},{"kind":"circle","r":2.5}]
+// expect: {"v":1,"kids":[{"v":2,"kids":[]},{"v":3,"kids":[{"v":4,"kids":[]}]}]}
+// expect: [{"kind":"rect","w":1,"h":2},{"kind":"circle","r":2.5}]
 // expect: {"id":7,"name":"ann","tags":["x"],"age":null} true
 // expect: ["Stop",{"Say":"hi"},{"Move":[1,2]}]
 // expect: {"Add":[{"Num":1},{"Add":[{"Num":2},{"Num":3}]}]}
@@ -1025,4 +1025,36 @@ function main(): void throws JsonError {
   } catch (e) {
     console.log(JSON.stringify(e.message));
   }
+}
+// case: json_keys_in_declared_order
+// expect: {"name":"ann","id":7,"zip":null}
+// expect: {"z":1,"a":{"y":2,"b":3}}
+// expect: {"name":"ann","id":7} {"name":"ann","nick":"a","id":7}
+// expect: {"name":"ann","id":7} [{"name":"bo","id":8,"zip":"x"}]
+// expect: {"zeta":true,"alpha":"x"}
+// expect: {
+// expect:   "z": 1,
+// expect:   "a": {
+// expect:     "y": 2,
+// expect:     "b": 3
+// expect:   }
+// expect: }
+// Keys are written in the order the type declares them, whatever order a literal gives them in.
+type User = { name: string; id: i64; zip: string | null };
+type Nested = { z: i64; a: { y: i64; b: i64 } };
+type Maybe = { name: string; nick?: string; id: i64 };
+function text<T>(x: T): string { return JSON.stringify(x); }
+function main() {
+  const u: User = { id: 7, zip: null, name: "ann" };
+  console.log(JSON.stringify(u));
+  const n: Nested = { a: { b: 3, y: 2 }, z: 1 };
+  console.log(text(n.clone()));
+  const m1: Maybe = { id: 7, name: "ann" };
+  const m2: Maybe = { id: 7, nick: "a", name: "ann" };
+  console.log(JSON.stringify(m1), JSON.stringify(m2));
+  const o: Omit<User, "zip"> = { id: 7, name: "ann" };
+  const list: User[] = [{ zip: "x", id: 8, name: "bo" }];
+  console.log(JSON.stringify(o), JSON.stringify(list));
+  console.log(JSON.stringify({ zeta: true, alpha: "x" }));
+  console.log(JSON.stringify(n, null, 2));
 }

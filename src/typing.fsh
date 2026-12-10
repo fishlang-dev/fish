@@ -3228,7 +3228,8 @@ export class Typing {
         found = this.unionType(members, r.name);
       } else {
         const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lower(f.type) }));
-        found = this.objectType(fields);
+        const ordered = this.inDeclaredOrder(t, fields);
+        found = this.objectType(ordered);
       }
       this.lowered.set(t, found);
     }
@@ -3385,7 +3386,8 @@ export class Typing {
     }
     if (r.kind === "object" && r.match !== true) {
       const fields = r.fields.map(({ optional: _, ...f }): Field => ({ ...f, type: this.lowerKeepingBrands(f.type, patterns) }));
-      return this.objectType(fields);
+      const ordered = this.inDeclaredOrder(t, fields);
+      return this.objectType(ordered);
     }
     if (r.kind === "class" && r.generic !== undefined) {
       if (!r.generic.args.some((a) => this.lowerKeepingBrands(a) !== a)) return t;
@@ -3571,7 +3573,8 @@ export class Typing {
       return this.unionType(members, r.name);
     }
     const fields = r.fields.map((f) => ({ ...f, type: this.replaced(f.type, swap) }));
-    return this.objectType(fields);
+    const ordered = this.inDeclaredOrder(t, fields);
+    return this.objectType(ordered);
   }
 
   // The classes, interfaces and variants of generic enums lowering makes for other type
@@ -3828,7 +3831,27 @@ export class Typing {
       t = this.made<ObjectType>({ kind: "object", fields: sorted.map((f) => ({ ...f })) }, key, true);
       this.interned.set(key, t);
     }
+    if (!this.fieldOrders.has(t) && fields.some((f, i) => f.name !== sorted[i as usize]!.name)) this.fieldOrders.set(t, fields.map((f) => f.name));
     return t;
+  }
+
+  // The order an object type's fields were declared in, where it isn't sorted by name as the
+  // object is laid out; JSON writes keys in it, as JavaScript writes an object's.
+  // ponytail: one order per interned shape, the first unsorted spelling; two types spelling one
+  // shape in different orders both write the first's. Key orders by spelling if that matters.
+  private fieldOrders = new TypeMap<ObjectType, string[]>();
+
+  declaredOrder(t: Type): string[] | undefined {
+    if (this.kindOf(t) !== "object") return undefined;
+    const order = this.fieldOrders.get(t as ObjectType);
+    return order === undefined ? undefined : order.slice();
+  }
+
+  // Fields mapped from `t`'s, put in the order `t`'s were declared, so a type derived from it
+  // keeps that order.
+  inDeclaredOrder(t: Type, fields: Field[]): Field[] {
+    const order = this.declaredOrder(t);
+    return order === undefined ? fields : fields.toSorted((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
   }
 
   // A key that is the same exactly when two types' values have one shape: like `keyOf`, but

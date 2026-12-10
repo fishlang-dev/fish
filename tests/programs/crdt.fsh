@@ -1,6 +1,6 @@
 // case: crdt_counters
 // expect: 8 8
-// expect: 8 {"counts":[{"count":3,"replica":"a"},{"count":5,"replica":"b"}]}
+// expect: 8 {"counts":[{"replica":"a","count":3},{"replica":"b","count":5}]}
 // expect: 6 6
 // Counters merged both ways, and twice, agree; a state sent as JSON makes a replica with the same value.
 import { CounterState, GCounter, PNCounter } from "std:crdt";
