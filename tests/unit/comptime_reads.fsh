@@ -1,7 +1,7 @@
 // Comptime file reads: the globs `[comptime] reads` lists in fish.toml, which paths they let
 // std:comptime's readText and readBytes read, and programs built with them.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readManifest } from "../../src/manifest.fsh";
 import { globMatches, listed, listedFiles, readable } from "../../src/reads.fsh";
@@ -142,5 +142,47 @@ test("only the directories a glob fixes are listed, and a file two globs match o
   write(join(dir, "assets", "again.txt"), "again");
   const reads = { dir, globs: ["assets/*.txt", "assets/again.txt", "schemas/**/*.json", ".hidden/*.txt"] };
   same(listedFiles(reads).map((p) => p.slice((dir.length + 1) as i64)).join(" "), "assets/again.txt assets/hello.txt schemas/v1/user.json", "every listed file, once, in order");
+  removed(dir);
+});
+
+test("a directory Router.static embeds is served from the binary once the directory is gone", () => {
+  const dir = pkg();
+  write(join(dir, "fish.toml"), MANIFEST.replace(`reads = ["assets/*.txt"`, `reads = ["public/**", "assets/*.txt"`));
+  folder(join(dir, "public", "css"));
+  write(join(dir, "public", "index.html"), "<h1>home</h1>");
+  write(join(dir, "public", "css", "site.css"), "h1 {}");
+  const binary = built(dir, "main", `async function main() {
+  let app = new Router();
+  app.static("/", "public", { embed: true });
+  for (const path of ["/", "/css/site.css", "/missing"]) {
+    let req = new Request("http://h/");
+    req.path = path;
+    const res = await app.handle(req);
+    const body = await res.text();
+    console.log(path, res.status, body.trim());
+  }
+}
+`);
+  try {
+    rmSync(join(dir, "public"), { recursive: true });
+  } catch (e) {
+    assert(false, `can't remove public: ${e.message}`);
+  }
+  const run = spawnSync(binary, []);
+  same(text(run.stdout), "/ 200 <h1>home</h1>\n/css/site.css 200 h1 {}\n/missing 404 Not Found\n", "the program's output");
+  removed(dir);
+});
+
+test("a directory embedded with no file fish.toml lists is refused at the directory", () => {
+  const dir = pkg();
+  folder(join(dir, "public"));
+  write(join(dir, "public", "index.html"), "home");
+  write(join(dir, "main.fsh"), `function main() {
+  let app = new Router();
+  app.static("/", "public", { embed: true });
+}
+`);
+  const run = fishc(dir, ["build", "main.fsh"]);
+  assert(run.code === 1 && run.err.includes("main.fsh:3:19") && run.err.includes("no file under 'public' is listed under [comptime] reads"), `stderr:\n${run.err}`);
   removed(dir);
 });

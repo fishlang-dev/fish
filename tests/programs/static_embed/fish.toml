@@ -1,0 +1,6 @@
+[package]
+name = "static-embed"
+version = "0.1.0"
+
+[comptime]
+reads = ["public/**"]
