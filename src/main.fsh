@@ -60,7 +60,7 @@ import { keepFailed, keepTimes, parseShard, readFailed, readTimes, shardOf, type
 import { dependencies, expectedErrorsIn, hideMains, harnessImports, harnessMain, liftTests, profilesOf, runDefaults, runTests, snapshotsOf, stopTests, testFunctions, testNamesIn, withoutExpected, type ExpectedError, type Outcome, type RunOptions, type Test } from "./tests.fsh";
 import { savedLine, saveSnapshots, stageSnapshots } from "./snapshots.fsh";
 import { formatRanking, rank, readPlan, type Plan } from "./rank.fsh";
-import { formatPort, skeleton } from "./port.fsh";
+import { formatPort, portTests, skeleton } from "./port.fsh";
 import { formatSketch, sketch } from "./sketch.fsh";
 import { formatTrial, trial } from "./trial.fsh";
 import { formatUnused, unused } from "./unused.fsh";
@@ -4810,6 +4810,7 @@ async function main(): Promise<void> {
           "try": { type: "boolean" },
           ownership: { type: "boolean" },
           skeleton: { type: "boolean" },
+          tests: { type: "boolean" },
           "node-std": { type: "boolean" },
           deps: { type: "boolean" },
           module: { type: "string", multiple: true },
@@ -5241,11 +5242,12 @@ async function main(): Promise<void> {
     process.exit(0);
   }
   if (command === "port") {
-    if (positionals.length !== 2 || values.skeleton !== true || flags.some((k) => k !== "skeleton" && k !== "out" && k !== "panic")) fail(usageOf("port"));
+    if (positionals.length !== 2 || (values.skeleton !== true && values.tests !== true) || flags.some((k) => k !== "skeleton" && k !== "tests" && k !== "out" && k !== "panic")) fail(usageOf("port"));
     const dir = positionals[1]!;
     checkProject(dir, false, "port");
     try {
-      console.log(formatPort(skeleton(dir, values.out)));
+      if (values.skeleton === true) console.log(formatPort(skeleton(dir, values.out)));
+      if (values.tests === true) console.log(formatPort(portTests(dir, values.out)));
     } catch (e) {
       fail(`fishc port: ${(e as { message: string }).message}`);
     }
