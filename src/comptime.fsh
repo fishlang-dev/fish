@@ -467,7 +467,7 @@ class Interpreter<H extends ComptimeHost> {
     const inside = stop.at.start !== site.start || stop.at.end !== site.end;
     if (stop.assertion) return new CompileError("E1101", stop.message, stop.at.start, stop.at.end, inside ? noted("comptime.whileRunning", [], site.start, site.end) : undefined);
     let out = stop.panic ? catalogued("E1101", "comptime.panicked", [stop.message], site.start, site.end) : stop.key !== "" ? catalogued("E1101", stop.key, stop.args, site.start, site.end) : new CompileError("E1101", stop.message, site.start, site.end);
-    if (inside) out.note = noted(stop.panic ? "comptime.panickedHere" : "comptime.here", [], stop.at.start, stop.at.end);
+    if (inside) out.notes.push(noted(stop.panic ? "comptime.panickedHere" : "comptime.here", [], stop.at.start, stop.at.end));
     return out;
   }
 

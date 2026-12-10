@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { Lowering } from "./arithmetic.fsh";
-import { CompileError } from "./diag.fsh";
+import { CompileError, copyNotes } from "./diag.fsh";
 import type { BinaryOp, Expr, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { literalText, integerInfo, range, isFloat, isInteger, type Integer, type Numeric, type LiteralType, isNumeric, type BrandType, refinementWants, type Type } from "./typing.fsh";
@@ -28,7 +28,8 @@ export class Numbers<H extends CodegenHost> {
     }
     this.host.placeFaults.first = undefined;
     if (this.host.fault === undefined) return;
-    const e = new CompileError(this.host.fault!.code, this.host.fault!.message, this.host.fault!.start, this.host.fault!.end, this.host.fault!.note === undefined ? undefined : { ...this.host.fault!.note! });
+    let e = new CompileError(this.host.fault!.code, this.host.fault!.message, this.host.fault!.start, this.host.fault!.end);
+    e.notes = copyNotes(this.host.fault!.notes);
     this.host.fault = undefined;
     throw e;
   }

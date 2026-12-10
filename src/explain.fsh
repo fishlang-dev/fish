@@ -72,7 +72,8 @@ export function explainJson(src: string, file: string, events: Ref<BorrowEvent[]
   for (const e of errors) {
     if (!within(e.start)) continue;
     let json = `{"kind":"conflict",${placed(src, e.start, "line", "col")},${placed(src, e.end, "endLine", "endCol")},"start":${e.start},"end":${e.end},"code":"${e.code}","message":${JSON.stringify(shown(e.message, names))}`;
-    if (e.note !== undefined) json += `,"note":{${placed(src, e.note.start, "line", "col")},"message":${JSON.stringify(shown(e.note.message, names))}}`;
+    const notes = e.notes.map((n) => `{${placed(src, n.start, "line", "col")},"message":${JSON.stringify(shown(n.message, names))}}`);
+    if (notes.length > 0) json += `,"note":${notes[0]!},"notes":[${notes.join(",")}]`;
     found.push({ start: e.start, order: found.length, json: `${json}}` });
   }
   found.sort((a, b) => (a.start !== b.start ? (a.start < b.start ? -1 : 1) : a.order < b.order ? -1 : 1));
@@ -97,7 +98,7 @@ export function explainBorrows(src: string, file: string, events: Ref<BorrowEven
   for (const e of errors) {
     if (only !== undefined && (e.start < only.start || e.start >= only.end)) continue;
     let lines = [`error[${e.code}]: ${shown(e.message, names)}`];
-    if (e.note !== undefined) lines.push(`line ${locate(src, e.note.start).line}: ${shown(e.note.message, names)}`);
+    for (const n of e.notes) lines.push(`line ${locate(src, n.start).line}: ${shown(n.message, names)}`);
     lines.push(UNANALYSED);
     marks.push(mark(src, e.start, e.end, lines, marks.length));
   }
@@ -156,10 +157,9 @@ export function explainHtml(src: string, file: string, events: Ref<BorrowEvent[]
     if (!within(e.start)) continue;
     let text = [`error[${e.code}]: ${shown(e.message, names)}`];
     let made: Shown = { id: items.length, kind: "conflict", start: e.start, end: e.end, line: lineOf(e.start), last: lineOf(e.start), text };
-    if (e.note !== undefined) {
-      made.note = lineOf(e.note.start);
-      made.text.push(`line ${made.note!}: ${shown(e.note.message, names)}`);
-    }
+    // The arrow goes to the first note; every note is listed.
+    if (e.notes.length > 0) made.note = lineOf(e.notes[0]!.start);
+    for (const n of e.notes) made.text.push(`line ${lineOf(n.start)}: ${shown(n.message, names)}`);
     made.text.push(UNANALYSED);
     items.push(made);
   }

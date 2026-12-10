@@ -1729,6 +1729,7 @@ export const ENGLISH: Record<string, string> = {
   "moves.returnedPointsIntoNothing": "the returned reference points into '{0}', but its lifetime ties it to nothing it was given; give '{0}' that lifetime, or return an owned value",
   "moves.setBeforeAssigned": "'{0}' is used before being assigned, so '{1}' can't be set; assign all of '{0}' first",
   "moves.setterKeeps": "'{0}' is a setter, which keeps the value assigned to it, so this assignment can't also be used as a value; assign a clone",
+  "moves.stillUsedHere": "'{0}' is still used here, so the borrow of '{1}' is live until then",
   "moves.storeLocal": "can't store in 'this' a reference to '{0}', which belongs to this function and is gone once it returns; store an owned value instead",
   "moves.storeTemporary": "can't store in 'this' a reference to a temporary or a copy, which is gone once the function returns; store an owned value instead",
   "moves.storedPointsInto": "the stored reference points into '{0}', but it may only point into {1}",

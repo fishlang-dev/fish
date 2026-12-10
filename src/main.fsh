@@ -2874,9 +2874,9 @@ function replComputed(session: Session, file: string, names: Ref<string[]>, want
 function replError(e: Ref<CompileError>, source: string, at: usize, line: string): string {
   const end = at + line.length;
   if (e.errors.length > 0 || e.start < at || e.end > end) return painted(e, "repl", source);
-  const n = e.note === undefined ? undefined : { ...e.note! };
-  const note = n !== undefined && n.start >= at && n.end <= end ? { message: n.message, start: n.start - at, end: n.end - at } : undefined;
-  return painted(new CompileError(e.code, e.message, e.start - at, e.end - at, note), "repl", line);
+  let out = new CompileError(e.code, e.message, e.start - at, e.end - at);
+  for (const n of e.notes) if (n.start >= at && n.end <= end) out.notes.push({ message: n.message, start: n.start - at, end: n.end - at });
+  return painted(out, "repl", line);
 }
 
 // What the repl needs to answer a line: what each check's session is made with, the file each line's program is

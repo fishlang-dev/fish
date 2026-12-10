@@ -687,7 +687,7 @@ export class Calls<C extends Context> {
     const tb = this.ctx.tables();
     let refused = target.js ? tb.typing.jsUncalled.get(tb.arenas.bodyOf(targetId)) : undefined;
     if (refused !== undefined) {
-      if (refused.note === undefined) refused.note = noted("expr.calledHere", [this.ctx.view().arenas.bodyOf(targetId).js!.name], e.start, e.end);
+      if (refused.notes.length === 0) refused.notes.push(noted("expr.calledHere", [this.ctx.view().arenas.bodyOf(targetId).js!.name], e.start, e.end));
       throw refused;
     }
     const instance = this.ctx.instantiate(targetId, e.typeArgs, e.args, argTypes.slice(), e);

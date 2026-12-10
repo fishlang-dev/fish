@@ -2226,8 +2226,8 @@ function quotedShape(v: Ref<QuoteValue>): string {
 export function shiftError(e: Mut<CompileError>, by: usize): void {
   e.start += by;
   e.end += by;
-  if (e.note !== undefined) {
-    e.note.start += by;
-    e.note.end += by;
+  for (let i: usize = 0; i < e.notes.length; i++) {
+    e.notes[i]!.start += by;
+    e.notes[i]!.end += by;
   }
 }

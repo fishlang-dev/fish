@@ -205,7 +205,7 @@ export class Interop<C extends Context> {
     // A package's function Fish couldn't type is refused where it is used as a value too.
     let refused = f.js !== undefined ? this.ctx.tables().typing.jsUncalled.get(f) : undefined;
     if (refused !== undefined) {
-      if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
+      if (refused.notes.length === 0) refused.notes.push(noted("expr.usedHere", [f.js!.name], e.start, e.end));
       throw refused;
     }
     const noun = construct ? "classes" : "functions";
@@ -1385,9 +1385,9 @@ export class Interop<C extends Context> {
     const why = errors === undefined ? undefined : errors.get(name);
     if (why === undefined) return undefined;
     let out = why.clone();
-    if (out.note !== undefined) return out;
+    if (out.notes.length > 0) return out;
     // The first use found is the one noted, each time the refusal is given.
-    out.note = noted("expr.usedHere", [name], at.start, at.end);
+    out.notes.push(noted("expr.usedHere", [name], at.start, at.end));
     let noted = new Map<string, CompileError>();
     for (const [k, v] of errors!) noted.set(k, k === name ? out.clone() : v.clone());
     this.ctx.tables().typing.jsUntyped.set(shape, noted);

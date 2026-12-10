@@ -797,14 +797,14 @@ test("a build's output is read back whole, its shared units stored once, and any
 
 test("a check's warnings raised by key keep their key and arguments, a note's too, with made-up names put back", () => {
   let w = catalogued("W0006", "warnings.deprecatedNote", ["old-fsh2", "use new"], 10, 13);
-  w.note = noted("warnings.deprecatedHere", ["old-fsh2"], 1, 4);
+  w.notes.push(noted("warnings.deprecatedHere", ["old-fsh2"], 1, 4));
   const back = readWarnings(writtenWarnings([w]));
   assert(back !== undefined && back!.length === 1, "the warning wasn't read back");
   const got: Ref<CompileError> = back![0]!;
   same(`${got.key} ${got.args.join(",")}`, "warnings.deprecatedNote old,use new", "the warning's key and arguments");
   same(got.message, "'old' is deprecated: use new", "the warning's message");
-  assert(got.note !== undefined && got.note!.key !== undefined, "the note's key wasn't kept");
-  same(`${got.note!.key!} ${got.note!.args!.join(",")}`, "warnings.deprecatedHere old", "the note's key and arguments");
+  assert(got.notes.length === 1 && got.notes[0]!.key !== undefined, "the note's key wasn't kept");
+  same(`${got.notes[0]!.key!} ${got.notes[0]!.args!.join(",")}`, "warnings.deprecatedHere old", "the note's key and arguments");
   const plain = readWarnings(writtenWarnings([new CompileError("W0001", "text", 0, 1)]));
   assert(plain !== undefined && plain![0]!.key === "" && plain![0]!.args.length === 0, "a warning raised as text gained a key");
 });
@@ -820,11 +820,15 @@ test("a check's warnings are kept as they read, notes and made-up names included
   assert(back !== undefined, "warnings written weren't read back");
   const got: Ref<CompileError[]> = back!;
   assert(got.length === 2, `${got.length} warnings read back`);
-  assert(got[0]!.code === "W0001" && got[0]!.message === "'x' is never used" && got[0]!.start === 10 && got[0]!.end === 11 && got[0]!.note === undefined, "the plain warning didn't survive");
+  assert(got[0]!.code === "W0001" && got[0]!.message === "'x' is never used" && got[0]!.start === 10 && got[0]!.end === 11 && got[0]!.notes.length === 0, "the plain warning didn't survive");
   assert(got[1]!.message === "'helper' is never called", `the second message read back as ${got[1]!.message}`);
   const note = shown("'test-fsh1' is declared here", { local: new Set<string>(), madeUp });
   assert(note !== "'test-fsh1' is declared here", `the made-up name wasn't put back: ${note}`);
-  assert(got[1]!.note !== undefined && got[1]!.note!.message === note && got[1]!.note!.start === 3 && got[1]!.note!.end === 7, `the note read back as ${got[1]!.note?.message ?? "none"}`);
+  assert(got[1]!.notes.length === 1 && got[1]!.notes[0]!.message === note && got[1]!.notes[0]!.start === 3 && got[1]!.notes[0]!.end === 7, `the note read back as ${got[1]!.notes.length > 0 ? got[1]!.notes[0]!.message : "none"}`);
+  let twice = new CompileError("W0002", "'b' is never called", 20, 21, { message: "first", start: 1, end: 2 });
+  twice.notes.push({ message: "second", start: 5, end: 6 });
+  const both = readWarnings(writtenWarnings([twice, plain]));
+  assert(both !== undefined && both!.length === 2 && both![0]!.notes.map((n) => n.message).join(",") === "first,second" && both![1]!.notes.length === 0, "a warning's two notes weren't read back in order");
   const none: CompileError[] = [];
   const empty = readWarnings(writtenWarnings(none));
   assert(empty !== undefined && empty!.length === 0, "no warnings didn't read back as none");
