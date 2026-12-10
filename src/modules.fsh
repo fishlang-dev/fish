@@ -21,6 +21,7 @@ import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type 
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { lowerDynamicImports, lowerImportTypes } from "./dynimports.fsh";
+import { lowerWorkerSpawns, startWorkers, workerCalls, type WorkerCall } from "./workers.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneStmt, cloneTypeNode, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
@@ -87,6 +88,17 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
     throw e;
   }
   withoutUnusedOpenSsl(loader.modules);
+  if (loader.workers.length > 0) {
+    let at: usize[] = [];
+    for (const key of loader.workers) at.push(loader.modules.findIndex((m) => m.path === key) as usize);
+    const std = loader.modules.findIndex((m) => m.path === "std:worker") as usize;
+    try {
+      startWorkers(compilation.ids, loader.modules[0]!.statements, at, std);
+    } catch (e) {
+      if (e instanceof CompileError) e.sources = withStd(loader.sources);
+      throw e;
+    }
+  }
   for (const m of loader.modules) {
     const enabled = m.pkg === undefined || loader.fish === undefined ? undefined : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
     compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:"), pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!] });
@@ -159,6 +171,8 @@ class Loader {
   // is named through.
   rustScopes: Map<string, RustScope> = new Map<string, RustScope>();
   rust: RustCrate[] = [];
+  // The real path of each module a `spawnWorker` call runs, by its worker number.
+  workers: string[] = [];
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
     this.entry = entry;
@@ -207,6 +221,12 @@ class Loader {
     if (!std && /\bimport\s*\(/.test(text)) {
       lowerImportTypes(cx.ids, parsed);
       lowerDynamicImports(cx.ids, parsed);
+    }
+    if (!std && /\bspawnWorker\b/.test(text)) {
+      const calls = workerCalls(parsed);
+      let numbers: usize[] = [];
+      for (const c of calls) numbers.push(this.workerNumber(cx, path, c));
+      lowerWorkerSpawns(cx.ids, parsed, calls, numbers);
     }
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
@@ -264,6 +284,16 @@ class Loader {
     this.modules[index]!.targets = targets;
     this.modules[index]!.globals = globals;
     return handleOf(this.modules[index]!);
+  }
+
+  // The number of the worker module a `spawnWorker` call in the file at `path` names.
+  /** @throws {CompileError | IoError} */
+  workerNumber(this: Mut<this>, cx: Mut<Compilation>, path: string, c: Ref<WorkerCall>): usize {
+    const key = realpathSync(resolveSpecifier(path, c.path, { start: c.start, end: c.end }, cx.looked));
+    const known = this.workers.indexOf(key);
+    if (known >= 0) return known as usize;
+    this.workers.push(key);
+    return this.workers.length - 1;
   }
 
   // The namespaces the file an import names exports.
