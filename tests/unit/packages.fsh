@@ -452,7 +452,7 @@ test("a Fish value can't become a handle, and a package can't run while compilin
   const root = scratch("fish-packages-");
   const handle = refusal(root, "p0", `import { Result } from "esm";\nfunction main() {\n  const r: Result = { count: 1, label: "x" };\n}\n`);
   assert(handle.startsWith("main.fsh:3:21: error[E1005]: turning a Fish value into a JS value isn't supported yet"), `a Fish value as a handle: ${handle}`);
-  same(refusal(root, "p1", `import { id } from "esm";\nconst X = id("x");\nfunction main() {}\n`), "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values", "a package while compiling");
+  same(refusal(root, "p1", `import { id } from "esm";\nconst X = comptime id("x");\nfunction main() {}\n`), "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values", "a package while compiling");
   removed(root);
 }, { timeout: 30_000 });
 

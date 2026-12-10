@@ -39,6 +39,10 @@ import { Rendering } from "./rendering.fsh";
 import { StdCalls } from "./stdcalls.fsh";
 import { Evaluation } from "./evaluation.fsh";
 
+// What stops comptime that only the run can compute, beside its refusals and what it doesn't run yet:
+// a value only the run knows, a disposer, and a run too long, deep or large to finish while building.
+const RUN_TIME = new Set(["comptime.randomMath", "comptime.randomCrypto", "comptime.runtimeValue", "comptime.runtimeTarget", "comptime.disposable", "comptime.steps", "comptime.depth", "comptime.tooLarge", "comptime.longString", "comptime.stillChecking"]);
+
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
 // Release builds wrap on overflow; debug builds panic.
@@ -157,6 +161,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   stringers: TypeMap<Type, string>;
   leaves: TypeMap<Type, Leaf[]>;
   constantGlobals: Map<InstanceId, string>;
+  // The consts whose global the binary holds already filled, and those comptime refused to run,
+  // made on their first read instead, as a `lazy` const is.
+  dataConsts: Set<InstanceId>;
+  runtimeConsts: Set<InstanceId>;
   uncopyable: Set<string>;
   settledOutput: boolean;
   elementDrops: TypeMap<Type, string>;
@@ -392,6 +400,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The global each top-level const holding an aggregate lives in.
     this.constantGlobals = new Map<InstanceId, string>();
+    this.dataConsts = new Set<InstanceId>();
+    this.runtimeConsts = new Set<InstanceId>();
 
     // The thunks copying a Dyn that can't be copied that are made, by the Rust type they name or
     // "" for the general one, and whether the one dropping a settled JS promise's output is.
@@ -515,7 +525,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.numbers().raise();
       }
       this.ranComptime.add(instance);
-      comptimeBody(this, instance);
+      try {
+        comptimeBody(this, instance);
+      } catch (e) {
+        if (!this.madeAtRunTime(instance, e as CompileError)) throw e;
+        this.runtimeConsts.add(instance);
+      }
   }
 
 
@@ -544,7 +559,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.pack(mark);
       mark = this.out.length;
     }
-    if (this.bodyAt(instance).comptime !== undefined) continue;
+    if (this.bodyAt(instance).comptime !== undefined && !this.runtimeConsts.has(instance)) continue;
     try {
       // A copy compiled as another instance of its function has no code of its own.
       if (this.shares.has(instance) && this.shares.get(instance)!.template !== instance) continue;
@@ -1450,13 +1465,40 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const made = this.constantGlobals.get(c);
     if ((made !== undefined && made !== "")) return made;
     // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready.
-    const lazily = this.bodyAt(c).comptime === undefined;
-    const name = lazily ? `@"fsh.lazy.${quoted(this.bodyAt(c).name.slice("lazy ".length as i64))}"` : `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
+    const lazily = this.bodyAt(c).comptime === undefined || this.runtimeConsts.has(c);
+    const written = this.bodyAt(c).name;
+    const named = quoted(written.slice((written.indexOf(" ") + 1) as i64));
+    const name = lazily ? `@"fsh.lazy.${named}"` : `@"fsh.const.${named}"`;
     this.constantGlobals.set(c, name);
     const part = this.inst(c).returns;
-    this.globals.push(`${name} = internal global ${this.llvm(part)} zeroinitializer`);
+    const data = lazily ? undefined : this.constantData(c);
+    if (data !== undefined) this.dataConsts.add(c);
+    this.globals.push(`${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}`);
     if (lazily) this.globals.push(`${lazyState(name)} = internal global i32 0`);
     return name;
+  }
+
+  // Whether a const comptime stopped is made on its first read instead, as a `lazy` const is: only
+  // when what stopped it is something only the run can do, or comptime doesn't do yet, and its body
+  // raises no error, which the read would have nowhere to send. A panic or a throw would fail every
+  // run, so it fails the build, as does one written `comptime`, which asks for its value now.
+  private madeAtRunTime(c: InstanceId, e: Ref<CompileError>): boolean {
+    if (this.bodyAt(c).comptime !== "const" || this.inst(c).raisedAt !== undefined) return false;
+    const given = this.bodyAt(c).body.at(0);
+    if (given !== undefined && given.kind === "return" && given.value !== undefined && given.value.kind === "comptime") return false;
+    return RUN_TIME.has(e.key) || e.key.startsWith("comptime.refused") || e.key.startsWith("comptime.unsupported");
+  }
+
+  // A const's value as data the global starts with, when all of it can be; computing it again
+  // gives the value comptime kept, and a failure is reported where the filler computes it.
+  private constantData(this: Mut<this>, c: InstanceId): string | undefined {
+    try {
+      const value = comptimeBody(this, c);
+      const returns = this.inst(c).returns;
+      return this.constants().data(value, returns);
+    } catch (_e) {
+      return undefined;
+    }
   }
 
   cParams(this: Mut<this>, i: InstanceId): string {
@@ -1507,8 +1549,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
     const sorted = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined);
-    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined);
+    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined && !this.runtimeConsts.has(c) && !this.dataConsts.has(c));
+    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined || this.runtimeConsts.has(c));
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.

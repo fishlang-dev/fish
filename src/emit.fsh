@@ -106,6 +106,7 @@ export interface CodegenHost extends PrintHost {
   cancelled: Set<InstanceId>;
   stringers: TypeMap<Type, string>;
   constantGlobals: Map<InstanceId, string>;
+  runtimeConsts: Set<InstanceId>;
   uncopyable: Set<string>;
   settledOutput: boolean;
   elementDrops: TypeMap<Type, string>;
