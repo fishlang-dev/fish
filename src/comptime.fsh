@@ -1,6 +1,6 @@
 import assert from "node:assert";
 import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Body } from "./arenas.fsh";
-import { catalogued, CompileError, NOTE, noted } from "./diag.fsh";
+import { catalogued, CompileError, NOTE, noted, type Note } from "./diag.fsh";
 import { message as messageOf } from "./messages.fsh";
 import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
@@ -35,6 +35,29 @@ function short(): Short {
 
 // std's crypto functions that take random bytes, which comptime refuses as it refuses Math.random.
 const RANDOM = new Set(["getRandomValues", "randomBytes", "randomUUID", "randomUUIDv7", "encrypt", "generateKeyPairSync"]);
+
+// A comptime call a panic or a thrown error unwound through: the function called, and where.
+type Called = { name: string; start: usize; end: usize };
+
+// How many calls a backtrace keeps at each end of a deeper chain.
+const KEPT: usize = 5;
+
+// The calls a failure unwound through, innermost first, as notes, leaving out the one made at
+// `site`, which the error itself points at. A chain deeper than twice KEPT keeps its ends and
+// says how many calls it left out between them.
+function backtrace<S extends Span>(calls: Ref<Called[]>, site: Ref<S>): Note[] {
+  let shown: Called[] = [];
+  for (const c of calls) if (c.start !== site.start || c.end !== site.end) shown.push({ name: c.name, start: c.start, end: c.end });
+  const deep = shown.length > 2 * KEPT;
+  let out: Note[] = [];
+  for (let i: usize = 0; i < shown.length; i++) {
+    if (deep && i >= KEPT && i < shown.length - KEPT) continue;
+    const c: Ref<Called> = shown[i]!;
+    if (deep && i === shown.length - KEPT) out.push(noted("comptime.calledAfter", [c.name, `${shown.length - 2 * KEPT}`], c.start, c.end));
+    else out.push(noted("comptime.called", [c.name], c.start, c.end));
+  }
+  return out;
+}
 
 // A panic, or a refusal, while compiling: where it happened, and what it says; `assertion`
 // marks a false `assert`, which fails the build at the assert itself.
@@ -242,14 +265,21 @@ export function comptimeTest<H extends ComptimeHost>(host: Mut<H>, instance: Ins
     run.call(instance, [], undefined, site);
     return { kind: "passed" };
   } catch (e) {
-    if (e instanceof Thrown) return { kind: "failed", label: "threw", error: new CompileError("E1101", described(run.host.tables.typing, e.value), e.at.start, e.at.end) };
-    if (e instanceof Stop && (e.panic || e.assertion)) return { kind: "failed", label: "panicked", error: new CompileError("E1101", e.message, e.at.start, e.at.end) };
+    if (e instanceof Thrown) return { kind: "failed", label: "threw", error: traced(new CompileError("E1101", described(run.host.tables.typing, e.value), e.at.start, e.at.end), run.unwound, site) };
+    if (e instanceof Stop && (e.panic || e.assertion)) return { kind: "failed", label: "panicked", error: traced(new CompileError("E1101", e.message, e.at.start, e.at.end), run.unwound, site) };
     if (e instanceof Stop) return { kind: "refused", reason: e.message };
     if (e instanceof CompileError) return { kind: "refused", reason: e.message };
     return { kind: "refused", reason: "a return or a jump left the test" };
   } finally {
     run.finish();
   }
+}
+
+// `error` with the backtrace of `calls` added to its notes.
+function traced<S extends Span>(error: CompileError, calls: Ref<Called[]>, site: Ref<S>): CompileError {
+  let out = error;
+  out.notes = out.notes.concat(backtrace(calls, site));
+  return out;
 }
 
 // How a quoted tree, or a declaration a macro takes, becomes a value while compiling: each
@@ -465,10 +495,14 @@ class Interpreter<H extends ComptimeHost> {
     assert(!(e instanceof Return) && !(e instanceof Jump), "internal error: a return or a jump left comptime code");
     const stop = e instanceof Thrown ? stopped("comptime.threw", [described(this.host.tables.typing, e.value)], span(e.at)) : e;
     const inside = stop.at.start !== site.start || stop.at.end !== site.end;
-    if (stop.assertion) return new CompileError("E1101", stop.message, stop.at.start, stop.at.end, inside ? noted("comptime.whileRunning", [], site.start, site.end) : undefined);
+    if (stop.assertion) {
+      let out = traced(new CompileError("E1101", stop.message, stop.at.start, stop.at.end), this.unwound, site);
+      if (inside) out.notes.push(noted("comptime.whileRunning", [], site.start, site.end));
+      return out;
+    }
     let out = stop.panic ? catalogued("E1101", "comptime.panicked", [stop.message], site.start, site.end) : stop.key !== "" ? catalogued("E1101", stop.key, stop.args, site.start, site.end) : new CompileError("E1101", stop.message, site.start, site.end);
     if (inside) out.notes.push(noted(stop.panic ? "comptime.panickedHere" : "comptime.here", [], stop.at.start, stop.at.end));
-    return out;
+    return traced(out, this.unwound, site);
   }
 
   // What `table` holds for `v`, when `v` is a quote's value or a clone of one.
@@ -495,6 +529,8 @@ class Interpreter<H extends ComptimeHost> {
   private depth = 0;
   // The frames of the calls running, innermost last; a place names its frame by its index here.
   private frames: Frame[] = [];
+  // The calls the panic or the thrown error now unwinding has left, innermost first.
+  unwound: Called[] = [];
 
   enter(this: Mut<this>, frame: Frame): usize {
     this.frames.push(frame);
@@ -864,6 +900,10 @@ class Interpreter<H extends ComptimeHost> {
       return generator ? { kind: "array", items } : undefined;
     } catch (e) {
       if (e instanceof Return) return e.value;
+      if (e instanceof Stop || e instanceof Thrown) {
+        const name = this.body(callee).name;
+        this.unwound.push({ name, start: at.start, end: at.end });
+      }
       throw e;
     } finally {
       this.depth--;
@@ -994,6 +1034,7 @@ class Interpreter<H extends ComptimeHost> {
     } catch (e) {
       const failed = e as Failure;
       if (failed instanceof Thrown && s.handler !== undefined) {
+        this.unwound = [];
         const local = s.param !== undefined ? this.inst(f).locals.get(s) : undefined;
         if (local !== undefined) this.frames[f]!.locals.set(local, failed.value);
         try {
