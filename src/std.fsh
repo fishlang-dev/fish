@@ -518,6 +518,12 @@ const JS_ERROR = readText("src/std/js-error.fsh");
 
 // The web streams API over async generators, in a program that names a stream or uses HTTP.
 const STREAMS = readText("src/std/streams.fsh");
+// CompressionStream, DecompressionStream, TextEncoderStream and TextDecoderStream, over the web
+// streams, zlib's whole-buffer runs and TextDecoder, in a program that names one.
+const TRANSFORM_NAMES = ["CompressionStream", "DecompressionStream", "TextEncoderStream", "TextDecoderStream", "CompressionFormat"];
+const TRANSFORMS = readText("src/std/transform-streams.fsh");
+// The zlib runtime's whole-buffer run, which fetch's decoding and the compression streams call.
+const ZLIB_RUN = readText("src/std/zlib-run.fsh");
 
 // Html and what a JSX element is read as, for a program that writes one, names Html, or serves HTTP.
 const HTML_NAMES = ["Html", "__htmlOf", "__htmlFrom", "__htmlChild", "__htmlAttr", "__htmlClass", "__htmlStyle"];
@@ -587,7 +593,7 @@ const PROXY_NONE = readText("src/std/proxy-none.fsh");
 // WeakMap and WeakSet over Rc keys, in a program that names one and doesn't declare it.
 const WEAK = readText("src/std/weak.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK + TRANSFORMS + ZLIB_RUN;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -602,7 +608,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK, TRANSFORMS, ZLIB_RUN]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -661,6 +667,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let proxying = sections.shift()!;
   let noProxying = sections.shift()!;
   let weaks = sections.shift()!;
+  let transforms = sections.shift()!;
+  let zlibRun = sections.shift()!;
   // A serverless or edge target's serve answers through its platform, which reads its requests
   // with fetch or from standard input.
   const target = compilation.session.build?.triple ?? "";
@@ -728,7 +736,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   const dated = httpUsed || scheduled || uses(compilation, seen, dates, ["Date"]);
   // serve takes a TlsListener.
   const secure = fetchUsed || httpUsed || uses(compilation, seen, tls, ["__tlsClient", "__tlsClientOffering", "__tlsListen", "__tlsSession", "TlsListener"]);
-  const streamed = httpUsed || uses(compilation, seen, streaming, STREAM_NAMES);
+  const transformed = uses(compilation, seen, transforms, TRANSFORM_NAMES);
+  const streamed = httpUsed || transformed || uses(compilation, seen, streaming, STREAM_NAMES);
   // The checker turns typed arrays' constructors and methods into calls of these helpers.
   const typing = (dataViewUsed && dataView.statements.length > 0) || seen.typedArray;
   let chosen: Stmt[] = [];
@@ -774,6 +783,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (typing) take(compilation, chosen, typed);
   if (secure) take(compilation, chosen, tls);
   if (streamed) take(compilation, chosen, streaming);
+  if (transformed) take(compilation, chosen, transforms);
+  if (fetchUsed || transformed) take(compilation, chosen, zlibRun);
   if (uses(compilation, seen, arenas, ["Arena"])) take(compilation, chosen, arenas);
   // A class deriving Binary names these in the members the derive writes.
   if (uses(compilation, seen, binaries, ["BinaryCursor", "BinaryError"])) take(compilation, chosen, binaries);

@@ -553,8 +553,6 @@ async function __fetchThrough(proxy: Ref<__fetchProxied>, secure: boolean, host:
   return conn;
 }
 
-declare function fsh_rt_zlib_run(inflating: i64, bits: i64, level: i64, memLevel: i64, strategy: i64, dictionary: Ptr<u8>, words: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
-declare function fsh_rt_zlib_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_run(decoding: i64, params: Ptr<i64>, count: i64, data: Ptr<u8>, length: i64, limit: i64, result: MutPtr<i64>): Ptr<u8>;
 declare function fsh_rt_brotli_take(run: Ptr<u8>, out: MutPtr<u8>): void;
 declare function fsh_rt_brotli_ready(): i64;
