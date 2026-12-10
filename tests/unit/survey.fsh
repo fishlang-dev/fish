@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { dependencies, type Dependencies } from "../../src/deps.fsh";
 import { checkRules, formatRanking, formatRuleCheck, needsOf, rank, readPlan, stepsOf, type CheckedRule, type Curve, type Plan, type PlanItem, type Ranking, type Step, type Unit } from "../../src/rank.fsh";
 import { compare, featureOf, featuresOf, formatComparison, formatComparisonMarkdown, formatReadiness, formatReport, formatReportMarkdown, grade, readiness, readReport, ruleFeatures, scanFiles, survey, worse, type Builtin, type Comparison, type Report, type RuleCount } from "../../src/survey.fsh";
+import { LINT_RULES, RULES } from "../../src/rules.fsh";
 import { formatSketch, sketch, type Sketch } from "../../src/sketch.fsh";
 import { formatTrial, refusalOf, trial, type Trial, type Tried } from "../../src/trial.fsh";
 import { fishc, read, root, same, type Ran } from "./support.fsh";
@@ -142,6 +143,33 @@ test("the reject rules are counted through the migration detector, R5 to R7 too"
 
 test("A1, A3 and A8 are counted through the migration detector, as before, fixable or not", () => {
   countsAre("var a = 1;\nfor (var i = 0; i < 2; i++) {}\ndeclare var d: number;\nconst b = a == 1 || x != y;\nconst u = JSON.parse(s) as U;\nconst v = JSON.parse<U>(s) as U;\n", ["A1: 2", "A3: 2", "A8: 2"]);
+});
+
+test("the lint and the survey share one rule table: every id the lint names, each with the table's action and title in the survey", () => {
+  let table: string[] = [];
+  for (const r of LINT_RULES) {
+    assert(!table.includes(r.id), `${r.id} is in the table twice`);
+    table.push(r.id);
+  }
+  let named: string[] = [];
+  for (const file of ["migrate.fsh", "needless.fsh"]) {
+    for (const m of read(join(root(), "src", file)).matchAll(/"([ACGOR]\d+)"/g)) if (!named.includes(m[1])) named.push(m[1]);
+  }
+  named.sort();
+  let sorted = table.clone();
+  sorted.sort();
+  list(named, sorted, "the ids the lint's sources name against the table's");
+  let ids = RULES.clone();
+  ids.sort();
+  list(ids, sorted, "fishc lint --rule's ids against the table's");
+  const dir = project([["a.ts", "export const x = 1;\n"]]);
+  const r = survey(dir);
+  for (const want of LINT_RULES) {
+    const row = r.rules.find((x) => x.id === want.id);
+    if (want.lintOnly === true) assert(row === undefined, `the survey counts ${want.id}, which the table marks lint-only`);
+    else assert(row !== undefined && row.action === want.action && row.title === want.title, `the survey's row for ${want.id} isn't the table's`);
+  }
+  done(dir);
 });
 
 test("the survey counts G2, G3 and G11 through the migration detector, with rows for each", () => {
