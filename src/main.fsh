@@ -50,6 +50,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { Index } from "./navigate.fsh";
+import { Importable } from "./completion.fsh";
 import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
 import { firstLine, git } from "./git.fsh";
@@ -3482,8 +3483,9 @@ function replCompletion(repl: Mut<Repl>, state: Ref<ReplState>, content: string)
     const cell = replCell(state, code);
     let last: Completed[] = [];
     const held: Held[] = [];
+    let importable = new Importable();
     try {
-      const offered = members(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, cell.source, cell.at + asked.at, new Map<string, string>(), last, held);
+      const offered = members(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, cell.source, cell.at + asked.at, new Map<string, string>(), last, held, importable);
       const items = JSON.parse<{ items: { label: string }[] }>(offered).items;
       for (const item of items) found.push(item.label);
     } catch (_e) {}
