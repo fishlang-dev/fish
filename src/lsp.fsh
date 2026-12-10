@@ -7,6 +7,7 @@ import { type Session } from "./compilation.fsh";
 import { explainBorrows, explainHtml, explainJson, functionsIn } from "./explain.fsh";
 import { extractable, extractFunction } from "./extract.fsh";
 import { unchanged, type Kept } from "./incremental.fsh";
+import { Importable, offered } from "./completion.fsh";
 import { here, Index, membersOf, staticsOf, type Declared, type Fn, type Member, type Typed } from "./navigate.fsh";
 import type { Ids } from "./ids.fsh";
 import { parse, type Stmt } from "./parser.fsh";
@@ -427,11 +428,11 @@ function items(checked: Ref<Checked>, members: Ref<Member[]>): string {
 // holds the last completion's check and index, reused while the open files and every file it read
 // are the same, as they are while the member's name is typed.
 /** @throws {Error | IoError} */
-export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>, held: Ref<Held[]>): string {
+export function complete(session: Session, path: string, text: string, offset: usize, open: Map<string, string>, last: Mut<Completed[]>, held: Ref<Held[]>, importable: Mut<Importable>): string {
   const none = '{"isIncomplete":false,"items":[]}';
   let start = offset;
   while (start > 0 && /[\w$#]/.test(text.charAt((start - 1) as i64))) start--;
-  if (start === 0 || text.charAt((start - 1) as i64) !== ".") return none;
+  if (start === 0 || text.charAt((start - 1) as i64) !== ".") return start === offset ? none : names(path, text, start, offset, open, importable);
   let objectEnd = start - 1;
   if (objectEnd > 0 && text.charAt((objectEnd - 1) as i64) === "?") objectEnd--;
   const stripped = text.slice(0, objectEnd as i64) + text.slice(offset as i64);
@@ -454,6 +455,26 @@ export function complete(session: Session, path: string, text: string, offset: u
   }
   if (bare) return items(last[0]!.kept.checked, staticsOf(last[0]!.kept.checked, last[0]!.kept.loaded.modules, name, objectEnd));
   return none;
+}
+
+// The names a word being typed from `start` to `offset` completes to, as items; one from another
+// file or a std module carries the edit adding its import, and sorts after the names in scope.
+function names(path: string, text: string, start: usize, offset: usize, open: Ref<Map<string, string>>, importable: Mut<Importable>): string {
+  const found = offered(path, text, start, offset, open, importable);
+  if (found === undefined) return '{"isIncomplete":false,"items":[]}';
+  let lines = new Lines();
+  let out: { label: string; kind: i64; detail?: string; sortText?: string; additionalTextEdits?: { range: Range; newText: string }[] }[] = [];
+  for (const n of found!) {
+    let item: { label: string; kind: i64; detail?: string; sortText?: string; additionalTextEdits?: { range: Range; newText: string }[] } = { label: n.name, kind: n.kind };
+    if (n.from !== undefined && n.edit !== undefined) {
+      const at = position(lines, path, text, n.edit!.at);
+      item.detail = `import from ${JSON.stringify(n.from!)}`;
+      item.sortText = `~${n.name}`;
+      item.additionalTextEdits = [{ range: { start: at.clone(), end: at }, newText: n.edit!.text }];
+    }
+    out.push(item);
+  }
+  return JSON.stringify({ isIncomplete: false, items: out });
 }
 
 // Whether `files` checks, the check kept in `last`, which is reused while the files are the same.
@@ -643,7 +664,7 @@ type Reply = { result: string } | { code: i64; message: string };
 // What the server answers, sent in reply to `initialize`.
 const CAPABILITIES = {
   textDocumentSync: 1, inlayHintProvider: true, hoverProvider: true, definitionProvider: true, referencesProvider: true,
-  callHierarchyProvider: true, implementationProvider: true, documentHighlightProvider: true, documentLinkProvider: { resolveProvider: false },
+  callHierarchyProvider: true, implementationProvider: true, typeDefinitionProvider: true, documentHighlightProvider: true, documentLinkProvider: { resolveProvider: false },
   completionProvider: { triggerCharacters: ["."] }, documentFormattingProvider: true, documentRangeFormattingProvider: true,
   codeLensProvider: { resolveProvider: false },
   codeActionProvider: { codeActionKinds: ["refactor.extract"], resolveProvider: true },
@@ -674,6 +695,8 @@ class Server {
   held: Held[];
   settled: Map<string, Settled>;
   completed: Completed[];
+  // The exports name completion offers to import, kept between requests.
+  importable: Importable;
   changed: boolean;
   // Whether inlay hints and code lenses are answered, and whether the client can be asked to ask
   // for them again when either is turned on or off.
@@ -693,6 +716,7 @@ class Server {
     this.held = [];
     this.settled = new Map<string, Settled>();
     this.completed = [];
+    this.importable = new Importable();
     this.changed = false;
     this.inlayHints = true;
     this.codeLens = true;
@@ -853,7 +877,7 @@ class Server {
     return at;
   }
 
-  // Hover, definition, references and implementations, at the request's position in the held check's document.
+  // Hover, definition, type definition, references and implementations, at the request's position in the held check's document.
   navigate(this: Mut<this>, method: string, params: Ref<Params>): string {
     const uri = params.textDocument?.uri ?? "";
     const at: Ref<Position | undefined> = params.position;
@@ -868,8 +892,8 @@ class Server {
       return "null";
     }
     const offset = offsetOf(held.text, at!);
-    if (method === "textDocument/definition") {
-      const decl = index.declAt(offset);
+    if (method === "textDocument/definition" || method === "textDocument/typeDefinition") {
+      const decl = method === "textDocument/definition" ? index.declAt(offset) : index.typeDeclAt(held.kept.checked, held.kept.loaded.modules, held.kept.loaded.sources, offset);
       let lines = new Lines();
       const there = decl === undefined ? undefined : located(lines, path, held.text, index.files, decl!.start, decl!.end);
       return there === undefined ? "null" : JSON.stringify(there!);
@@ -940,7 +964,7 @@ class Server {
       for (const [u, t] of this.documents) if (u.startsWith("file:")) open.set(resolve(fileURLToPath(u)), t);
       const i = this.heldAt(uri);
       let held: Held[] = i < 0 ? [] : this.held.splice(i, 1);
-      const answer = complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed, held);
+      const answer = complete(cachedSession(), path, text!, offsetOf(text!, at!), open, this.completed, held, this.importable);
       while (held.length > 0) this.held.push(held.shift()!);
       return answer;
     } catch (e) {
@@ -1033,7 +1057,7 @@ class Server {
       const h: Ref<Held> = this.held[this.heldAt(uri) as usize]!;
       return { result: JSON.stringify(hints(h.kept.checked, h.kept.loaded.sources, h.text, range)) };
     }
-    if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/references" || method === "textDocument/implementation") return { result: this.navigate(method, params) };
+    if (method === "textDocument/hover" || method === "textDocument/definition" || method === "textDocument/typeDefinition" || method === "textDocument/references" || method === "textDocument/implementation") return { result: this.navigate(method, params) };
     if (method === "textDocument/completion" || method === "textDocument/formatting" || method === "textDocument/rangeFormatting" || method === "textDocument/codeLens") return { result: this.edited(method, params) };
     if (method === "textDocument/prepareCallHierarchy" || method === "callHierarchy/incomingCalls" || method === "callHierarchy/outgoingCalls") return { result: this.hierarchy(method, params) };
     if (method === "textDocument/documentHighlight") return { result: this.highlighted(params) };

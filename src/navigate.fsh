@@ -1,7 +1,7 @@
 // What the language server reads from a check to answer hover, definition, references, the call
 // hierarchy and implementations: each expression's type, the declaration each name use, call, member
-// read and import names, the calls between the program's functions, and the classes satisfying each
-// interface.
+// read and import names, the calls between the program's functions, the classes satisfying each
+// interface, and where each value's type is declared.
 // Offsets are the program's as its text reads now: a kept check's spans are mapped through its
 // sources' moves, so an edited body's spilled spans land where the body is written now.
 import type { Arenas, BodyId, ClassId, InstanceId, ClassInfo } from "./arenas.fsh";
@@ -10,8 +10,8 @@ import { movedOffset, type Source } from "./diag.fsh";
 import type { Module } from "./modules.fsh";
 import { walk, type Callee, type Site } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
-import type { Expr, Interface, Param, Stmt } from "./parser.fsh";
-import { TypeMap, type ClassType, type Type, type Typing } from "./typing.fsh";
+import type { Expr, Interface, Param, Stmt, TypeNode } from "./parser.fsh";
+import { TypeMap, idOf, type ClassType, type Type, type Typing } from "./typing.fsh";
 import { builtinMembers } from "./context.fsh";
 import { inheritedId } from "./classes.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -45,6 +45,9 @@ export class Index {
   fns: Map<usize, Fn>;
   calls: Call[];
   links: Link[];
+  // The declaration of each class the program declares, and of each type it spells by a name it
+  // declares, by the type's id.
+  typeDecls: Map<usize, Declared>;
 
   constructor(checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>) {
     this.typed = [];
@@ -54,6 +57,7 @@ export class Index {
     this.fns = new Map<usize, Fn>();
     this.calls = [];
     this.links = [];
+    this.typeDecls = new Map<usize, Declared>();
     for (const f of sources) this.files.push({ base: f.base, src: f.src, file: f.file });
     this.read(checked, modules, sources);
   }
@@ -126,6 +130,81 @@ export class Index {
       this.types(seen, modules, sources, m);
     }
     this.implementations(checked, modules, sources, classes);
+    this.typeNames(checked, modules, sources);
+  }
+
+  // Each class by its declaration, then each type a binding, parameter or function's return is
+  // annotated with by a name the program declares, by the type the checker gave it: an object type
+  // or a union has no name of its own, so the alias the program spells it with is its declaration.
+  // ponytail: two aliases spelling one shape lead to whichever annotation is read first; telling
+  // them apart needs the checker to keep each annotation's alias.
+  typeNames(this: Mut<this>, checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>) {
+    const arenas: Ref<Arenas> = checked.tables.arenas;
+    for (let c: usize = 1; c <= arenas.classCount(); c++) {
+      const info: Ref<ClassInfo> = arenas.classOf(c as ClassId);
+      if (info.node.name === undefined) continue;
+      const decl = named(modules, sources, info.node.start, info.node.end, info.node.name!);
+      if (decl.start < STD_BASE) this.nameType(info.type, decl);
+    }
+    let written = new Map<usize, Declared>();
+    for (const m of modules) {
+      if (m.path.startsWith("std:")) continue;
+      let found: { at: usize; name: string }[] = [];
+      for (const s of m.statements) {
+        walk({ of: "stmt", node: s }, (n) => {
+          const a = annotated(n);
+          if (a !== undefined) found.push(a!);
+        });
+      }
+      for (const a of found) {
+        const decl = declaredFor(modules, sources, m, a.name);
+        if (decl !== undefined) written.set(a.at, decl!);
+      }
+    }
+    for (let i: usize = 1; i <= arenas.instanceCount(); i++) {
+      const instance = arenas.instanceOf(i as InstanceId);
+      for (const [node, local] of instance.locals.entries()) {
+        if (!checked.tables.declarations.has(node.id)) continue;
+        const l = arenas.localOf(local);
+        const decl = written.get(l.at ?? node.start) ?? written.get(node.start);
+        if (decl !== undefined) this.nameType(l.type, decl!);
+      }
+      const body = arenas.bodyOf(instance.body);
+      const returned = refName(body.start, body.returnType);
+      const m = moduleAt(modules, body.start);
+      if (returned === undefined || m === undefined || m!.path.startsWith("std:")) continue;
+      const decl = declaredFor(modules, sources, m!, returned!.name);
+      if (decl !== undefined) this.nameType(instance.returns, decl!);
+    }
+  }
+
+  nameType(this: Mut<this>, t: Type, decl: Declared) {
+    if (typeof t === "string" || this.typeDecls.has(idOf(t))) return;
+    this.typeDecls.set(idOf(t), decl);
+  }
+
+  // The declaration of the type of the value at `offset`: its class, interface, enum or the alias
+  // the program spells it with, through references and `| undefined`; nothing for a primitive or a
+  // type written in place.
+  typeDeclAt(checked: Ref<Checked>, modules: Ref<Module[]>, sources: Ref<Source[]>, offset: usize): Declared | undefined {
+    const typed = this.typedAt(offset);
+    return typed === undefined ? undefined : this.declOfType(checked.tables.typing, modules, sources, offset, typed!.type, 0);
+  }
+
+  declOfType(typing: Ref<Typing>, modules: Ref<Module[]>, sources: Ref<Source[]>, offset: usize, t: Type, depth: usize): Declared | undefined {
+    if (typeof t === "string" || depth > 8) return undefined;
+    const known = this.typeDecls.get(idOf(t));
+    if (known !== undefined) return { start: known!.start, end: known!.end };
+    const r = typing.recOf(t);
+    if (r === undefined) return undefined;
+    if (r.kind === "ref") return this.declOfType(typing, modules, sources, offset, r.to, depth + 1);
+    if (r.kind === "interface") return typeNamed(modules, sources, offset, r.generic?.name ?? r.name);
+    if (r.kind === "variant") return typeNamed(modules, sources, offset, r.enum);
+    if (r.kind === "literal" && r.owner !== undefined) return typeNamed(modules, sources, offset, r.owner!.enum);
+    if (r.kind !== "union") return undefined;
+    if (r.name !== undefined) return typeNamed(modules, sources, offset, r.name!);
+    const held = r.members.filter((m) => m !== "null" && m !== "void");
+    return held.length === 1 ? this.declOfType(typing, modules, sources, offset, held[0]!, depth + 1) : undefined;
   }
 
   // Each interface the program declares, linked to every registry class satisfying it by shape, and
@@ -610,6 +689,47 @@ function named(modules: Ref<Module[]>, sources: Ref<Source[]>, first: usize, las
     break;
   }
   return { start, end: start };
+}
+
+// A binding or parameter written with a type named by itself, as in `p: Point`, by where its name
+// starts.
+function annotated(n: AnyNode): { at: usize; name: string } | undefined {
+  if (n.of === "declarator" && n.node.target.kind === "ident") return refName(n.node.target.start, n.node.type);
+  if (n.of === "param" && n.node.pattern.kind === "ident") return refName(n.node.pattern.start, n.node.type);
+  return undefined;
+}
+
+function refName(at: usize, t: Ref<TypeNode | undefined>): { at: usize; name: string } | undefined {
+  if (t === undefined) return undefined;
+  const r: Ref<TypeNode> = t!;
+  if (r.kind !== "ref" || r.name.includes(".")) return undefined;
+  return { at, name: r.name };
+}
+
+// The module holding the program offset `at`.
+function moduleAt(modules: Ref<Module[]>, at: usize): Ref<Module> | undefined {
+  let best: i64 = -1;
+  for (let i: usize = 0; i < modules.length; i++) {
+    const b = modules[i]!.base;
+    if (b <= at && (best < 0 || b > modules[best as usize]!.base)) best = i as i64;
+  }
+  return best < 0 ? undefined : modules[best as usize]!;
+}
+
+// The program's declaration of the type `name`, as the module at `offset` sees it, else as any of
+// the program's own modules declares it.
+function typeNamed(modules: Ref<Module[]>, sources: Ref<Source[]>, offset: usize, name: string): Declared | undefined {
+  const m = moduleAt(modules, offset);
+  if (m !== undefined && !m!.path.startsWith("std:")) {
+    const seen = declaredFor(modules, sources, m!, name);
+    if (seen !== undefined) return seen;
+  }
+  for (const other of modules) {
+    if (other.path.startsWith("std:")) continue;
+    const found = topLevel(modules, sources, other, name);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
 
 // The type name a node writes: a type reference's first name, or a class's `extends` base.

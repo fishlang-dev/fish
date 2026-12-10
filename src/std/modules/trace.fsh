@@ -4,8 +4,14 @@
 // is the milliseconds finished spans wait to be sent together. What isn't given is read from
 // the environment, or left as it is for batchDelay. exporter is OTEL_TRACES_EXPORTER's choice:
 // "console" prints each span to stderr as it ends, for local development without a collector,
-// "none" turns tracing off, and "otlp" sends spans to the endpoint.
-export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64; exporter?: "otlp" | "console" | "none" };
+// "none" turns tracing off, "otlp" sends spans to the endpoint, and "memory" keeps them in the
+// process for takeSpans, as a test asserting what a request traced wants.
+export type TracingOptions = { endpoint?: string; serviceName?: string; batchDelay?: i64; exporter?: "otlp" | "console" | "none" | "memory" };
+
+// A span the "memory" exporter kept: OTLP's kind (1 internal, 2 server, 3 client), its ids in
+// lowercase hex with "" for a root's parent, when it started in Unix nanoseconds, and each
+// attribute's value as text.
+export type FinishedSpan = { name: string; kind: i64; spanId: string; parentSpanId: string; start: i64; attributes: Map<string, string> };
 
 // One timed piece of work in a trace. It ends at end(), or where its scope does when it is
 // bound with 'using', and is then sent to the collector with the batch it joins.
@@ -94,4 +100,44 @@ export function configureTracing(options: TracingOptions): void {
 // timer has sent them.
 export async function flushTraces(): Promise<void> {
   await __traceSend();
+}
+
+// The spans that ended since the last take while the exporter is "memory", in the order they
+// started.
+export function takeSpans(): FinishedSpan[] {
+  let out: FinishedSpan[] = [];
+  for (const r of __traceTake()) {
+    let attributes = new Map<string, string>();
+    for (const a of r.attributes) {
+      const v = a.value;
+      attributes.set(a.key.clone(), typeof v === "string" ? v.clone() : typeof v === "boolean" ? (v ? "true" : "false") : String(v));
+    }
+    out.push({ name: r.name.clone(), kind: r.kind, spanId: __traceHex([r.id]), parentSpanId: r.parent === 0 ? "" : __traceHex([r.parent]), start: r.start, attributes: attributes });
+  }
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
+// The spans as a tree, a name a line, indented two spaces under its parent, siblings in the order
+// they started; a span whose parent isn't among them is a root.
+export function spanTree(spans: Ref<FinishedSpan[]>): string {
+  let out = "";
+  for (let i: usize = 0; i < spans.length; i++) if (!spans.some((p) => p.spanId === spans[i].parentSpanId)) out += treeLines(spans, i, 0);
+  return out;
+}
+
+function treeLines(spans: Ref<FinishedSpan[]>, at: usize, depth: usize): string {
+  let out = "  ".repeat(depth) + spans[at].name + "\n";
+  for (let j: usize = 0; j < spans.length; j++) if (spans[j].parentSpanId === spans[at].spanId) out += treeLines(spans, j, depth + 1);
+  return out;
+}
+
+// The database queries the spans ran, as their db.query.text, in the order they started.
+export function dbQueries(spans: Ref<FinishedSpan[]>): string[] {
+  let out: string[] = [];
+  for (const s of spans) {
+    const text = s.attributes.get("db.query.text");
+    if (text !== null) out.push(text.clone());
+  }
+  return out;
 }

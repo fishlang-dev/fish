@@ -20,9 +20,10 @@ import { advisoryWarnings, auditLock, auditNpm, auditReport as auditAdvisories, 
 import { tsImportsOf, workspaceAbove, workspaceOf, type Member, type Workspace, loadManifest } from "./workspace.fsh";
 import { checkCompatible, pack, prepare, submit, unsafeDependencies, upload } from "./publish.fsh";
 import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_index.fsh";
-import { formatVersion, parseRange, maxSatisfying, type Version } from "./semver.fsh";
+import { formatVersion, parseRange, parseVersion, maxSatisfying, type Version } from "./semver.fsh";
+import { dependencies as npmDependencies, dependencyNotes, packageIdentity } from "./deps.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, versionForm, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -50,6 +51,7 @@ import { displayFixPath, fixProgram } from "./fix.fsh";
 import { benchHarnessMain, liftBenches, type Bench } from "./benches.fsh";
 import { formatReproducer, fuzzHarnessImports, fuzzHarnessMain, liftFuzz, shellQuote, type FuzzTarget } from "./fuzz.fsh";
 import { Index } from "./navigate.fsh";
+import { Importable } from "./completion.fsh";
 import { complete as members, explainChecked, serveLsp, typeAt, typedText, type Completed, type Held } from "./lsp.fsh";
 import { serveMcp } from "./mcp.fsh";
 import { firstLine, git } from "./git.fsh";
@@ -75,6 +77,7 @@ import { liftHelp } from "./lifts.fsh";
 import { functionsIn, lineRange } from "./explain.fsh";
 import { fishDeclarations } from "./dts.fsh";
 import { breakingChanges } from "./breaking.fsh";
+import { replaysOf, testFile, type Replay } from "./tracetest.fsh";
 import { infoOf, jsonSchemaOf, leftOutWarning, openapiOf, operationsOf, type LeftOut } from "./openapi.fsh";
 import { mockDocument, mockServer, unservable } from "./mock.fsh";
 import { scenarioOf, unrunnable, writeLoadProgram } from "./load.fsh";
@@ -3483,8 +3486,9 @@ function replCompletion(repl: Mut<Repl>, state: Ref<ReplState>, content: string)
     const cell = replCell(state, code);
     let last: Completed[] = [];
     const held: Held[] = [];
+    let importable = new Importable();
     try {
-      const offered = members(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, cell.source, cell.at + asked.at, new Map<string, string>(), last, held);
+      const offered = members(sessionWith(repl.locked, repl.timed, repl.checking), repl.file, cell.source, cell.at + asked.at, new Map<string, string>(), last, held, importable);
       const items = JSON.parse<{ items: { label: string }[] }>(offered).items;
       for (const item of items) found.push(item.label);
     } catch (_e) {}
@@ -4268,6 +4272,42 @@ function typeReport(where: string): never {
     process.exit(1);
   }
   process.stdout.write(out);
+  return process.exit(0);
+}
+
+// `fishc trace-to-test`: the OTLP trace in `file` as a test file replaying each request it
+// recorded, printed or written to `out`. `app` names the module and the function in it giving the
+// Router, as `src/main.fsh:app`; the import is written relative to `out`.
+function traceToTest(file: string, app: string, out: string | undefined): never {
+  const colon = app.lastIndexOf(":");
+  const module = colon > 0 ? app.slice(0, colon) : app;
+  const factory = colon > 0 ? app.slice(colon + 1) : "app";
+  if (!module.endsWith(".fsh") || !/^[A-Za-z_$][\w$]*$/.test(factory)) fail(`fishc trace-to-test: --app takes a module and the function giving its Router, as in 'src/main.fsh:app', not '${app}'`);
+  let json = "";
+  try {
+    json = readFileSync(file, "utf8");
+  } catch (e) {
+    fail(`fishc trace-to-test: can't read '${file}': ${(e as { message: string }).message}`);
+  }
+  let found: { replays: Replay[]; skipped: usize } = { replays: [], skipped: 0 };
+  try {
+    found = replaysOf(json);
+  } catch (e) {
+    fail(`fishc trace-to-test: '${file}' doesn't read as a trace: ${(e as { message: string }).message}`);
+  }
+  if (found.replays.length === 0) fail(`fishc trace-to-test: '${file}' records no request: it holds no server span with a path, which serve's spans record as 'url.path'`);
+  if (found.skipped > 0) console.error(`fishc trace-to-test: ${found.skipped} server span${found.skipped === 1 ? " records" : "s record"} no path and ${found.skipped === 1 ? "is" : "are"} left out`);
+  let imported = relative(out === undefined ? "." : dirname(out!), module).split(sep).join("/");
+  if (!imported.startsWith(".")) imported = `./${imported}`;
+  const text = testFile(found.replays, imported, factory);
+  if (out === undefined) process.stdout.write(text);
+  else {
+    try {
+      writeFileSync(out!, text);
+    } catch (e) {
+      fail(`fishc trace-to-test: can't write '${out!}': ${e.message}`);
+    }
+  }
   return process.exit(0);
 }
 
@@ -5293,6 +5333,7 @@ async function main(): Promise<void> {
           learn: { type: "boolean" },
           os: { type: "string" },
           url: { type: "string" },
+          app: { type: "string" },
           eval: { type: "string", short: "e" },
         },
       });
@@ -5527,6 +5568,10 @@ async function main(): Promise<void> {
   if (command === "demangle") {
     if (positionals.length > 2 || flags.some((k) => k !== "panic" && k !== "names")) fail("usage: fishc demangle [<binary>] [--names <file.fshnames>]");
     demangleReport(named, values.names);
+  }
+  if (command === "trace-to-test") {
+    if (positionals.length !== 2 || flags.some((k) => k !== "panic" && k !== "out" && k !== "app")) fail(usageOf("trace-to-test"));
+    traceToTest(named!, values.app ?? "src/main.fsh:app", values.out);
   }
   if (command === "schema") {
     if (positionals.length !== 3 || flags.some((k) => k !== "panic" && k !== "pretty" && k !== "out")) fail(usageOf("schema"));
@@ -6144,7 +6189,9 @@ async function main(): Promise<void> {
     const extra = flags.some((k) => k !== "panic" && k !== "template");
     if (positionals.length > 2 || extra || (command === "new" && file === undefined)) fail(usage);
     const dir = command === "new" ? join(process.cwd(), file!) : process.cwd();
-    const name = file ?? basename(dir);
+    const fromNpm = command === "init" && file === undefined ? packageIdentity(join(dir, "package.json")).name : undefined;
+    const name = file ?? fromNpm ?? basename(dir);
+    if (fromNpm !== undefined && !validName(name)) fail(`fishc init: package.json's name '${name}' isn't a package name: ${NAME_RULE}; give one, as in 'fishc init my-app'`);
     if (!validName(name)) {
       fail(command === "init" && file === undefined ? `fishc init: this directory's name '${name}' isn't a package name: ${NAME_RULE}; give one, as in 'fishc init my-app'` : `fishc ${command ?? ""}: '${name}' isn't a package name: ${NAME_RULE}`);
     }
@@ -6153,8 +6200,21 @@ async function main(): Promise<void> {
     const chosen = values.template;
     const template = chosen !== undefined ? templateFor(chosen, name) : undefined;
     if (chosen !== undefined && template === undefined) fail(`fishc ${command ?? ""}: there is no template '${chosen}'; the templates are ${TEMPLATES.join(", ")}`);
-    createPackage(dir, name, template);
-    console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
+    // Beside a package.json, its name, version and dependencies carry over.
+    const npm = command === "init" ? npmDependencies(dir) : undefined;
+    if (npm === undefined) {
+      createPackage(dir, name, template);
+      console.log(`created the package '${name}'${command === "new" ? ` in ${file ?? ""}/` : ""}`);
+    } else {
+      const version = packageIdentity(join(dir, "package.json")).version;
+      const kept = version !== undefined && versionForm(version) && parseVersion(version) !== undefined ? version : "0.1.0";
+      const notes = dependencyNotes(npm);
+      createPackage(dir, name, template, kept, notes.lines.map((l) => `${l}\n`).join(""));
+      console.log(`created the package '${name}' ${kept} from package.json`);
+      const problem = npm.problem;
+      if (problem !== undefined && problem !== "") console.error(`note: ${problem}`);
+      if (notes.missing.length > 0) console.log(`no Fish counterpart, noted in ${MANIFEST}: ${notes.missing.join(", ")}`);
+    }
     process.exit(0);
   }
   const panicName = Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")) || profiled?.panic === undefined ? values.panic : profiled?.panic === "abort" ? "abort" : "unwind";

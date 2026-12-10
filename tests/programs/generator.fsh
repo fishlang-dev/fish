@@ -1041,7 +1041,113 @@ function main() {
   g = refs(["c" + 3]);
   if (r.done === false) console.log(r.value);
 }
-// error: generators yielding references are not supported yet
+// error: can't yield a reference to 'xs[...]', which lives in the generator's own frame
+// case: generator_yields_reference_to_local
+class Point { constructor(public x: i64) {} }
+function* made(n: i64): Generator<Ref<Point>> {
+  const local = new Point(n);
+  yield local;
+}
+function main() {
+  for (const r of made(1)) console.log(r.x);
+}
+// error: can't yield a reference to 'local'
+// case: generator_yields_references_into_argument
+class Point { constructor(public x: i64) {} }
+function* refs(xs: Ref<Point[]>): Generator<Ref<Point>> {
+  for (const p of xs) yield p;
+}
+function* twice(xs: Ref<Point[]>): Generator<Ref<Point>> {
+  const first: Ref<Point> = xs[0]!;
+  yield first;
+  yield first;
+}
+class Bag {
+  items: Point[] = [];
+  *each(): Generator<Ref<Point>> {
+    for (const p of this.items) yield p;
+  }
+}
+function main() {
+  const ps = [new Point(1), new Point(2)];
+  for (const r of refs(ps)) console.log(r.x);
+  let kept: Ref<Point>[] = [];
+  for (const r of refs(ps)) kept.push(r);
+  console.log(kept.length, kept[1]!.x);
+  let g = refs(ps);
+  const a = g.next();
+  const b = g.next();
+  if (a.done === false) {
+    if (b.done === false) console.log(a.value.x + b.value.x);
+  }
+  for (const r of twice(ps)) console.log(r.x);
+  let bag = new Bag();
+  bag.items.push(new Point(7));
+  for (const r of bag.each()) console.log(r.x);
+}
+// expect: 1
+// expect: 2
+// expect: 2 2
+// expect: 3
+// expect: 1
+// expect: 1
+// expect: 7
+// case: generator_yields_mutable_references
+class Point { constructor(public x: i64) {} }
+function* muts(xs: Mut<Point[]>): Generator<Mut<Point>> {
+  for (let i: usize = 0; i < xs.length; i++) yield xs[i]!;
+}
+function main() {
+  let ps = [new Point(1), new Point(2)];
+  for (const m of muts(ps)) m.x += 10;
+  console.log(ps[0]!.x, ps[1]!.x);
+}
+// expect: 11 12
+// case: generator_yielded_reference_keeps_argument_borrowed
+class Point { constructor(public x: i64) {} }
+function* refs(xs: Ref<Point[]>): Generator<Ref<Point>> {
+  for (const p of xs) yield p;
+}
+function main() {
+  let ps = [new Point(1), new Point(2)];
+  let g = refs(ps);
+  const a = g.next();
+  ps.push(new Point(3));
+  if (a.done === false) console.log(a.value.x);
+}
+// error: cannot change 'ps' while 'a' borrows 'ps' and is used later
+// case: generator_yielded_reference_ends_before_change
+class Point { constructor(public x: i64) {} }
+function* refs(xs: Ref<Point[]>): Generator<Ref<Point>> {
+  for (const p of xs) yield p;
+}
+function main() {
+  let ps = [new Point(1), new Point(2)];
+  let g = refs(ps);
+  const a = g.next();
+  if (a.done === false) console.log(a.value.x);
+  ps.push(new Point(3));
+  console.log(ps.length);
+}
+// expect: 1
+// expect: 3
+// case: generator_method_yielded_references_keep_this_borrowed
+class Point { constructor(public x: i64) {} }
+class Bag {
+  items: Point[] = [];
+  *each(): Generator<Ref<Point>> {
+    for (const p of this.items) yield p;
+  }
+}
+function main() {
+  let bag = new Bag();
+  bag.items.push(new Point(7));
+  let kept: Ref<Point>[] = [];
+  for (const r of bag.each()) kept.push(r);
+  bag.items.push(new Point(8));
+  console.log(kept[0]!.x);
+}
+// error: cannot change 'bag.items' while 'kept' borrows 'bag' and is used later
 // case: generator_method
 class Bag {
   items: string[];
