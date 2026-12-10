@@ -3,6 +3,7 @@ import { join, relative } from "node:path";
 import { CompileError, locate } from "./diag.fsh";
 import { countOf, dependencies, dependencyCounts, formatDependencies, GROUPS, groupNames, groupTitle, type Dependencies } from "./deps.fsh";
 import { hoistLocals } from "./locals.fsh";
+import { NODE_MODULES } from "./noderesolve.fsh";
 import { surveyHits } from "./migrate.fsh";
 import { forEachChild, reborrowNode, type AnyNode } from "./nodes.fsh";
 import { parse, type ClassMember, type Expr, type ObjectProp, type Param, type Pattern, type PropertyName, type Specifier, type Stmt, type TupleElement, type TypeMember, type TypeNode } from "./parser.fsh";
@@ -1253,11 +1254,6 @@ function builtinModule(specifier: string): string {
   return BUILTINS.has(path) ? path : path.split("/")[0]!;
 }
 
-// Node's own modules, fixed so the answer doesn't depend on the runtime running the survey.
-export const NODE_MODULES = new Set(["assert", "async_hooks", "buffer", "child_process", "cluster", "console", "constants", "crypto",
-  "dgram", "diagnostics_channel", "dns", "domain", "events", "fs", "http", "http2", "https", "inspector", "module", "net", "os",
-  "path", "perf_hooks", "process", "punycode", "querystring", "readline", "repl", "stream", "string_decoder", "sys", "timers",
-  "tls", "trace_events", "tty", "url", "util", "v8", "vm", "wasi", "worker_threads", "zlib"]);
 
 function plural(n: usize, what: string): string {
   return `${n} ${what}${n === 1 ? "" : "s"}`;

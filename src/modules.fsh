@@ -6,7 +6,7 @@ import { buildFor, fileEnd, fileStart, scriptSettings, type BuildInfo, type Comp
 import { dependencyLib, dependencyOf, packageOf, resolvePackages, type Package as FishPackage } from "./dependencies.fsh";
 import { catalogued, CompileError, type Source } from "./diag.fsh";
 import { message } from "./messages.fsh";
-import { NODE_MODULES } from "./survey.fsh";
+import { NODE_MODULES } from "./noderesolve.fsh";
 import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
 import { parse, parseExpression, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
