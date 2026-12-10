@@ -107,6 +107,7 @@ import { astDump, typesDump } from "./dumps.fsh";
 import { fileAt } from "./program.fsh";
 import { programMade, STD_BASE } from "./std.fsh";
 import { serveDaemon, viaDaemon, type DaemonRequest, type Served } from "./daemon.fsh";
+import { startTrace, traceJson, traceTree } from "./comptrace.fsh";
 import { checkPath, compilerDigest, outputKey, readCheck, readOutput, readWarnings, writeOutput, type Output } from "./checkcache.fsh";
 import { sbomOf } from "./sbom.fsh";
 import { compiledOf, pointerSymbol, shortened, symbolIn, symbolNames, type Emitted, type Options } from "./emit.fsh";
@@ -4793,6 +4794,9 @@ async function main(): Promise<void> {
           "no-check-cache": { type: "boolean" },
           "comptime-steps": { type: "string" },
           "comptime-depth": { type: "string" },
+          "trace-comptime": { type: "boolean" },
+          "trace-format": { type: "string" },
+          "trace-filter": { type: "string" },
           fallback: { type: "string" },
           shadow: { type: "boolean" },
           sanitize: { type: "string", multiple: true },
@@ -4878,6 +4882,8 @@ async function main(): Promise<void> {
   const comptimeSteps = steps === undefined ? undefined : (wholeNumber(steps) ?? fail(`fishc: --comptime-steps takes a whole number of steps above 0, not '${steps}'`)) as i64;
   const comptimeDepth = depth === undefined ? undefined : (wholeNumber(depth) ?? fail(`fishc: --comptime-depth takes a whole number of calls above 0, not '${depth}'`)) as i64;
   const overflowChecks = values["overflow-checks"] === true;
+  const tracing = values["trace-comptime"] === true;
+  const traceFormat = values["trace-format"] ?? "tree";
   const sessionFor = (): BuildSession => {
     let made = sessionWith(locked, timed, checking, json, values.backend, flagsCopy(buildFlags));
     made.locking.offline = offline;
@@ -4885,6 +4891,8 @@ async function main(): Promise<void> {
     made.comptimeDepth = comptimeDepth;
     // A check made under other limits may have ended otherwise, so none is read or kept.
     if (comptimeSteps !== undefined || comptimeDepth !== undefined) made.checkCache = false;
+    // A check or a build read from the cache runs no comptime code to trace.
+    if (tracing) made.checkCache = false;
     // Debug builds always check overflow; the flag keeps the checks in a release build.
     if (overflowChecks) made.build = { triple: "", release: false, flags: flagsCopy(buildFlags), overflowChecks: true };
     return made;
@@ -4898,6 +4906,10 @@ async function main(): Promise<void> {
   const dashes = given.indexOf("--");
   const called = command === "run" && named !== undefined && !named.endsWith(".fsh") && (dashes === -1 || given.indexOf(named!) < dashes) ? scriptCalled(named!) : undefined;
   const file = called !== undefined && existsSync(`${named!}.fsh`) ? `${named!}.fsh` : (command === "run" || command === "watch" || command === "debug") && named !== undefined && !named.endsWith(".fsh") ? undefined : named;
+  if (!tracing && (values["trace-format"] !== undefined || values["trace-filter"] !== undefined)) fail("fishc: '--trace-format' and '--trace-filter' shape what '--trace-comptime' prints; give '--trace-comptime' too");
+  if (tracing && command !== "build") fail("fishc: '--trace-comptime' traces what 'fishc build' runs while compiling; use it with build");
+  if (traceFormat !== "tree" && traceFormat !== "json") fail(`fishc build: '--trace-format' is tree or json, not '${traceFormat}'`);
+  if (tracing) startTrace(values["trace-filter"] ?? "");
   const programArgs = positionals.slice(file === undefined ? 1 : 2);
   if (called !== undefined && file === undefined) process.exit(ranScript(called!, positionals.slice(2)));
   if (json !== undefined && command !== "build" && command !== "check" && command !== "run") fail(`fishc: '--timings-json' writes the timings of a build, check or run; 'fishc ${command ?? ""}' takes no '--timings-json'`);
@@ -5716,6 +5728,8 @@ async function main(): Promise<void> {
   if (asJson && command === "build" && (llvm || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js")) fail("fishc build: '--json' prints a build's errors and warnings as JSON on stdout, which '--emit-llvm' prints IR to and js, mobile, addon and Python module builds don't report through yet; leave it out");
   if (values.sbom === true && (command !== "build" || llvm || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js")) fail("fishc build: '--sbom' writes a bill of materials beside the binary or library a build links; leave it out of other builds and commands");
   const asm = values["emit-asm"] === true;
+  if (tracing && (asm || values["emit-obj"] === true || values["emit-ast"] === true || values["emit-types"] === true || values.mobile !== undefined || values.addon === true || values.python === true || values.target === "js" || values.target === "wasm32-wasip2")) fail("fishc build: '--trace-comptime' traces a build of a binary, a library or its IR; leave it out of other builds");
+  if (tracing && traceFormat === "json" && (asJson || llvm)) fail("fishc build: '--trace-format json' prints the trace on stdout, which '--json' and '--emit-llvm' print to already; leave one out");
   if (command === "build" && (asm || values["emit-obj"] === true)) {
     const triple = values.target;
     const special = triple !== undefined && (isWasm(triple) || isBareMetal(triple) || isLambda(triple) || isWindows(triple) || triple === "js");
@@ -5972,6 +5986,7 @@ async function main(): Promise<void> {
       const made = compiledIn(newCompilation(plain(sessionFor())), readFileSync(target!, "utf8"), target!, release, panicking, lib !== undefined, leaks, values.debug === true, looked, profile);
       reportTimings(made.checked.tables.session, [...FRONT_END, "codegen"], start);
       writePieces(made.ir);
+      if (tracing) printTrace(traceFormat);
     } else {
       // FISH_SYSROOT is for building for another target, never the host's own plain builds.
       const fromEnv = process.env.FISH_SYSROOT ?? "";
@@ -6018,6 +6033,7 @@ async function main(): Promise<void> {
         if (values.sbom === true) writeFileSync(`${named}.cdx.json`, `${indented(sbomOf(target!, process.env.SOURCE_DATE_EPOCH))}\n`);
         if (asJson) console.log(diagnosticsJson(warnings, "warning", target!, readFileSync(target!, "utf8")));
         else for (const w of warnings) console.error(painted(w, target!, readFileSync(target!, "utf8"), "warning"));
+        if (tracing) printTrace(traceFormat);
       } catch (e) {
         // A missing header or library for another target is most often a missing or partial sysroot.
         if (e instanceof Error && platform.compile.includes("-target") && e.message.startsWith("clang failed")) throw new Error(`${e.message}\nfishc build: building for ${platform.triple} needs its headers and libraries; check that --sysroot or FISH_SYSROOT names a complete sysroot for it`);
@@ -6028,8 +6044,16 @@ async function main(): Promise<void> {
     if (e instanceof CompileError && asJson) console.log(diagnosticsJson([e], "error", target!, readFileSync(target!, "utf8")));
     else if (e instanceof CompileError) console.error(painted(e, target!, readFileSync(target!, "utf8")));
     else console.error((e as { message: string }).message);
+    // What ran before comptime code failed is what a trace is for.
+    if (tracing) printTrace(traceFormat);
     process.exit(1);
   }
+}
+
+// The comptime trace: a tree on stderr, or one JSON document on stdout.
+function printTrace(format: string): void {
+  if (format === "json") process.stdout.write(`${traceJson()}\n`);
+  else process.stderr.write(traceTree());
 }
 
 if (import.meta.main) main();

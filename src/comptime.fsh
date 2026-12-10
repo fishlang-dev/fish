@@ -6,6 +6,7 @@ import { nextId } from "./ids.fsh";
 import { clonePattern, cloneStmts } from "./rebuild.fsh";
 import { readFileSync } from "node:fs";
 import { fileAt, stdModuleAt } from "./program.fsh";
+import { traceAt, traceEnter, traceExit, traceOn } from "./comptrace.fsh";
 import { readable } from "./reads.fsh";
 import { sizeOf } from "./sizes.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -427,11 +428,14 @@ class Interpreter<H extends ComptimeHost> {
   printed: [Value, Type][][] = [];
   // When the run started, for the compilation's timings.
   private started: Started;
+  // Whether `--trace-comptime` records this run's calls.
+  private tracing: boolean;
 
   constructor(host: Mut<H>) {
     const started = timingStart(host.tables);
     this.host = host;
     this.started = started;
+    this.tracing = traceOn();
   }
 
   // Adds the run's time to the comptime stage's.
@@ -809,6 +813,27 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {CompileError | Jump | Stop | Thrown} */
   call<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], self: Place | undefined, at: Ref<S>): Value {
+    const start = this.body(callee).start;
+    // std's own functions are left out of a trace, though program code they call back is kept.
+    if (!this.tracing || start >= STD_BASE || stdModuleAt(this.host.tables.files, start) !== undefined) return this.invoke(callee, args, self, at);
+    let shown: string[] = [];
+    for (let i: usize = 0; i < args.length; i++) shown.push(inspected(args[i]!, true));
+    const symbol = this.host.tables.arenas.instanceOf(callee).symbol;
+    const hash = symbol.indexOf("#");
+    const name = hash < 0 ? symbol : symbol.slice(0, hash);
+    const entry = traceEnter("call", [name, this.body(callee).name], traceAt(this.host.tables.files, at.start), shown);
+    try {
+      const v = this.invoke(callee, args, self, at);
+      traceExit(entry, inspected(v, true));
+      return v;
+    } catch (e) {
+      traceExit(entry, undefined);
+      throw e;
+    }
+  }
+
+  /** @throws {CompileError | Jump | Stop | Thrown} */
+  private invoke<S extends Span>(this: Mut<this>, callee: InstanceId, args: Value[], self: Place | undefined, at: Ref<S>): Value {
     const deepest = this.host.tables.session.comptimeDepth ?? DEPTH;
     if (++this.depth > deepest) throw stopped("comptime.depth", [`${deepest}`], span(at));
     try {
