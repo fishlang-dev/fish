@@ -52,15 +52,14 @@ export class Invocation<H extends CodegenHost> {
       const name = target.name;
       const declared = shape !== undefined ? this.host.tables.typing.rec(shape).fields.find((f) => f.name === name) : undefined;
       const empty: "undefined" | "null" = declared?.optional !== undefined ? "undefined" : "null";
-      // A callback or a future goes as the stored callable or Promise it meets, as an argument does.
-      const held = this.host.cur().coercions.get(e.value) ?? this.host.cur().types.get(e.value)!;
-      const kept = this.host.isCallback(held) || this.host.isPromised(held);
+      // A value holding a callback or a future is handed over as an argument is.
       const type = this.host.cur().types.get(e)!;
       this.host.jsSite = { start: e.value.start, end: e.value.end };
-      const v = kept ? this.transfers().owned(e.value) : this.jsValues().jsOperand(e.value);
-      const chosen2 = kept ? held : this.host.cur().types.get(e.value)!;
-      const box = this.jsValues().toJs(v, chosen2, empty);
-      const handle = this.host.kindOf(type) === "block";
+      const handed = this.jsValues().handedOver(e.value, empty);
+      const kept = handed !== undefined;
+      const v = kept ? "" : this.jsValues().jsOperand(e.value);
+      const box = handed ?? this.jsValues().toJs(v, this.host.cur().types.get(e.value)!, empty);
+      const handle = !kept && this.host.kindOf(type) === "block";
       if (handle) {
         this.host.emit(`call void @fsh_rt_block_retain(ptr ${box})`);
         this.host.pending.push({ v: box, type });

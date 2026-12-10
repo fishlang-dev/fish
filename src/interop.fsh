@@ -1322,7 +1322,7 @@ export class Interop<C extends Context> {
         return `property '${f.name}' is missing`;
       }
       if (!this.ctx.passesJs(found.type, f.type)) return `property '${f.name}' is a '${this.typing().show(found.type)}', not a '${this.typing().show(f.type)}'`;
-      const why = own !== undefined ? undefined : this.typing().uncrossable(found.type);
+      const why = own !== undefined ? undefined : this.typing().uncrossable(found.type, true);
       if (why !== undefined && why !== "") return `property '${f.name}' is a '${this.typing().show(found.type)}', which can't cross between Fish and JS yet: ${why}`;
     }
     return undefined;
@@ -1368,7 +1368,7 @@ export class Interop<C extends Context> {
     // of its shape the same way.
     const shape = this.typing().jsShape(to) ?? (r.kind === "object" && (r.tuple === undefined) ? (to as ObjectType) : undefined);
     if ((shape !== undefined)) return this.takesShape(from, shape);
-    return r.kind === "block" && r.which === "JsValue" && this.typing().uncrossable(from) === undefined;
+    return r.kind === "block" && r.which === "JsValue" && this.typing().uncrossable(from, true) === undefined;
   }
 
   // Whether a type holds a JS handle or an any, where Fish values of other types pass.
@@ -1398,10 +1398,10 @@ export class Interop<C extends Context> {
   // A type a handle's member gives or takes, refused when it can't cross between Fish and JS.
   /** @throws {CompileError} */
   // `key` is the message refusing it, given `args` and then the type and why it can't cross.
-  crossing(this: Mut<this>, t: Type, key: string, args: Ref<string[]>, at: Ref<Span>): Type {
+  crossing(this: Mut<this>, t: Type, key: string, args: Ref<string[]>, at: Ref<Span>, given = false): Type {
     // A generic body's definition holds placeholders, which each instance checks as what they are.
     if (this.typing().holdsPart(t, (p) => placeholder(this.typing(), p))) return t;
-    const why = t === "void" ? undefined : this.typing().uncrossable(t);
+    const why = t === "void" ? undefined : this.typing().uncrossable(t, given);
     if ((why !== undefined)) throw catalogued("E1005", key, [...args, this.typing().show(t), why!], at.start, at.end);
     return t;
   }
@@ -1508,7 +1508,7 @@ export class Interop<C extends Context> {
     let params: Type[] = [];
     for (const p of method.params) params.push(this.ctx.tables().typing.jsTakes(p));
     const takes = [callee.name, this.typing().show(t)];
-    for (const p of params) this.crossing(p, "expr.jsTakes", takes, e);
+    for (const p of params) this.crossing(p, "expr.jsTakes", takes, e, true);
     this.jsArgs(e, params, method.optional !== undefined ? method.optional : []);
     const returns = method.returns === "void" ? "void" : this.ctx.tables().typing.jsView(method.returns);
     return { type: this.crossing(returns, "expr.jsGives", [callee.name, this.typing().show(t)], e), what: `'${callee.name}'` };
@@ -1523,7 +1523,7 @@ export class Interop<C extends Context> {
     const given = [name, this.typing().show(t)];
     for (const a of e.args) {
       const at = this.ctx.held().types.get(a);
-      this.crossing(at !== undefined ? at : "void", "expr.jsGiven", given, { start: a.start, end: a.end });
+      this.crossing(at !== undefined ? at : "void", "expr.jsGiven", given, { start: a.start, end: a.end }, true);
     }
     const returns = typed.type === "void" ? "void" : this.ctx.tables().typing.jsView(typed.type);
     return { type: this.crossing(returns, "expr.jsGives", [name, this.typing().show(t)], e), what: typed.what };
@@ -2000,18 +2000,27 @@ export class Interop<C extends Context> {
       if (blocker !== undefined) throw catalogued("E1005", "expr.jsCallbackOwn", [this.typing().show(blocker)], a.start, a.end);
       return;
     }
-    // JS keeps a callback or a future, so one only borrowed here can't be given; one inside
-    // another value would be dropped by Fish as well as kept by JS.
-    if (isRefType(this.typing(), given) && this.typing().keptByJs(this.typing().rec(given).to)) throw catalogued("E1005", "expr.jsKeptOwned", [], a.start, a.end);
+    // JS keeps a callback or a future, so one only borrowed here can't be given. One inside
+    // another value is JS's too, which frees it with the JS value holding it.
+    if (isRefType(this.typing(), given) && this.typing().holdsPart(this.typing().rec(given).to, (u) => this.typing().keptByJs(u))) throw catalogued("E1005", "expr.jsKeptOwned", [], a.start, a.end);
     const parts = this.typing().partsOf(given);
-    let inside = false;
     let open = false;
     for (const u of parts) {
-      if (u !== given && this.typing().keptByJs(u)) inside = true;
+      if (u !== given && this.typing().keptByJs(u)) this.keptInside(a, u);
       if (placeholder(this.typing(), u)) open = true;
     }
-    if (inside) throw catalogued("E1005", "expr.jsKeptInside", [], a.start, a.end);
     if (!open && !this.typing().jsConverts(given)) throw catalogued("E1005", "expr.jsNoForm", [this.typing().show(given)], a.start, a.end);
+  }
+
+  // A callback or a Promise inside a value given to JS, held as a stored one: a Promise runs as a
+  // task from when it is given, and either may be used from another task, as one given alone is.
+  /** @throws {CompileError} */
+  private keptInside(this: Mut<this>, a: Ref<Expr>, t: Type): void {
+    const r = recOf(this.typing(), t);
+    const promise = r !== undefined && (r.kind === "future" || r.kind === "handle" || (r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined));
+    if (promise && !this.ctx.st.async) throw catalogued("E1005", "expr.jsPromiseAsync", [], a.start, a.end);
+    const blocker = this.unsent(t);
+    if (blocker !== undefined) throw catalogued("E1005", promise ? "expr.jsPromiseOwn" : "expr.jsCallbackOwn", [this.typing().show(blocker)], a.start, a.end);
   }
 
   // A package's declared parameters as Fish types: an optional one is an Option.
@@ -2045,7 +2054,7 @@ export class Interop<C extends Context> {
     }
     const params = this.jsParams(constructor);
     const takes = [c.name];
-    for (const p of params) this.crossing(p, "expr.jsConstructorTakes", takes, e);
+    for (const p of params) this.crossing(p, "expr.jsConstructorTakes", takes, e, true);
     let optional: boolean[] = [];
     for (const p of constructor) optional.push(p.optional);
     this.jsArgs(e, params, optional);
