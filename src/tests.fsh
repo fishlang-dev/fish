@@ -943,7 +943,8 @@ export const LIMIT: usize = 10_000;
 // deterministic simulation mode is enabled with its starting seed and seed count.
 // `propSeed`, given with `--seed` and no `--sim`, is the seed every property draws its inputs from.
 // `docs` runs the examples in doc comments as tests too. With `interpret`, tests are tried in the
-// comptime interpreter before their native build. With `showOutput`, a passing test's output is shown
+// comptime interpreter before their native build, and with `checkUnsafe` too, their `unsafe` code
+// run there with every raw pointer checked. With `showOutput`, a passing test's output is shown
 // too, each test started natively says how long it ran, and the counts how long the run took. With
 // `coverage`, each test's run leaves its counts beside the build, where `profilesOf` says, and the
 // run reports them that way. `shard`, from `--shard <index>/<count>`, picks the slice of the test
@@ -955,7 +956,7 @@ export const LIMIT: usize = 10_000;
 // stored as it received it rather than compared. With `bail`, from `--bail`, the run stops at the
 // first test reported failing, ending those still running. `shuffle`, from `--shuffle`, is the seed
 // the tests' order is drawn from. With `quiet` nothing is printed, as for a mutant's run.
-export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; bail: boolean; shuffle?: u64; shard?: { index: usize; count: usize }; quiet?: boolean };
+export type RunOptions = { timeout: usize; jobs: usize; sim: boolean; seed: u64; seeds: usize; propSeed?: u64; docs: boolean; interpret: boolean; checkUnsafe: boolean; showOutput: boolean; coverage?: Reporter; repeat: usize; failed: boolean; failOnSkip: boolean; update: boolean; bail: boolean; shuffle?: u64; shard?: { index: usize; count: usize }; quiet?: boolean };
 
 // Where the tests of a coverage build at `binary` leave their counts, one file per process.
 export const profilesOf = (binary: string): string => join(dirname(binary), "profiles");
@@ -1067,7 +1068,7 @@ function shownLimit(ms: usize): string {
 
 // The run's defaults: the standard limit, and a test per core.
 export function runDefaults(): RunOptions {
-  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false, update: false, bail: false };
+  return { timeout: LIMIT, jobs: availableParallelism() as usize, sim: false, seed: 1 as u64, seeds: 1, docs: true, interpret: false, checkUnsafe: false, showOutput: false, repeat: 1, failed: false, failOnSkip: false, update: false, bail: false };
 }
 
 // Puts `order` in the order `seed` draws with SplitMix64, as property tests draw, so a seed gives the
