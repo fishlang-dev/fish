@@ -140,9 +140,22 @@ class P implements Named { nam: string = "a"; constructor() {} }
 function f(n: Named): string { return n.name; }
 function main() { const d: Dyn<Named> = new P(); console.log(d.name); console.log(f(new P())); }
 // case: errors_try_around_failed_function
-// A 'try' around a call of a function whose body failed isn't refused for throwing nothing: the
-// function's throws aren't known.
-// error: errors_try_around_failed_function.fsh:4:39: error[E0101]: type 'i64' is not assignable to type 'string'
+// A 'try' around a call of a function whose body failed is refused for throwing nothing only
+// behind --all-errors: the function's throws aren't known, so that error follows from its failure.
+// error: errors_try_around_failed_function.fsh:5:39: error[E0101]: type 'i64' is not assignable to type 'string'
+// error: note: 1 more error follows from the errors above; pass '--all-errors' to show it
+function f(): i64 { const s: string = 5; if (s === "a") { throw new Error("x"); } return 1; }
+function main(): void {
+  try { console.log(f()); } catch (e) { console.log("caught"); }
+}
+// case: errors_all_errors_try_around_failed_function
+// With --all-errors the error that follows from another is shown after it, pointing at its cause.
+// mode: all-errors
+// errors: 2
+// error: errors_all_errors_try_around_failed_function.fsh:8:39: error[E0101]: type 'i64' is not assignable to type 'string'
+// error: errors_all_errors_try_around_failed_function.fsh:10:3: error[E0603]: nothing in this 'try' can throw
+// note: 8: reported because this error came first: type 'i64' is not assignable to type 'string'
+// error: could not compile due to 2 previous errors
 function f(): i64 { const s: string = 5; if (s === "a") { throw new Error("x"); } return 1; }
 function main(): void {
   try { console.log(f()); } catch (e) { console.log("caught"); }
