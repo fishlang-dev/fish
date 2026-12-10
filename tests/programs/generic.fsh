@@ -1160,6 +1160,20 @@ function main() {
   print(grow(1, 3))
 }
 // error: instantiating 'grow' never ends: each instance needs another with larger type arguments
+// case: generic_unending_chain
+// error: instantiating 'nest' never ends: each instance needs another with larger type arguments
+// error: note: the instance of 'nest' with T = 
+// error: , where the one before had 
+// error: instances between this one and the one above left out
+// The error lists the instances that led to it, each type argument shown beside the one it grew from.
+function nest<T>(x: T, n: i64): i64 {
+  if (n === 0) return 0
+  return nest([x], n - 1)
+}
+
+function main() {
+  print(nest(1, 3))
+}
 // case: generic_wrap_unending
 interface I {
   n(): i64
