@@ -1,7 +1,19 @@
+// An async main's top-level consts with effects, run by fsh_rt_run once its executor exists and
+// main is queued, before any worker polls: run earlier, a timer or task they start would start a
+// second runtime; main queued first runs ahead of what they spawn, as a module's top level does.
+static void (*fsh_start_hook)(void);
+void fsh_rt_on_start(void (*hook)(void)) {
+  fsh_start_hook = hook;
+}
+static void fsh_run_start_hook(void) {
+  if (fsh_start_hook) fsh_start_hook();
+}
+
 // Single-threaded deterministic simulation executor: no worker, timer, reactor, or pool threads.
 static int32_t fsh_sim_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, void *frame, int64_t frame_size, int64_t output_size, void *out, const char *name, const char *site) {
   fsh_sim_stopping = 0;
   fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
+  fsh_run_start_hook();
   for (int phase = 0; phase < 2; phase++) {
     if (phase == 1) {
       if (fsh_panicked || fsh_main_task->outcome == 2) break;
@@ -163,9 +175,10 @@ int32_t fsh_rt_run(fsh_poll_fn poll, fsh_drop_fn drop, fsh_drop_fn drop_output, 
   fsh_workers = fsh_worker_count();
   fsh_queues = calloc(fsh_workers, sizeof(fsh_queue));
   fsh_threads = calloc(fsh_workers, sizeof(pthread_t));
-  fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
   // The reactor is ready before any task can wait on a socket.
   fsh_io_start();
+  fsh_main_task = fsh_rt_spawn(poll, drop, drop_output, frame, frame_size, output_size, name, site);
+  fsh_run_start_hook();
   fsh_inspector_start();
   fsh_task_dump_start();
   // Workers get 64 MiB stacks, since main's calls run on them: deep recursion, as a compiler's

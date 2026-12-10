@@ -2071,13 +2071,15 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   }
 
   // The C entry point, which runs the consts that start with the program once the runtime holds
-  // its arguments, then `main`.
+  // its arguments, then `main`. An async main's runtime runs them itself once its executor is up,
+  // so a timer or task they start joins that executor.
   entry(this: Mut<this>): string[] {
     const started = this.startUp();
     const lines = this.entered();
     if (started.length === 0) return lines;
     const at = lines.findIndex((l) => l.includes("@fsh_rt_args("));
-    return [...started, ...lines.slice(0, at + 1), `  call void ${EAGER}()`, ...lines.slice(at + 1)];
+    const run = this.inst(this.main).future !== undefined ? `  call void @fsh_rt_on_start(ptr ${EAGER})` : `  call void ${EAGER}()`;
+    return [...started, ...lines.slice(0, at + 1), run, ...lines.slice(at + 1)];
   }
 
   private entered(this: Mut<this>): string[] {
