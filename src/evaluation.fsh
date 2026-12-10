@@ -296,6 +296,14 @@ export class Evaluation<H extends CodegenHost> {
         if (read !== undefined && this.host.bodyAt(read).comptime === "const") {
           const get17 = this.host.cur().types.get(e)!;
           if (this.host.isRef(get17)) return this.host.constantGlobal(read);
+          // Made at start-up: read from its global, as a local is, the global keeping it.
+          if (this.host.startUpConsts.has(read)) {
+            const held = this.host.temp();
+            const global = this.host.constantGlobal(read);
+            const shape = this.host.llvm(get17);
+            this.host.emit(`${held} = load ${shape}, ptr ${global}`);
+            return held;
+          }
           try {
             this.host.ranComptime.add(this.host.current);
             const baked = comptimeBody(this.host, read);

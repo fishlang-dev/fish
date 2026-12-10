@@ -1,6 +1,7 @@
 import { elided } from "./elide.fsh";
 import { tailCalls } from "./tails.fsh";
 import assert from "node:assert";
+import { madeConst, readBeforeMade, START_UP } from "./startup.fsh";
 import { bodyOf, type InstanceId, type LocalId, emptyTables, type Instance, type Local, type Body } from "./arenas.fsh";
 import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
@@ -143,6 +144,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // The top-level consts each function reads, and the functions that ran comptime while emitted.
   reads: Map<InstanceId, InstanceId[]>;
   ranComptime: Set<InstanceId>;
+  // The top-level consts comptime refused, which the start-up code makes and stores in their globals.
+  startUpConsts: Set<InstanceId>;
   rechecked: Set<InstanceId>;
   // How many functions were emitted again rather than taken from the last build, and the defines
   // taken, whose names the module must still define.
@@ -375,6 +378,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.wheres = new Map<InstanceId, Placed[]>();
     this.reads = new Map<InstanceId, InstanceId[]>();
     this.ranComptime = new Set<InstanceId>();
+    this.startUpConsts = new Set<InstanceId>();
     this.rechecked = options.rechecked ?? new Set<InstanceId>();
     this.reemitted = 0;
     this.takenNames = [];
@@ -509,9 +513,17 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.newlines.set(this.file, newlinesOf(this.src));
     for (const s of this.sources) this.newlines.set(s.file, newlinesOf(s.src));
     // Top-level consts and comptime blocks run while compiling, every one of them, so one that
-    // fails is reported even when nothing reads it; none is compiled.
+    // fails is reported even when nothing reads it; none is compiled. A const comptime refuses is
+    // made by the start-up code instead, when that holds its making.
+    const making = this.makings();
     for (const instance of [...this.instances]) {
       if (this.bodyAt(instance).comptime === undefined || !this.inst(instance).concrete) continue;
+      if (this.bodyAt(instance).comptime === "const" && making.has(this.bodyAt(instance).name)) {
+        if (this.refused(instance)) {
+          this.startUpConsts.add(instance);
+          continue;
+        }
+      }
       if (this.bodyAt(instance).comptime === "const") {
         const written = this.bodyAt(instance);
         const part = this.inst(instance).returns;
@@ -521,6 +533,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.ranComptime.add(instance);
       comptimeBody(this, instance);
   }
+    this.madeInOrder();
 
 
   partEnd(this.tables.session, "codegen comptime", timer);
@@ -1449,6 +1462,48 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return id;
   }
 
+  // Whether comptime refused the const `c`; any other failure is reported as before, when it is
+  // run again.
+  refused(this: Mut<this>, c: InstanceId): boolean {
+    try {
+      comptimeBody(this, c);
+      return false;
+    } catch (err) {
+      return err instanceof CompileError && refusal(err.key);
+    }
+  }
+
+  // The start-up code's function, when the program has one.
+  startUpInstance(this: Mut<this>): InstanceId | undefined {
+    for (const i of this.instances) {
+      const b = this.bodyAt(i);
+      if (b.name === START_UP && b.closure === undefined && b.self === undefined) return i;
+    }
+    return undefined;
+  }
+
+  // The consts the start-up code holds a making of, by their bodies' names.
+  makings(this: Mut<this>): Set<string> {
+    let out = new Set<string>();
+    const at = this.startUpInstance();
+    if (at === undefined) return out;
+    for (const s of this.bodyAt(at!).body) {
+      const name = madeConst(s);
+      if (name !== undefined) out.add(name);
+    }
+    return out;
+  }
+
+  // A const made at start-up that start-up code can read before it is made is an error.
+  madeInOrder(this: Mut<this>): void {
+    if (this.startUpConsts.size === 0) return;
+    let made = new Map<string, InstanceId>();
+    for (const c of this.startUpConsts) made.set(this.bodyAt(c).name, c);
+    const at = this.startUpInstance()!;
+    const early = readBeforeMade(this.tables.arenas, at, made);
+    if (early !== undefined) this.deferred(early!);
+  }
+
   // A top-level const holding an aggregate lives in a global, filled once before main runs (or
   // as a library loads) and only ever read; its arrays and strings are never freed.
   constantGlobal(this: Mut<this>, c: InstanceId): string {
@@ -1457,13 +1512,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     this.reads.set(this.current, read);
     const made = this.constantGlobals.get(c);
     if ((made !== undefined && made !== "")) return made;
-    // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready.
+    // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready; one made at
+    // start-up, 0 or 2.
     const lazily = this.bodyAt(c).comptime === undefined;
     const name = lazily ? `@"fsh.lazy.${quoted(this.bodyAt(c).name.slice("lazy ".length as i64))}"` : `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
     this.constantGlobals.set(c, name);
     const part = this.inst(c).returns;
     this.globals.push(`${name} = internal global ${this.llvm(part)} zeroinitializer`);
-    if (lazily) this.globals.push(`${lazyState(name)} = internal global i32 0`);
+    if (lazily || this.startUpConsts.has(c)) this.globals.push(`${lazyState(name)} = internal global i32 0`);
     return name;
   }
 
@@ -1515,8 +1571,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
     const sorted = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined);
-    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined);
+    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined && !this.startUpConsts.has(c));
+    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined || this.startUpConsts.has(c));
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
@@ -1527,7 +1583,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.emit(`${v} = load ${this.llvm(gives)}, ptr ${name}`);
       this.statements().dispose(v, gives);
     }
-    // A lazy const owns its value only once it was made.
+    // A lazy const owns its value only once it was made, and so does one made at start-up.
     for (const [c, name] of lazies) {
       const gives = this.inst(c).returns;
       if (!this.needsDrop(gives)) continue;
@@ -2789,6 +2845,13 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.evaluation().written(v, type);
   }
 }
+
+// Whether comptime failed on code that needs the running program, rather than on a panic, a
+// limit or a const needing its own value: such a const is made at start-up.
+function refusal(k: string): boolean {
+  return k.startsWith("comptime.refused") || k.startsWith("comptime.unsupported") || k.startsWith("comptime.random") || ["comptime.threw", "comptime.runtimeValue", "comptime.runtimeTarget", "comptime.disposable", "comptime.keptGenerator"].includes(k);
+}
+
 // The LLVM IR of a checked program.
 /** @throws {CompileError} */
 export function codegen(checked: Checked, options: Options): string {
