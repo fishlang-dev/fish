@@ -893,9 +893,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     if (t.kind === "infer") throw catalogued("E0114", "resolve.inferOutside", [t.name], t.start, t.end);
     if (t.kind === "function") {
-      if (t.construct && (t.abstract || t.typeParams.length > 0)) throw new CompileError("E0801", `${t.abstract ? "abstract constructor types" : "generic constructor types"} are not supported yet`, t.start, t.end);
+      if (t.construct && (t.abstract || t.typeParams.length > 0)) throw unsupported(t.abstract ? "unsupported.abstractConstructorTypes" : "unsupported.genericConstructorTypes", t);
       const rest = restLast(t.params);
-      if (rest && t.typeParams.length > 0) throw new CompileError("E0801", "rest parameters in generic function types are not supported yet", t.params[t.params.length - 1]!.start, t.params[t.params.length - 1]!.end);
+      if (rest && t.typeParams.length > 0) throw unsupported("unsupported.restParametersInGenericFunctionTypes", t.params[t.params.length - 1]!);
       // A generic one is shown and compared with its own parameters standing for themselves.
       if (t.typeParams.length > 0) {
         if (t.throws !== undefined) throw unsupported("unsupported.genericFunctionTypesThrow", t.throws);
@@ -1860,7 +1860,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
       const rest = restLast(m.params);
-      if (rest && m.typeParams.length > 0) throw new CompileError("E0801", "rest parameters in generic interface methods are not supported yet", m.params[m.params.length - 1]!.start, m.params[m.params.length - 1]!.end);
+      if (rest && m.typeParams.length > 0) throw unsupported("unsupported.restParametersInGenericInterfaceMethods", m.params[m.params.length - 1]!);
       // A generic method's own type parameters stand for themselves in its signature.
       const around = this.scopeCopy();
       const own = m.typeParams.length > 0 ? placeholders(this.host, m.typeParams, scopes(around, new Map<string, Type>()), undefined) : new Map<string, Type>();

@@ -284,7 +284,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     if (target.kind === "ident") assign = { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: target.name, ...at }, value: each, ...at };
     else if (target.kind === "expr") assign = { id: nextId(this.host.cx.tables.ids), kind: "assign", op: "=", target: cloneExpr(target.expr), value: each, ...at };
     else if (target.kind === "array" || target.kind === "object") assign = { id: nextId(this.host.cx.tables.ids), kind: "destructure", pattern: clonePattern(target), value: each, ...at };
-    else throw new CompileError("E0801", "this 'for...of' head is not supported yet", target.start, target.end);
+    else throw catalogued("E0801", "control.forOfHead", [], target.start, target.end);
     const declarator: Declarator = { id: nextId(this.host.cx.tables.ids), target: { id: nextId(this.host.cx.tables.ids), kind: "ident", name: held, ...at }, type: undefined, init: undefined, ...at };
     const write: Stmt = { id: nextId(this.host.cx.tables.ids), kind: "expr", expr: assign, ...at };
     // The loop's own body is a block, so it may declare names of its own.
@@ -1032,7 +1032,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   awaiting(this: Mut<this>, e: Ref<Expr>) {
     if ((this.host.f().async !== true)) return;
     if (this.host.st.matching.some((ok) => !ok)) throw catalogued("E0801", "control.pausingMatch", ["await"], e.start, e.end);
-    if (this.host.state.finalizers > 0) throw new CompileError("E0801", "'await' statements in a 'finally' are not supported yet", e.start, e.end);
+    if (this.host.state.finalizers > 0) throw unsupported("unsupported.awaitStatementsInFinally", e);
     if (this.host.state.finalizing > 0) {
       const future = this.host.state.future;
       const generator = this.host.state.generatorType;
