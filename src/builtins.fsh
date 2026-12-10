@@ -5,7 +5,7 @@ import type { Expr, ObjectProp, Param, Span } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { channel, fields, counted, interior } from "./resolve.fsh";
 import { EMBEDDED, MAP_METHODS, SET_METHODS, SET_OPERATIONS, type InteriorRecord, isFloat, isInteger, isNumeric, redundantBang, range, type HandleType, type BlockType, type InteriorType, type Typing } from "./typing.fsh";
-import type { ArrayType, FixedType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
+import type { ArrayType, UnionType, FixedType, MapType, PointerType, ClassType, ClosureType, Field, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { textAt } from "./program.fsh";
@@ -666,13 +666,7 @@ export class Builtins<C extends Context> {
       }
       return { type: array, what: "'concat'" };
     }
-    if (name === "flat") {
-      if (e.args.length > 0) throw catalogued("E0504", "expr.flatDepth", [], e.args[0]!.start, e.args[0]!.end);
-      const arg4463_1 = this.typing().rec(array).element;
-      const inner = this.ctx.tables().typing.lower(arg4463_1);
-      if (typeof inner === "string" || this.typing().kindOf(inner) !== "array") throw catalogued("E0504", "expr.flatArrays", [this.typing().show(array)], callee.start, callee.end);
-      return { type: inner, what: "'flat'" };
-    }
+    if (name === "flat") return this.flatCall(e, callee, array);
     const finds = name === "includes" || name === "indexOf" || name === "lastIndexOf";
     const most: usize = name === "join" && !finds ? 1 : 2;
     const least: usize = finds ? 1 : 0;
@@ -706,6 +700,48 @@ export class Builtins<C extends Context> {
     if (e.args.length > 1) this.argument(e.args[1]!, "i64");
     const gives: Type = name === "includes" ? "boolean" : "i64";
     return { type: gives, what: `'${name}'` };
+  }
+
+  // `flat(depth)`: the depth, a whole number or `Infinity` as written, decides the result's type,
+  // so it must be known while compiling. It flattens as many levels as it names and the arrays
+  // hold, and is replaced by that count, which codegen reads.
+  /** @throws {CompileError} */
+  flatCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
+    if (e.args.length > 1) throw catalogued("E0504", "expr.flatDepth", [], e.args[1]!.start, e.args[1]!.end);
+    const given: Ref<Expr> | undefined = e.args.length > 0 ? e.args[0]! : undefined;
+    let depth: bigint = 1n;
+    if (given !== undefined) {
+      if (given.kind === "int") depth = given.value;
+      else if (given.kind === "ident" && given.name === "Infinity" && this.ctx.peek("Infinity") === undefined) depth = -1n;
+      else throw catalogued("E0504", "expr.flatDepth", [], given.start, given.end);
+    }
+    let result = array;
+    let levels: bigint = 0n;
+    while (depth < 0n || levels < depth) {
+      const element = this.typing().rec(result).element;
+      const inner = this.ctx.tables().typing.lower(element);
+      if (isArray(this.typing(), inner)) {
+        result = inner as ArrayType;
+        levels += 1n;
+        continue;
+      }
+      // JavaScript flattens only the elements that are arrays, which a union can't tell apart
+      // while compiling.
+      let mixed = false;
+      const members: Type[] = typeof inner !== "string" && this.typing().kindOf(inner) === "union" ? [...this.typing().rec(inner as UnionType).members] : [];
+      for (const m of members) {
+        const lowered = this.ctx.tables().typing.lower(m);
+        if (isArray(this.typing(), lowered)) mixed = true;
+      }
+      if (levels === 0n || mixed) throw catalogued("E0504", "expr.flatArrays", [this.typing().show(result)], callee.start, callee.end);
+      break;
+    }
+    this.receivers().clonable(this.typing().rec(result).element, callee, "flat");
+    if (given !== undefined) {
+      const count = this.ctx.tables().rewrites.replaceAt(given.id, { id: given.id, kind: "int", value: levels, start: given.start, end: given.end });
+      this.argument(count, "i64");
+    }
+    return { type: result, what: "'flat'" };
   }
 
   // An argument checked as a `want`, converted to it where it fits.

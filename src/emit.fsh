@@ -380,7 +380,7 @@ export interface CodegenHost extends PrintHost {
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean;
   // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
   // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void;
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type[]): void;
   // `String.fromCharCode` and `String.fromCodePoint` over their gathered array, a temporary the
   // statement releases.
   stringBuilt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, kind: "units" | "points"): string;
