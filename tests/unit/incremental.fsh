@@ -137,7 +137,7 @@ test("a build from what watch kept is compared with a clean build's IR, warnings
   assert(compared(entry, second.made) === undefined, "a build after an edit differs from a clean one");
   // The first build's IR, from before the edit, stands for a build that wrongly kept the old check.
   const stale = compared(entry, first.made) ?? "";
-  assert(stale.startsWith("the IR differs"), `a stale build's IR wasn't caught: ${stale}`);
+  assert(stale.startsWith("the IR differs from a clean build's, first in function @") && stale.split("\n")[0]!.includes("twice"), `a stale build's IR wasn't caught at twice: ${stale}`);
   write(join(dir, "lib.fsh"), "export function twice(n: i64): i64 { return m * 2; }\n");
   let third = compiledFrom(entry, second.kept);
   assert(third.made instanceof CompileError, "a build of a body naming nothing gave no error");
