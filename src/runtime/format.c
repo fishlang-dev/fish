@@ -463,8 +463,7 @@ static char *fsh_insp_reduce(fsh_ictx *c, char **output, int64_t n, const char *
   fsh_sb b = {0};
   int done = 0;
   // A base of several lines, as an Error's header may be, never sits on one line with its parts.
-  if (c->flat || (c->compact >= 1 && c->depth - recurse < c->compact && entries == n && !strchr(open, '
-'))) {
+  if (c->flat || (c->compact >= 1 && c->depth - recurse < c->compact && entries == n && !strchr(open, '\n'))) {
     int64_t start = n + c->indent + fsh_ulen(open) + 10;
     if (c->flat || fsh_insp_below(c, lines, n, start)) {
       fsh_sb joined = {0};
