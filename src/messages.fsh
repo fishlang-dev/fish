@@ -2881,6 +2881,7 @@ export const ENGLISH: Record<string, string> = {
   "unsupported.namedClassExpressions": "class expressions with a name of their own are not supported yet",
   "needless.clone": "'{0}' isn't needed after this, or the copy is only read, so the clone is needless; use '{0}' itself, as 'fishc lint --fix' does",
   "needless.loopClone": "the loop only reads '{0}', so it needn't loop over a clone; loop over '{0}' itself, as 'fishc lint --fix' does",
+  "needless.concurrentAwaits": "these {0} awaits don't depend on one another, so they could run together, as in '{1}'; if they need to run in order, put '// fish-ignore-next-line C1' above the first",
   "needless.mutParameter": "nothing changes through this parameter, so it needn't be a mutable borrow; take it as a 'Ref', as 'fishc lint --fix' does",
   "embeds.flag": "'embed' is written in place as true or false, since the directory is read while compiling",
   "embeds.literal": "a directory embedded with '{ embed: true }' is read while compiling, so name it with a string written in place, as in router.static(\"/\", \"public\", { embed: true })",

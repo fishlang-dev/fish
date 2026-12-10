@@ -2427,14 +2427,16 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
       let found: Hit[] = [];
       if (edition === "native") {
         found = unsuppressedHits(src, needless(path, findManifest(dirname(path)), src, rules));
-        if (fixing && found.length > 0) {
+        // A guided hit, as C1's, has no edit and stays reported.
+        const fixable = found.filter((h) => h.edits !== undefined).length;
+        if (fixing && fixable > 0) {
           const failed = rewrite(path, withEdits(src, found), Buffer.from(src));
           if (failed !== undefined) {
             problem(`fishc lint: can't write '${shown}': ${failed}`);
             continue;
           }
-          say(`fixed ${found.length} in ${shown}`);
-          found = [];
+          say(`fixed ${fixable} in ${shown}`);
+          found = found.filter((h) => h.edits === undefined);
         }
       } else {
         let parsing: Ids = { last: 0 };

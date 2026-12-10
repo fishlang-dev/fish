@@ -1,11 +1,14 @@
 // `fishc lint`'s ownership rules over a native file: a clone nothing needs, a mutable borrow
 // nothing changes through, and a loop over a clone of what it only reads. The move checker records
 // where each may apply as it walks the file's bodies; a hit is kept only when the program still
-// checks with its edit made.
+// checks with its edit made. Then its concurrency rule: awaits in a row that could run together
+// under `Promise.all`, kept when the program checks written that way.
 import { resolve } from "node:path";
 import { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { cachedSession } from "./mathlib.fsh";
+import { forEachChild, walk, type AnyNode, type Ids } from "./nodes.fsh";
+import { parse, type Declarator, type Expr, type Stmt } from "./parser.fsh";
 import { Queries } from "./queries.fsh";
 import type { CloneSite, OwnershipLint } from "./compilation.fsh";
 import type { Edit, Hit } from "./migrate.fsh";
@@ -41,7 +44,69 @@ export function needless(path: string, manifest: string | undefined, src: string
     if (site.end > src.length || !CLONE.test(src.slice(site.cut as i64, site.end as i64)) || !wanted("O3")) continue;
     found.push({ rule: "O3", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: message("needless.loopClone", [site.name]), key: "needless.loopClone", args: [site.name] });
   }
-  return confirmed(entry, manifest, src, found);
+  const hits = confirmed(entry, manifest, src, found);
+  return wanted("C1") ? hits.concat(concurrentAwaits(entry, manifest, src)) : hits;
+}
+
+// One `const` or `let` binding a single name to an awaited call, with the names the call reads.
+type Awaited = { keyword: string; name: string; call: string; reads: string[]; start: usize; end: usize };
+
+// A C1 hit, guided, for each run of two or more awaited declarations in a row where no call reads
+// a name an earlier one binds, and the program still checks with the run as one `Promise.all`; the
+// trial is how a borrow two lazy futures can't hold at once rules a run out. `--fix` leaves them, as
+// running the calls together changes their order.
+/** @throws {CompileError | Error | IoError} */
+function concurrentAwaits(entry: string, manifest: string | undefined, src: string): Hit[] {
+  if (!src.includes("await")) return [];
+  let ids: Ids = { last: 0 };
+  const program = parse(src, ids);
+  let runs: Awaited[][] = [];
+  runsIn({ of: "stmts", node: program }, src, runs);
+  let found: Hit[] = [];
+  for (const run of runs) {
+    const first: Ref<Awaited> = run[0]!;
+    const last: Ref<Awaited> = run[run.length - 1]!;
+    const names = run.map((a) => a.name).join(", ");
+    const together = `${first.keyword} [${names}] = await Promise.all([${run.map((a) => a.call).join(", ")}]);`;
+    // ponytail: a run that doesn't check together is dropped whole; try its prefixes if that hides real hits.
+    if (!checks(entry, manifest, src.slice(0, first.start as i64) + together + src.slice(last.end as i64))) continue;
+    const args = [`${run.length}`, `${first.keyword} [${names}] = await Promise.all([...])`];
+    found.push({ rule: "C1", action: "guided", start: first.start, end: first.end, message: message("needless.concurrentAwaits", args), key: "needless.concurrentAwaits", args });
+  }
+  return found;
+}
+
+// Gathers into `out` the runs of every statement list at or under `n`.
+function runsIn(n: AnyNode, src: string, out: Mut<Awaited[][]>): void {
+  if (n.of === "stmts") {
+    let run: Awaited[] = [];
+    for (const s of n.node) {
+      const a = awaitedOf(s, src);
+      const joins = a !== undefined && run.length > 0 && a.keyword === run[0]!.keyword && !a.reads.some((r) => run.some((b) => b.name === r));
+      if (!joins) {
+        if (run.length > 1) out.push(run);
+        run = [];
+      }
+      if (a !== undefined) run.push(a);
+    }
+    if (run.length > 1) out.push(run);
+  }
+  forEachChild(n, (c) => runsIn(c, src, out));
+}
+
+// `s` as an awaited declaration, when it is one: a `const` or `let` of one name, with no type
+// written, set to `await` of a call.
+function awaitedOf(s: Ref<Stmt>, src: string): Awaited | undefined {
+  if (s.kind !== "let" || (s.keyword !== "const" && s.keyword !== "let") || s.declarations.length !== 1) return undefined;
+  const d: Ref<Declarator> = s.declarations[0]!;
+  if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined) return undefined;
+  const init: Ref<Expr> = d.init!;
+  if (init.kind !== "unary" || init.op !== "await" || init.operand.kind !== "call") return undefined;
+  let reads: string[] = [];
+  walk({ of: "expr", node: init.operand }, (n) => {
+    if (n.of === "expr" && n.node.kind === "ident") reads.push(n.node.name);
+  });
+  return { keyword: s.keyword, name: d.target.name, call: src.slice(init.operand.start as i64, init.operand.end as i64), reads, start: s.start, end: s.end };
 }
 
 // `src` with every hit's edits made.
