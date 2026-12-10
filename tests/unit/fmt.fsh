@@ -106,6 +106,21 @@ test("- formats standard input to standard output, and with --check exits 1 on u
   done(top);
 });
 
+test("--range formats the statements its lines touch in one file or standard input, and refuses what isn't one file's lines", () => {
+  const top = fresh();
+  const dir = files(top, "range", [["a.fsh", "let a=1\nlet b=2\nlet c=3\n"]]);
+  ran(fmt(dir, ["--range", "2:2", "--check", "a.fsh"]), 1, "a.fsh\n", "", "--range --check, unformatted");
+  ran(fmt(dir, ["--range", "2:2", "a.fsh"]), 0, "", "", "--range");
+  same(at(dir, "a.fsh"), "let a=1\nlet b = 2;\nlet c=3\n", "the file");
+  ran(fmt(dir, ["--range", "2:2", "--check", "a.fsh"]), 0, "", "", "--range --check, formatted");
+  ran(fmt(dir, ["-", "--range", "3:3"], "let a=1\nlet b=2\nlet c=3\n"), 0, "let a=1\nlet b=2\nlet c = 3;\n", "", "- --range");
+  ran(fmt(dir, ["--range", "2", "a.fsh"]), 2, "", "fishc fmt: '--range 2' isn't a range of lines; write it as <start>:<end>, as in '--range 3:7'\n", "--range without an end");
+  ran(fmt(dir, ["--range", "3:2", "a.fsh"]), 2, "", "fishc fmt: '--range 3:2' covers no lines; lines count from 1 and the end comes at or after the start\n", "--range backwards");
+  ran(fmt(dir, ["--range", "1:2", "."]), 2, "", "fishc fmt: '--range' formats lines of one file, and '.' is a directory\n", "--range on a directory");
+  ran(fmt(dir, ["--range", "1:2", "a.fsh", "a.fsh"]), 2, "", "fishc fmt: '--range' formats lines of one file; name a single file, or '-' for standard input\n", "--range on two files");
+  done(top);
+});
+
 test("a JSX element is kept as written while what surrounds it is formatted", () => {
   const top = fresh();
   const dir = files(top, "jsx", []);

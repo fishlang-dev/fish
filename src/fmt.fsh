@@ -5,7 +5,9 @@ import { accessSync, closeSync, constants, type Dirent, fchmodSync, fstatSync, f
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { CompileError, formatError } from "./diag.fsh";
 import { MANIFEST } from "./manifest.fsh";
-import { format } from "./printer.fsh";
+import { forEachChild, type AnyNode, type Ids } from "./nodes.fsh";
+import { parseWithComments, type Span } from "./parser.fsh";
+import { assertSameProgram, format, programShape } from "./printer.fsh";
 import { covers } from "./reads.fsh";
 
 const SKIPPED = new Set(["target", "node_modules"]);
@@ -69,7 +71,7 @@ export function fishFiles(dir: string, problems: Mut<string[]>, top = true, skip
 // isn't formatted under `check` or couldn't be formatted, else 0. A file `skip` excludes is left as
 // it is, named or found.
 /** @throws {IoError} */
-export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }): i64 {
+export function formatPaths(paths: string[], check: boolean, skip: Excluded = { dir: "", globs: [] }, lines?: [i64, i64]): i64 {
   let code = 0;
   let problems: string[] = [];
   let files: string[] = [];
@@ -95,7 +97,7 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
     if (seen.has(real)) continue;
     seen.add(real);
     const text = decoded(bytes, shown(file), problems);
-    const out = text === undefined ? undefined : formatted(text, shown(file), problems);
+    const out = text === undefined ? undefined : formatted(text, shown(file), problems, lines);
     code = reported(problems, code);
     if (out === undefined || out === text) continue;
     if (check) {
@@ -112,10 +114,10 @@ export function formatPaths(paths: string[], check: boolean, skip: Excluded = { 
 // Formats standard input to standard output; with `check`, writes nothing and gives 1 when the
 // input isn't formatted.
 /** @throws {IoError} */
-export function formatStdin(check: boolean): i64 {
+export function formatStdin(check: boolean, lines?: [i64, i64]): i64 {
   let problems: string[] = [];
   const text = decoded(readFileSync(0), "<stdin>", problems);
-  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems);
+  const out = text === undefined ? undefined : formatted(text, "<stdin>", problems, lines);
   const code = reported(problems, 0);
   if (out === undefined) return code;
   if (check) return out === text ? 0 : 1;
@@ -140,14 +142,139 @@ function decoded(bytes: Ref<Uint8Array>, name: string, problems: Mut<string[]>):
   }
 }
 
-function formatted(text: string, name: string, problems: Mut<string[]>): string | undefined {
+function formatted(text: string, name: string, problems: Mut<string[]>, lines?: [i64, i64]): string | undefined {
   try {
-    return format(text);
+    return lines === undefined ? format(text) : formatRange(text, lines[0], lines[1]);
   } catch (e) {
     if (e instanceof CompileError) problems.push(formatError(e, name, text));
     else problems.push(`fishc fmt: '${name}' was left as it was, because of a bug in the formatter (${(e instanceof Error ? e.message : "an internal error").split(":")[0]}); please report it`);
     return undefined;
   }
+}
+
+// A statement met walking a program, with the lists of statements below it. Statements are
+// numbered in the order they are met, which formatting keeps, as it keeps the tree; empty
+// statements, which it drops from lists, aren't counted.
+type Placed = { start: usize; end: usize; order: usize; inner: Placed[][] };
+
+// Adds the lists of statements `n` holds, outermost first, to `into`, and each statement's span to
+// `spans` at its number.
+function gather(n: AnyNode, into: Mut<Placed[][]>, spans: Mut<Span[]>): void {
+  if (n.of !== "stmts") {
+    forEachChild(n, (c) => gather(c, into, spans));
+    return;
+  }
+  let list: Placed[] = [];
+  for (const s of n.node) {
+    if (s.kind === "empty") continue;
+    let entry: Placed = { start: s.start, end: s.end, order: spans.length, inner: [] };
+    spans.push({ start: s.start, end: s.end });
+    gather({ of: "stmt", node: s }, entry.inner, spans);
+    list.push(entry);
+  }
+  into.push(list);
+}
+
+// The line, from 1, holding `offset`, given where each line starts.
+function lineOf(starts: Ref<usize[]>, offset: usize): i64 {
+  let low: usize = 0;
+  let high = starts.length;
+  while (high - low > 1) {
+    const mid = low + (high - low) / 2;
+    if (starts[mid]! <= offset) low = mid;
+    else high = mid;
+  }
+  return (low + 1) as i64;
+}
+
+// The numbers of the first and last statements to format: those of one list that lines `first` to
+// `last` touch. When they touch one statement without covering it, the statements below it they
+// touch are taken instead, if those lie in one list, so a selection inside a function formats just
+// what it selects.
+function chosen(lists: Ref<Placed[][]>, starts: Ref<usize[]>, first: i64, last: i64): [usize, usize] | undefined {
+  let at: i64 = -1;
+  let from: usize = 0;
+  let to: usize = 0;
+  for (let l: usize = 0; l < lists.length; l++) {
+    const list: Ref<Placed[]> = lists[l]!;
+    for (let i: usize = 0; i < list.length; i++) {
+      const p: Ref<Placed> = list[i]!;
+      if (lineOf(starts, p.end - 1) < first || lineOf(starts, p.start) > last) continue;
+      if (at !== -1 && at !== (l as i64)) return undefined;
+      if (at === -1) {
+        at = l as i64;
+        from = i;
+      }
+      to = i;
+    }
+  }
+  if (at === -1) return undefined;
+  const list: Ref<Placed[]> = lists[at as usize]!;
+  const one: Ref<Placed> = list[from]!;
+  if (from === to && (lineOf(starts, one.start) < first || lineOf(starts, one.end - 1) > last)) {
+    const inner = chosen(one.inner, starts, first, last);
+    if (inner !== undefined) return inner;
+  }
+  return [one.order, list[to]!.order];
+}
+
+// Where the line holding `offset` starts.
+function lineStart(text: string, offset: usize): usize {
+  if (offset === 0) return 0;
+  return (text.lastIndexOf("\n", (offset - 1) as i64) + 1) as usize;
+}
+
+// Where a statement ending at `end` ends with its `;`, which its span leaves out.
+function past(text: string, end: usize): usize {
+  let at = end as i64;
+  while (text.charAt(at) === " " || text.charAt(at) === "\t") at++;
+  return text.charAt(at) === ";" ? (at + 1) as usize : end;
+}
+
+// `src` with the statements lines `first` to `last` (from 1) touch formatted, as formatting the
+// whole file would format them, and every other byte left as it was. Lines touching no statement
+// leave `src` as it is.
+/** @throws {CompileError | Error} */
+export function formatRange(src: string, first: i64, last: i64): string {
+  const whole = format(src);
+  let ids: Ids = { last: 0 };
+  const before = parseWithComments(src, ids);
+  const after = parseWithComments(whole, ids);
+  let lists: Placed[][] = [];
+  let spans: Span[] = [];
+  gather({ of: "stmts", node: before.program }, lists, spans);
+  let unused: Placed[][] = [];
+  let laid: Span[] = [];
+  gather({ of: "stmts", node: after.program }, unused, laid);
+  if (spans.length !== laid.length) throw new Error("the formatter's output holds a different number of statements");
+  let starts: usize[] = [0];
+  for (let i = src.indexOf("\n"); i >= 0; i = src.indexOf("\n", i + 1)) starts.push((i + 1) as usize);
+  const pick = chosen(lists, starts, first, last);
+  if (pick === undefined) return src;
+  let a = spans[pick[0]]!.start;
+  let fa = laid[pick[0]]!.start;
+  const b = past(src, spans[pick[1]]!.end);
+  const fb = past(whole, laid[pick[1]]!.end);
+  // A statement starting its line is replaced from the line's start, so its indentation is the
+  // formatter's too.
+  const own = lineStart(src, a);
+  const laidOwn = lineStart(whole, fa);
+  if (src.slice(own as i64, a as i64).trim() === "" && whole.slice(laidOwn as i64, fa as i64).trim() === "") {
+    a = own;
+    fa = laidOwn;
+  }
+  let text = whole.slice(fa as i64, fb as i64);
+  if (src.includes("\r\n")) text = text.replace(/\n/g, "\r\n");
+  const out = src.slice(0, a as i64) + text + src.slice(b as i64);
+  // What was formatted must still mean what it did, with every comment kept once.
+  const again = parseWithComments(out, ids);
+  assertSameProgram(programShape(before.program), again.program);
+  let had: string[] = [];
+  for (const c of before.comments) had.push(c.text);
+  let has: string[] = [];
+  for (const c of again.comments) has.push(c.text);
+  if (had.join("\n") !== has.join("\n")) throw new Error("formatting the range moved a comment across its edge");
+  return out;
 }
 
 // Writes all of `bytes` to `fd` before returning, as the process may exit straight after and a
