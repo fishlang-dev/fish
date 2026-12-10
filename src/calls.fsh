@@ -1334,7 +1334,9 @@ export class Calls<C extends Context> {
         const first: Ref<Expr> = args[from]!;
         const lowered = this.ctx.tables().typing.lower(type);
         const kind = this.typing().kindOf(lowered);
-        const spec = i > from && first.kind === "string" && (kind === "closure" || kind === "dyn") ? formatPlan(first.value, args.length - from).specs[(i - from - 1) as usize] : undefined;
+        const specs: string[] = i > from && first.kind === "string" && (kind === "closure" || kind === "dyn") ? formatPlan(first.value, args.length - from).specs : [];
+        // Arguments past the format's specifiers are appended, as Node inspects them.
+        const spec = i > from && i - from - 1 < specs.length ? specs[(i - from - 1) as usize] : undefined;
         if (spec !== undefined && spec !== "O") throw catalogued("E0510", "expr.formatFunction", [spec], a.start, a.end);
         continue;
       }

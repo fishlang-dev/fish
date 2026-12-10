@@ -1349,7 +1349,12 @@ export class Library<C extends Context> {
         const numbers = this.ctx.tables().typing.arrayType("f64");
         this.ctx.expect(xs, numbers);
       }
-      const by = this.interop().stdHelper("Math.sumPrecise", "math sum precise", [cloneExpr(xs)], e);
+      const arg = cloneExpr(xs);
+      // The helper takes an Iterable, which gives a literal, maybe empty, no element type, so the
+      // literal is typed as `Array.of<f64>` types its own.
+      const f64: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: "f64", args: [], start: xs.start, end: xs.end };
+      if (arg.kind === "array") this.ctx.tables().ofElements.setId(arg.id, f64);
+      const by = this.interop().stdHelper("Math.sumPrecise", "math sum precise", [arg], e);
       const made = this.ctx.tables().rewrites.replace(e, by);
       return this.receivers().callMade(made);
     }
