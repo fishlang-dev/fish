@@ -2263,7 +2263,8 @@ export class Typing {
           parts = [r.value];
           break;
         case "class": {
-          if (!json(t as ClassType)) return t;
+          // std's RawJSON is written as its text, so it is Json without deriving it.
+          if (r.raw !== true && !json(t as ClassType)) return t;
           const base: Type[] = r.base !== undefined ? [r.base] : [];
           parts = [...base, ...r.fields.filter((f) => !f.name.startsWith("#")).map((f) => f.type)];
           break;

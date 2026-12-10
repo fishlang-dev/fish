@@ -2,7 +2,6 @@
 type JsonValue = null | boolean | number | string | JsonValue[] | Map<string, JsonValue>;
 // What `JSON.rawJSON` makes: JSON text `JSON.stringify` writes as it is. As ES2025 has it, the
 // text is one number, string, boolean or null with no space around it.
-@derive(Json)
 class RawJSON {
   readonly rawJSON: string;
   constructor(text: string) throws JsonError {
