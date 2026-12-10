@@ -67,13 +67,16 @@ export function needsDrop(typing: Ref<Typing>, type: Type | undefined): boolean 
   if (type === "string" || type === "bigint" || (type !== undefined && rustClassOf(typing, type) !== undefined)) return true;
   if (type === undefined || typeof type === "string") return false;
   const r = typing.rec(type);
-  if (r.kind === "handle") return true;
+  // A pattern is a string, owned as one.
+  if (r.kind === "handle" || r.kind === "pattern") return true;
   if (r.kind === "union") return r.members.some((m) => needsDrop(typing, m));
   if (r.kind === "array" || r.kind === "map" || r.kind === "shared" || r.kind === "block" || r.kind === "dyn" || r.kind === "recursive") return true;
   if (r.kind === "fixed") return r.size > 0 && needsDrop(typing, r.element);
   if (r.kind === "interior" && !isLock(r)) return needsDrop(typing, r.of);
   // An instance with a disposer runs it when dropped, whatever its fields own.
   if (r.kind === "class" && r.disposes === true) return true;
+  // A generator stopped inside a `try` with a `finally` runs it when dropped.
+  if (r.kind === "generator" && r.async !== true && r.finalizes === true) return true;
   return partsOf(typing, type).some(([t]) => needsDrop(typing, t));
 }
 
@@ -325,10 +328,12 @@ export class Places<I extends Instance> {
       const given2 = this.typeOf(e);
       if (this.typing.kindOf(given2) === "ref") return true;
     }
-    // An array's element lives in its buffer, wherever the array itself is.
-    if (e.kind === "index") {
-      const indexed = this.valueType(partOf(e));
-      return this.indexes(indexed);
+    // An array's element lives in its buffer, wherever the array itself is; one read through
+    // `?.` may be no element at all.
+    const last = e;
+    if (last.kind === "index") {
+      const indexed = this.valueType(partOf(last));
+      return !last.optional && this.indexes(indexed);
     }
     // A JsValue read out of JS lives nowhere until the read makes it.
     if (this.instance.copiesOut.has(e)) return false;

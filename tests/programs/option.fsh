@@ -390,3 +390,172 @@ function main() {
   if (t.kind === "opt" && t.x !== undefined && t.x.kind === "leaf") console.log(t.x.v);
 }
 // error: can be lent mutably
+// case: option_chain_index
+// '?.[i]' indexes what an Option holds; an empty one gives an empty result without running the
+// index, and an index link chains on.
+function at(i: usize): usize { print("index ran"); return i }
+function main() {
+  const some: i64[] | null = [1, 2, 3]
+  const none: i64[] | null = null
+  print(some?.[at(1)], none?.[at(0)])
+  const s: string | null = "abc"
+  const n: string | null = null
+  print(s?.[2], n?.[0])
+  const words: string[] | null = ["ab", "cde"]
+  const empty: string[] | null = null
+  print(words?.[1].length, empty?.[0].length)
+}
+// expect: index ran
+// expect: 2 null
+// expect: c null
+// expect: 3 null
+// case: option_chain_index_out_of_bounds
+// A link that finds its array still checks the index.
+function main() {
+  const some: i64[] | null = [1]
+  print(some?.[3])
+}
+// panic: index out of bounds: the len is 1 but the index is 3
+// case: option_chain_index_move_refused
+// error: out through '?.' is not supported yet, since an element is moved out of an array only as a clone
+function main() {
+  const some: i64[][] | null = [[1]]
+  const first = some?.[0]
+}
+// case: option_chain_array_methods
+// An array's methods are called through '?.' as other methods are; a change reaches the array the
+// Option holds.
+function main() {
+  let some: i64[] | null = [1, 2, 3]
+  let none: i64[] | null = null
+  print(some?.map((x) => x * 2), none?.map((x) => x * 2))
+  print(some?.includes(2), some?.indexOf(3), some?.join("-"), none?.join("-"))
+  print(some?.filter((x) => x > 1).length, some?.find((x) => x > 5), some?.slice(1))
+  some?.push(4)
+  none?.push(4)
+  print(some?.length, some?.at(-1), none?.at(0), some?.pop())
+  some?.sort((a, b) => b - a)
+  print(some, some?.toReversed(), some?.concat([9]))
+}
+// expect: [ 2, 4, 6 ] null
+// expect: true 2 1-2-3 null
+// expect: 2 null [ 2, 3 ]
+// expect: 4 4 null 4
+// expect: [ 3, 2, 1 ] [ 1, 2, 3 ] [ 3, 2, 1, 9 ]
+// case: option_chain_array_helper_refused
+// error: optional chains calling 'entries' on arrays are not supported yet
+function main() {
+  const some: i64[] | null = [1]
+  const e = some?.entries()
+}
+// case: option_chain_generator
+// An Option can't hold a generator yet, so there is none for 'g?.next()' to run.
+// error: unions holding generators are not supported yet
+function* count(): Generator<i64> {
+  yield 1
+}
+function pick(on: boolean) {
+  return on ? count() : null
+}
+function main() {
+  let g = pick(true)
+  console.log(g?.next())
+}
+// case: option_chain_dyn
+// A method is called through an Option of a Dyn, changing the value the Dyn holds.
+interface Shape {
+  area(): i64;
+  grow(this: Mut<this>, by: i64): void;
+}
+class Square implements Shape {
+  constructor(public side: i64) {}
+  area(): i64 { return this.side * this.side }
+  grow(this: Mut<this>, by: i64): void { this.side += by }
+}
+function main() {
+  let d: Dyn<Shape> | null = new Square(2)
+  let none: Dyn<Shape> | null = null
+  console.log(d?.area(), none?.area())
+  d?.grow(1)
+  none?.grow(1)
+  console.log(d?.area())
+}
+// expect: 4 null
+// expect: 9
+// case: option_chain_interior
+// An Atomic's, a Cell's and a Lock's methods are called through '?.' on the one the Option holds.
+function main() {
+  const a: Atomic<i64> | null = new Atomic(1)
+  const c: Option<Cell<i64>> = new Cell(10)
+  const l: Lock<i64> | null = new Lock(100)
+  const none: Atomic<i64> | null = null
+  console.log(a?.add(2), a?.load(), none?.load())
+  c?.set(11)
+  console.log(c?.get(), c?.replace(12), c?.get())
+  console.log(l?.update((v) => { v += 1; return v + 0 }), l?.tryLock((v) => v + 0))
+}
+// expect: 1 3 null
+// expect: 11 11 12
+// expect: 101 101
+// case: option_fallback_other_type
+// A '??' whose fallback is another type gives the union of what the Option holds and the fallback.
+class Named {
+  constructor(public name: string) {}
+}
+function first(names: Ref<Named[]>, n: string): Ref<Named> | null {
+  for (const x of names) if (x.name === n) return x
+  return null
+}
+function pick(maybe: string | null, other: i64 | null): string | i64 | null {
+  return maybe ?? other
+}
+function main() {
+  const xs = [1, 2, 3]
+  const found = xs.find((x) => x > 1) ?? "none"
+  const missing = xs.find((x) => x > 5) ?? "none"
+  console.log(found, missing, typeof found, typeof missing)
+  const words = ["a" + "b", "c" + "d"]
+  const w = words.find((s) => s === "cd") ?? -1
+  const v = words.find((s) => s === "zz") ?? -1
+  console.log(w, v, typeof w === "string", typeof v === "number")
+  const named = [new Named("x"), new Named("y")]
+  const name = first(named, "y") ?? false
+  const none = first(named, "q") ?? false
+  if (typeof name === "boolean") console.log("no name")
+  else console.log(name.name)
+  console.log(none)
+  console.log(pick(null, null), pick(null, 4), pick("s", 4))
+}
+// expect: 2 none number string
+// expect: cd -1 true true
+// expect: y
+// expect: false
+// expect: null 4 s
+// case: option_fallback_empty_array
+// An empty array literal after '??' takes the array the Option holds, so the result is never empty.
+function rolesOf(roles: string[] | null): string[] | null {
+  return roles ?? []
+}
+function main() {
+  const some: i64[] | null = null
+  const xs = some ?? []
+  console.log(xs.length, rolesOf(null), rolesOf(["a" + "b"]))
+}
+// expect: 0 [] [ 'ab' ]
+// case: option_ref_fallback_nullable_place
+// An Option of a reference given a nullable place as its fallback lends it, as the Option itself.
+type Inner = { kind: string; n: i64 }
+type Outer = { kind: string; callee: Inner }
+function keeper(e: Ref<Outer>, object: Ref<Inner> | undefined): i64 {
+  const k = object ?? (e.callee.kind === "super" ? e.callee : undefined)
+  if (k === undefined) return 0
+  return k.n
+}
+function main() {
+  const o: Outer = { kind: "call", callee: { kind: "super", n: 3 } }
+  const p: Outer = { kind: "call", callee: { kind: "name", n: 4 } }
+  console.log(keeper(o, undefined), keeper(p, undefined), keeper(p, o.callee))
+  console.log(o.callee.n)
+}
+// expect: 3 0 3
+// expect: 3

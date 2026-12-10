@@ -2,7 +2,7 @@ import assert from "node:assert";
 import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { EMBEDDED, literalText, type FixedType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import { EMBEDDED, literalText, type FixedType, type GeneratorType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
 import { Printer } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
@@ -58,7 +58,10 @@ export class Glue<H extends CodegenHost> {
     // Types described alike and laid out alike are dropped and copied alike, so they share one
     // helper, named by what they are rather than by which of them came first. A drop that runs
     // disposers is told apart by which it runs.
-    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}`;
+    // A drop that closes a generator first is told apart by the generator it resumes.
+    const closes = kind === "drop" && r.kind === "generator" && r.async !== true && r.finalizes === true;
+    const resumed = closes ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}` : "";
+    const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
     const shared = this.host.glueByShape.get(shape);
     if (shared !== undefined) {
       if (kind === "copy") this.host.glue.copy.set(type, shared);
@@ -177,7 +180,7 @@ export class Glue<H extends CodegenHost> {
         this.host.emit(`${result} = load ${t}, ptr ${copy}`);
       }
     } else {
-      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : "%v";
+      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : closes ? this.statements().closeDropped(type as GeneratorType) : "%v";
       for (const [part, i] of this.host.parts(type)) {
         if (!this.host.needsDrop(part)) continue;
         const v = this.host.temp();
@@ -577,7 +580,7 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "class") {
-      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false));
+      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false, true));
       return;
     }
     const object = t as ObjectType;
@@ -797,7 +800,10 @@ export class Glue<H extends CodegenHost> {
     const from: usize = name === "assert" ? 1 : 0;
     const condition = from > 0 ? this.host.value(e.args[0]!, false) : "";
     let pieces: (string | [string, Type])[] = [];
-    if (this.formats(e.args, from)) {
+    let spreads = new Set<string>();
+    // With a spread among them, the arguments print one by one and no format is read.
+    const spreading = e.args.some((a) => this.host.tables.spreadArgs.has(a));
+    if (!spreading && this.formats(e.args, from)) {
       // The statement releases the line, as it does a format call's value it drops.
       const piece: [string, Type] = [this.formatted(e, from), "string"];
       pieces.push(piece);
@@ -806,7 +812,11 @@ export class Glue<H extends CodegenHost> {
       for (let i = from; i < e.args.length; i++) {
         const a: Ref<Expr> = e.args[i]!;
         if (a.kind === "string") pieces.push(a.value);
-        else {
+        else if (this.host.tables.spreadArgs.has(a)) {
+          spreads.add(evaluated[i]!);
+          const piece: [string, Type] = [evaluated[i]!, this.host.valueType(a)];
+          pieces.push(piece);
+        } else {
           const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
           pieces.push(piece);
         }
@@ -831,7 +841,7 @@ export class Glue<H extends CodegenHost> {
     const suffix = name === "trace" ? `\n    at ${this.host.where({ start: e.start, end: e.end })}` : "";
     // Node's group prints a line only when given something to print.
     const grouped = this.host.tables.consoleGroups.size > 0;
-    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix);
+    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix, spreads);
     if (done !== "") {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);

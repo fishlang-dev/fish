@@ -1481,7 +1481,7 @@ export function isFutureOrHandle(typing: Ref<Typing>, t: Type): t is FutureType 
 }
 
 export function chainedNow(e: Ref<Expr>): boolean {
-  if (e.kind === "member") return e.optional || chainedNow(e.object);
+  if (e.kind === "member" || e.kind === "index") return e.optional || chainedNow(e.object);
   if (e.kind === "call") return chainedNow(e.callee);
   return false;
 }

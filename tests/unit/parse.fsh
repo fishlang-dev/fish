@@ -327,7 +327,7 @@ function showStmt(s: Ref<Stmt>, src: string): string {
     case "doWhile":
       return `do { ${s.body.length} statements } while (${showExpr(s.cond, src)})`;
     case "function":
-      return `${s.macro ? "macro " : ""}function ${s.name}(${showParams(s.params, src)})${s.body !== undefined ? ` { ${s.body.length} }` : ";"}`;
+      return `${s.lint === true ? "lint " : s.macro ? "macro " : ""}function ${s.name}(${showParams(s.params, src)})${s.body !== undefined ? ` { ${s.body.length} }` : ";"}`;
     case "comptime":
       return `comptime { ${s.body.length} }`;
     case "unsafe":
@@ -795,6 +795,8 @@ const STATEMENTS: [string, string][] = [
   ["macro function m(input: Ast): Ast { return input }", "macro function m(input: Ast) { 1 }"],
   ["macro(x)", "macro(x)"],
   ["macro\n  function f() {}", "macro; function f() { 0 }"],
+  ["lint function l(input: AstStmt): AstLint[] { return [] }", "lint function l(input: AstStmt) { 1 }"],
+  ["lint(x)", "lint(x)"],
 ];
 
 test("statement shapes", () => table(STATEMENTS, statementsShape, ""));

@@ -1006,6 +1006,7 @@ test("Fish's own syntax prints in the layout of its nearest TypeScript form", ()
     ["const p = unsafe { someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, argumentNumber3) };", "const p = unsafe {\n  someVeryLongFunctionName(\n    argumentNumberOne,\n    argumentNumberTwo,\n    argumentNumber3,\n  )\n};\n"],
     ["unsafe { free(p); }", "unsafe {\n  free(p);\n}\n"],
     ["macro function m(a: Ast): Ast { return a; }", "macro function m(a: Ast): Ast {\n  return a;\n}\n"],
+    ["lint function l(a: AstStmt): AstLint[] { return []; }", "lint function l(a: AstStmt): AstLint[] {\n  return [];\n}\n"],
     ["@derive(Json) type Point = { x: i64; y: i64 };", "@derive(Json) type Point = { x: i64; y: i64 };\n"],
     ["@derive(Json)\ntype Point = { x: i64; y: i64 };", "@derive(Json)\ntype Point = { x: i64; y: i64 };\n"],
     ["@memo function f() {}", "@memo function f() {}\n"],

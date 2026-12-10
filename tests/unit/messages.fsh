@@ -270,7 +270,7 @@ test("sql template errors are raised by key, a schema's with its file and line",
 test("macro, quote and test messages choose between whole messages", () => {
   same(message("macros.argumentRangeOneIndex", ["m", "0"]), "the macro 'm' takes 0 to 1 argument after what it is applied to, but this gives 0; a macro taking an index applies to a member or a parameter", "a macro taking an index, applied to a declaration");
   same(message("macros.arguments", ["m", "2", "3"]), "the macro 'm' takes 2 arguments after what it is applied to, but this gives 3", "a macro given too many arguments");
-  same(message("macros.deriveUnknownForm", []), "'derive' knows 'Eq', 'Hash', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; 'this' isn't one it can derive yet", "a derive that isn't a name");
+  same(message("macros.deriveUnknownForm", []), "'derive' knows 'Eq', 'Ord', 'Hash', 'Json', 'Binary', 'MessagePack', 'Cbor', 'Copy' and 'Default' so far; 'this' isn't one it can derive yet", "a derive that isn't a name");
   same(message("macros.argumentDependsOnExpansionVia", ["made", "helper"]), "this argument uses 'made' through 'helper', which a macro makes or changes; a macro can't depend on an expansion", "an argument using an expansion");
   same(message("macros.defaultTypeField", []), "'derive(Default)' needs the type of this field written to know its default", "a computed field with no type");
   same(message("macros.parameterGaveNone", ["m"]), "a macro on a parameter gives the function back, changed as it likes, but 'm' gave none", "a parameter macro giving no function");

@@ -631,3 +631,56 @@ function main() {
   [[a], n] = [[xs[0]!], clear(xs)];
   console.log(a, n);
 }
+// case: destructure_array_loop_rows
+// expect: a=1
+// expect: b=2
+// expect: 3 4
+// expect: 30
+// expect: 7 8 9
+function total(rows: Ref<P[][]>): i64 {
+  let n = 0;
+  for (const [x, y] of rows) n += x.n + y.n;
+  return n;
+}
+class P { n: i64; constructor(n: i64) { this.n = n; } }
+function main() {
+  const pairs: string[][] = [["a", "1"], ["b", "2"]];
+  for (const [k, v] of pairs) console.log(k + "=" + v);
+  const ps: P[][] = [[new P(3), new P(4)]];
+  for (const [p, q] of ps) console.log(p.n, q.n);
+  console.log(total([[new P(10), new P(20)]]));
+  const nums: i64[][] = [[7, 8, 9]];
+  for (const [a, ...rest] of nums) console.log(a, rest[0], rest[1]);
+}
+// case: destructure_array_temporary_moves
+// expect: x y
+// expect: 1 3 5
+// expect: d e
+// expect: p q
+function mk(): string[][] { return [["p"], ["q"]]; }
+function mk1(): string[][] { return [["d"]]; }
+class P { n: i64; constructor(n: i64) { this.n = n; } }
+function main() {
+  const xs: string[] = ["x"];
+  const ys: string[] = ["y"];
+  const [a, b] = [xs, ys];
+  console.log(a[0], b[0]);
+  const [p, , q, ...rest] = [new P(1), new P(2), new P(3), new P(5)];
+  console.log(p.n, q.n, rest[0].n);
+  const [one, two = ["e"]] = mk1();
+  console.log(one[0], two[0]);
+  const [[s], [t]] = mk();
+  console.log(s, t);
+}
+// case: destructure_array_temporary_short
+// panic: index out of bounds: the array has no element at index 1
+class P { n: i64 = 1; }
+function one(): P[] { return [new P()]; }
+function main() { const [a, b] = one(); console.log(a.n, b.n); }
+// case: destructure_array_loop_owned_moves
+// error: can't move a value out of a reference to it, which only borrows it
+// A loop over a temporary array of arrays lends each row, so its parts are borrowed, not taken.
+class P { n: i64 = 1; }
+export function eat(_p: P) {}
+function mk(): P[][] { return [[new P()]]; }
+function main() { for (const [p] of mk()) { console.log(p.n); eat(p); } }

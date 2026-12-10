@@ -4,7 +4,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, ClassNode, Expr, Modifier, ObjectProp, Param, Pattern, PropertyName, Span, Stmt, TypeNode, TypeParam } from "./parser.fsh";
 import { markNote } from "./parser.fsh";
 import { cloneClassNode, cloneExpr, cloneJsName, cloneParam, cloneStmt, cloneTypeNode, cloneTypeParam, rebuiltParam, rebuiltStmts, rebuiltTypeNode } from "./rebuild.fsh";
-import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type Type, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, DISPOSE, EMBEDDED, LIVE, MAP_METHODS, SET_METHODS, type Access, type ClassType, type JsonAttributes, type Type, type Typing } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { symbolKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -16,6 +16,12 @@ import { forEachChild, nextId, NodeSet, reborrowNode, renumberParam, renumberStm
 // than instantiated.
 export function isLifetime(p: Ref<TypeParam>): boolean {
   return p.constraint !== undefined && p.constraint.kind === "ref" && p.constraint.name === "Lifetime" && p.constraint.args.length === 0;
+}
+
+// A function or arrow written in a body that is a family of instances, one per call's type
+// arguments or comptime values, lifted out of the body around it.
+export function instantiated(f: Ref<{ typeParams: TypeParam[]; params: Param[] }>): boolean {
+  return f.typeParams.some((p) => !isLifetime(p)) || f.params.some((p) => p.comptime);
 }
 
 // Collects a class declaration's fields and builds the constructor it compiles to. A generic
@@ -64,6 +70,12 @@ export function declareClass(tables: Mut<Tables>, node: Ref<ClassNode & { name: 
   if (node.derives !== undefined && node.derives.includes("C")) {
     let r = tables.typing.rec(type);
     r.c = true;
+    tables.typing.setRec(type, r);
+  }
+  const json: JsonAttributes[] = node.derives !== undefined ? jsonMarks(node.derives) : [];
+  if (json.length > 0) {
+    let r = tables.typing.rec(type);
+    r.json = json;
     tables.typing.setRec(type, r);
   }
   if (node.derives !== undefined && node.derives.includes("Copy")) {
@@ -1520,4 +1532,24 @@ export function staticBlocks(ids: Mut<Ids>, node: Ref<ClassNode>, className: str
   if (fields.length === 0) return { body, gives: false };
   body.push({ id: nextId(ids), kind: "return", value: { id: nextId(ids), kind: "object", props, ...at }, ...at });
   return { body, gives: true };
+}
+
+// What the `json <attribute> <field> <argument>` marks `@json.rename`, `@json.skip` and
+// `@json.default` left among what a class derives say, by field.
+function jsonMarks(derives: Ref<string[]>): JsonAttributes[] {
+  let out: JsonAttributes[] = [];
+  for (const mark of derives) {
+    if (!mark.startsWith("json ")) continue;
+    const parts = mark.split(" ");
+    const attribute = parts[1]!;
+    const field = parts[2]!;
+    const argument = parts.slice(3).join(" ");
+    let at: usize = 0;
+    while (at < out.length && out[at]!.field !== field) at++;
+    if (at === out.length) out.push({ field });
+    if (attribute === "rename") out[at]!.key = argument;
+    else if (attribute === "skip") out[at]!.skip = true;
+    else out[at]!.fallback = argument;
+  }
+  return out;
 }

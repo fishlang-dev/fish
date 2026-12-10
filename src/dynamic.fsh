@@ -884,7 +884,8 @@ export class Dynamic<H extends CodegenHost> {
   // The function in the slot of the vtable a `const` Dyn was declared with, when its value was
   // boxed where it was declared: the Dyn can't be given another, so the call needn't read it.
   knownSlot(this: Mut<this>, object: Ref<Expr>, i: usize): string | undefined {
-    if (object.kind !== "ident") return undefined;
+    // An Option a link of an optional chain reads through may hold no Dyn at all.
+    if (object.kind !== "ident" || this.host.unwraps(object)) return undefined;
     const local = this.host.cur().locals.get(object);
     const table = local === undefined ? undefined : this.host.knownTables.get(local);
     const slots = table === undefined ? undefined : this.host.vtableSlots.get(table);
@@ -918,7 +919,9 @@ export class Dynamic<H extends CodegenHost> {
     const [data, table] = this.opened(object, info.owned);
     const fn = this.knownSlot(object, info.index) ?? this.vslot(table, info.index);
     const called = (cg: Mut<H>) => new Dynamic(cg).dynInvoke(e, m, fn, data);
-    return this.host.tables.optionalCalls.has(e) ? this.slotted(e, fn, m.returns, called) : called(this.host);
+    if (this.host.tables.optionalCalls.has(e)) return this.slotted(e, fn, m.returns, called);
+    const v = called(this.host);
+    return this.transfers().chained(e, v, m.returns);
   }
 
   // `f?.(x)` on an Option of a stored callable: the call when one is there, the empty Option or
@@ -1131,7 +1134,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.emit(`call void @${rc ? (reading ? "fsh_rt_rc_read_end" : "fsh_rt_rc_write_end") : reading ? "fsh_rt_read_unlock" : "fsh_rt_unlock"}(ptr ${at})`);
     const returns = this.host.inst(target).returns;
     if ((result !== undefined && result !== "") && !this.host.cur().types.has(e) && this.host.needsDrop(returns)) this.host.pending.push({ v: result, type: returns });
-    return result;
+    return this.transfers().chained(e, result, returns);
   }
 
 
@@ -1140,7 +1143,9 @@ export class Dynamic<H extends CodegenHost> {
   lockTry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, t: InteriorType, at: string, env: string, leftovers: ((cg: Mut<H>) => void) | undefined): string {
     const span = { start: e.start, end: e.end };
     const lock = this.host.tables.typing.rec(t).which === "Lock";
-    const gives = this.host.cur().types.get(e)!;
+    // In an optional chain, what the call itself gives, before the chain's Option.
+    const callback = this.host.inst(this.host.callOf(e.args[0]!)!).returns;
+    const gives = !this.transfers().linkedCall(e) ? this.host.cur().types.get(e)! : callback === "void" ? "boolean" : this.host.tables.typing.unionType([callback, "null"]);
     const [taken, poisoned, free, inside, got] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
     const [run, busy, done] = [this.host.label(), this.host.label(), this.host.label()];
     const slot = this.host.alloca(this.host.llvm(gives));
@@ -1168,7 +1173,7 @@ export class Dynamic<H extends CodegenHost> {
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
     this.host.emit(`${got} = load ${this.host.llvm(gives)}, ptr ${slot}`);
-    return got;
+    return this.transfers().chained(e, got, gives)!;
   }
 
 

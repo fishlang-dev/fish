@@ -10,6 +10,7 @@ import type { Route, Tables } from "./compilation.fsh";
 import {
   copyField,
   isFloat,
+  jsonAttributes,
   literalText,
   tupleElements, tupleTail,
   type ClassType,
@@ -56,13 +57,23 @@ function literalJson(typing: Ref<Typing>, t: Type): string | undefined {
     : literalText(r.value);
 }
 
-// The fields of a class JSON writes, its base's among them.
+// The fields of a class JSON writes, its base's among them, under their `@json.rename` keys and
+// without those `@json.skip` leaves out; one with a `@json.default` may be left out.
 export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
   const r = typing.rec(c);
   let out: Field[] = [];
   if (r.base !== undefined)
     for (const f of classFields(typing, r.base!)) out.push(copyField(f));
-  for (const f of r.fields) out.push(copyField(f));
+  for (const f of r.fields) {
+    const a = jsonAttributes(r, f.name);
+    let field = copyField(f);
+    if (a !== undefined) {
+      if (a.skip === true) continue;
+      if (a.key !== undefined) field.name = a.key;
+      if (a.fallback !== undefined && field.optional === undefined) field.optional = "added";
+    }
+    out.push(field);
+  }
   return out;
 }
 

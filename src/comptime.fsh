@@ -11,7 +11,7 @@ import { sizeOf } from "./sizes.fsh";
 import { built, quoted, type Builder } from "./quote.fsh";
 import type { Expr, Param, Pattern, Span, Stmt } from "./parser.fsh";
 import { readsFor, timingEnd, timingStart, type Categories, type Quote, type Started, type Tables, type Free, type Record, type Items, type Variant, type Table, type Member, type Place, type Value, type Step } from "./compilation.fsh";
-import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
+import { integerInfo, range, redundantBang, type LiteralType, isFloat, isInteger, type ArrayType, type ClassType, type Integer, type MapType, type ObjectType, type Type, type UnionType, type VariantType, type Typing } from "./typing.fsh";
 import { bindings, templateBounds } from "./match.fsh";
 import { integerMethod } from "./context.fsh";
 
@@ -196,6 +196,24 @@ function renamed(spans: Ref<Set<string>>, v: Value, from: string, to: string): V
     }
   }
   return { kind: "record", type: v.type, fields, quote: v.quote };
+}
+
+// The value of `call`, written in `instance`, when the interpreter can run it within `steps`, or
+// undefined when it refuses, panics, throws or runs out: a release build folds a call this way
+// and emits the call itself otherwise, so whatever the call would do at run time still happens.
+export function comptimeFold<H extends ComptimeHost>(host: Mut<H>, instance: InstanceId, call: Ref<Expr>, steps: i64): Value | undefined {
+  const frame = seeded(host.tables, instance);
+  let run = new Interpreter(host);
+  run.limit = steps;
+  run.folding = true;
+  try {
+    const f = run.enter(frame);
+    return run.expr(f, call);
+  } catch (_e) {
+    return undefined;
+  } finally {
+    run.finish();
+  }
 }
 
 // A function run while compiling with the given arguments, as a macro runs on a declaration;
@@ -422,6 +440,9 @@ class Interpreter<H extends ComptimeHost> {
   // refused: how the playground runs `main()`.
   printing = false;
   printed: [Value, Type][][] = [];
+  // When set, `console.*` calls are refused: a release build folding a call must leave one that
+  // prints to run at run time.
+  folding = false;
   // When the run started, for the compilation's timings.
   private started: Started;
 
@@ -469,6 +490,8 @@ class Interpreter<H extends ComptimeHost> {
     return this.inst(f).calls.get(e);
   }
   private steps = 0;
+  // A step limit of the run's own, in place of the session's.
+  limit: i64 | undefined = undefined;
   private depth = 0;
   // The frames of the calls running, innermost last; a place names its frame by its index here.
   private frames: Frame[] = [];
@@ -540,7 +563,7 @@ class Interpreter<H extends ComptimeHost> {
 
   /** @throws {Stop} */
   private step<S extends Span>(this: Mut<this>, at: Ref<S>) {
-    const limit = this.host.tables.session.comptimeSteps ?? STEPS;
+    const limit = this.limit ?? this.host.tables.session.comptimeSteps ?? STEPS;
     if (++this.steps > limit) throw stopped("comptime.steps", [grouped(limit)], span(at));
   }
 
@@ -954,6 +977,7 @@ class Interpreter<H extends ComptimeHost> {
         this.attempt(f, s);
         return;
       case "empty":
+      case "debugger":
         return;
       default:
         return this.unsupported("comptime.unsupportedStatement", s, [s.kind]);
@@ -1357,10 +1381,15 @@ class Interpreter<H extends ComptimeHost> {
   private callExpr(this: Mut<this>, f: usize, e: Ref<Extract<Expr, { kind: "call" }>>, type: Type): Value | Short {
     const callee: Ref<Expr> = e.callee;
     if (callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "console") {
+      if (this.folding) this.refuse("comptime.refusedNamed", e, [`console.${callee.name}`]);
       // Printed while compiling, a line is a note at the call, as the build reports a warning.
       if (!this.printing) {
         let parts: string[] = [];
-        for (const a of e.args) parts.push(inspected(this.valueOf(f, a), false));
+        for (const a of e.args) {
+          const v = this.valueOf(f, a);
+          if (this.host.tables.spreadArgs.has(a) && isItems(v)) for (const x of v.items) parts.push(inspected(x, false));
+          else parts.push(inspected(v, false));
+        }
         this.host.tables.comptimeNotes.push(new CompileError(NOTE, parts.join(" "), e.start, e.end));
         return undefined;
       }
@@ -1368,7 +1397,13 @@ class Interpreter<H extends ComptimeHost> {
       for (const a of e.args) {
         // The checker types no string literal it prints, since codegen folds it into the format.
         const t: Type = a.kind === "string" ? "string" : this.typeOf(f, a);
-        line.push([copyValue(this.valueOf(f, a)), t]);
+        const v = this.valueOf(f, a);
+        // A spread prints each element as a value of its own.
+        if (this.host.tables.spreadArgs.has(a) && isItems(v)) {
+          const lowered = this.host.tables.typing.lower(t) as ArrayType;
+          const element = this.host.tables.typing.rec(lowered).element;
+          for (const x of v.items) line.push([copyValue(x), element]);
+        } else line.push([copyValue(v), t]);
       }
       this.printed.push(line);
       return undefined;
@@ -1458,6 +1493,12 @@ class Interpreter<H extends ComptimeHost> {
       }
       if (callee.name === "clone") return cloned(this.host.tables, held);
       if (isItems(held)) {
+        if (callee.name === "push" && this.host.tables.spreadArgs.has(e.args[0]!)) {
+          const gathered = this.valueOf(f, e.args[0]!);
+          if (isItems(gathered)) for (const x of gathered.items) held.items.push(copyValue(x));
+          this.write(self, held, true);
+          return undefined;
+        }
         if (callee.name === "push") {
           held.items.push(this.expr(f, e.args[0]!));
           this.write(self, held, true);

@@ -66,7 +66,7 @@ const HIDDEN_NAMES = [...URL_NAMES, "WebSocket", "EventSource", "MessageEvent", 
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "HeadersInit", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
@@ -797,11 +797,13 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
 // The names std gives a program a library under where they would clash: the prelude's helpers,
 // declared and called as `__arrayFilled`, become `array filled`, as do such fields and methods of
 // std's classes, which no program can then reach; std's classes a program declares
-// its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`.
+// its own of become `std URL`; and the JSON value alias takes its unwritable name, shown as `Json`,
+// as its readers do, `__jsonField` becoming `json field`.
 type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { kind: "json" };
 
 // The name `renaming` gives a node of kind `kind` named `name`, if it renames it.
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
+  if (renaming.kind === "json" && (kind === "function" || kind === "ident") && name.startsWith("__json")) return `json ${name.slice(6).toLowerCase()}`;
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";

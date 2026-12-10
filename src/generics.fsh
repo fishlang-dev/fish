@@ -696,7 +696,7 @@ export class Instancing<H extends InstancingHost> {
     const open = undecidedIn(t.returns);
     // So is what it throws, which the arrow then infers.
     const openError = t.throws !== undefined && undecidedIn(t.throws);
-    const made = this.host.tables.typing.functionType(written.params.map((p, k) => (p.pattern.kind === "ident" ? p.pattern.name : `p${k}`)), t.params, open ? "void" : t.returns, openError ? undefined : t.throws);
+    const made = this.host.tables.typing.functionType(written.params.map((p, k) => (p.pattern.kind === "ident" ? p.pattern.name : `p${k}`)), t.params, open ? "void" : t.returns, openError ? undefined : t.throws, t.rest === true, t.construct === true);
     if (openError) this.host.tables.typing.openThrows.add(made);
     return made;
   }

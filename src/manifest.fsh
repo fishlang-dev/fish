@@ -462,13 +462,13 @@ export function readsOf(entry: string): Reads | undefined {
 }
 
 // The reads of the package holding each of `paths`, in order: none for std's modules, a
-// playground's, and a file in no package or one whose package lists none. Each directory's package
+// playground's, the module a build script gives, and a file in no package or one whose package lists none. Each directory's package
 // is looked up once.
 export function readsFor(paths: Ref<string[]>): (Reads | undefined)[] {
   let byDir = new Map<string, Reads | undefined>();
   let out: (Reads | undefined)[] = [];
   for (const p of paths) {
-    if (p.startsWith("std:") || p.startsWith("memory:")) {
+    if (p.startsWith("std:") || p.startsWith("memory:") || p === "build:") {
       out.push(undefined);
       continue;
     }

@@ -12,7 +12,7 @@ import { textAt } from "./program.fsh";
 import { comparable, objectsMeet } from "./unions.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneTypeNode, idOfExpr, withIdExpr } from "./rebuild.fsh";
-import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, newNode, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
+import { type Call, type Context, type Elements, isFixed, MAP_ARGUMENTS, ONABORT, MAP_CHANGES, UDP_OPTIONS, blockArity, callNode, isArray, isRefType, joinable, kindOf, lentType, namedPlace, notIterable, recOf, renumbered, spanned, stringLike, withArgs, TCP_OPTIONS, ATOMIC_UPDATES } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -496,21 +496,7 @@ export class Builtins<C extends Context> {
   // checked again for each instance.
   /** @throws {CompileError} */
   packRest(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, list: Ref<Expr[]>, params: Ref<Param[]>): Expr | undefined {
-    if (this.ctx.view().packed.has(e)) return undefined;
-    const fixed: usize = params.length - 1;
-    this.refuseSpread(list.slice(0, fixed as i64));
-    if (list.length < fixed) return undefined;
-    let args: Expr[] = [];
-    let rest: Elements = [];
-    for (let i: usize = 0; i < list.length; i++) {
-      if (i < fixed) args.push(cloneExpr(list[i]!));
-      else rest.push(cloneExpr(list[i]!));
-    }
-    const at = fixed < list.length ? { start: list[fixed]!.start, end: list[list.length - 1]!.end } : { start: e.end - 1, end: e.end - 1 };
-    args.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: rest, ...at });
-    const made = e.kind === "call" ? this.ctx.tables().rewrites.replace(e, { ...callNode(e), args }) : this.ctx.tables().rewrites.replace(e, { ...newNode(e), args });
-    this.ctx.tables().packed.addId(made.id);
-    return made;
+    return this.expecting().packRestAfter(e, list, params.length - 1);
   }
 
   // `f(...t)` over a tuple named by a variable passes its elements, as `f(t[0], t[1])` would,
@@ -573,16 +559,27 @@ export class Builtins<C extends Context> {
     return this.typing().isTuple(held) && this.typing().rec(held as ObjectType).match !== true ? (held as ObjectType) : undefined;
   }
 
-  // A spread argument fills only a rest parameter, since an array's length isn't known while compiling.
   /** @throws {CompileError} */
   refuseSpread(this: Mut<this>, list: Ref<Expr[]>) {
-    const spread = list.find((a) => a.kind === "spread");
-    if (spread?.kind !== "spread") return;
-    // A tuple reached any other way than by a variable would be read again for each element.
-    const t = this.ctx.value(spread.value);
-    const held = this.expecting().heldBy(t)!;
-    if (this.typing().isTuple(held)) throw catalogued("E0408", "expr.spreadTupleVariable", [], spread.start, spread.end);
-    throw catalogued("E0408", "expr.spreadRestOnly", [], spread.start, spread.end);
+    this.expecting().refuseSpread(list);
+  }
+
+  /** @throws {CompileError} */
+  private concatPart(this: Mut<this>, a: Ref<Expr>, t: Type, array: ArrayType) {
+    const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
+    // A literal, `[]` and `[2]` among them, takes the element type as an annotated one does.
+    if (!(a.kind === "array" && this.literalArray(a, t, array)) && !this.ctx.tables().typing.fits(given, array)) throw catalogued("E0504", "expr.concatElement", [this.typing().show(this.typing().rec(array).element), this.typing().show(t)], a.start, a.end);
+    const lent = this.ctx.tables().typing.refType(array, false);
+    this.ctx.coercions().set(a, lent);
+  }
+
+  // A single value `concat` adds, fresh: a variable or a field is cloned, as JavaScript leaves it
+  // where it was.
+  private single(this: Mut<this>, a: Ref<Expr>, array: ArrayType): Expr {
+    const value = renumbered(cloneExpr(a), this.ctx.tables().ids);
+    if (this.typing().isCopy(this.typing().rec(array).element) || (a.kind !== "ident" && a.kind !== "member" && a.kind !== "index")) return value;
+    const at = { start: a.start, end: a.end };
+    return { id: nextId(this.ctx.tables().ids), kind: "call", callee: { id: nextId(this.ctx.tables().ids), kind: "member", object: value, name: "clone", optional: false, ...at }, args: [], typeArgs: [], optional: false, ...at };
   }
 
   // `includes` and `indexOf` compare elements by value, as `===` does; `join` writes each as
@@ -591,15 +588,20 @@ export class Builtins<C extends Context> {
   readingCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
     const name = callee.name;
     if (name === "concat") {
-      // Each array given is read, as this one is, and its elements cloned.
+      // Each array given is read, as this one is, and its elements cloned; a single value is
+      // added as JavaScript adds it, written as an array of one.
       for (const a of e.args) {
         this.ctx.expect(a, array);
         const t = this.ctx.value(a);
-        const given = isRefType(this.typing(), t) ? this.typing().rec(t).to : t;
-        // A literal, `[]` and `[2]` among them, takes the element type as an annotated one does.
-        if (!(a.kind === "array" && this.literalArray(a, t, array)) && !this.ctx.tables().typing.fits(given, array)) throw catalogued("E0504", "expr.concatElement", [this.typing().show(array), this.typing().show(t)], a.start, a.end);
-        const lent = this.ctx.tables().typing.refType(array, false);
-        this.ctx.coercions().set(a, lent);
+        const given = this.ctx.tables().typing.lower(isRefType(this.typing(), t) ? this.typing().rec(t).to : t);
+        if (a.kind === "spread" || a.kind === "array" || isArray(this.typing(), given) || this.typing().isTuple(given)) this.concatPart(a, t, array);
+        else {
+          const value = this.single(a, array);
+          const one = this.ctx.tables().rewrites.replaceAt(idOfExpr(a), { id: 0, kind: "array", elements: [value], start: a.start, end: a.end });
+          this.ctx.expect(one, array);
+          const made = this.ctx.value(one);
+          this.concatPart(one, made, array);
+        }
       }
       return { type: array, what: "'concat'" };
     }
@@ -735,12 +737,12 @@ export class Builtins<C extends Context> {
   /** @throws {CompileError} */
   interiorCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
     this.where(callee, t);
+    if (this.receivers().linkedRef(callee)) throw unsupported("unsupported.optionalChainsCallingNamedMethodsThroughRef", callee, [this.typing().rec(t).which]);
     if (this.typing().rec(t).which === "Cell") return this.cellCall(e, callee, t);
     if (this.typing().rec(t).which === "Lock" || this.typing().rec(t).which === "RwLock") return this.interop().lockCall(e, callee, t);
     if (this.typing().rec(t).which !== "Atomic") throw catalogued("E0502", "expr.noMethod", [this.typing().rec(t).which, callee.name, ""], callee.start, callee.end);
     const takes: usize | undefined = callee.name === "load" ? 0 : callee.name === "compareExchange" ? 2 : ATOMIC_UPDATES.has(callee.name) || callee.name === "store" || callee.name === "exchange" ? 1 : undefined;
     if (takes === undefined) throw catalogued("E0502", "expr.atomicNoMethod", [callee.name], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingAtomicMethods", callee);
     if (e.args.length !== takes) throw catalogued("E0504", takes === 1 ? "expr.oneArg" : "expr.takesArgs", [callee.name, `${takes}`], e.start, e.end);
     const arg4607_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4607_1);
@@ -791,7 +793,7 @@ export class Builtins<C extends Context> {
   private cellCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, t: InteriorType): { type: Type; what: string } {
     const takes: usize | undefined = callee.name === "get" ? 0 : callee.name === "set" || callee.name === "replace" || callee.name === "update" || callee.name === "swap" ? 1 : undefined;
     if (takes === undefined) throw catalogued("E0502", "expr.cellNoMethod", [callee.name], callee.start, callee.end);
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingCellMethods", callee);
+    if (this.receivers().linked(callee) && callee.name === "update") throw unsupported("unsupported.optionalChainsCallingCellUpdate", callee);
     if (e.args.length !== takes) throw catalogued("E0504", takes === 1 ? "expr.oneArg" : "expr.noArgs", [callee.name], e.start, e.end);
     const arg4652_1 = this.typing().rec(t).of;
     const of = this.ctx.tables().typing.lowerKeepingBrands(arg4652_1);
@@ -848,13 +850,15 @@ export class Builtins<C extends Context> {
   }
 
   // `new Semaphore(n)` with n slots, and `new Channel<T>(capacity)`, of its type argument or the
-  // type expected of it.
+  // type expected of it; with no capacity a channel is unbounded and its `send` never waits.
   /** @throws {CompileError} */
   blockNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, which: "Semaphore" | "Channel", list: Ref<Expr[]>): Type {
-    if (list.length !== 1 || e.typeArgs.length > (which === "Channel" ? 1 : 0)) throw catalogued("E0504", which === "Semaphore" ? "expr.semaphoreArgs" : "expr.channelArgs", [], e.start, e.end);
-    this.ctx.expect(list[0]!, "i64");
-    const t = this.ctx.value(list[0]!);
-    this.ctx.coerceAs(list[0]!, t, "i64", "expr.argumentNotAssignable", []);
+    if (list.length > 1 || (list.length === 0 && which === "Semaphore") || e.typeArgs.length > (which === "Channel" ? 1 : 0)) throw catalogued("E0504", which === "Semaphore" ? "expr.semaphoreArgs" : "expr.channelArgs", [], e.start, e.end);
+    if (list.length === 1) {
+      this.ctx.expect(list[0]!, "i64");
+      const t = this.ctx.value(list[0]!);
+      this.ctx.coerceAs(list[0]!, t, "i64", "expr.argumentNotAssignable", []);
+    }
     if (which === "Semaphore") return this.ctx.tables().typing.blockType("Semaphore");
     const expected = this.ctx.exprsState.wanted.get(e);
     const r = recOf(this.typing(), expected);
@@ -1098,7 +1102,7 @@ export class Builtins<C extends Context> {
     // The std's own non-waiting send, which a promise's resolve and reject make.
     if (callee.name === "send" || callee.name === "trySend" || callee.name === "settle") {
       const held = this.typing().rec(t).of;
-      const of = this.ctx.tables().typing.lowerKeepingBrands(held);
+      const of = this.ctx.tables().typing.lowerKeepingBrands(held, true);
       this.ctx.expect(e.args[0]!, of);
       const given = this.ctx.value(e.args[0]!);
       this.ctx.coerceAs(e.args[0]!, given, of, "expr.argumentNotAssignable", []);
@@ -1112,7 +1116,7 @@ export class Builtins<C extends Context> {
       return { type: this.ctx.tables().typing.unionType([permit, "null"]), what: "'tryAcquire'" };
     }
     if (callee.name === "trySend" || callee.name === "tryReceive") {
-      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of);
+      const of = this.ctx.tables().typing.lowerKeepingBrands(this.ctx.typing().rec(t).of, true);
       return { type: this.ctx.tables().typing.unionType([of, "null"]), what: `'${callee.name}'` };
     }
     // `acquireMany(slots)` waits for that many slots at once, under one Permit, and
@@ -1159,7 +1163,7 @@ export class Builtins<C extends Context> {
     if (callee.name === "close" || callee.name === "settle") return { type: "void", what: `'${callee.name}'` };
     const waited: "acquire" | "send" | "receive" = callee.name === "acquire" || callee.name === "acquireMany" ? "acquire" : callee.name === "send" ? "send" : "receive";
     const held = this.typing().rec(t).of;
-    const of = this.ctx.tables().typing.lowerKeepingBrands(held);
+    const of = this.ctx.tables().typing.lowerKeepingBrands(held, true);
     const error = signalled ? this.interop().abortError() : undefined;
     return { type: this.ctx.tables().typing.leafFuture(waited, of, error, signalled), what: `'${callee.name}'` };
   }

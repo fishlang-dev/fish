@@ -279,7 +279,11 @@ export class Library<C extends Context> {
     if (REF_ARRAY_REFUSED.has(callee.name) && this.typing().holdsRef(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfReferences", callee, [callee.name]);
     // Any other method would hand out a second copy of a mutable reference the array keeps.
     if (!MUT_ARRAY_ALLOWED.has(callee.name) && this.typing().holdsMut(this.typing().rec(array).element)) throw unsupported("unsupported.callsOnArraysOfMutableReferences", callee, [callee.name]);
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingArrayMethods", callee);
+    // A method written as a call of the prelude's helpers takes the array as an argument, which
+    // a link can't hand it.
+    const helped = typed !== undefined || ITERATORS[callee.name] !== undefined || BYTE_METHODS[callee.name] !== undefined || SEARCHES[callee.name] !== undefined;
+    if (this.receivers().linked(callee) && helped) throw unsupported(typed !== undefined ? "unsupported.optionalChainsCallingNamedOnTypedArrays" : "unsupported.optionalChainsCallingNamedOnArrays", callee, [callee.name]);
+    if (this.receivers().linkedRef(callee)) throw unsupported("unsupported.optionalChainsCallingArrayMethodsThroughRef", callee);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end);
     // Methods giving clones of the elements refuse elements that can't be cloned.
     if (["at", "find", "findLast", "filter", "slice", "concat", "fill", "entries", "values", "copyWithin", ...COPYING_METHODS].includes(callee.name) || ((callee.name === "reduce" || callee.name === "reduceRight") && e.args.length === 1)) this.receivers().clonable(this.typing().rec(array).element, callee, callee.name);
@@ -325,6 +329,15 @@ export class Library<C extends Context> {
     }
     const held = this.ctx.held().types.get(callee.object)!;
     if (isRefType(this.typing(), held)) this.ctx.coercions().set(callee.object, array);
+    // `sort` and `reverse` on a value made for the call, as in `[...xs].sort()`, change that
+    // value and give it back: the copying form, whose codegen takes a temporary over uncopied.
+    const copyOf = callee.name === "sort" ? "toSorted" : callee.name === "reverse" ? "toReversed" : undefined;
+    if (copyOf !== undefined && !isRefType(this.typing(), held) && !this.ctx.place(callee.object)) {
+      const inner = this.ctx.tables().rewrites.replace(e, { ...e, callee: { ...callee, name: copyOf } });
+      if (inner.kind === "call" && inner.callee.kind === "member") {
+        return copyOf === "toSorted" ? this.sortCall(inner, inner.callee, array) : this.copyingCall(inner, inner.callee, array);
+      }
+    }
     if (CALLBACK_METHODS.has(callee.name)) return this.callbackCall(e, callee, array);
     if (READING_METHODS.has(callee.name)) return this.builtins().readingCall(e, callee, array);
     if (callee.name === "sort" || callee.name === "toSorted") return this.sortCall(e, callee, array);
@@ -339,6 +352,7 @@ export class Library<C extends Context> {
       const element = this.typing().rec(array).element;
       return { type: this.ctx.tables().typing.unionType([element, "null"]), what: "'at'" };
     }
+    if ((callee.name === "push" || callee.name === "unshift") && this.spreading(e)) return this.spreadInto(e, callee, array);
     if (CHANGING_METHODS.has(callee.name)) return this.changingCall(e, callee, array);
     const count: usize = callee.name === "push" ? 1 : 0;
     if (e.args.length !== count) throw catalogued("E0504", count === 1 ? "expr.oneArg" : "expr.noArgs", [callee.name], e.start, e.end);
@@ -350,6 +364,47 @@ export class Library<C extends Context> {
     const t = this.ctx.value(e.args[0]!);
     this.ctx.coerceAs(e.args[0]!, t, element, "expr.argumentNotAssignable", []);
     return { type: "void", what: "'push'" };
+  }
+
+  // Whether a call's arguments hold a spread, or were already gathered from ones that did.
+  spreading(this: Mut<this>, e: Ref<Call>): boolean {
+    if (e.args.length === 1 && this.ctx.view().spreadArgs.has(e.args[0]!)) return true;
+    return e.args.some((a) => a.kind === "spread");
+  }
+
+  // A call's arguments, spreads among them, gathered into one array literal that becomes its
+  // only argument, of type `many` when given. Gives the array's type.
+  /** @throws {CompileError} */
+  private gather(this: Mut<this>, e: Ref<Call>, many: Type | undefined, what: string): Type {
+    const again = e.args.length === 1 && this.ctx.view().spreadArgs.has(e.args[0]!);
+    let gathered: Expr;
+    if (again) gathered = cloneExpr(e.args[0]!);
+    else {
+      let elements: Elements = [];
+      for (const a of e.args) elements.push(cloneExpr(a));
+      gathered = { id: nextId(this.ctx.tables().ids), kind: "array", elements, start: e.args[0]!.start, end: e.args[e.args.length - 1]!.end };
+    }
+    if (many !== undefined) this.ctx.expect(gathered, many);
+    const t = this.ctx.value(gathered);
+    if (many !== undefined) this.ctx.coerce(gathered, t, many, `${what} takes '${this.typing().show(this.typing().rec(many as ArrayType).element)}' values, and these are '${this.typing().show(t)}'`);
+    if (!again) {
+      this.ctx.tables().spreadArgs.addId(gathered.id);
+      this.ctx.tables().rewrites.replace(e, { ...e, args: [cloneExpr(gathered)] });
+    }
+    return t;
+  }
+
+  // `xs.push(...ys)` and `xs.unshift(...ys)`: the values, spreads among them, gathered into one
+  // array whose elements move in at the end or the front.
+  /** @throws {CompileError} */
+  private spreadInto(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
+    const name = callee.name;
+    if (!this.ctx.place(callee.object)) throw new CompileError("E0212", `'${name}' changes its array, so call it on a variable or a field`, callee.start, callee.end);
+    this.ctx.changeable(callee.object, name === "push" ? "push to" : name, false);
+    const element = this.typing().rec(array).element;
+    const many = this.ctx.tables().typing.arrayType(element);
+    this.gather(e, many, `'${name}'`);
+    return { type: "void", what: `'${name}'` };
   }
 
   // `map`, `filter`, `find`, `some`, `every` and `reduce` run the callback on each element in
@@ -413,9 +468,9 @@ export class Library<C extends Context> {
     return { type, what: `'${name}'` };
   }
 
-  // `sort()` orders numbers numerically and strings by UTF-16 code units; `sort(compare)` by
-  // the sign of what the comparator gives for two elements. Stable, and in place, so it gives
-  // nothing.
+  // `sort()` orders numbers numerically, strings by UTF-16 code units, and tuples and instances as `<`
+  // does; `sort(compare)` by the sign of what the comparator gives for two elements. Stable, and in
+  // place, so it gives nothing.
   // `toSorted` checks as `sort` does, and gives the sorted copy.
   /** @throws {CompileError} */
   private sortCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, array: ArrayType): { type: Type; what: string } {
@@ -428,6 +483,12 @@ export class Library<C extends Context> {
     if (e.args.length === 0) {
       const arg3152_1 = this.typing().rec(array).element;
       const element = this.ctx.tables().typing.lower(arg3152_1);
+      // Instances ordered by their `compare`, and tuples, sort as `<` orders them.
+      if (this.expecting().orders(element) || (this.typing().isTuple(element) && this.typing().tailOf(element as ObjectType).length === 0)) {
+        const compare = respanExpr(parseExpression("(a, b) => a < b ? -1 : b < a ? 1 : 0", this.ctx.tables().ids), e);
+        const inner = this.ctx.tables().rewrites.replace(e, { ...e, callee: cloneExpr(callee), args: [compare] });
+        if (inner.kind === "call") return this.sortWith(name, array, inner.args[0]!, gives);
+      }
       if (!isNumeric(element) && element !== "string") {
         throw catalogued("E0506", "expr.sortNeedsComparator", [name, this.typing().show(this.typing().rec(array).element)], callee.start, callee.end);
       }
@@ -1242,6 +1303,33 @@ export class Library<C extends Context> {
     return { type: t, what: "'JSON.parse'" };
   }
 
+  // `v.a` on a dynamic `Json`: its field `a`, or null where v is no object or has none, so a path
+  // `v.a.b` reads as far as it goes.
+  /** @throws {CompileError} */
+  jsonField(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): Type {
+    const at = { start: e.start, end: e.end };
+    const key: Expr = { id: nextId(this.ctx.tables().ids), kind: "string", value: e.name, ...at };
+    const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "json field", ...at };
+    const none: TypeNode[] = [];
+    const call: Expr = { id: nextId(this.ctx.tables().ids), kind: "call", callee: helper, args: [cloneExpr(e.object), key], typeArgs: none, optional: false, ...at };
+    const made = this.expecting().become(e, call);
+    return this.ctx.typeOf(made);
+  }
+
+  // `v.at(pointer)` on a dynamic `Json`: the value a JSON Pointer names, like '/items/0/name', or
+  // null where it names nothing.
+  /** @throws {CompileError} */
+  jsonAt(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): { type: Type; what: string } {
+    if (e.args.length !== 1) throw new CompileError("E0504", "'at' on a 'Json' value takes a JSON Pointer, like 'v.at(\"/items/0/name\")'", e.start, e.end);
+    const pointer: Ref<Expr> = e.args[0]!;
+    if (pointer.kind === "string" && pointer.value !== "" && !pointer.value.startsWith("/")) throw new CompileError("E0504", `a JSON Pointer is empty or starts with '/', like '/${pointer.value}'`, pointer.start, pointer.end);
+    const helper: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: "json at", start: callee.start, end: callee.end };
+    const none: TypeNode[] = [];
+    const by: Expr = { ...e, callee: helper, args: [cloneExpr(callee.object), cloneExpr(pointer)], typeArgs: none };
+    const made = this.ctx.tables().rewrites.replace(e, by);
+    return this.receivers().callMade(made);
+  }
+
   // `structuredClone(x)`: a deep copy, which is `x.clone()`. JavaScript's can't copy a function,
   // so this refuses one too, though a closure can be cloned.
   /** @throws {CompileError} */
@@ -1323,6 +1411,14 @@ export class Library<C extends Context> {
     }
     if (!["abs", "sign", "min", "max"].includes(name)) throw catalogued("E0801", "expr.mathNoFunction", [name], e.start, e.end);
     const many = name === "min" || name === "max";
+    // `Math.max(...xs)`: the numbers gathered into one array, folded while running.
+    if (many && this.spreading(e)) {
+      const gathered = this.gather(e, undefined, what);
+      const element = isArray(this.typing(), gathered) ? brandBase(this.typing(), this.typing().rec(gathered as ArrayType).element) : gathered;
+      if (!isNumeric(element)) throw catalogued("E0504", "expr.callTakesNumbers", [what, this.typing().show(element)], e.start, e.end);
+      this.ctx.tables().maths.addId(e.id);
+      return { type: element, what };
+    }
     if (many ? e.args.length === 0 : e.args.length !== 1) throw catalogued("E0504", many ? "expr.callNumbers" : "expr.callOneNumber", [what], e.start, e.end);
     let given: Type[] = [];
     for (const a of e.args) {

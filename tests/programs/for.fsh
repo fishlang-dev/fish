@@ -63,7 +63,7 @@ function main() {
 }
 // error: 'for...of' needs an array, a Map, a Set, a string, a generator or an iterable class, not 'i64'
 // case: for_of_pattern_array
-// error: only tuples, like '[i64, string]', can be destructured so far, not 'i64[]'
+// expect: 1 2
 function main() { const grid: i64[][] = [[1, 2]]; for (const [a, b] of grid) console.log(a, b); }
 // case: for_of_pattern_default
 // expect: 1
@@ -402,4 +402,54 @@ function main() {
 function main() {
   let s = "ab";
   for (const c of mut s) console.log(c);  // error: 'for...of mut' lends the elements of an array
+}
+// case: for_of_outer_variable
+// expect: 1
+// expect: 3
+// expect: last 3
+// expect: b
+// expect: q
+// expect: 1 one
+// expect: 2 two
+// expect: after 2 two
+// expect: 6
+class Box { last: string = ""; }
+function main() {
+  let x = 0;
+  const xs = [1, 2, 3];
+  for (x of xs) {
+    if (x === 2) continue;
+    console.log(x);
+  }
+  console.log("last", x);
+  let s = "none";
+  const letters = ["a", "b"];
+  for (s of letters) {}
+  console.log(s);
+  let box = new Box();
+  const words = ["p", "q"];
+  for (box.last of words) {}
+  console.log(box.last);
+  let n = 0;
+  let name = "";
+  const pairs: [i64, string][] = [[1, "one"], [2, "two"]];
+  for ([n, name] of pairs) console.log(n, name);
+  console.log("after", n, name);
+  let found: i64 | null = null;
+  const more = [5, 6];
+  for (found of more) {}
+  console.log(found);
+}
+// case: for_of_outer_const
+function main() {
+  const x = 0;
+  for (x of [1, 2]) {}  // error: is a constant
+}
+// case: for_of_outer_owned
+class P { constructor(public n: i64) {} }
+function main() {
+  let p = new P(0);
+  const ps = [new P(1)];
+  for (p of ps) {}  // error: can't move a value out of a reference to it
+  console.log(p.n);
 }

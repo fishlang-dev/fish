@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "n
 import { didYouMean } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { buildFor, fileEnd, fileStart, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
+import { buildFor, fileEnd, fileStart, scriptSettings, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
 import { dependencyLib, dependencyOf, packageOf, resolvePackages, type Package as FishPackage } from "./dependencies.fsh";
 import { catalogued, CompileError, type Source } from "./diag.fsh";
 import { message } from "./messages.fsh";
@@ -72,6 +72,12 @@ function readWith(read: Ref<Reader>, path: string): string {
 // An entry named `memory:<name>` is only the text given for it, with no file or package around
 // it, as a program written in the playground is: it may import std's modules and nothing else.
 export const MEMORY = "memory:";
+
+// The module a program's build script gives the source of, and the script: `build.fsh` in the
+// directory of the entry package's fish.toml, whose `export function build(): string` runs while
+// compiling, as in `import { VERSION } from "build:"`.
+export const BUILD_MODULE = "build:";
+export const BUILD_SCRIPT = "build.fsh";
 
 // Loads `entry`, given as `src` when it is already read, and every file it imports, each read by
 // `read`, before the disk: an editor's unsaved text is newer than the disk's. The program's files are noted in the
@@ -177,7 +183,7 @@ class Loader {
   /** @throws {CompileError | Error | IoError} */
   visit(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, text: string, file: string): Module {
     const std = path.startsWith("std:");
-    const memory = path.startsWith(MEMORY);
+    const memory = path.startsWith(MEMORY) || path === BUILD_MODULE;
     if (!std && !memory) cx.looked.push(resolve(path));
     const key = std || memory ? path : realpathSync(path);
     const known = this.byPath.get(key);
@@ -188,7 +194,7 @@ class Loader {
     let parsed: Stmt[] = [];
     try {
       // A TS-compat file isn't compiled, whether or not it parses.
-      if (!std) refuseCompat(text, this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined);
+      if (!std) refuseCompat(text, this.packaged(key));
       const parsing = fileStart(cx.session);
       parsed = parse(text, cx.ids);
       fileEnd(cx.session, base, "parse", parsing);
@@ -216,7 +222,7 @@ class Loader {
     }
     if (!std && blocks.length > 0) this.rustScopes.set(key, rustScopeOf(statements));
     if (!std) this.rustBlocks.set(key, blocks);
-    const pkg = this.fish !== undefined && !std ? packageOf(this.fish, key)?.dir : undefined;
+    const pkg = this.fish !== undefined && !std && !memory ? packageOf(this.fish, key)?.dir : undefined;
     // The module is known before its imports are, so a cycle of imports finds it; its imports
     // and globals are filled in once they are loaded.
     let made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
@@ -274,11 +280,13 @@ class Loader {
       if (!cx.session.engineHook) throw catalogued("E0903", "modules.engineHook", [], s.start, s.end);
       return this.visit(cx, read, "std:engine", ENGINE_HOOK, "std:engine");
     }
+    if (path === BUILD_MODULE && stdModule(specifier) === undefined) throw new CompileError("E0913", `the code a build script gives may import std's modules, not '${specifier}'`, s.start, s.end);
+    if (specifier === BUILD_MODULE) return this.buildScript(cx, read, path, s);
     if (specifier.startsWith("rust:")) return this.rustModule(cx, read, key, specifier.slice("rust:".length as i64), s);
     if (specifier === "std:i18n") return this.i18n(cx, read, s);
     // A path alias the importing file's package lists stands for a file of that package, before
     // any package of the name, as tsconfig's `paths` do.
-    const aliased = std ? undefined : this.aliased(path, specifier);
+    const aliased = std || path === BUILD_MODULE ? undefined : this.aliased(path, specifier);
     if (aliased !== undefined) return this.target(cx, read, path, key, s, aliased, importing);
     // A bare name the importing file's own fish.toml depends on is that Fish package, even one
     // Node also has; `std:` and `node:` always mean the built-in, and any other bare name is npm's.
@@ -326,8 +334,34 @@ class Loader {
       if (holder !== undefined && !samePackage(holder.dir, this.fish, path)) throw catalogued("E0903", "modules.fileOfPackage", [specifier, holder.manifest.name], s.start, s.end);
     }
     const text = readWith(read, target);
+    // A TS-compat .ts file isn't compiled: a Fish file importing it runs it in the JS engine, as
+    // a package, typed from its own source and bundled by its path from the importing file.
+    if (!std && target.endsWith(".ts") && this.editionAt(target, text) === "ts-compat") {
+      const real = realpathSync(target);
+      return this.packageModule(cx, path, `./${relative(dirname(realpathSync(path)), real)}`, s, importing, real);
+    }
     const shown = relative(dirname(this.entry), target);
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
+  }
+
+  // The module `build:`, the Fish source the entry package's build script gives, run the first
+  // time a file imports it. Only that package's own files may, and the script's files may not.
+  /** @throws {CompileError | Error | IoError} */
+  buildScript(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, s: Ref<Stmt>): Module {
+    const known = this.byPath.get(BUILD_MODULE);
+    if (known !== undefined) return known;
+    const add = `add a '${BUILD_SCRIPT}' beside fish.toml exporting 'function build(): string'`;
+    if (this.fish === undefined || this.fish!.length === 0) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and this program has no fish.toml; ${add}`, s.start, s.end);
+    if (dependencyOf(this.fish!, path) !== undefined) throw new CompileError("E0913", `a dependency can't import '${BUILD_MODULE}': it is the module the program's own build script gives`, s.start, s.end);
+    const script = join(this.fish![0]!.dir, BUILD_SCRIPT);
+    cx.looked.push(script);
+    if (!existsSync(script)) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and this package has none; ${add}`, s.start, s.end);
+    if (realpathSync(this.entry) === realpathSync(script)) throw new CompileError("E0913", `a build script can't import '${BUILD_MODULE}', the module it gives`, s.start, s.end);
+    if (cx.session.buildScripts === undefined) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and build scripts aren't run here; build the program with fishc`, s.start, s.end);
+    const made = cx.session.buildScripts!(scriptSettings(cx.session), script, { start: s.start, end: s.end });
+    for (const f of made.looked) cx.looked.push(f);
+    if (made.text === undefined) throw made.error!;
+    return this.visit(cx, read, BUILD_MODULE, made.text!, BUILD_MODULE);
   }
 
   // std:i18n, made from the messages the entry's package names under `[i18n] source` and the
@@ -476,7 +510,16 @@ class Loader {
   // The edition a file is in, by its directive or its package's.
   /** @throws {CompileError | IoError} */
   editionAt(this: Ref<this>, key: string, text: string): Edition {
-    return editionOf(text, this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined);
+    return editionOf(text, this.packaged(key));
+  }
+
+  // The edition a file is in without a directive: TS-compat for a `.ts` file, whatever its
+  // package says, or else its package's.
+  /** @throws {IoError} */
+  packaged(this: Ref<this>, key: string): Edition | undefined {
+    if (key === BUILD_MODULE) return undefined;
+    if (key.endsWith(".ts")) return "ts-compat";
+    return this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined;
   }
 
   // The names a file in the reference-counted edition imports from Fish files in the ownership
@@ -487,7 +530,7 @@ class Loader {
     for (const s of statements) {
       if (s.kind !== "import" || s.named === undefined) continue;
       const t = targets.get(s);
-      if (t === undefined || t.path.startsWith("std:") || !t.path.endsWith(".fsh") || this.editionAt(t.path, t.src) === "rc") continue;
+      if (t === undefined || t.path.startsWith("std:") || !(t.path.endsWith(".fsh") || t.path.endsWith(".ts")) || this.editionAt(t.path, t.src) === "rc") continue;
       for (const n of s.named!) if (!n.typeOnly) out.add(n.alias ?? n.name);
     }
     return out;
@@ -513,9 +556,10 @@ class Loader {
   // What an import from a package names, as a module of its own: the declarations of the names it
   // imports, each where the package declares it, as JS declarations.
   /** @throws {CompileError | IoError} */
-  packageModule(this: Mut<this>, cx: Mut<Compilation>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>): Module {
+  // `file` is a local .ts file that is its own declarations.
+  packageModule(this: Mut<this>, cx: Mut<Compilation>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>, file?: string): Module {
     let reader = new DeclarationReader();
-    const exports = packageExports(cx.ids, reader, from, specifier, s, this.entry);
+    const exports = packageExports(cx.ids, reader, from, specifier, s, this.entry, file);
     const dir = dirname(realpathSync(from));
     let found: usize | undefined = undefined;
     for (let i: usize = 0; i < this.packages.length; i++) {
@@ -935,15 +979,9 @@ function membersUsed(statements: Ref<Stmt[]>, name: string): { name: string; sta
 // The exports of the package an import names, once each name it imports is found among them;
 // a name not found is refused saying what the package exports.
 /** @throws {CompileError | IoError} */
-function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: string, specifier: string, s: Ref<Stmt>, entry: string): Exports {
-  // A name a Node module has is that module, unless an npm package of that name is installed, as
-  // a bundler takes it.
-  const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
-  if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
-    throw catalogued("E0908", "modules.nodeModuleMissing", [specifier], s.start, s.end);
-  }
-  if ("missing" in found) throw new CompileError("E0902", found.missing, s.start, s.end);
-  const exports = reader.exportsOf(ids, found.file, specifier);
+function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: string, specifier: string, s: Ref<Stmt>, entry: string, file: string | undefined): Exports {
+  const declarations = file ?? typingsOf(from, specifier, s);
+  const exports = reader.exportsOf(ids, declarations, file === undefined ? specifier : undefined);
   if (typeof exports === "string") throw new CompileError("E0902", exports, s.start, s.end);
   let names: string[] = [];
   if (s.kind === "import") {
@@ -959,9 +997,22 @@ function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: str
     // What a re-export couldn't reach may be where the name is.
     const unread = exports.problems.length > 0 ? `; ${exports.problems[0]}` : "";
     const at = specifierAt(s, missing);
-    throw catalogued("E0902", missing === "default" ? "modules.packageNoDefault" : "modules.packageNoExport", [specifier, missing, relative(dirname(entry), found.file), listed, unread], at.start, at.end);
+    throw catalogued("E0902", missing === "default" ? "modules.packageNoDefault" : "modules.packageNoExport", [specifier, missing, relative(dirname(entry), declarations), listed, unread], at.start, at.end);
   }
   return exports;
+}
+
+// The declaration file of a package a file imports.
+/** @throws {CompileError} */
+function typingsOf(from: string, specifier: string, s: Ref<Stmt>): string {
+  // A name a Node module has is that module, unless an npm package of that name is installed, as
+  // a bundler takes it.
+  const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
+  if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
+    throw catalogued("E0908", "modules.nodeModuleMissing", [specifier], s.start, s.end);
+  }
+  if ("missing" in found) throw new CompileError("E0902", found.missing, s.start, s.end);
+  return found.file;
 }
 
 // Where an import or re-export names `name`, or the statement when it names it as its default.
@@ -1030,7 +1081,8 @@ export function specifierOf(s: Ref<Stmt>): string | undefined {
 }
 
 // The file a relative specifier names, as TypeScript resolves one: the extension may be left out
-// or written as TypeScript's or JavaScript's, and a directory means its `index.fsh`. When none is
+// or written as TypeScript's or JavaScript's, and a directory means its `index.fsh`. A `.ts` file
+// stands in where its `.fsh` file isn't, so a TypeScript project ports in place. When none is
 // found, the files looked for are added to `looked`.
 /** @throws {CompileError | IoError} */
 export function resolveSpecifier(from: string, specifier: string, at: Ref<Span>, looked: Mut<string[]>): string {
@@ -1039,7 +1091,7 @@ export function resolveSpecifier(from: string, specifier: string, at: Ref<Span>,
   }
   const path = join(dirname(from), specifier);
   const bare = path.replace(/\.(ts|js|mts|mjs)$/, "");
-  const candidates = path.endsWith(".fsh") ? [path] : bare !== path ? [`${bare}.fsh`] : [`${path}.fsh`, join(path, "index.fsh")];
+  const candidates = path.endsWith(".fsh") ? [path] : bare !== path ? [`${bare}.fsh`, `${bare}.ts`] : [`${path}.fsh`, join(path, "index.fsh"), `${path}.ts`, join(path, "index.ts")];
   for (const c of candidates) if (existsSync(c) && statSync(c).isFile()) return c;
   for (const c of candidates) looked.push(resolve(c));
   const tried = candidates.map((c) => `'${relative(dirname(from), c)}'`).join(" and ");

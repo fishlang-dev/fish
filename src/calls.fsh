@@ -10,6 +10,7 @@ import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
 import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, Method, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
+import { typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
 import { isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
@@ -22,7 +23,7 @@ import { holdsNull } from "./defaults.fsh";
 import type { BodyId, LocalId, Body } from "./arenas.fsh";
 import { nextId } from "./nodes.fsh";
 import { cloneExpr, cloneParam, cloneTypeNode, idOfExpr } from "./rebuild.fsh";
-import { type Call, type Context, arity, isClassType, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
+import { type Call, type Context, arity, isClassType, makesPromise, renumbered, spanned, genericIn, boundFunction, callNode, cloneElements, cloneTypeNodes, disposedByHand, isArray, isRefType, keyText, kindOf, notByHand, optionalFunction, printable, recOf, stringLike, unformattable, withArgs, constParams } from "./context.fsh";
 import { Expecting } from "./expecting.fsh";
 import { Receivers } from "./receivers.fsh";
 import { Interop } from "./interop.fsh";
@@ -651,6 +652,7 @@ export class Calls<C extends Context> {
   /** @throws {CompileError} */
   private calleeArgs(this: Mut<this>, e: Ref<Call>, targetId: BodyId): { type: Type; what: string } {
     this.expectFrom(targetId, e.args);
+    this.expectWritten(targetId, e);
     // An arrow given to a generic body is checked once the other arguments decide its types.
     const consts: usize[] = e.typeArgs.length === 0 ? constParams(this.ctx.view().arenas.bodyOf(targetId)) : [];
     let given: (Type | undefined)[] = [];
@@ -800,6 +802,28 @@ export class Calls<C extends Context> {
     for (let i: usize = 0; i < list.length; i++) this.expectArg(target, list[i]!, i, bounds, known, !generic);
   }
 
+  // A `Promise.resolve(...)` or `new Promise` given for a `Promise<T>` parameter of a call that
+  // writes T, as `id<string>(Promise.resolve("hi"))`, takes that T rather than its own argument's.
+  /** @throws {CompileError} */
+  private expectWritten(this: Mut<this>, target: BodyId, e: Ref<Call>): void {
+    if (e.typeArgs.length === 0) return;
+    const params = typeParamsOf(this.ctx.view().arenas.bodyOf(target));
+    if (e.typeArgs.length !== params.length) return;
+    const bounds = this.ctx.implicitOf(target);
+    for (let i: usize = 0; i < e.args.length; i++) {
+      const t = bounds.get(i);
+      if (!makesPromise(e.args[i]!) || recOf(this.typing(), t)?.kind !== "interface") continue;
+      const p = recOf(this.typing(), this.typing().promiseElement(t as InterfaceType));
+      const name = p?.kind === "param" ? p.name : "";
+      let k: i64 = -1;
+      for (let j: usize = 0; j < params.length; j++) if (params[j]!.name === name) k = j as i64;
+      if (k < 0) continue;
+      const given = this.ctx.resolveType(cloneTypeNode(e.typeArgs[k as usize]!));
+      const want = this.ctx.tables().typing.promiseInterface(given);
+      this.ctx.expect(e.args[i]!, want);
+    }
+  }
+
   // What `expectFrom` expects of the argument at `i`.
   /** @throws {CompileError} */
   private expectArg(this: Mut<this>, target: BodyId, a: Ref<Expr>, i: usize, bounds: Ref<Map<usize, Bound>>, known: Ref<Type[]>, isKnown: boolean): void {
@@ -810,8 +834,12 @@ export class Calls<C extends Context> {
       const want = js ? this.ctx.tables().typing.jsTakes(t as FunctionType) : t!;
       this.ctx.expect(a, want);
     }
-    // A `new Promise` given for a `Promise<T>` parameter takes its T from there.
-    if (r?.kind === "interface" && this.typing().promiseElement(t as InterfaceType) !== undefined) this.ctx.expect(a, t as InterfaceType);
+    // A `new Promise` given for a `Promise<T>` parameter takes its T from there, unless T is still
+    // a type parameter: then it is typed from its own arguments, and the call infers T from it.
+    const promised = r?.kind === "interface" ? this.typing().promiseElement(t as InterfaceType) : undefined;
+    const typing = this.typing();
+    const open = promised !== undefined && makesPromise(a) && typing.holdsPart(promised, (u) => typing.kindOf(u) === "param");
+    if (promised !== undefined && !open) this.ctx.expect(a, t as InterfaceType);
     // An arrow in an object literal given for an object-typed parameter takes its field's type,
     // and a value for a Dyn field is boxed into it.
     if (t !== undefined && r?.kind === "object" && a.kind === "object") {
@@ -973,6 +1001,7 @@ export class Calls<C extends Context> {
   closureCall(this: Mut<this>, e: Ref<Call>, callee: Ref<Expr>, known?: Type): { type: Type; what: string } {
     const held = known ?? this.ctx.value(callee);
     const name = callee.kind === "ident" ? `'${callee.name}'` : "this function";
+    if (this.typing().constructs(held) && !this.ctx.view().constructCalls.has(e)) throw new CompileError("E0503", `${name} constructs a class, which takes 'new', as in 'new ${callee.kind === "ident" ? callee.name : "C"}(...)'`, callee.start, callee.end);
     const through = this.expecting().heldBy(held)!;
     // A generic function value reached here isn't a name or a field, which `callee` calls.
     const r = recOf(this.typing(), through);
@@ -992,6 +1021,10 @@ export class Calls<C extends Context> {
       return got;
     }
     if (e.typeArgs.length > 0) throw callee.kind === "ident" ? catalogued("E0106", "expr.noTypeArgs", [callee.name], e.start, e.end) : catalogued("E0106", "expr.functionNoTypeArgs", [], e.start, e.end);
+    if (type.rest === true) {
+      const packed = this.expecting().packRestOf(e, type.params.length);
+      if (packed !== undefined && packed.kind === "call") return this.closureCall(packed, packed.callee, held);
+    }
     const params: Type[] = type.params.slice();
     const declaredThrows = type.throws;
     const declaredReturns = type.returns;
@@ -1310,10 +1343,13 @@ export class Calls<C extends Context> {
   shown(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0) {
     for (let i = from; i < args.length; i++) {
       const a: Ref<Expr> = args[i]!;
-      const type = a.kind === "string" ? "void" : this.ctx.read(a);
+      const read = a.kind === "string" ? "void" : this.ctx.read(a);
+      // A spread's array prints each of its elements.
+      const spread = this.ctx.view().spreadArgs.has(a);
+      const type = spread ? this.typing().rec(read as ArrayType).element : read;
       if (this.typing().holdsPart(type, (u) => rustClassOf(this.typing(), u) !== undefined, true)) throw catalogued("E1004", "expr.printRust", [this.typing().show(type)], a.start, a.end);
       if (printable(this.typing(), type)) continue;
-      this.ctx.tables().printed.addId(a.id);
+      if (!spread) this.ctx.tables().printed.addId(a.id);
       const part = this.typing().uninspectable(type);
       if ((part === undefined)) continue;
       const fn = typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn");

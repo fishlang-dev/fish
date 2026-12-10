@@ -11,9 +11,9 @@ import { expandMacros } from "./macros.fsh";
 import { sqlSchemaOf, stylesheetOf } from "./manifest.fsh";
 import { load } from "./modules.fsh";
 import { nodeIdOf, respanExpr, Rewrites, walk } from "./nodes.fsh";
-import { parseExpression, type Expr, type Stmt } from "./parser.fsh";
+import { parseExpression, type ClassMember, type Expr, type Stmt } from "./parser.fsh";
 import { format, printOnce } from "./printer.fsh";
-import { cloneExpr, cloneStmt, rebuiltStmts } from "./rebuild.fsh";
+import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts } from "./rebuild.fsh";
 import { stripTests } from "./tests.fsh";
 
 // The entry file `file`, whose text is `src`, expanded as a build expands it before checking, its
@@ -92,6 +92,32 @@ function writtenAs(text: string, e: Ref<Expr>): boolean {
   return e.kind !== "string" || t.text === e.value;
 }
 
+// A class's fields with the `json <attribute> <field> <argument>` marks among what it derives put
+// back as the `@json` decorators they came from. The text is the compiler's own, so it parses.
+function withJsonDecorators(compilation: Mut<Compilation>, members: Ref<ClassMember[]>, derives: Ref<string[]>): ClassMember[] {
+  let out: ClassMember[] = [];
+  for (const m of members) {
+    if (m.kind !== "field") {
+      out.push(cloneClassMember(m));
+      continue;
+    }
+    let decorators: Expr[] = m.decorators.map((x) => cloneExpr(x));
+    for (const mark of derives) {
+      const parts = mark.split(" ");
+      if (parts[0] !== "json" || parts[2] !== m.name) continue;
+      const argument = parts.slice(3).join(" ");
+      const text = parts[1] === "skip" ? "json.skip" : parts[1] === "rename" ? `json.rename(${JSON.stringify(argument)})` : `json.default(${argument})`;
+      let made: Expr | undefined = undefined;
+      try {
+        made = parseExpression(text, compilation.ids);
+      } catch (_) {}
+      if (made !== undefined) decorators.push(made!);
+    }
+    out.push({ ...m, decorators });
+  }
+  return out;
+}
+
 // A derive the compiler implements itself has no source to show, so it stays as its decorator:
 // `@derive(Json)` and `@derive(Copy)`, and `@c` for a C struct's layout. `Eq`, `Binary`, `MessagePack` and `Cbor` show as the members they add.
 /** @throws {CompileError} */
@@ -111,7 +137,11 @@ function marked(compilation: Mut<Compilation>, statements: Mut<Stmt[]>) {
     if (marks.length === 0) return;
     if (d.decorators !== undefined) for (const x of d.decorators!) marks.push(cloneExpr(x));
     let copy = cloneStmt(d);
-    if (copy.kind === "class") copy.decorators = marks;
+    if (copy.kind === "class") {
+      copy.decorators = marks;
+      const members = withJsonDecorators(compilation, copy.members, d.derives!);
+      copy.members = members;
+    }
     else if (copy.kind === "enum") copy.decorators = marks;
     rewrites.replaceStmt(d, copy);
   });

@@ -57,6 +57,17 @@ export function paramName(p: Ref<Param>): string {
   return p.pattern.name;
 }
 
+// Whether a signature's last parameter gathers the rest of a call's arguments, refusing one
+// written anywhere else.
+/** @throws {CompileError} */
+export function restLast(params: Ref<Param[]>): boolean {
+  for (let i: usize = 0; i + 1 < params.length; i++) {
+    const p: Ref<Param> = params[i]!;
+    if (p.rest) throw new CompileError("E0408", "a rest parameter has to be the last one, since it takes every argument after those before it", p.start, p.end);
+  }
+  return params.length > 0 && params[params.length - 1]!.rest;
+}
+
 // The classes every program's prelude declares.
 const STD_CLASSES = new Set(["AbortError", "IoError", "TextEncoder", "TextDecoder"]);
 
@@ -674,12 +685,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         for (const a of args) if (this.host.tables.typing.holdsRef(a)) given = true;
         throw unsupported("unsupported.enumMembersHoldingReferences", given ? at : t);
       }
-      // An enum is laid out as written; one made from a pattern type argument is remade from its lowered argument.
-      if (this.host.tables.typing.holdsPattern(type)) {
-        let patterned = false;
-        for (const a of args) if (this.host.tables.typing.holdsPattern(a)) patterned = true;
-        if (!patterned) throw unsupported("unsupported.templateLiteralPatternTypesInEnum", t);
-      }
       out.push(type);
     }
     return out;
@@ -888,9 +893,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     if (t.kind === "infer") throw catalogued("E0114", "resolve.inferOutside", [t.name], t.start, t.end);
     if (t.kind === "function") {
-      if (t.construct) throw unsupported("unsupported.constructorTypes", t);
-      const rest = t.params.find((p) => p.rest);
-      if (rest !== undefined) throw unsupported("unsupported.restParametersInFunctionTypes", rest);
+      if (t.construct && (t.abstract || t.typeParams.length > 0)) throw new CompileError("E0801", `${t.abstract ? "abstract constructor types" : "generic constructor types"} are not supported yet`, t.start, t.end);
+      const rest = restLast(t.params);
+      if (rest && t.typeParams.length > 0) throw new CompileError("E0801", "rest parameters in generic function types are not supported yet", t.params[t.params.length - 1]!.start, t.params[t.params.length - 1]!.end);
       // A generic one is shown and compared with its own parameters standing for themselves.
       if (t.typeParams.length > 0) {
         if (t.throws !== undefined) throw unsupported("unsupported.genericFunctionTypesThrow", t.throws);
@@ -929,8 +934,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
       const thrown = this.thrownBy(t, returns);
-      const fn = this.host.tables.typing.functionType(names, params, returns, thrown);
-      if ([this.host.tables.typing.rec(fn).returns, ...this.host.tables.typing.rec(fn).params].some((t) => this.host.tables.typing.holdsPattern(t))) throw unsupported("unsupported.templateLiteralPatternTypesInFunction", t);
+      const fn = this.host.tables.typing.functionType(names, params, returns, thrown, rest, t.construct);
       return fn;
     }
     if (t.kind === "object") {
@@ -1097,7 +1101,6 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (t.args.length !== 1) throw catalogued("E0116", "resolve.promiseArgs", [], t.start, t.end);
       const of = this.resolveType(t.args[0]!);
       const gives = this.host.tables.typing.heldArgument(of);
-      if (this.host.tables.typing.holdsPattern(gives)) throw unsupported("unsupported.templateLiteralPatternTypesInPromises", t);
       return this.host.tables.typing.promiseInterface(gives);
     }
     // `Generator<T, R, N>`: what it yields, what its last `next()` gives, and what `next(x)`
@@ -1854,7 +1857,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       if (m.returns === undefined) throw catalogued("E0104", "resolve.methodImplicitAny", [m.name], m.start, m.end);
       this.noteMember(i, t, inherited, m.name, m, true, m.optional);
       const self = m.params.length > 0 && isThisParam(m.params[0]!);
-      for (const p of m.params) if (p.rest) throw unsupported("unsupported.restParametersInInterfaceMethods", p);
+      const rest = restLast(m.params);
+      if (rest && m.typeParams.length > 0) throw new CompileError("E0801", "rest parameters in generic interface methods are not supported yet", m.params[m.params.length - 1]!.start, m.params[m.params.length - 1]!.end);
       // A generic method's own type parameters stand for themselves in its signature.
       const around = this.scopeCopy();
       const own = m.typeParams.length > 0 ? placeholders(this.host, m.typeParams, scopes(around, new Map<string, Type>()), undefined) : new Map<string, Type>();
@@ -1876,6 +1880,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       let method: Method = { name: m.name, params, returns: result, mutable: self ? mutates(m.params[0]!) : false, owned: self ? owns(m.params[0]!) : false };
       if (throws !== undefined) method.throws = throws;
       if (m.optional) method.omittable = true;
+      if (rest) method.rest = true;
       if (i.js !== undefined) {
         let optional: boolean[] = [];
         for (let k: usize = self ? 1 : 0; k < m.params.length; k++) optional.push(m.params[k]!.optional);
@@ -1894,16 +1899,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         for (const x of own.values()) placeholdersOwn.push(x);
         method.generic = { names, node, scope: around, own: placeholdersOwn };
       }
-      let patterned = this.host.tables.typing.holdsPattern(method.returns);
-      for (const p of method.params) if (this.host.tables.typing.holdsPattern(p)) patterned = true;
-      if (method.throws !== undefined && this.host.tables.typing.holdsPattern(method.throws)) patterned = true;
-      if (patterned) throw unsupported("unsupported.templateLiteralPatternTypesInInterface", m);
       let r = this.host.tables.typing.rec(t);
       r.methods.push(method);
       this.host.tables.typing.setRec(t, r);
     } else {
       const f = m.kind === "get" || m.kind === "set" ? this.member(getterAsField(m)) : this.member(m);
-      if (this.host.tables.typing.holdsPattern(f.type)) throw unsupported("unsupported.templateLiteralPatternTypesInInterfaceFields", m);
       const name = f.name;
       this.noteMember(i, t, inherited, name, m, false, false);
       let r = this.host.tables.typing.rec(t);
@@ -2747,7 +2747,6 @@ export function channel(typing: Mut<Typing>, given: Type, at: Ref<Span>): BlockT
     throw catalogued("E0116", "resolve.channelNull", [typing.show(held)], at.start, at.end);
   }
   abstractless(typing, of, "a 'Channel'", at);
-  if (typing.holdsPattern(of)) throw unsupported("unsupported.templateLiteralPatternTypesInChannels", at);
   const lowered = typing.lower(of);
   let blocker: Type | undefined = undefined;
   for (const u of typing.partsOf(lowered)) if (blocker === undefined && unlocked(typing, u)) blocker = u;

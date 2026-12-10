@@ -1,7 +1,8 @@
-import { abstractIn, cloneSignature, inherited, shownName, isLifetime } from "./classes.fsh";
+import { abstractIn, cloneSignature, inherited, instantiated, shownName } from "./classes.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { didYouMean } from "./suggest.fsh";
-import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt } from "./parser.fsh";
+import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
+import { JSON_VALUE_NAME } from "./std.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
 import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
@@ -12,7 +13,7 @@ import type { Facts } from "./narrow.fsh";
 import { comparable } from "./unions.fsh";
 import { nextId, someNode } from "./nodes.fsh";
 import { cloneExpr, clonePattern, idOfExpr, rebuiltExpr, withIdExpr } from "./rebuild.fsh";
-import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
+import { BITWISE_OPERATORS, ONABORT, type Call, type Context, type Elements, LITERAL_OPERATORS, type PlaceRoot, type PlaceStep, type Static, assignedWith, callNode, cloneTypeNodes, computesKeys, contradicts, genericIn, hidesIn, identName, infoOf, isArray, isClassType, isFixed, isMapType, isRefType, keyText, kindOf, literalKey, makesPromise, newNode, placeRoot, propName, rawTemplate, recOf, renumbered, spanned, topicEvents, variantNamed, TRIES } from "./context.fsh";
 
 // What an expression is expected to be where it is written, and what it gives back there: number
 // literals adapted to the type they meet, closures and enum members typed from where they go, calls'
@@ -75,6 +76,48 @@ export class Expecting<C extends Context> {
     }
   }
 
+  // A call of a function value or an interface's method taking `count` parameters, the last a
+  // rest parameter, packed as `packRest` packs a declared function's.
+  /** @throws {CompileError} */
+  packRestOf(this: Mut<this>, e: Ref<Call>, count: usize): Expr | undefined {
+    const packed = this.packRestAfter(e, e.args, count - 1);
+    const fixed = count - 1;
+    if (packed === undefined && !this.ctx.view().packed.has(e) && e.args.length < fixed) {
+      throw new CompileError("E0501", `expected at least ${fixed} argument${fixed === 1 ? "" : "s"}, but got ${e.args.length}`, e.start, e.end);
+    }
+    return packed;
+  }
+
+  /** @throws {CompileError} */
+  packRestAfter(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" | "new" }>>, list: Ref<Expr[]>, fixed: usize): Expr | undefined {
+    if (this.ctx.view().packed.has(e)) return undefined;
+    this.refuseSpread(list.slice(0, fixed as i64));
+    if (list.length < fixed) return undefined;
+    let args: Expr[] = [];
+    let rest: Elements = [];
+    for (let i: usize = 0; i < list.length; i++) {
+      if (i < fixed) args.push(cloneExpr(list[i]!));
+      else rest.push(cloneExpr(list[i]!));
+    }
+    const at = fixed < list.length ? { start: list[fixed]!.start, end: list[list.length - 1]!.end } : { start: e.end - 1, end: e.end - 1 };
+    args.push({ id: nextId(this.ctx.tables().ids), kind: "array", elements: rest, ...at });
+    const made = e.kind === "call" ? this.ctx.tables().rewrites.replace(e, { ...callNode(e), args }) : this.ctx.tables().rewrites.replace(e, { ...newNode(e), args });
+    this.ctx.tables().packed.addId(made.id);
+    return made;
+  }
+
+  // A spread argument fills only a rest parameter, since an array's length isn't known while compiling.
+  /** @throws {CompileError} */
+  refuseSpread(this: Mut<this>, list: Ref<Expr[]>) {
+    const spread = list.find((a) => a.kind === "spread");
+    if (spread?.kind !== "spread") return;
+    // A tuple reached any other way than by a variable would be read again for each element.
+    const t = this.ctx.value(spread.value);
+    const held = this.heldBy(t)!;
+    if (this.typing().isTuple(held)) throw catalogued("E0408", "expr.spreadTupleVariable", [], spread.start, spread.end);
+    throw catalogued("E0408", "expr.spreadRestOnly", [], spread.start, spread.end);
+  }
+
   // What a value is, through a reference to it, lowered.
   heldBy(this: Mut<this>, t: Type | undefined): Type | undefined {
     if (t === undefined) return undefined;
@@ -93,6 +136,12 @@ export class Expecting<C extends Context> {
   inheritedOf(this: Mut<this>, t: ClassType, table: "methods" | "statics" | "getters" | "setters", name: string): Ref<Body> | undefined {
     const id = this.ctx.classOf(t);
     return this.inheritedIn(id, table, name);
+  }
+
+  // Whether a class's values order through a `compare` method, as '@derive(Ord)' writes.
+  /** @throws {CompileError} */
+  orders(this: Mut<this>, t: Type): boolean {
+    return isClassType(this.typing(), t) && this.inheritedOf(t as ClassType, "methods", "compare") !== undefined;
   }
 
   // Which of a call's arguments each lends to it.
@@ -1221,7 +1270,7 @@ export class Expecting<C extends Context> {
   // infers the generic function's types from them.
   /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
-    if (e.kind === "arrow" && e.typeParams.some((p) => !isLifetime(p))) {
+    if (e.kind === "arrow" && instantiated(e)) {
       const lifted = this.ctx.liftArrow(e);
       return this.identArrow(lifted) ?? lifted;
     }
@@ -1368,7 +1417,12 @@ export class Expecting<C extends Context> {
     // Through a bound: in an instance, the concrete method's own future; in the definition, what
     // the bound's `Promise<T>` gives.
     const p = recOf(this.typing(), t);
-    if (p !== undefined && p.kind === "param" && p.concrete !== undefined) t = p.concrete;
+    // In an instance, what the bound's `Promise<T>` gives, as the definition saw it.
+    let element: Type | undefined = undefined;
+    if (p !== undefined && p.kind === "param" && p.concrete !== undefined) {
+      if (p.bound !== undefined && kindOf(this.typing(), p.bound) === "interface") element = this.typing().promiseElement(p.bound);
+      t = p.concrete;
+    }
     const r = recOf(this.typing(), t);
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
@@ -1379,6 +1433,9 @@ export class Expecting<C extends Context> {
     const gives = r.gives;
     const throws = r.throws;
     if (throws !== undefined) this.ctx.raise(e, throws, "this Promise");
+    // It is that T when T stands for exactly what the future gives, so a type written over T, as
+    // `T | null`, takes it as it takes T.
+    if (element !== undefined && this.ctx.tables().typing.lower(element) === gives) return element;
     return gives;
   }
 
@@ -1593,5 +1650,32 @@ export class Expecting<C extends Context> {
   lends(this: Mut<this>, a: Ref<Expr>): boolean {
     const arg9271_1 = this.ctx.held().coercions.get(a) ?? this.ctx.held().types.get(a)!;
     return this.typing().holdsRef(arg9271_1);
+  }
+
+  // Whether `t` is the dynamic `Json` value, or a reference to one: its union, or a union holding
+  // it, as a Map's `get` gives `Json | null`.
+  /** @throws {CompileError} */
+  jsonValue(this: Mut<this>, t: Type): boolean {
+    if (!this.ctx.decls().aliases.has(JSON_VALUE_NAME)) return false;
+    const r = recOf(this.typing(), t);
+    const held = r !== undefined && r.kind === "ref" ? r.to : t;
+    const named: TypeNode = { id: nextId(this.ctx.tables().ids), kind: "ref", name: JSON_VALUE_NAME, args: [], start: 0, end: 0 };
+    const json = this.ctx.resolveType(named);
+    const want = this.unionParts(json);
+    const got = this.unionParts(held);
+    return got.length === want.length && got.every((m) => want.includes(m));
+  }
+
+  // A union's members, a member standing for a union taken apart too.
+  private unionParts(this: Mut<this>, t: Type): Type[] {
+    const r = recOf(this.typing(), this.typing().unfold(t));
+    if (r === undefined || r.kind !== "union") return [t];
+    let parts: Type[] = [];
+    for (const m of r.members) {
+      const inner = recOf(this.typing(), this.typing().unfold(m));
+      const members = inner !== undefined && inner.kind === "union" ? inner.members : [m];
+      for (const x of members) if (!parts.includes(x)) parts.push(x);
+    }
+    return parts;
   }
 }

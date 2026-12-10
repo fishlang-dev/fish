@@ -33,9 +33,9 @@ function main() {
   console.log(totl);
 }
 // case: code_unsupported
-// error: error[E0801]: 'debugger' statements are not supported yet
+// error: error[E0801]: comma expressions used as values are not supported yet
 function main() {
-  debugger;
+  let x = (1, 2);
 }
 // case: code_left_out
 // error: error[E0802]: 'var' is not supported; use 'let' or 'const'

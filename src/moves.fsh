@@ -1098,6 +1098,10 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
         if (owns) this.bases.add(base!);
         const before = base !== undefined ? join(this.state, null) : null;
         if (consume !== undefined && this.element(cx, e) && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) throw this.elementMove(cx, e, cx.instance.types.get(e)!);
+        // An element read through '?.' is moved out only as a plain index moves one: by a clone.
+        if (consume !== undefined && base !== undefined && !cx.tables.typing.isCopy(cx.instance.types.get(e)!)) {
+          throw new CompileError("E0801", `moving '${this.text(cx, e)}' out through '?.' is not supported yet, since an element is moved out of an array only as a clone; check for null first, then clone the element`, e.start, e.end);
+        }
         if (this.key(cx, e) === undefined) this.expr(cx, e.object);
         else {
           this.assignedUnder(cx, e.object);

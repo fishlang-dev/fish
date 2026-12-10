@@ -320,6 +320,21 @@ export class Receivers<C extends Context> {
     return e.optional || this.chained(e.object);
   }
 
+  // Whether an index is a link of an optional chain, as `linked` says of a member.
+  linkedIndex(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): boolean {
+    return e.optional || this.chained(e.object);
+  }
+
+  // Whether a member call's link reads through an Option of a reference, which a link of a
+  // builtin's call can't yet: it reads its receiver where the Option holds it.
+  linkedRef(this: Mut<this>, callee: Ref<Extract<Expr, { kind: "member" }>>): boolean {
+    if (!this.linked(callee)) return false;
+    const option = this.ctx.held().types.get(callee.object);
+    if (option === undefined || !this.typing().isOption(option)) return false;
+    const held = this.held(option as UnionType);
+    return isRefType(this.typing(), held);
+  }
+
   private chained(this: Mut<this>, given: Ref<Expr>): boolean {
     const now = this.ctx.tables().rewrites.rewritten(given);
     return now !== undefined ? chainedNow(now) : chainedNow(given);
@@ -375,6 +390,10 @@ export class Receivers<C extends Context> {
       return { type: typed.type, what };
     }
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgsExpected", [], e.start, e.end);
+    if (found.rest === true) {
+      const packed = this.expecting().packRestOf(e, found.params.length);
+      if (packed !== undefined && packed.kind === "call" && packed.callee.kind === "member") return this.traitCall(packed, packed.callee, receiver);
+    }
     if (e.args.length !== found.params.length) {
       throw catalogued("E0501", found.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${found.params.length}`, `${e.args.length}`], e.start, e.end);
     }
@@ -857,7 +876,9 @@ export class Receivers<C extends Context> {
     const flags = this.ctx.view().arenas.bodyOf(found).self!;
     const mutable = flags.mutable;
     const owned = flags.owned === true;
-    if (mutable && !this.ctx.st.self!.mutable) {
+    // Inside a closure, `super` borrows the `this` the closure captures.
+    this.ctx.noteThis(callee.object);
+    if (mutable && !this.ctx.st.closing && !this.ctx.st.self!.mutable) {
       throw withFixes(catalogued("E0206", "expr.superReadOnly", [callee.name], callee.start, callee.end), this.thisMutFix());
     }
     // It may change any of this object's fields, as a method called on `this` may.

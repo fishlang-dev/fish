@@ -2,11 +2,11 @@ import assert from "node:assert";
 import { type LocalId } from "./arenas.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { CompileError } from "./diag.fsh";
-import { comptimeBody, comptimeValue, toFloat } from "./comptime.fsh";
+import { comptimeBody, comptimeFold, comptimeValue, toFloat } from "./comptime.fsh";
 import type { Expr, ObjectProp } from "./parser.fsh";
 import { Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type UnionType, isNumeric, type Type } from "./typing.fsh";
+import { literalText, type FixedType, integerInfo, type ArrayType, type MapType, type InteriorType, type SharedType, type BlockType, isFloat, isInteger, redundantBang, bare, type ClassType, type Integer, type Numeric, type ObjectType, type RegexType, type RefType, type UnionType, isNumeric, type Type } from "./typing.fsh";
 import { heldAsSeveral, membersOf, sharedPlace } from "./places.fsh";
 import { isDyn, MATH_CONSTANTS, REGEX_FLAGS } from "./context.fsh";
 import { COMPARISON, type CodegenHost, Hooks, PAIR, consumeChild, declared, exprKey, floatConstant } from "./emit.fsh";
@@ -179,21 +179,8 @@ export class Evaluation<H extends CodegenHost> {
         this.host.startBlock(label2);
         return "undef";
       case "index": {
-        const object = this.host.valueType(e.object);
-        if (this.host.indexes(object)) {
-          const held = this.host.referent(object) as ArrayType | FixedType;
-          const v = this.host.temp();
-          const line3 = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
-          this.host.emit(line3);
-          const get5 = this.host.cur().types.get(e)!;
-          return this.host.convert(v, this.host.tables.typing.rec(held).element, get5);
-        }
-        const s = this.transfers().operandBefore(e.object, e.index);
-        const index = this.host.value(e.index, false);
-        this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
-        const result = this.host.temp();
-        this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
-        return result;
+        if (this.host.unwraps(e.object)) return this.transfers().link(e, e.object, (cg) => new Evaluation(cg).indexed(e))!;
+        return this.indexed(e);
       }
       // The elements run first, then fill a buffer just long enough.
       case "array": {
@@ -480,6 +467,8 @@ export class Evaluation<H extends CodegenHost> {
         return result;
       }
       case "call": {
+        const folded = this.folded(e);
+        if (folded !== undefined) return folded;
         const result = this.transfers().call(e);
         if ((result === undefined || result === "")) {
           assert(false, "internal error: void call used as a value");
@@ -956,6 +945,43 @@ export class Evaluation<H extends CodegenHost> {
     return result;
   }
 
+  // An array's element or a string's one-unit string, as the index expression's type, which in
+  // an optional chain is its Option.
+  // In a release build, a plain function's call with only literal arguments, run by the comptime
+  // interpreter and baked when it gives a number, boolean or string within FOLD_STEPS.
+  folded(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined {
+    if (!this.host.release || e.callee.kind !== "ident" || e.args.length === 0 || !e.args.every(literal)) return undefined;
+    const target = this.host.cur().calls.get(e);
+    if (target === undefined) return undefined;
+    const b = this.host.bodyAt(target);
+    if (b.foreign === true || b.comptime !== undefined || b.async === true || b.generator === true) return undefined;
+    const type = this.host.cur().types.get(e);
+    if (type === undefined || !(isNumeric(type) || type === "boolean" || type === "string")) return undefined;
+    // What the call gives now depends on the callee's body, as a comptime expression's does.
+    const here = this.host.current;
+    this.host.ranComptime.add(here);
+    const v = comptimeFold(this.host, here, e, FOLD_STEPS);
+    return v === undefined ? undefined : this.constants().bake(v, type);
+  }
+
+  indexed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "index" }>>): string {
+    const object = this.host.valueType(e.object);
+    const type = this.host.cur().types.get(e);
+    if (this.host.indexes(object)) {
+      const held = this.host.referent(object) as ArrayType | FixedType;
+      const v = this.host.temp();
+      const line = `${v} = load ${this.host.llvm(this.host.tables.typing.rec(held).element)}, ptr ${this.arrays().element(e)}`;
+      this.host.emit(line);
+      return this.host.convert(v, this.host.tables.typing.rec(held).element, type!);
+    }
+    const s = this.transfers().operandBefore(e.object, e.index);
+    const index = this.host.value(e.index, false);
+    this.stdCalls().inBounds(s, index, { start: e.start, end: e.end });
+    const result = this.host.temp();
+    this.host.emit(`${result} = call ptr @fsh_rt_str_at(ptr ${s}, i64 ${index})`);
+    return type === undefined ? result : this.host.convert(result, "string", type);
+  }
+
   // Whether a `!` or a narrowing `as` gives one member of a place where it lives in the place,
   // rather than a copy.
   unwrapsInPlace(this: Mut<this>, e: Ref<Expr>): boolean {
@@ -1102,7 +1128,10 @@ export class Evaluation<H extends CodegenHost> {
       kept = this.host.convert(v, option, type);
     } else {
       const inner = this.host.convert(v, option, nonNullType);
-      kept = this.transfers().copyInto(inner, nonNullType, type);
+      // A reference beside a fallback of another type gives the value it points to.
+      const pointee = !lent && this.host.kindOf(nonNullType) === "ref" ? this.host.tables.typing.rec(nonNullType as RefType).to : undefined;
+      const read = pointee !== undefined ? this.host.convert(inner, nonNullType, pointee) : inner;
+      kept = this.transfers().copyInto(read, pointee ?? nonNullType, type);
     }
     const someEnd = this.host.block;
     this.host.emit(`br label %${end}`);
@@ -1163,4 +1192,13 @@ export class Evaluation<H extends CodegenHost> {
     this.host.pending.push({ v: result, type: "string" });
     return result;
   }
+}
+
+// The most steps a release build's interpreter spends folding one call.
+const FOLD_STEPS: i64 = 100_000;
+
+// A number, string or boolean written as itself, or a negated number.
+function literal(a: Ref<Expr>): boolean {
+  if (a.kind === "unary") return a.op === "-" && (a.operand.kind === "int" || a.operand.kind === "float");
+  return a.kind === "int" || a.kind === "float" || a.kind === "string" || a.kind === "bool";
 }

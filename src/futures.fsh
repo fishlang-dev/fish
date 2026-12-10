@@ -4,7 +4,7 @@ import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, DYN } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { cEnumMembers, SLEEP, YIELD_NOW, type ArrayType, type FutureType, type HandleType, type GeneratorType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
-import { type CodegenHost, Resume, UNWINDS, cStructOf, crossed, crossing, enumValue, onPath, quoted, typeOwner } from "./emit.fsh";
+import { type CodegenHost, CLOSING, Resume, UNWINDS, cStructOf, crossed, crossing, enumValue, onPath, quoted, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 
 // Async code: polls and suspends, combined and grouped futures, cancellation, and each poll's
@@ -341,6 +341,17 @@ export class Futures<H extends CodegenHost> {
     this.host.awaitsOf.set(this.host.current, [...this.host.awaitsOf.get(this.host.current)!, { state: resumed, field, type: inner }]);
     this.host.emit(`br label %${poll}`);
     this.host.startBlock(poll);
+    // Resumed by its cancel, which has cancelled what it awaits, it leaves from here as a
+    // `return` would, through each `finally` around it, dropping what is live. A future giving a
+    // value gives an empty one, which its cancel drops with nothing to free.
+    if (this.closesAtAwaits()) {
+      const [quit, go] = [this.host.label(), this.host.label()];
+      this.host.emit(`br i1 %closing, label %${quit}, label %${go}`);
+      this.host.startBlock(quit);
+      const gives = this.gives();
+      this.leave(gives === "void" || gives === "never" ? undefined : "zeroinitializer");
+      this.host.startBlock(go);
+    }
     const step = this.pollStep(inner, at, { start: e.start, end: e.end });
     this.host.startBlock(step.waiting);
     // `yieldNow` asks to be polled again at once, behind whatever else is waiting.
@@ -384,7 +395,7 @@ export class Futures<H extends CodegenHost> {
     const line = `${this.host.tables.typing.described(t)} ${this.host.siteName({ start: site.start, end: site.end })}`;
     const name = `@fsh.combine.${this.host.stableId("combine", line, typeOwner(t))}`;
     this.host.combinePolls.set(t, name);
-    const { kind, futures, at, array } = this.host.tables.typing.combinedOf.get(t)!;
+    const { kind, futures, at, array, signals } = this.host.tables.typing.combinedOf.get(t)!;
     if (array !== undefined) return this.combineArray(t, name, kind, array, { start: at.start, end: at.end });
     const saved = this.host.setAside();
     const field = (cg: Mut<H>, i: usize) => {
@@ -449,7 +460,18 @@ export class Futures<H extends CodegenHost> {
       const v = step.value(this.host) ?? "zeroinitializer";
       finished(this.host, futureAt, f);
       this.host.emit(`store i32 2, ptr ${doneAt}`);
-      if (kind === "race" || kind === "any") {
+      if (signals !== undefined && signals[i] === true) this.host.emit("unreachable");
+      else if (kind === "select") {
+        // The winner's value, tagged with its place in the list.
+        cancelOthers(this.host, i);
+        const value = valueOf(this.host, f);
+        const index = this.host.tables.typing.literalType(BigInt(i));
+        const member = this.host.tables.typing.objectType([{ name: "index", type: index }, { name: "value", type: value }]);
+        // The index is a literal type, which holds nothing; the member it is in says it.
+        const made = this.objectOf(member, "value", v);
+        const picked = this.host.convert(made, member, this.host.tables.typing.rec(t).gives);
+        finishWith(this.host, 1, picked);
+      } else if (kind === "race" || kind === "any") {
         cancelOthers(this.host, i);
         const valueOf3 = valueOf(this.host, f);
         const convert2 = this.host.convert(v, valueOf3, this.host.tables.typing.rec(t).gives);
@@ -470,7 +492,7 @@ export class Futures<H extends CodegenHost> {
         const error = step.error(this.host);
         finished(this.host, futureAt, f);
         this.host.emit(`store i32 2, ptr ${doneAt}`);
-        if (kind === "all" || kind === "race") {
+        if (kind === "all" || kind === "race" || kind === "select") {
           cancelOthers(this.host, i);
           const convert3 = this.host.convert(error, thrown, this.host.tables.typing.rec(t).throws!);
           finishWith(this.host, 2, undefined, convert3);
@@ -486,7 +508,7 @@ export class Futures<H extends CodegenHost> {
       } else this.host.emit("unreachable");
       this.host.startBlock(skip);
     }
-    if (kind === "race") finishWith(this.host, 0);
+    if (kind === "race" || kind === "select") finishWith(this.host, 0);
     else {
       let all = "true";
       let iAt2: usize = 0;
@@ -702,7 +724,7 @@ export class Futures<H extends CodegenHost> {
 
   // `combinePoll` over an array of `Promise<T>` values. Its first poll makes the values array and
   // a flag per future, every one zero.
-  combineArray(this: Mut<this>, t: FutureType, name: string, kind: "all" | "race" | "allSettled" | "any", array: ArrayType, at: Ref<Span>): string {
+  combineArray(this: Mut<this>, t: FutureType, name: string, kind: "all" | "race" | "allSettled" | "any" | "select", array: ArrayType, at: Ref<Span>): string {
     const saved = this.host.setAside();
     const dyn = this.host.tables.typing.rec(array).element as DynType;
     const given = this.host.tables.typing.promiseElement(this.host.tables.typing.rec(dyn).of)!;
@@ -1079,7 +1101,44 @@ export class Futures<H extends CodegenHost> {
     return this.host.symbol(i).replace(/^@"fsh\./, '@"fsh.cancel.');
   }
 
+  // Drops the value or the error in a finished future's poll result `v`.
+  dropPolled(this: Mut<this>, v: string, future: FutureType) {
+    const type = this.host.pollType(future);
+    const { gives, throws } = this.host.tables.typing.rec(future);
+    const [tag, ready, failed, end] = [this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+    this.host.emit(`${tag} = extractvalue ${type} ${v}, 0`);
+    this.host.emit(`switch i8 ${tag}, label %${end} [ i8 1, label %${ready} i8 2, label %${failed} ]`);
+    this.host.startBlock(ready);
+    if (this.host.needsDrop(gives)) {
+      const value = this.host.temp();
+      this.host.emit(`${value} = extractvalue ${type} ${v}, 1`);
+      this.host.dispose(value, gives);
+    }
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(failed);
+    if (throws !== undefined && this.host.needsDrop(throws)) {
+      const error = this.host.temp();
+      this.host.emit(`${error} = extractvalue ${type} ${v}, 2`);
+      this.host.dispose(error, throws);
+    }
+    this.host.emit(`br label %${end}`);
+    this.host.startBlock(end);
+  }
+
+  // Whether the async function being emitted can be cancelled inside a `try` with a `finally`,
+  // which its cancel runs by resuming it with CLOSING at the `await` it stopped at.
+  closesAtAwaits(this: Mut<this>): boolean {
+    return this.host.resuming !== undefined && this.finalizes(this.host.current);
+  }
+
+  finalizes(this: Mut<this>, i: InstanceId): boolean {
+    const future = this.host.inst(i).future;
+    return future !== undefined && this.host.tables.typing.rec(future).finalizes === true;
+  }
+
   // An async instance's cancel: the future it awaits in the state it is paused in is cancelled.
+  // One that can stop inside a `try` with a `finally` is then resumed there to leave, through
+  // its `finally` blocks, and what that gives is dropped.
   cancelFunction(this: Mut<this>, i: InstanceId) {
     const saved = this.host.setAside();
     let awaits: { state: usize; field: usize; type: Type }[] = [];
@@ -1100,6 +1159,14 @@ export class Futures<H extends CodegenHost> {
       const line2 = `${p} = getelementptr ${this.host.llvm(part)}, ptr %frame, i32 0, i32 ${a.field}`;
       this.host.emit(line2);
       this.cancelAt(p, a.type);
+      if (this.finalizes(i)) {
+        const r = this.host.temp();
+        this.host.emit(`store i32 ${(a.state as i64) | CLOSING}, ptr %frame`);
+        const [type, symbol] = [this.resultType(i), this.host.symbol(i)];
+        this.host.emit(`${r} = call ${type} ${symbol}(ptr %frame, ptr %cx)`);
+        const future = this.host.inst(i).future!;
+        this.dropPolled(r, future);
+      }
       this.host.emit(`br label %${done}`);
     }
     this.host.startBlock(done);

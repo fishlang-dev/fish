@@ -254,7 +254,7 @@ export interface CodegenHost extends PrintHost {
   // An object's fields as JSON writes them, typed and marked optional as the object was written.
   objectJsonFields(object: ObjectType, as: Ref<Field[]>): JsonField[];
   // Read, a field keeps the refinements it was written with, so each is checked.
-  jsonFields(c: ClassType, read: boolean): JsonField[];
+  jsonFields(c: ClassType, read: boolean, codec: boolean): JsonField[];
   printedType(a: Ref<Expr>): Type;
   // An object's fields in the order its written type spells them, when that type has as many.
   spelledFields(written: Type, object: ObjectType): Field[];
@@ -675,7 +675,9 @@ export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<I
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
-export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean };
+// `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
+// missing field reads as.
+export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean; skip?: boolean; fallback?: string };
 
 // A node standing for another as a key of a table, which reads only its id.
 

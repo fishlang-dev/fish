@@ -13,7 +13,7 @@ import type { ArrayType, VariantType, ClassType, ClosureType, Field, FunctionTyp
 import { unsupported } from "./unsupported.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
-import type { BodyId, Body } from "./arenas.fsh";
+import type { BodyId, Body, ClassId } from "./arenas.fsh";
 import type { Route } from "./compilation.fsh";
 import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
@@ -74,8 +74,26 @@ export class Interop<C extends Context> {
       }
       return undefined;
     }
+    const converted = this.conversionArrow(callback);
+    if (converted !== undefined) return converted;
     const declared = this.ctx.view().arenas.bodyOf(this.ctx.byName().get(callback.name));
     return declared !== undefined && declared.comptime === undefined ? this.functionValue(callback, declared.bodyId) : undefined;
+  }
+
+  // The global `String`, `Number` or `parseFloat` given as a callback is the arrow calling it with
+  // the element alone, as `xs.map(String)` converts each element in JavaScript. `parseInt` would
+  // take the index as its radix there, and `Boolean` tests truthiness, so both are refused.
+  /** @throws {CompileError} */
+  private conversionArrow(this: Mut<this>, callback: Ref<Extract<Expr, { kind: "ident" }>>): Expr | undefined {
+    const name = callback.name;
+    if (name !== "String" && name !== "Number" && name !== "parseFloat" && name !== "parseInt" && name !== "Boolean") return undefined;
+    if (this.ctx.classes().has(name) || this.ctx.byName().has(name) || this.ctx.byName().has(`const ${name}`) || this.ctx.enums().has(name)) return undefined;
+    if (name === "Boolean") throw new CompileError("E0506", "'Boolean' as a callback tests truthiness, which Fish doesn't have; write the test, as in 'x => x !== null' or 's => s !== \"\"'", callback.start, callback.end);
+    if (name === "parseInt") throw new CompileError("E0506", "'parseInt' as a callback is passed the index as its radix, as in JavaScript; write '(s) => parseInt(s)'", callback.start, callback.end);
+    const made = respanExpr(parseExpression(`(x) => ${name}(x)`, this.ctx.tables().ids), callback);
+    const arrow = this.ctx.tables().rewrites.replace(callback, made);
+    this.ctx.tables().madeArrows.addId(arrow.id);
+    return arrow;
   }
 
   // `f<T>` as a value: an arrow taking f's parameters with its type arguments put in, calling
@@ -131,6 +149,18 @@ export class Interop<C extends Context> {
     return this.callingArrow(e.id, { start: e.start, end: e.end }, written, [written], fId, callee);
   }
 
+  // A class named as a value, `Dog`, becomes `(name) => new Dog(name)`, its parameters and their
+  // types its constructor's, capturing nothing: a closure of its own type, so a function taking
+  // a constructor type is instantiated per class passed.
+  /** @throws {CompileError} */
+  classValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "ident" }>>, classId: ClassId): Expr | undefined {
+    const abstract = this.ctx.view().arenas.classOf(classId).node.abstract === true;
+    const ctor = this.ctx.view().arenas.classOf(classId).constructor;
+    if (abstract) throw new CompileError("E0701", `'${e.name}' is an abstract class, which can't be constructed, so it can't be used as a value`, e.start, e.end);
+    const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: e.name, start: e.start, end: e.end };
+    return this.callingArrow(e.id, { start: e.start, end: e.end }, e.name, [e.name], ctor, callee, true);
+  }
+
   // A method named as a value, `c.get` or `this.handle`, is the closure calling it on that
   // receiver, which it borrows as any closure does. The receiver is `this` or a variable, so the
   // closure reads the same one each time.
@@ -169,7 +199,7 @@ export class Interop<C extends Context> {
   // `id` at `e`; `written` is how the function is named in messages, and `avoid` the names its
   // parameters can't take.
   /** @throws {CompileError} */
-  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr): Expr | undefined {
+  private callingArrow(this: Mut<this>, id: usize, e: Span, written: string, avoid: Ref<string[]>, fId: BodyId, callee: Expr, construct = false): Expr | undefined {
     const f = this.ctx.view().arenas.bodyOf(fId);
     if (f.foreign === true) throw unsupported(f.rust !== undefined ? "unsupported.rustFunctionsAsValues" : "unsupported.cFunctionsAsValues", e);
     // A package's function Fish couldn't type is refused where it is used as a value too.
@@ -178,9 +208,10 @@ export class Interop<C extends Context> {
       if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
       throw refused;
     }
-    if (f.throws !== undefined) throw unsupported("unsupported.functionsThrowUsedValues", e);
+    const noun = construct ? "classes" : "functions";
+    if (f.throws !== undefined) throw unsupported(`unsupported.${noun}ThrowUsedValues`, e);
     for (const p of f.params) {
-      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? "unsupported.functionsWithComptimeParametersAsValues" : p.rest ? "unsupported.functionsWithRestParametersAsValues" : "unsupported.functionsWithDefaultsAsValues", e);
+      if (this.ctx.view().defaulted.has(p) || p.comptime || p.rest) throw unsupported(p.comptime ? `unsupported.${noun}WithComptimeParametersAsValues` : p.rest ? `unsupported.${noun}WithRestParametersAsValues` : `unsupported.${noun}WithDefaultsAsValues`, e);
     }
     // Typed where it is declared, so a type name means what it means there.
     // A function it takes is a stored callable, as a function type's parameters are.
@@ -191,7 +222,7 @@ export class Interop<C extends Context> {
       const fn = bound !== undefined ? bound : t;
       const r = recOf(this.typing(), fn);
       const stored = r?.kind === "function" && r.generic === undefined ? this.ctx.tables().typing.stored(fn as FunctionType) : t;
-      if (kindOf(this.typing(), stored) === "function" || kindOf(this.typing(), stored) === "closure" || boundFunction(this.typing(), stored) !== undefined) throw unsupported("unsupported.functionsTakingFunctionsUsedValues", e);
+      if (kindOf(this.typing(), stored) === "function" || kindOf(this.typing(), stored) === "closure" || boundFunction(this.typing(), stored) !== undefined) throw unsupported(`unsupported.${noun}TakingFunctionsUsedValues`, e);
       types.push(stored);
     }
     const at = { start: e.start, end: e.end };
@@ -219,10 +250,11 @@ export class Interop<C extends Context> {
     let args: Expr[] = [];
     for (const n of names) args.push({ id: nextId(this.ctx.tables().ids), kind: "ident", name: n, start: at.start, end: at.end });
     const callId = nextId(this.ctx.tables().ids);
-    const call: Expr = { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
+    const call: Expr = construct ? { id: callId, kind: "new", callee, typeArgs: [], args, start: at.start, end: at.end } : { id: callId, kind: "call", callee, typeArgs: [], args, optional: false, start: at.start, end: at.end };
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    if (construct) this.ctx.tables().constructArrows.addId(arrow.id);
     return arrow;
   }
 
@@ -2137,7 +2169,7 @@ export class Interop<C extends Context> {
     if (method !== "update" && !(method === "read" && which === "RwLock") && !trying) {
       throw catalogued("E0502", which === "RwLock" ? "expr.rwLockNoMethod" : "expr.lockNoMethod", [which, method], callee.start, callee.end);
     }
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingNamedMethods", callee, [which]);
+    if (this.receivers().linked(callee) && (sharing || counting)) throw unsupported("unsupported.optionalChainsCallingNamedMethods", callee, [which]);
     if (e.args.length !== 1) throw catalogued("E0506", "expr.lockCallbackArgs", [method], e.start, e.end);
     if (e.args[0]!.kind !== "arrow") throw unsupported("unsupported.callbacksByName", e.args[0]!, [method]);
     const of = this.typing().rec(t).of;
@@ -2231,6 +2263,40 @@ export class Interop<C extends Context> {
     return { type, what: name };
   }
 
+  // `select([a.receive(), b.receive(), signal])`: a race whose value is `{ index, value }`, the
+  // index the winner's position in the list. An AbortSignal there is waited on as a sleep with no
+  // end given that signal, so its abort throws its AbortError and it never wins.
+  /** @throws {CompileError} */
+  select(this: Mut<this>, e: Ref<Call>): { type: Type; what: string } {
+    const name = "'select'";
+    if (!this.ctx.view().awaitedNow.has(e)) throw new CompileError("E0305", `${name} is awaited where it is called, as in 'await select([a.receive(), b.receive()])'`, e.start, e.end);
+    const list: Ref<Expr> | undefined = e.args.length === 1 ? e.args[0]! : undefined;
+    if (list === undefined || list.kind !== "array") throw new CompileError("E0305", `${name} takes a list of Promises written in place, as in 'select([a.receive(), b.receive(), signal])'`, e.start, e.end);
+    const signal = this.ctx.tables().typing.blockType("AbortSignal");
+    let futures: (FutureType | HandleType | DynType)[] = [];
+    let signals: boolean[] = [];
+    for (const x of list.elements) {
+      if (x === undefined || x.kind === "spread") throw new CompileError("E0305", `${name} takes each Promise written in the list`, list.start, list.end);
+      const t = this.ctx.value(x);
+      const r = recOf(this.typing(), t);
+      if (t === signal || (r !== undefined && r.kind === "ref" && r.to === signal)) {
+        const lent = this.ctx.tables().typing.refType(signal, false);
+        const wrong = `${name} takes an 'AbortSignal' to stop waiting early, not '${this.typing().show(t)}'`;
+        this.ctx.coerce(x, t, lent, wrong);
+        const abort = this.abortError();
+        futures.push(this.ctx.tables().typing.leafFuture("sleep", "void", abort, true));
+        signals.push(true);
+        continue;
+      }
+      futures.push(this.futureIn(x, t, name));
+      signals.push(false);
+    }
+    if (!signals.includes(false)) throw new CompileError("E0305", `${name} needs a Promise to wait for besides an AbortSignal`, list.start, list.end);
+    const type = this.ctx.tables().typing.combinedFuture({ kind: "select", futures, signals, at: { start: e.start, end: e.end } });
+    this.ctx.tables().combinedCalls.addId(e.id);
+    return { type, what: name };
+  }
+
   // One Promise written in the list `Promise.all` and the others take.
   /** @throws {CompileError} */
   private combinedPart(this: Mut<this>, x: Ref<Expr>, kind: Combiner): FutureType | HandleType | DynType {
@@ -2238,13 +2304,25 @@ export class Interop<C extends Context> {
     if (x.kind === "call" && x.callee.kind === "member" && x.callee.object.kind === "ident" && x.callee.object.name === "Promise" && COMBINERS.includes(x.callee.name) && (this.ctx.lookup("Promise", undefined) === undefined) && !this.ctx.classes().has("Promise")) {
       throw catalogued("E0305", "expr.combinerNested", [x.callee.name], x.start, x.end);
     }
-    let t = this.ctx.value(x);
+    const t = this.ctx.value(x);
+    return this.futureIn(x, t, `'Promise.${kind}'`, kind);
+  }
+
+  // The future a list's Promise of type `given` is; `kind` names the combiner it is in, if any.
+  /** @throws {CompileError} */
+  private futureIn(this: Mut<this>, x: Ref<Expr>, given: Type, name: string, kind: Combiner | undefined = undefined): FutureType | HandleType | DynType {
+    let t = given;
     const p = recOf(this.typing(), t);
     if (p !== undefined && p.kind === "param" && p.concrete !== undefined) t = p.concrete;
     const r = recOf(this.typing(), t);
     if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined && isDyn(this.typing(), t)) return t;
     if (isFutureOrHandle(this.typing(), t)) return t;
-    throw catalogued("E0305", "expr.combinerPromises", [`${kind}`, this.typing().show(t)], x.start, x.end);
+    // A `Promise<T>` parameter at its definition gives what its bound describes, as a boxed
+    // future would; each instance takes its concrete future above.
+    const bound = r !== undefined && r.kind === "param" ? r.bound : r !== undefined && r.kind === "interface" ? t : undefined;
+    if (bound !== undefined && kindOf(this.typing(), bound) === "interface" && this.typing().promiseElement(bound) !== undefined) return this.ctx.tables().typing.dynType(bound as InterfaceType);
+    if (kind !== undefined) throw catalogued("E0305", "expr.combinerPromises", [`${kind}`, this.typing().show(t)], x.start, x.end);
+    throw new CompileError("E0305", `${name} takes Promises, like an async function's call, not '${this.typing().show(t)}'`, x.start, x.end);
   }
 
   // The prelude's `AggregateError<E>` for errors of type `E`.
@@ -2301,7 +2379,8 @@ export class Interop<C extends Context> {
     if (!async && callee.name === "throw") return this.generatorThrow(e, callee, generator, yields);
     if (callee.name !== "next") throw catalogued("E0502", "expr.generatorNoMethod", [callee.name, didYouMean(callee.name, async ? ["next"] : ["next", "return", "throw", ...helpers])], callee.start, callee.end);
     if (async && !this.ctx.view().awaitedNow.has(e)) throw catalogued("E0305", "expr.asyncNextAwaited", [], e.start, e.end);
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethods", callee);
+    if (this.receivers().linked(callee) && async) throw unsupported("unsupported.optionalChainsCallingAsyncGeneratorNext", callee);
+    if (this.receivers().linkedRef(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethodsThroughRef", callee);
     const sends = this.typing().generatorSends(generator);
     if (e.args.length > 0 && async) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e.args[0]!);
     if (e.args.length > 0 && sends === undefined) throw catalogued("E0606", "expr.generatorTakesNothing", [this.typing().show(yields)], e.args[0]!.start, e.args[0]!.end);
@@ -2507,6 +2586,10 @@ export class Interop<C extends Context> {
     // A field holding it is read as any field is.
     if (!this.ctx.held().types.has(callee)) this.ctx.value(callee);
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.storedFunctionTypeArgs", [], e.start, e.end);
+    if (this.typing().rec(fn).rest === true) {
+      const packed = this.expecting().packRestOf(e, this.typing().rec(fn).params.length);
+      if (packed !== undefined && packed.kind === "call") return this.callableCall(packed, packed.callee, t);
+    }
     if (e.args.length !== this.typing().rec(fn).params.length) throw catalogued("E0501", this.typing().rec(fn).params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${this.typing().rec(fn).params.length}`, `${e.args.length}`], e.start, e.end);
     for (let i: usize = 0; i < e.args.length; i++) {
       const want = this.typing().rec(fn).params[i]!;

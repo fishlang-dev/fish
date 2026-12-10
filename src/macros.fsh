@@ -133,6 +133,108 @@ export function expandMacros(compilation: Mut<Compilation>, loaded: Mut<Loaded>,
   }
 }
 
+// Runs the project's `lint function`s over each of its top-level declarations, once its macros
+// are expanded, and gives what they find as warnings at the spans they name, each under its lint's
+// name, which `// fish-ignore-next-line` and `@allow` take as they take a warning's. A project's
+// lints are those its own files declare; they read its own files, never a dependency's or std's,
+// and nothing a macro made, which its author can't change.
+/** @throws {CompileError | Error} */
+export function runLints(compilation: Mut<Compilation>, loaded: Mut<Loaded>, library: boolean, checkLints: MacroCheck): CompileError[] {
+  const own = loaded.modules.length > 0 ? loaded.modules[0]!.pkg : undefined;
+  const ours = (m: Ref<Module>) => m.pkg === own && !m.path.startsWith("std:");
+  // The lints, by where each is written in the project's files.
+  let starts = new Set<usize>();
+  for (const m of loaded.modules) {
+    if (!ours(m)) continue;
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (d.kind === "function" && d.lint === true) starts.add(d.start);
+    }
+  }
+  let found: CompileError[] = [];
+  if (starts.size === 0) return found;
+  const none: Site[] = [];
+  let { loaded: copy } = copied(compilation.ids, loaded, none);
+  const program = flatten(compilation, copy, library, true);
+  let lints = new Map<string, Func>();
+  for (const s of program) {
+    const d = declOf(s);
+    if (d.kind === "function" && d.lint === true && starts.has(d.start)) lints.set(d.name, cloneFunc(d));
+  }
+  const empty = new Set<usize>();
+  const made = checkLints(macroCompilation(compilation), macroProgram(program, lints, empty, []));
+  compilation.ids.last = made.tables.ids.last;
+  compilation.counts = { enums: made.tables.counts.enums, expansions: made.tables.counts.expansions, constants: made.tables.counts.constants, checks: made.tables.counts.checks };
+  let host = new MacroHost(made);
+  let members = new Set<string>();
+  let files = new Map<usize, Set<string>>();
+  for (let i: usize = 0; i < loaded.modules.length; i++) {
+    const m: Ref<Module> = loaded.modules[i]!;
+    files.set(i, namesIn(m));
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (d.kind === "enum") for (const x of d.members) members.add(x.name);
+    }
+  }
+  let hygiene: Hygiene = { declared: new Map(), namesIn: files, pins: new Set(), members, suffix: `@m${compilation.counts.expansions++}`, made: new Set(), declarations: new Map<string, Stmt>() };
+  host.tables.hygienes.push(hygiene);
+  try {
+    for (const lint of lints.values()) lintAll(host, lint, loaded, compilation, ours, found);
+  } finally {
+    host.tables.hygienes.pop();
+  }
+  return found;
+}
+
+// Runs one lint over every declaration of the project's files, adding what it finds to `found`.
+/** @throws {CompileError | Error} */
+function lintAll(host: Mut<MacroHost>, lint: Ref<Func>, loaded: Ref<Loaded>, compilation: Ref<Compilation>, ours: (m: Ref<Module>) => boolean, found: Mut<CompileError[]>) {
+  const id = macroInstance(host, lint);
+  if (id === undefined) throw new CompileError("E1103", "a lint's parameter can't be an object type or an interface, which makes it generic; use 'Ast' or 'AstStmt'", lint.start, lint.end);
+  const returns = host.tables.arenas.instanceOf(id).returns;
+  if (typeof returns === "string" || host.tables.typing.kindOf(returns) === "literal") throw new CompileError("E1103", `a lint gives what it finds, as an 'AstLint[]', not '${host.tables.typing.show(returns)}'`, lint.start, lint.end);
+  const input = localType(host, id, lint.params[0]!);
+  const name = written(lint.name);
+  for (const m of loaded.modules) {
+    if (!ours(m)) continue;
+    for (const s of m.statements) {
+      const d = declOf(s);
+      if (!TOP_LEVEL.has(d.kind) || compilation.generated.has(d) || (d.kind === "function" && d.macro)) continue;
+      const value = inputValue(host.tables, cloneStmt(d), input, lint.params[0]!);
+      const result = comptimeCall(host, id, [value], { start: d.start, end: d.end });
+      for (const v of givenValues(result)) found.push(linted(v, name, d));
+    }
+  }
+}
+
+// A warning for one thing a lint found: its message, at the node it names, or at the declaration
+// it read when that node is one the lint made, with no place in the source.
+/** @throws {Error} */
+function linted(v: Ref<Value>, name: string, d: Ref<Stmt>): CompileError {
+  if (v !== null && typeof v === "object" && v.kind === "member") return linted(v.value, name, d);
+  if (v === null || typeof v !== "object" || v.kind !== "record") throw new Error("internal error: a lint gave something other than an AstLint");
+  const message = textIn(v.fields.get("message"));
+  const held = v.fields.get("at");
+  const at = nodeIn(held);
+  let start = d.start;
+  let end = d.end;
+  if (at !== null && typeof at === "object" && at.kind === "record") {
+    const from = at.fields.get("start");
+    const to = at.fields.get("end");
+    if (typeof from === "bigint" && typeof to === "bigint" && to > from) {
+      start = Number(from.toString())! as usize;
+      end = Number(to.toString())! as usize;
+    }
+  }
+  return new CompileError(name, message !== undefined ? message : "", start, end);
+}
+
+// The node a value holds, through an enum member.
+function nodeIn(v: Ref<Value | undefined>): Ref<Value | undefined> {
+  if (v !== null && typeof v === "object" && v.kind === "member") return nodeIn(v.value);
+  return v;
+}
+
 // The expansion takes the decorated statement's place, its statements in order.
 function placeExpansion(statements: Mut<Stmt[]>, at: i64, out: Stmt[]) {
   statements.splice(at, 1);
@@ -152,7 +254,7 @@ function builtinOnly(loaded: Ref<Loaded>, sites: Ref<Site[]>): boolean {
     if (m.path.startsWith("std:")) continue;
     for (const s of m.statements) {
       const d = declOf(s);
-      if (d.kind === "function" && d.macro) return false;
+      if (d.kind === "function" && d.macro && d.lint !== true) return false;
     }
   }
   for (const site of sites) {
@@ -226,12 +328,13 @@ class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary` or `@component.export` or
-// `.import`, which the compiler gives
+// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary`, `@component.export` or
+// `.import`, or one of `@json.rename`, `@json.skip` and `@json.default`, which the compiler gives
 // unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
   if (componentMark(d) !== undefined) return !macros.has("component");
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
+  if (jsonAttribute(callee) !== undefined) return true;
   return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
 }
 
@@ -247,6 +350,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
   if (callee.kind === "ident" && callee.name === "binary") return binaryField(compilation, d, exported, pending);
+  if (jsonAttribute(callee) !== undefined) return jsonField(compilation, d, exported, pending);
   const derivable = d.kind === "class" || d.kind === "enum";
   if (pending.where !== "own" || !derivable) throw catalogued("E1104", "macros.deriveTarget", [], at.start, at.end);
   if (at.kind !== "call" || at.args.length === 0) throw catalogued("E1104", "macros.deriveNames", [], at.start, at.end);
@@ -261,6 +365,7 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   for (const codec of ["Binary", "MessagePack", "Cbor"]) {
     if (d.kind === "enum" && names.includes(codec)) throw catalogued("E1104", "macros.deriveCodecEnum", [codec], at.start, at.end);
   }
+  if (d.kind === "enum" && names.includes("Ord")) throw new CompileError("E1104", "'derive(Ord)' applies to a class; an enum's members have no order to compare by", at.start, at.end);
   if (d.kind === "enum" && names.includes("Copy")) throw catalogued("E1104", "macros.deriveCopyEnum", [], at.start, at.end);
   if (d.kind === "enum" && names.includes("Default")) throw catalogued("E1104", "macros.deriveDefaultEnum", [], at.start, at.end);
   if (hashWithoutEq(d, names)) {
@@ -283,7 +388,8 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
       let added = codecMembers(compilation, d, f.derive, packedClass(d.name ?? "", d.members, f), at);
       while (added.length > 0) members.push(added.shift()!);
     }
-    if (eq && !hasEquals(d.members)) {
+    if (names.includes("Ord") && !hasMethod(d.members, "compare")) members.push(compareMethod(compilation, d, at));
+    if (eq && !hasMethod(d.members, "equals")) {
       const fields = fieldNames(d.members);
       const base = baseName(d.extends);
       if (base === "Map" || base === "Set") {
@@ -392,6 +498,76 @@ function binaryField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: bool
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
 }
 
+// Which of `json.rename`, `json.skip` and `json.default` a decorator's callee is, if any.
+function jsonAttribute(callee: Ref<Expr>): string | undefined {
+  if (callee.kind !== "member" || callee.object.kind !== "ident" || callee.object.name !== "json") return undefined;
+  return ["rename", "skip", "default"].includes(callee.name) ? callee.name : undefined;
+}
+
+// `@json.rename("key")`, `@json.skip` and `@json.default(value)` on a field of a class deriving
+// Json, kept among what the class derives as `json <attribute> <field> <argument>`, the key or the
+// default as JSON text, for the class's record to hold.
+/** @throws {CompileError} */
+function jsonField(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  const attribute = jsonAttribute(callee)!;
+  if (pending.where !== "member" || d.kind !== "class") throw new CompileError("E1104", `'@json.${attribute}' applies to a field of a class with '@derive(Json)'`, at.start, at.end);
+  const m: Ref<ClassMember> = d.members[pending.index]!;
+  const field = m.kind === "field" && typeof m.name === "string" && !m.modifiers.includes("static") && !m.name.startsWith("#") ? m.name : undefined;
+  if (field === undefined || !d.decorators.some((x) => derivesJson(x))) throw new CompileError("E1104", `'@json.${attribute}' applies to a field of a class with '@derive(Json)'`, at.start, at.end);
+  const count = at.kind === "call" ? at.args.length : 0;
+  let argument = "";
+  if (attribute === "skip") {
+    if (at.kind === "call") throw new CompileError("E1104", "'@json.skip' takes no arguments", at.start, at.end);
+  } else if (at.kind !== "call" || count !== 1) {
+    throw new CompileError("E1104", attribute === "rename" ? `'@json.rename' takes the field's JSON key as a string, as in '@json.rename("user_id")'` : "'@json.default' takes the value a missing field reads as, as in '@json.default(0)'", at.start, at.end);
+  } else if (attribute === "rename") {
+    const key: Ref<Expr> = at.args[0]!;
+    if (key.kind !== "string") throw new CompileError("E1104", `'@json.rename' takes the field's JSON key as a string, as in '@json.rename("user_id")'`, at.start, at.end);
+    argument = key.value;
+  } else {
+    argument = constantJson(at.args[0]!);
+  }
+  const taken = `json ${attribute} ${field} `;
+  if (d.derives !== undefined && d.derives.some((x) => x.startsWith(taken))) throw new CompileError("E1104", `'${field}' already has '@json.${attribute}'`, at.start, at.end);
+  let members: ClassMember[] = [];
+  for (let i: usize = 0; i < d.members.length; i++) members.push(i === pending.index ? withDecorators(d.members[i]!, withoutLast(d.members[i]!.decorators)) : cloneClassMember(d.members[i]!));
+  const decl: Stmt = { ...d, id: nextId(compilation.ids), members, derives: derivesWith(d.derives, [taken + argument]) };
+  if (!exported) return [decl];
+  const start = decl.start;
+  const end = decl.end;
+  return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// A constant `@json.default` value as JSON text: a number, string, boolean or null, or an array
+// of them.
+// ponytail: constants only, so the reader can read the default as it reads JSON; take any
+// expression when a missing field needs a computed value.
+/** @throws {CompileError} */
+function constantJson(e: Ref<Expr>): string {
+  if (e.kind === "int") return `${e.value}`;
+  if (e.kind === "float") return JSON.stringify(e.value);
+  if (e.kind === "string") return JSON.stringify(e.value);
+  if (e.kind === "bool") return e.value ? "true" : "false";
+  if (e.kind === "null") return "null";
+  if (e.kind === "unary" && e.op === "-" && (e.operand.kind === "int" || e.operand.kind === "float")) return `-${constantJson(e.operand)}`;
+  if (e.kind === "array") {
+    let parts: string[] = [];
+    for (const x of e.elements) {
+      if (x === undefined || x.kind === "spread") throw new CompileError("E1104", "'@json.default' takes a constant: a number, string, boolean or null, or an array of them", e.start, e.end);
+      parts.push(constantJson(x));
+    }
+    return `[${parts.join(",")}]`;
+  }
+  throw new CompileError("E1104", "'@json.default' takes a constant: a number, string, boolean or null, or an array of them", e.start, e.end);
+}
+
+// Whether a decorator is `@derive(...)` naming Json.
+function derivesJson(x: Ref<Expr>): boolean {
+  return x.kind === "call" && x.callee.kind === "ident" && x.callee.name === "derive" && x.args.some((a) => a.kind === "ident" && a.name === "Json");
+}
+
 // Whether a decorator is `@derive(...)` naming Binary.
 function derivesBinary(x: Ref<Expr>): boolean {
   return derivesNamed(x, "Binary");
@@ -421,7 +597,7 @@ function binaryMarks(derives: Ref<string[]>): Map<string, BinaryOptions> {
   return out;
 }
 
-const DERIVABLE = ["Eq", "Hash", "Json", "Binary", "MessagePack", "Cbor", "Copy", "Default"];
+const DERIVABLE = ["Eq", "Ord", "Hash", "Json", "Binary", "MessagePack", "Cbor", "Copy", "Default"];
 
 // The codec members a derive adds to class d from `source`, the class its generator wrote, spanned
 // at the decorator.
@@ -453,10 +629,27 @@ function withoutLast(list: Ref<Expr[] | undefined>): Expr[] {
   return list === undefined ? [] : list.slice(0, -1);
 }
 
-// Whether a class has its own `equals` method.
-function hasEquals(members: Ref<ClassMember[]>): boolean {
-  for (const m of members) if (m.kind === "method" && memberName(m) === "equals" && !m.modifiers.includes("static")) return true;
+// Whether a class has its own instance method `name`.
+function hasMethod(members: Ref<ClassMember[]>, name: string): boolean {
+  for (const m of members) if (m.kind === "method" && memberName(m) === name && !m.modifiers.includes("static")) return true;
   return false;
+}
+
+// `@derive(Ord)`'s `compare`, ordering by the base's `compare` and then each field in the order
+// the class declares them, negative when `this` comes first. `<` and `sort()` call it.
+/** @throws {CompileError | Error} */
+function compareMethod(compilation: Mut<Compilation>, d: Ref<Extract<Stmt, { kind: "class" }>>, at: Ref<Expr>): ClassMember {
+  const base = baseName(d.extends);
+  if (base === "Map" || base === "Set") throw new CompileError("E1104", `'derive(Ord)' can't order a class extending '${base === "Map" ? "Map" : "Set"}', which has no order; write the class's 'compare'`, at.start, at.end);
+  let body = d.extends !== undefined ? "const base = super.compare(other); if (base !== 0) return base; " : "";
+  for (const f of fieldNames(d.members)) body += `if (this.${f} < other.${f}) return -1; if (other.${f} < this.${f}) return 1; `;
+  let made = parse(`class X { compare(other: Ref<this>): i64 { ${body}return 0; } }`, compilation.ids);
+  let made0 = made.shift();
+  if (made0 === undefined || made0.kind !== "class") throw new Error("internal error: the derived 'compare' didn't parse as a class");
+  const method = respanClassMember(made0.members.shift()!, { start: at.start, end: at.end });
+  markGenerated(compilation.generated, { of: "classMember", node: method });
+  compilation.upcasts.add(`${at.start}:${at.end}`);
+  return method;
 }
 
 // Whether a class has its own static `default`, which `T.default()` calls in its place.
@@ -782,7 +975,7 @@ function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
   let found = new Map<string, Func>();
   for (const s of program) {
     const d = declOf(s);
-    if (d.kind === "function" && d.macro) found.set(d.name, cloneFunc(d));
+    if (d.kind === "function" && d.macro && d.lint !== true) found.set(d.name, cloneFunc(d));
   }
   return found;
 }

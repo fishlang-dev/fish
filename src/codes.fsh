@@ -896,11 +896,12 @@ In TypeScript, the form is valid.
 
 To fix it, rewrite it with what the message suggests. Running 'fishc survey' over a TypeScript project lists the forms it uses that Fish doesn't support yet.`,
       example: `function main() {
-  debugger;
-  console.log(1);
+  const last = (1, 2);
+  console.log(last);
 }`,
       fixed: `function main() {
-  console.log(1);
+  const last = 2;
+  console.log(last);
 }`,
     },
   },
@@ -937,6 +938,7 @@ To fix it, write it the way the message says: 'let' or 'const' for 'var', a new 
   E0910: { title: "a dependency using a capability it doesn't state or isn't granted" },
   E0911: { title: "an import of data Fish can't embed: JSON that isn't valid, text that isn't UTF-8, a name from an embedded file, an OpenAPI document it can't read, or another type" },
   E0912: { title: "a use of another package's unstable API whose feature isn't enabled" },
+  E0913: { title: "an import of 'build:' with no build script, or a build script that failed" },
 
   E1001: { title: "an operation that needs 'unsafe'" },
   E1002: { title: "invalid C function declaration" },

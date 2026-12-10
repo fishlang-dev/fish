@@ -60,6 +60,8 @@ function codesGiven(): Site[] {
       const first: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[0] : undefined;
       // A comptime note is a CompileError for its rendering only, with no code to explain.
       if (first !== undefined && first.kind === "ident" && first.name === "NOTE") return;
+      // A project's lint function names its warnings, so its code is the lint's name.
+      if (f === "macros.fsh" && first !== undefined && first.kind === "ident" && first.name === "name") return;
       found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(first) });
     });
   }

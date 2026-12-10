@@ -12,7 +12,7 @@ import { unsupported } from "./unsupported.fsh";
 import { unknownKey } from "./keys.fsh";
 import { holdsNull } from "./defaults.fsh";
 import type { Local } from "./arenas.fsh";
-import { holdsArgument, unionField } from "./unions.fsh";
+import { holdsArgument, literalShape, unionField } from "./unions.fsh";
 import { nextId, NodeMap } from "./nodes.fsh";
 import { cloneExpr, cloneJsName, cloneTypeNode } from "./rebuild.fsh";
 import { typedNamed } from "./typing.fsh";
@@ -241,8 +241,14 @@ export class Operations<C extends Context> {
       const made = this.interop().functionValue(e, bodyId);
       return made !== undefined ? this.ctx.typeOf(made) : this.ctx.typeOf(e);
     }
+    // A class named as a value is the closure constructing it.
+    const classId = this.ctx.classes().get(e.name);
+    if (classId !== undefined) {
+      const made = this.interop().classValue(e, classId);
+      return made !== undefined ? this.ctx.typeOf(made) : this.ctx.typeOf(e);
+    }
     if (this.ctx.byName().has(e.name)) throw catalogued("E0401", "expr.functionValue", [], e.start, e.end);
-    if (this.ctx.classes().has(e.name)) throw catalogued("E0401", "expr.classValue", [], e.start, e.end);
+    if (this.ctx.classNames(e.start).includes(e.name)) throw catalogued("E0401", "expr.classValue", [], e.start, e.end);
     if (this.ctx.enums().has(e.name)) throw catalogued("E0401", "expr.enumValue", [], e.start, e.end);
     throw catalogued("E0401", "expr.cannotFindName", [e.name, didYouMean(e.name, this.ctx.names(e.start))], e.start, e.end);
   }
@@ -337,6 +343,7 @@ export class Operations<C extends Context> {
       const lowered = this.ctx.tables().typing.lower(object);
       return this.library().regexMember(e, rx, lowered !== rx);
     }
+    if (orKind === "union" && !this.receivers().linked(e) && this.expecting().jsonValue(through)) return this.library().jsonField(e);
     const shared = orKind === "union" ? unionField(this.ctx.tables().typing, object as UnionType, e.name, e) : undefined;
     if (shared !== undefined) {
       this.loadThrough(e, object, through);
@@ -575,6 +582,16 @@ export class Operations<C extends Context> {
     return widened;
   }
 
+  // Whether `e` sets a plain array's `length`, which drops the elements past it.
+  private shrinking(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): boolean {
+    const place = this.expecting().bare(e.target);
+    if (place.kind !== "member" || place.name !== "length" || place.optional) return false;
+    const holder = this.ctx.held().types.get(place.object);
+    if (holder === undefined) return false;
+    const array = isRefType(this.typing(), holder) ? this.typing().rec(holder).to : holder;
+    return isArray(this.typing(), array) && this.ctx.tables().typing.typedName(array) === undefined;
+  }
+
   /** @throws {CompileError} */
   assignValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "assign" }>>): Type {
     if (this.expecting().staticWrite(e)) throw catalogued("E0705", "expr.staticSetterStatement", [], e.start, e.end);
@@ -588,6 +605,13 @@ export class Operations<C extends Context> {
       if (this.ctx.exprsState.statementAssign !== e.id) throw catalogued("E0801", "expr.dictionaryWriteStatement", [], e.start, e.end);
       const made = this.receivers().dictCall(e, entry.object, "set", [entry.key, cloneExpr(e.value)]);
       return this.ctx.typeOf(made);
+    }
+    if (op === "=" && this.shrinking(e)) {
+      if (this.ctx.exprsState.statementAssign !== e.id) throw new CompileError("E0801", "setting an array's 'length' gives no value to use, so write it as a statement of its own", e.start, e.end);
+      const place = this.expecting().bare(e.target) as Extract<Expr, { kind: "member" }>;
+      const call = this.builtins().typedCall("array truncate", [cloneExpr(place.object), cloneExpr(e.value)], { start: e.start, end: e.end });
+      const made = this.expecting().become(e, call);
+      return this.receivers().callMade(made).type;
     }
     const target = this.coercion().assignable(e.target, op !== "=");
     const place = this.expecting().bare(e.target);
@@ -782,10 +806,40 @@ export class Operations<C extends Context> {
       return to;
     }
     const fallback = this.ctx.value(e.right);
-    // An Option of a reference takes a place to lend as its fallback.
-    const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
+    // An Option of a reference takes a place to lend as its fallback, and an array or object
+    // literal, `[]` among them, takes the shape of what the Option holds.
+    const to = this.ctx.tables().typing.fits(fallback, inner) || this.adaptable(e.right, inner) || this.shapeable(e.right, inner) || (isRefType(this.typing(), inner) && this.ctx.tables().typing.fits(fallback, this.typing().rec(inner).to)) ? inner : option;
+    // A fallback of another type makes the union of the two, as TypeScript types it. A default
+    // a destructuring assignment adds meets its target's type, so it must fit what the Option holds.
+    // One that converts to the Option, as an empty array or a place an Option of a reference
+    // lends does, stays the Option.
+    if (to === option && !unknown && !this.ctx.view().unusedDefaults.has(e) && !this.ctx.tables().typing.fits(fallback, option)) {
+      try {
+        this.ctx.coerceAs(e.right, fallback, to, "expr.optionHoldsNotAssignable", [this.typing().show(option)]);
+        return to;
+      } catch (err) {
+        if (!(err instanceof CompileError)) throw err;
+      }
+      const widened = this.orEither(e, inner, fallback);
+      if (widened !== undefined) return widened;
+    }
     this.ctx.coerceAs(e.right, fallback, to, "expr.optionHoldsNotAssignable", [this.typing().show(option)]);
     return to;
+  }
+
+  // The union of what an Option holds, read through a reference, and a fallback of another type;
+  // undefined for a side no union holds, which keeps the fallback's error.
+  /** @throws {CompileError} */
+  private orEither(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, inner: Type, fallback: Type): Type | undefined {
+    const present = isRefType(this.typing(), inner) ? this.typing().rec(inner).to : inner;
+    const given = this.coercion().loaded(e.right, fallback);
+    for (const t of [present, given]) {
+      const kind = this.ctx.tables().typing.kindOf(t);
+      if (t === "void" || kind === "closure" || kind === "interface" || kind === "param" || kind === "generator") return undefined;
+    }
+    const union = this.ctx.tables().typing.unionType([present, given]);
+    this.ctx.coerceAs(e.right, given, union, "expr.typeNotAssignable", []);
+    return union;
   }
 
   // Whether an expression of only literals could take this number type.
@@ -796,6 +850,15 @@ export class Operations<C extends Context> {
 
   private adaptableNow(this: Mut<this>, e: Ref<Expr>, to: Type): boolean {
     return isNumeric(to) && this.ctx.literalOnly(e, isFloat(to));
+  }
+
+  // Whether a literal takes the shape of this type, as `[]` does any array's.
+  private shapeable(this: Mut<this>, given: Ref<Expr>, to: Type): boolean {
+    const checking = this.ctx.checking();
+    const tb = this.ctx.tables();
+    const now = tb.rewrites.rewritten(given);
+    const types = tb.arenas.instanceOf(checking).types;
+    return now !== undefined ? literalShape(tb.typing, now, to, types) !== undefined : literalShape(tb.typing, given, to, types) !== undefined;
   }
 
   // `v === null` and `v === undefined` test a JsValue for JS's two empty values, which Fish's one

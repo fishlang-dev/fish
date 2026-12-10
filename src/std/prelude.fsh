@@ -173,6 +173,12 @@ function __arrayRange(n: i64): i64[] {
   for (let i = 0; i < n; i++) out.push(i);
   return out;
 }
+// 'xs.length = n' drops the elements past n. A longer length would leave holes, which a Fish
+// array has no value for, so growing one panics, as a negative length throws in JavaScript.
+function __arrayTruncate<T>(xs: Mut<T[]>, n: i64): void {
+  assert(n >= 0 && n <= (xs.length as i64), "RangeError: an array's length can only shrink, and " + String(n) + " is not between 0 and its length " + String(xs.length));
+  xs.splice(n);
+}
 function __arrayFilled<T>(n: i64, x: T): T[] {
   let out: T[] = [];
   if (n === 0) return out;

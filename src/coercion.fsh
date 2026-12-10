@@ -784,6 +784,10 @@ export class Coercion<C extends Context> {
     if (target.kind === "ident" && this.ctx.lookup(target.name, undefined) === undefined && this.ctx.tables().cGlobals.has(target.name)) return this.ctx.cGlobal(target, true);
     if ((target.kind === "member" || target.kind === "index") && target.object.kind === "ident") this.ctx.exprsState.objects.add(target.object.id);
     const setter = target.kind === "member" ? this.accessor(target) : undefined;
+    const over = target.kind === "member" ? this.ctx.held().types.get(target.object) : undefined;
+    if (target.kind === "member" && over !== undefined && this.expecting().jsonValue(over)) {
+      throw new CompileError("E0502", `a 'Json' value's properties are read, not written; narrow it with 'instanceof Map' and call 'set', as in 'if (v instanceof Map) v.set("${target.name}", x)'`, target.start, target.end);
+    }
     const checking = this.ctx.checking();
     const tb = this.ctx.tables();
     intoMember(tb.typing, target, tb.arenas.instanceOf(checking).types);
@@ -1267,6 +1271,19 @@ export class Coercion<C extends Context> {
   newValue(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>): Type {
     const spread = this.builtins().spreadTuples(e);
     if (spread !== undefined) return this.ctx.typeOf(spread);
+    // `new ctor(...)` on a variable holding a class named as a value calls the closure
+    // constructing it.
+    const local = e.callee.kind === "ident" ? this.ctx.lookup(e.callee.name, undefined) : undefined;
+    const held = local !== undefined ? this.ctx.view().arenas.localOf(local).type : undefined;
+    if (held !== undefined && this.typing().constructs(held)) {
+      if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${e.callee.kind === "ident" ? e.callee.name : ""}' constructs one class, so it takes no type arguments`, e.start, e.end);
+      let args: Expr[] = [];
+      if (e.args !== undefined) for (const a of e.args) args.push(cloneExpr(a));
+      const tables = this.ctx.tables();
+      const call = tables.rewrites.replace(e, { id: e.id, kind: "call", callee: cloneExpr(e.callee), typeArgs: [], args, optional: false, start: e.start, end: e.end });
+      this.ctx.tables().constructCalls.addId(call.id);
+      return this.ctx.typeOf(call);
+    }
     return this.newList(e);
   }
 
@@ -1426,7 +1443,11 @@ export class Coercion<C extends Context> {
       throw catalogued("E0502", "expr.noProperty", [shownName(callee.name), this.typing().show(t), didYouMean(callee.name, this.receivers().memberNames(t))], callee.start, callee.end);
     }
     const m: Method = { ...this.typing().rec(this.typing().rec(t).of).methods[index as usize]! };
-    if (this.receivers().linked(callee)) throw unsupported("unsupported.optionalChainsCallingMethodsThroughDyn", callee);
+    if (this.receivers().linked(callee)) {
+      if (m.owned === true) throw unsupported("unsupported.optionalChainsCallingMethodsTakingDynOver", callee);
+      if (this.typing().promiseElement(m.returns) !== undefined) throw unsupported("unsupported.optionalChainsCallingAsyncMethodsThroughDyn", callee);
+      if (this.receivers().linkedRef(callee)) throw unsupported("unsupported.optionalChainsCallingMethodsThroughDynReference", callee);
+    }
     this.receivers().omittableCall(e, callee, m, this.typing().rec(this.typing().rec(t).of).name);
     if (m.generic !== undefined) throw catalogued("E0211", "expr.dynCallGeneric", [m.name, this.typing().rec(this.typing().rec(t).of).name], callee.start, callee.end);
     const async = this.typing().promiseElement(m.returns);
@@ -1436,6 +1457,10 @@ export class Coercion<C extends Context> {
       throw catalogued("E0115", "expr.dynCallInterface", [m.name, mr.name, this.typing().rec(this.typing().rec(t).of).name], callee.start, callee.end);
     }
     if (e.typeArgs.length > 0) throw catalogued("E0106", "expr.noTypeArgs", [m.name], e.start, e.end);
+    if (m.rest === true) {
+      const packed = this.expecting().packRestOf(e, m.params.length);
+      if (packed !== undefined && packed.kind === "call" && packed.callee.kind === "member") return this.dynCall(packed, packed.callee, t);
+    }
     if (e.args.length !== m.params.length) throw catalogued("E0501", m.params.length === 1 ? "expr.expectedOneArg" : "expr.expectedArgs", [`${m.params.length}`, `${e.args.length}`], e.start, e.end);
     // A reference it gives borrows the Dyn, unless the call frees the Dyn's block.
     if (this.typing().holdsRef(m.returns)) {

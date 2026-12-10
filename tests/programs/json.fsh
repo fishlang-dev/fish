@@ -636,12 +636,12 @@ function main() {
   }
 }
 // case: json_untyped_parse_own_json
-// error: property 'v' does not exist on type 'Json'
+// expect: 3 null
 type Json = { v: i64 };
 function main() {
   try {
     const x = JSON.parse("{\"v\": 3}");
-    console.log(x.v);
+    console.log(JSON.stringify(x.v), JSON.stringify(x.w));
   } catch (e) {}
 }
 // case: json_instanceof_primitive
@@ -845,6 +845,123 @@ function main() {
   }
   try {
     console.log(JSON.parse<u128>("-1"));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_field_attributes
+// expect: {"user_id":7,"name":"ann","age":30,"roles":["admin"]}
+// expect: 9 bo true 18 1 guest off
+@derive(Json)
+class User {
+  @json.rename("user_id") id: i64 = 0;
+  name: string = "";
+  @json.skip cache: string | null = null;
+  @json.default(18) age: i64 = 0;
+  @json.default(["guest"]) roles: string[] = [];
+  @json.skip
+  @json.default("off")
+  mode: string = "on";
+}
+function main(): void throws JsonError {
+  let u = new User();
+  u.id = 7;
+  u.name = "ann";
+  u.cache = "x";
+  u.age = 30;
+  u.roles = ["admin"];
+  console.log(JSON.stringify(u));
+  const back = JSON.parse<User>(`{"user_id":9,"name":"bo","cache":"ignored","mode":"read"}`);
+  console.log(back.id, back.name, back.cache === null, back.age, back.roles.length, back.roles[0], back.mode);
+}
+// case: json_rename_missing
+// expect: missing field 'user_id' at $
+@derive(Json)
+class P { @json.rename("user_id") id: i64 = 0; }
+function main() {
+  try {
+    const p = JSON.parse<P>(`{"id":1}`);
+    console.log(p.id);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_skip_needs_default
+// error: 'n' is left out of JSON by '@json.skip', so reading one needs a value for it
+@derive(Json)
+class P { @json.skip n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_wrong_type
+// error: '@json.default("x")' doesn't fit the field 'n: i64'
+@derive(Json)
+class P { @json.default("x") n: i64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_default_not_constant
+// error: '@json.default' takes a constant: a number, string, boolean or null, or an array of them
+@derive(Json)
+class P { @json.default(Date.now()) n: f64 = 0; }
+function main() {
+  console.log(JSON.stringify(new P()));
+}
+// case: json_attribute_without_derive
+// error: '@json.rename' applies to a field of a class with '@derive(Json)'
+class P { @json.rename("m") n: i64 = 0; }
+function main() {
+  console.log(new P().n);
+}
+// case: json_path_reads
+// expect: "ann" 3 null null
+// expect: "x" true null
+// expect: {"name":"x"} 2
+// expect: "ann" 2
+function name(v: Ref<Json>): Json {
+  return v.user.name;
+}
+function main() {
+  try {
+    const v = JSON.parse("{\"user\": {\"name\": \"ann\", \"age\": 3}, \"items\": [{\"name\": \"x\"}], \"a/b\": 1, \"m~n\": 2}");
+    console.log(JSON.stringify(name(v)), JSON.stringify(v.user.age), JSON.stringify(v.user.missing.deeper), JSON.stringify(v.items.name));
+    console.log(JSON.stringify(v.at("/items/0/name")), JSON.stringify(v.at("/a~1b") === 1), JSON.stringify(v.at("/items/1")));
+    const first = v.at("/items/0");
+    console.log(JSON.stringify(first), JSON.stringify(v.at("/m~0n")));
+    const user = v.user;
+    console.log(JSON.stringify(user.name), JSON.stringify(user.at("/age") === 3 ? 2 : 0));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_edges
+// expect: null null null null null
+// expect: {"xs":[10,20]}
+function main() {
+  try {
+    const v = JSON.parse("{\"xs\": [10, 20]}");
+    console.log(JSON.stringify(v.at("/xs/01")), JSON.stringify(v.at("/xs/-")), JSON.stringify(v.at("/xs/-1")), JSON.stringify(v.at("/xs/2")), JSON.stringify(v.at("/xs/0/deeper")));
+    console.log(JSON.stringify(v.at("")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_pointer_without_slash
+// error: a JSON Pointer is empty or starts with '/', like '/items'
+function main() {
+  try {
+    const v = JSON.parse("{}");
+    console.log(JSON.stringify(v.at("items")));
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+// case: json_path_write
+// error: a 'Json' value's properties are read, not written
+function main() {
+  try {
+    let v = JSON.parse("{}");
+    v.a = 1;
   } catch (e) {
     console.log(e.message);
   }

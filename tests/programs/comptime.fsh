@@ -476,10 +476,29 @@ function main() { console.log(comptime grow()); }
 class C { v: i64 = 0; set x(comptime n: i64) { this.v = n; } }
 function main() { let c = new C(); c.x = 5; console.log(c.v); }
 // case: comptime_param_async
-// error: comptime parameters on async functions and generators are not supported yet
-// An async function's state can't hold a comptime parameter yet.
-async function g(comptime n: i64): Promise<i64> { return n; }
-async function main(): Promise<void> { const v = await g(1); console.log(v); }
+// expect: 1 20 hi!
+// An async function gets an instance per comptime value, which its future's frame holds.
+async function g(comptime n: i64, x: i64): Promise<i64> { await sleep(0); return n * x; }
+async function loud(comptime s: string): Promise<string> { return s + "!"; }
+async function main(): Promise<void> { const a = await g(1, 1); const b = await g(2, 10); console.log(a, b, await loud("hi")); }
+// case: comptime_param_async_arrow
+// expect: 6 9
+// An async arrow taking a comptime parameter is made per value at its direct calls.
+async function main(): Promise<void> {
+  const times = async (comptime n: i64, x: i64): Promise<i64> => n * x;
+  console.log(await times(2, 3), await times(3, 3));
+}
+// case: comptime_param_generator
+// expect: 0 1 2 | 0 1
+// A generator's comptime parameter is a constant in each instance, across every next().
+function* upTo(comptime n: i64, step: i64): Generator<i64> { for (let i = 0; i < n; i += step) yield i; }
+function main() {
+  let out = "";
+  for (const v of upTo(3, 1)) out = out + `${v} `;
+  out = out + "|";
+  for (const v of upTo(2, 1)) out = out + ` ${v}`;
+  console.log(out);
+}
 // case: comptime_param_check
 // error: this comptime code threw an error it didn't catch: IoError: repeat needs at least one
 // A comptime block in a function checks each value its comptime parameter is given.
@@ -491,11 +510,38 @@ function repeat(comptime n: i64, s: string): string {
 }
 function main() { console.log(repeat(0, "x")); }
 // case: comptime_param_closure
-// error: comptime parameters on closures are not supported yet
-// A closure's parameters are given at run time.
+// expect: 1 20 hi!
+// A closure taking a comptime parameter is made per value at its direct calls, and still
+// reads what it captures.
 function main() {
-  const f = (comptime n: i64) => n;
-  console.log(f(1));
+  const base = 10;
+  const f = (comptime n: i64) => n === 1 ? n : n * base;
+  const shout = (comptime s: string): string => s + "!";
+  console.log(f(1), f(2), shout("hi"));
+}
+// case: comptime_param_closure_comptime_read
+// expect: 300 400
+// Comptime code in a closure reads the closure's own comptime parameter.
+function main() {
+  const table = (comptime k: i64): i64 => comptime k * 100;
+  console.log(table(3), table(4));
+}
+// case: comptime_param_closure_value
+// error: functions with comptime parameters used as values are not supported yet
+// A closure with a comptime parameter has an instance per value, so no one function to pass.
+function apply(f: (n: i64) => i64): i64 { return f(1); }
+function main() { console.log(apply((comptime n: i64) => n)); }
+// case: comptime_param_nested_function
+// expect: ab ababab
+// A nested function taking a comptime parameter is made per value, as a top-level one is.
+function main() {
+  const s = "ab";
+  function repeat(comptime n: i64): string {
+    let out = "";
+    for (let i = 0; i < n; i++) out = out + s;
+    return out;
+  }
+  console.log(repeat(1), repeat(3));
 }
 // case: comptime_param_closure_arg
 // expect: 21 31
@@ -1182,4 +1228,79 @@ function main() {
 const AT_BUILD = "foo boo".replace("o", "0");
 function main() {
   console.log(AT_BUILD);
+}
+// case: comptime_folded_calls
+// mode: release
+// expect: 49 true héllo, héllo 2.5 -3
+// expect: 7 -3
+// A release build runs a pure call with literal arguments while compiling, with no `comptime`
+// written, and gives what the call would have.
+function square(n: i64): i64 { return n * n; }
+function even(n: i64): boolean { return n % 2 === 0; }
+function twice(s: string): string { return `${s}, ${s}`; }
+function half(x: f64): f64 { return x / 2.0; }
+function fib(n: i64): i64 { return n < 2 ? n : fib(n - 1) + fib(n - 2); }
+function main() {
+  const n = 3;
+  console.log(square(7), even(10), twice("héllo"), half(5.0), -n);
+  console.log(square(n) - 2, fib(4) - 6);
+}
+// case: comptime_folded_ir
+// mode: llvm
+// mode: release
+// ir-not: call i64 @"fsh.square"(i64 7)
+// ir: call i64 @"fsh.square"(i64 %
+// The literal call is folded; the one with a variable argument stays a call.
+function square(n: i64): i64 { return n * n; }
+function main() {
+  const args = process.argv.length as i64;
+  console.log(square(7), square(args));
+}
+// case: comptime_folded_dev_untouched
+// mode: llvm
+// ir: call i64 @"fsh.square"(i64 7)
+// A dev build folds nothing it wasn't asked to.
+function square(n: i64): i64 { return n * n; }
+function main() {
+  console.log(square(7));
+}
+// case: comptime_folded_panic
+// mode: release
+// panic: attempt to divide by zero
+// A call that would panic isn't folded: it still panics when it runs.
+function ratio(a: i64, b: i64): i64 { return a / b; }
+function main() {
+  console.log(ratio(1, 0));
+}
+// case: comptime_folded_wraps
+// mode: release
+// expect: -9223372036854775808
+// The interpreter refuses an overflow, so the call runs and wraps as a release build does.
+function next(n: i64): i64 { return n + 1; }
+function main() {
+  console.log(next(9223372036854775807));
+}
+// case: comptime_folded_io
+// mode: release
+// expect: hi
+// expect: 2
+// A call that does what comptime code can't, such as printing, runs at run time.
+function noisy(n: i64): i64 {
+  console.log("hi");
+  return n + 1;
+}
+function main() {
+  console.log(noisy(1));
+}
+// case: comptime_folded_budget
+// mode: release
+// expect: 1000000
+// A call that runs past the fold's step budget is left to run.
+function count(n: i64): i64 {
+  let s = 0;
+  for (let i = 0; i < n; i++) s += 1;
+  return s;
+}
+function main() {
+  console.log(count(1000000));
 }
