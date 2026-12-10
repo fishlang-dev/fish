@@ -97,6 +97,11 @@ brew install fishc
 
 `brew upgrade fishc` moves it to a new release, and `fishc upgrade` leaves a Homebrew install to it.
 
+A package can pin the release it builds with: `toolchain = "0.1.5"` under `[package]` in
+`fish.toml`. Any installed `fishc` run inside the package then runs that release in its place,
+downloading it under `~/.fishc` and checking its sha256 the first time, and leaving the global
+`fishc` link alone.
+
 In GitHub Actions, the `setup-fish` action in this repository installs a release and a clang 15 or
 newer and puts both on `PATH`, caching the download:
 

@@ -1874,6 +1874,7 @@ export const ENGLISH: Record<string, string> = {
   "manifest.sameCrate": "'{0}' and '{1}' are the same crate in Rust, which reads '-' as '_'; list it once",
   "manifest.string": "'{0}' is a string",
   "manifest.stringExample": "'{0}' is a string, as in {0} = \"...\"",
+  "manifest.toolchainForm": "'{0}' isn't a fishc version; pin one exact release, as in toolchain = \"0.1.5\"",
   "manifest.versionForm": "a version is MAJOR.MINOR.PATCH, as in \"0.1.0\", with an optional pre-release such as \"1.0.0-beta.1\"",
   "manifest.versionRange": "'{0}' isn't a version range; write one as package.json does, as in \"^1.2.0\" or \">=1.0.0 <2.0.0\"",
   "manifest.versionTooLarge": "a version's major, minor and patch are each at most 9007199254740991, as npm reads them",

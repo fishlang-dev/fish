@@ -110,31 +110,27 @@ function relink(link: string, target: string): void {
   renameSync(temp, link);
 }
 
-// Installs `version`, or the latest release, giving the lines to print.
+// FISHC_HOME, where releases are unpacked, else ~/.fishc.
+function fishcHome(): string {
+  const set = process.env.FISHC_HOME;
+  return set !== undefined && set !== "" ? set! : join(process.env.HOME ?? "", ".fishc");
+}
+
+// FISHC_RELEASES, else the project's GitHub releases.
+function releasesBase(): string {
+  const set = process.env.FISHC_RELEASES;
+  return (set !== undefined && set !== "" ? set! : RELEASES).replace(/\/+$/, "");
+}
+
+// Release `tag`'s archive `name` for `target` fetched from `base`, checked against its sha256 and
+// unpacked as `<home>/<name>`.
 /** @throws {Error | IoError} */
-export function upgrade(version: string | undefined): string[] {
-  const user = process.env.HOME ?? "";
-  const home = process.env.FISHC_HOME !== undefined && process.env.FISHC_HOME !== "" ? process.env.FISHC_HOME! : join(user, ".fishc");
-  const base = (process.env.FISHC_RELEASES !== undefined && process.env.FISHC_RELEASES !== "" ? process.env.FISHC_RELEASES! : RELEASES).replace(/\/+$/, "");
-  if (homebrewed(process.execPath)) throw new Error("this fishc was installed by Homebrew; upgrade it with: brew upgrade fishc");
-  const target = releaseTarget(process.arch, process.platform);
-  if (target === undefined) throw new Error(`fishc has no release for ${process.arch}-${process.platform}`);
-  if (version !== undefined && parseVersion(version!.replace(/^v/, "")) === undefined) throw new Error(`'${version!}' isn't a version; name one as in fishc upgrade 0.1.5`);
-  const tag = version !== undefined ? `v${version!.replace(/^v/, "")}` : latestTag(base);
-  const name = `fishc-${tag.slice(1)}-${target!}`;
+function unpack(base: string, tag: string, name: string, target: string, home: string): void {
   const dest = join(home, name);
-  const binary = join(dest, "bin", "fishc");
-  const link = linkPath(user);
-  if (existsSync(binary)) {
-    if (linkedTo(link) === binary) return [`fishc ${tag.slice(1)} is already installed, linked as ${link}`];
-    relink(link, binary);
-    return [`fishc ${tag.slice(1)} was already unpacked in ${dest}; linked it as ${link}`];
-  }
-  let lines = [`downloading fishc ${tag.slice(1)} for ${target!}`];
   const work = mkdtempSync(join(tmpdir(), "fishc-upgrade-"));
   try {
     const archive = join(work, `${name}.tar.gz`);
-    fetched(base, tag, `${name}.tar.gz`, archive, `there is no ${tag} build for ${target!}; the releases are at ${base}`);
+    fetched(base, tag, `${name}.tar.gz`, archive, `there is no ${tag} build for ${target}; the releases are at ${base}`);
     fetched(base, tag, `${name}.tar.gz.sha256`, `${archive}.sha256`, `${tag} has no sha256 for ${name}.tar.gz`);
     const want = readFileSync(`${archive}.sha256`, "utf8").trim().split(" ")[0]!;
     const got = createHash("sha256").update(readFileSync(archive)).digest("hex");
@@ -157,7 +153,47 @@ export function upgrade(version: string | undefined): string[] {
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
+}
+
+// Installs `version`, or the latest release, giving the lines to print.
+/** @throws {Error | IoError} */
+export function upgrade(version: string | undefined): string[] {
+  const user = process.env.HOME ?? "";
+  const home = fishcHome();
+  const base = releasesBase();
+  if (homebrewed(process.execPath)) throw new Error("this fishc was installed by Homebrew; upgrade it with: brew upgrade fishc");
+  const target = releaseTarget(process.arch, process.platform);
+  if (target === undefined) throw new Error(`fishc has no release for ${process.arch}-${process.platform}`);
+  if (version !== undefined && parseVersion(version!.replace(/^v/, "")) === undefined) throw new Error(`'${version!}' isn't a version; name one as in fishc upgrade 0.1.5`);
+  const tag = version !== undefined ? `v${version!.replace(/^v/, "")}` : latestTag(base);
+  const name = `fishc-${tag.slice(1)}-${target!}`;
+  const dest = join(home, name);
+  const binary = join(dest, "bin", "fishc");
+  const link = linkPath(user);
+  if (existsSync(binary)) {
+    if (linkedTo(link) === binary) return [`fishc ${tag.slice(1)} is already installed, linked as ${link}`];
+    relink(link, binary);
+    return [`fishc ${tag.slice(1)} was already unpacked in ${dest}; linked it as ${link}`];
+  }
+  let lines = [`downloading fishc ${tag.slice(1)} for ${target!}`];
+  unpack(base, tag, name, target!, home);
   relink(link, binary);
   lines.push(`installed ${dest}, linked as ${link}`);
   return lines;
+}
+
+// The fishc of release `version` for this machine, which a package's `toolchain` pins: unpacked
+// under FISHC_HOME as `fishc upgrade` unpacks one, fetched and checked the first time, with the
+// `fishc` link left where it is.
+/** @throws {Error | IoError} */
+export function toolchainBinary(version: string): string {
+  const target = releaseTarget(process.arch, process.platform);
+  if (target === undefined) throw new Error(`fishc has no release for ${process.arch}-${process.platform}`);
+  const tag = `v${version.replace(/^v/, "")}`;
+  const name = `fishc-${tag.slice(1)}-${target!}`;
+  const binary = join(fishcHome(), name, "bin", "fishc");
+  if (existsSync(binary)) return binary;
+  console.error(`fish.toml pins fishc ${tag.slice(1)}; downloading it for ${target!}`);
+  unpack(releasesBase(), tag, name, target!, fishcHome());
+  return binary;
 }
