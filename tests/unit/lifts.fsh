@@ -73,8 +73,10 @@ function refusals(): Refusals {
       )
         return;
       const given = keysIn(n.node.args.length > 1 ? n.node.args[1] : undefined);
-      if (given === undefined) wrong.push(`${site}: a key made elsewhere`);
-      else for (const k of given!) keys.add(k);
+      // `unsupported` itself passes on the key its callers give, which are counted at the calls.
+      if (given === undefined && f !== "unsupported.fsh")
+        wrong.push(`${site}: a key made elsewhere`);
+      else if (given !== undefined) for (const k of given!) keys.add(k);
     });
   }
   for (const k of Object.keys(ENGLISH))

@@ -828,7 +828,7 @@ test(
         "p1",
         `import { id } from "esm";\nconst X = comptime id("x");\nfunction main() {}\n`,
       ),
-      "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values",
+      "main.fsh:2:11: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values",
       "a package while compiling",
     );
     removed(root);

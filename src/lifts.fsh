@@ -183,6 +183,12 @@ export const LIFTS: Lift[] = [
     keys: ["expr.methodValuePlace", "expr.bindPlace"],
   },
   {
+    feature: "References given by match",
+    today:
+      "give a copy with '.clone()' or a field of it, or match on a value just made to move its parts out",
+    keys: ["expr.matchReference", "expr.matchReferenceHandle"],
+  },
+  {
     feature: "Arguments bound with .bind",
     today: "write an arrow, as in '(x) => f.call(o, 1, x)'",
     keys: ["unsupported.bindArguments"],

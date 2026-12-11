@@ -134,6 +134,14 @@ test(
       "lib.fsh",
       `${READS}export function raw(): i64 { return unsafe { 1 }; }\n`,
     );
+    pkg(
+      root,
+      "app",
+      "",
+      `files = { path = "../files", capabilities = ["fs"] }\n`,
+      "main.fsh",
+      MAIN,
+    );
     passes(check(app), "an unsafe function the program never reaches");
     const calls = `import { load, raw } from "files";\nfunction main(): void throws IoError { console.log(load("x")); console.log(raw()); }\n`;
     pkg(
