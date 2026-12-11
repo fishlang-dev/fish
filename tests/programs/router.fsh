@@ -596,6 +596,46 @@ async function main(): Promise<void> {
   await show(app, "POST", "/users", "{\"age\":3}");
   await show(app, "POST", "/plain", "{\"name\":");
 }
+// case: router_typed_form
+// expect: 200 application/json [{"name":"ann","age":7,"admin":true,"tags":["a","b"]}]
+// expect: 200 application/json [{"name":"bo","age":30,"tags":[]}]
+// expect: 400 text/plain;charset=UTF-8 [field 'age' isn't a number: "x"]
+// expect: 400 text/plain;charset=UTF-8 [missing field 'name' at $]
+// expect: 200 application/json [{"name":"cy","age":2,"tags":["z"]}]
+// expect: 415 text/plain;charset=UTF-8 [the body is read from application/json, application/x-www-form-urlencoded or multipart/form-data, not 'text/plain']
+// expect: 415 text/plain;charset=UTF-8 [the body is read from application/json, not 'application/x-www-form-urlencoded;charset=UTF-8']
+// A typed body is read from a URL-encoded or multipart form as well as JSON: strings as given,
+// numbers and booleans parsed, a repeated key into an array, a file part left out. A body of any
+// other content type, or a form for a type no form gives, is answered 415.
+type Signup = { name: string; age: i64; admin?: boolean; tags: string[] };
+type Nested = { at: { x: i64 } };
+async function show(app: Ref<Router>, req: Request): Promise<void> {
+  const res = await app.handle(req);
+  const type = res.headers.get("content-type") ?? "none";
+  const text = await res.text();
+  console.log(res.status, type, "[" + text + "]");
+}
+function post(path: string, body: string | FormData | URLSearchParams, type: string): Request {
+  let headers = new Headers();
+  if (type.length > 0) headers.set("content-type", type);
+  return new Request("http://h" + path, { method: "POST", body, headers });
+}
+async function main(): Promise<void> {
+  let app = new Router();
+  app.post("/signup", async (_req, body: Signup): Promise<Signup> => body);
+  app.post("/nested", async (_req, body: Nested): Promise<i64> => body.at.x);
+  await show(app, post("/signup", new URLSearchParams("name=ann&age=7&admin=on&tags=a&tags=b"), ""));
+  let form = new FormData();
+  form.append("name", "bo");
+  form.append("age", " 30 ");
+  form.append("avatar", new File(["png"], "a.png", { type: "image/png" }));
+  await show(app, post("/signup", form, ""));
+  await show(app, post("/signup", new URLSearchParams("name=ann&age=x"), ""));
+  await show(app, post("/signup", new URLSearchParams("age=1"), ""));
+  await show(app, post("/signup", "{\"name\":\"cy\",\"age\":2,\"tags\":[\"z\"]}", "application/json"));
+  await show(app, post("/signup", "name=ann", "text/plain"));
+  await show(app, post("/nested", new URLSearchParams("x=1"), ""));
+}
 // case: router_typed_response
 // expect: 200 application/json [{"id":3,"name":"/users/7"}]
 // expect: 200 application/json [[1,2,3]]
@@ -1050,7 +1090,7 @@ async function main(): Promise<void> {
 }
 // case: router_openapi
 // expect: 200 application/json 3.1.0
-// expect: {"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}}}},"/items/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}
+// expect: {"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}}}},"/items/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"array","items":{"type":"integer"}}}}}}}}}
 // expect: 200 application/json
 // The document is made from the program's routes while compiling and served as written; the
 // route serving it isn't one of them.
