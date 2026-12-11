@@ -1082,7 +1082,8 @@ class Loader {
   // package says, or else its package's.
   /** @throws {IoError} */
   packaged(this: Ref<this>, key: string): Edition | undefined {
-    if (key === BUILD_MODULE) return undefined;
+    // A package's declarations gathered into a module of their own have no file to look up.
+    if (key === BUILD_MODULE || key.startsWith("pkg:")) return undefined;
     if (key.endsWith(".ts")) return "ts-compat";
     return this.fish !== undefined
       ? packageOf(this.fish, key)?.manifest.edition

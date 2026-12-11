@@ -6197,9 +6197,16 @@ export class Typing {
     if (fk === "brand" || fk === "pattern" || fk === "literal")
       return undefined;
     if (tk === "function") return this.failedCallable(from, to);
+    // A callable a variable stores is held as a Dyn of its function type.
+    if (tk === "dyn") {
+      const fn = this.callableOf.get(this.rec(to as DynType).of);
+      if (fn !== undefined) return this.failedCallable(from, fn);
+    }
     if (this.isTuple(from) && this.isTuple(to)) {
       const a = this.rec(from as ObjectType);
       const b = this.rec(to as ObjectType);
+      // A rest tuple's elements aren't its fields one for one, so no element is named.
+      if (a.rest !== undefined || b.rest !== undefined) return undefined;
       if (a.fields.length !== b.fields.length)
         return {
           key: "fit.tupleLength",

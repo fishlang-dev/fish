@@ -59,7 +59,9 @@ function main() {
   console.log(<form action={`/users/${id}`} method="post"></form>.toString());
 }
 // case: jsx_routes_unknown_field
-// error: the form posting to '/users' submits a field 'nmae', but its handler reads a 'NewUser'
+// errors: 2
+// error: the form posting to '/users' submits no field 'name', which its handler's '{ name: string }' requires
+// error: the form posting to '/users' submits a field 'nmae', but its handler reads a '{ name: string }'
 type NewUser = { name: string };
 function main() {
   let app = new Router();
@@ -67,7 +69,7 @@ function main() {
   console.log(<form action="/users" method="post"><input name="nmae" /></form>.toString());
 }
 // case: jsx_routes_missing_field
-// error: the form posting to '/users' submits no field 'email', which its handler's 'Signup' requires
+// error: the form posting to '/users' submits no field 'email', which its handler's '{ email: string; name: string }' requires
 type Signup = { name: string; email: string };
 function main() {
   let app = new Router();
