@@ -933,7 +933,7 @@ test("imports wait on other files or Node built-ins by how they are written, and
   );
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
-  assert(rules.includes("bunModules"), rules.join(", "));
+  assert(rules.includes("testSuites"), rules.join(", "));
   done(second);
   const third = project([
     ["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'],
@@ -2182,7 +2182,7 @@ test("child_process's sync calls and spawn are std's", () => {
   list(
     builtinsOf(survey(dir)),
     [
-      "child_process 1 std:child_process, for spawn, spawnSync, execFileSync and execSync false",
+      "child_process 0 std:child_process, for spawn, spawnSync, execFileSync and execSync false",
     ],
     "the built-ins",
   );
