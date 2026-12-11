@@ -129,7 +129,7 @@ function main() { console.log(comptime down(20)); }
 // error: this comptime code threw an error it didn't catch
 // error: note: in 'parse', called here
 // An error comptime code throws and doesn't catch lists its calls too.
-function parse(s: string): i64 {
+function parse(s: string): i64 throws Error {
   if (s === "") throw new Error("empty");
   return 1;
 }
@@ -183,9 +183,11 @@ const Y = X.a ?? 5;
 function main() { console.log(X.b, X.a ?? 0, Y); }
 // case: comptime_const_runtime
 // error: 'Promise<TcpListener> throws IoError' can't be computed while compiling
-// A top-level const needing run-time work, like a socket, is refused, naming it.
-const L = TcpListener.bind("127.0.0.1", 0);
-async function main(): Promise<void> {}
+// A comptime value needing run-time work, like a socket, is refused, naming it; a top-level const
+// like it is made at start-up instead.
+async function main(): Promise<void> {
+  const L = comptime TcpListener.bind("127.0.0.1", 0);
+}
 // case: comptime_consts
 // expect: 4 hello world 1048576 16 mul 64 -1
 // Top-level consts are computed while compiling and read from any function; comptime blocks
@@ -1244,9 +1246,8 @@ function main() {
 }
 // case: comptime_regex_replace
 // error: 'replace' with a regex isn't supported in comptime code yet
-const AT_BUILD = "foo boo".replace(/o/g, "0");
 function main() {
-  console.log(AT_BUILD);
+  console.log(comptime "foo boo".replace(/o/g, "0"));
 }
 // case: comptime_string_replace
 // expect: f0o boo
