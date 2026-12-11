@@ -9,6 +9,9 @@ Support for Fish Lang (`.fsh`) files:
   that can throw and on the inferred type of an unannotated `let` or `const`, hover types, go to definition, find all references, rename, member completion after
   `.`, a string's, an array's, a Map's and a Set's built-in members included, signature help while a call is typed, every overload's included, the document outline with overloads folded, workspace symbol search (Go to Symbol in Workspace) across the folder's `.fsh` files, formatting, on save by default (`editor.formatOnSave` under `[fsh]` turns it off), and quick
   fixes renaming an unused variable to `_x` and replacing a misspelled name with the one suggested.
+- **Semantic highlighting**: each binding marked as a variable or a parameter, with the `readonly`
+  modifier on one that can't be assigned again, `mutable` on one that can, and `mutableBorrow` on
+  one holding a `Mut` borrow, for a theme's `semanticTokenColors` to style.
 - **Code lenses**: **Run** above `main` and **Run test** above each `test(...)`, run as fishc tasks.
   A test runs as `fishc test <name>` in its package, which also runs any test whose name contains
   that name.
@@ -25,6 +28,14 @@ Support for Fish Lang (`.fsh`) files:
   `fsh.explainBorrows.codeLens` for an **Explain borrows** lens above each function, which shows
   just that function. The server answers it as the custom request `fish/explainBorrows`, given
   `{ textDocument: { uri }, name? }` and giving `{ text }`.
+- **Error explanations**: hovering an error or warning shows what `fishc explain` says about its
+  code, and its **Explain** quick fix opens the whole explanation, examples included, in a
+  read-only pane beside the code. The server answers it as the custom request `fish/explain`,
+  given `{ code }` and giving `{ text }`.
+- **Migration hints** in TypeScript files being ported: what `fishc lint` and `fishc survey` find,
+  as you type, Fish's rejected and unsupported constructs as warnings and the rewrites to make as
+  information. A `// fish-ignore-next-line` comment turns a lint rule off as it does for `fishc lint`;
+  `fsh.migrationHints.enabled` turns the hints off after a reload.
 - **Tasks**: `fishc build`, `fishc run` and `fishc check` on the open file, from **Run Task**, with
   errors and warnings linked to their source.
 

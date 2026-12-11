@@ -4,7 +4,7 @@ import { nextId, type Ids, type NodeMap, type NodeSet, type Rewrites, type SiteT
 import type { Expr, JsName, Pattern } from "./parser.fsh";
 import { cloneExpr, clonePattern } from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isInteger, isNumeric, range, redundantBang, type Integer, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type Type, type VariantType, type Typing } from "./typing.fsh";
+import { isInteger, isNumeric, range, redundantBang, type Integer, type ClassType, type Field, type LiteralType, type ObjectType, type ParamType, type RecursiveType, type RefType, type RegexType, type Type, type VariantType, type Typing } from "./typing.fsh";
 
 // What `match` knows about patterns apart from checking expressions: what each pattern tests,
 // the names they bind, and which values of the matched type no arm covers.
@@ -35,6 +35,8 @@ export type PatternTest =
   // A string with these pieces around its holes: each hole but the last ends where the next
   // piece is first found, and the last ends where the final piece starts the string's end.
   | { kind: "template"; quasis: string[]; holes: Pattern[] }
+  // A string `regex` finds a match in, each hole a name binding the named group it names.
+  | { kind: "regex"; regex: RegexType; holes: Pattern[] }
   // The members of a union that are a written type, `held`, as one value of type `inner`, which
   // `arg`, a name or `_`, binds.
   | { kind: "typed"; held: Type[]; inner: Type; arg: Pattern }
@@ -78,6 +80,7 @@ export function lowerPattern(typing: Mut<Typing>, info: PatternInfo): PatternInf
   if (info.kind === "at") return { ...info, type, target: clonePattern(info.target), pattern: clonePattern(info.pattern) };
   if (info.kind === "typed") return { ...info, type, held: info.held.map((t) => typing.lower(t)), inner: typing.lower(info.inner), arg: clonePattern(info.arg) };
   if (info.kind === "template") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
+  if (info.kind === "regex") return { ...info, type, holes: info.holes.map((h) => clonePattern(h)) };
   if (info.kind === "none") return { kind: "none", type };
   return { kind: "any", type };
 }
@@ -210,6 +213,7 @@ export function bindings(p: Ref<Pattern>): Extract<Pattern, { kind: "ident" }>[]
     case "array":
       return p.elements.flatMap((e): Extract<Pattern, { kind: "ident" }>[] => (e !== undefined ? bindings(e) : []));
     case "template":
+    case "regex":
       return p.holes.flatMap((h) => bindings(h));
     case "typed":
       return bindings(p.target);

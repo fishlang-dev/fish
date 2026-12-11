@@ -313,6 +313,52 @@ function main() {
 }
 // expect: [ 1, 2 ]
 // expect: [ 'a1', 'b' ]
+// case: iterator_from
+// expect: [ 10, 20, 30 ] [ 1, 2, 3 ]
+// expect: [ 'b', 'c' ]
+// expect: [ 'h', 'é' ]
+// expect: [ 2, 4 ]
+// expect: [ [ 'k', 1 ] ]
+// expect: [ 1, 2 ]
+// expect: [ 2, 3 ]
+// expect: [ 'x!', 'y!' ] [ 'x', 'y' ]
+class Range {
+  lo: i64;
+  hi: i64;
+  constructor(lo: i64, hi: i64) {
+    this.lo = lo;
+    this.hi = hi;
+  }
+  *[Symbol.iterator](): Generator<i64> {
+    for (let i = this.lo; i < this.hi; i++) yield i;
+  }
+}
+
+function* count(n: i64): Generator<i64> {
+  for (let i = 1; i <= n; i++) yield i;
+}
+
+function shout(words: Ref<string[]>): string[] {
+  return Iterator.from(words).map((w) => w + "!").toArray();
+}
+
+function main() {
+  const xs = [1, 2, 3];
+  console.log(Iterator.from(xs).map((x) => x * 10).toArray(), xs);
+  console.log(Iterator.from(["a", "b", "c"]).drop(1).toArray());
+  console.log(Iterator.from("héllo").take(2).toArray());
+  console.log(Iterator.from(new Set([1, 2, 3, 4])).filter((x) => x % 2 === 0).toArray());
+  console.log(Iterator.from(new Map([["k", 1]])).toArray());
+  console.log(Iterator.from(count(2)).toArray());
+  console.log(Iterator.from(new Range(2, 4)).toArray());
+  const words = ["x", "y"];
+  console.log(shout(words), words);
+}
+// case: iterator_from_number
+// error: 'Iterator.from' reads an array, a string, a Set, a Map, a generator or an iterable class, not 'i64'
+function main() {
+  console.log(Iterator.from(5).toArray());
+}
 // case: iterator_zip_chunk_index
 function* count(n: i64): Generator<i64> {
   for (let i = 0; i < n; i++) yield i;

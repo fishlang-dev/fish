@@ -66,10 +66,10 @@ class PyConverters {
         more(body, [`  if (unsafe { fishpy_kind(v) } !== 1) throw new TypeError(\`\${at} must be a bool\`);`, "  return unsafe { fishpy_long(v) } !== 0;"]);
         break;
       case "string":
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 4) throw new TypeError(\`\${at} must be a str\`);`, `  if (unsafe { fishpy_text_size(v) } < 0) throw new TypeError(\`\${at} must be a str of valid Unicode\`);`, "  return fishpy_text(v);"]);
+        more(body, [`  if (unsafe { fishpy_kind(v) } !== 4) throw new TypeError(\`\${at} must be a str\`);`, `  if (unsafe { fishpy_text_size(v) } < 0) throw new TypeError(\`\${at} must be a str of valid Unicode\`);`, "  return _fishpy_text(v);"]);
         break;
       case "bigint":
-        more(body, [`  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`, "  const s = unsafe { fishpy_int_text(v) };", "  const text = fishpy_text(s);", "  unsafe { fishpy_release(s) };", "  return fishpy_bigint(text);"]);
+        more(body, [`  if (unsafe { fishpy_kind(v) } !== 2) throw new TypeError(\`\${at} must be an int\`);`, "  const s = unsafe { fishpy_int_text(v) };", "  const text = _fishpy_text(s);", "  unsafe { fishpy_release(s) };", "  return _fishpy_bigint(text);"]);
         break;
       case "bytes":
         more(body, [`  if (unsafe { fishpy_kind(v) } !== 5) throw new TypeError(\`\${at} must be bytes\`);`, "  const size = unsafe { fishpy_bytes_size(v) };", "  let out: u8[] = new Array(size).fill(0 as u8);", "  if (size > 0) unsafe { fishpy_bytes_copy(v, mutPtrOf(out[0]), size) };", "  return out;"]);
@@ -127,7 +127,7 @@ class PyConverters {
         body.push("  return unsafe { fishpy_make_bool(x ? 1 : 0) };");
         break;
       case "string":
-        body.push("  return fishpy_string(x);");
+        body.push("  return _fishpy_string(x);");
         break;
       case "bigint":
         more(body, ["  const text = new TextEncoder().encode(x.toString());", "  return unsafe { fishpy_make_int(ptrOf(text[0]), text.length as i64) };"]);
@@ -201,7 +201,7 @@ declare function fishpy_raise(type: i32, text: Ptr<u8>, size: i64): Ptr<u8>;
 class FishPyOverflow extends Error {}
 
 // The text of a str already known to be valid Unicode.
-function fishpy_text(v: Ptr<u8>): string {
+function _fishpy_text(v: Ptr<u8>): string {
   const size = unsafe { fishpy_text_size(v) };
   let bytes: u8[] = new Array(size + 1).fill(0 as u8);
   unsafe { fishpy_text_copy(v, mutPtrOf(bytes[0]), size) };
@@ -210,18 +210,18 @@ function fishpy_text(v: Ptr<u8>): string {
 }
 
 // A bigint from the decimal text Python's str gives an int.
-function fishpy_bigint(text: string): bigint {
+function _fishpy_bigint(text: string): bigint {
   let n: bigint = 0n;
   for (const c of text) if (c !== "-") n = n * 10n + BigInt(c.charCodeAt(0) - 48);
   return text.startsWith("-") ? -n : n;
 }
 
-function fishpy_string(s: Ref<string>): Ptr<u8> {
+function _fishpy_string(s: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(s);
   return unsafe { fishpy_make_string(bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
 
-function fishpy_raised(type: i32, message: Ref<string>): Ptr<u8> {
+function _fishpy_raised(type: i32, message: Ref<string>): Ptr<u8> {
   const bytes = new TextEncoder().encode(message);
   return unsafe { fishpy_raise(type, bytes.length === 0 ? nullPtr<u8>() : ptrOf(bytes[0]), bytes.length as i64) };
 }
@@ -239,7 +239,7 @@ function wrapper(e: Ref<Export>, conv: Mut<PyConverters>): string {
   else more(lines, [`    const r = ${call};`, `    return ${conv.output(e.returns)}(r);`]);
   const converting = e.params.length > 0;
   const kind = converting ? "e instanceof TypeError ? 1 : e instanceof FishPyOverflow ? 2 : 0" : "e instanceof TypeError ? 1 : 0";
-  const body = converting || e.throws ? ["  try {", ...lines, "  } catch (e) {", `    return fishpy_raised(${kind}, e.message);`, "  }"] : lines.map((l) => l.slice(2));
+  const body = converting || e.throws ? ["  try {", ...lines, "  } catch (e) {", `    return _fishpy_raised(${kind}, e.message);`, "  }"] : lines.map((l) => l.slice(2));
   return `export function fishpy_${e.name}(args: Ptr<u8>): Ptr<u8> {\n${body.join("\n")}\n}\n`;
 }
 

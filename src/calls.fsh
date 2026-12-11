@@ -8,11 +8,11 @@ import { didYouMean, suggestion } from "./suggest.fsh";
 import type { BinaryOp, Expr, Param, Span, TypeNode } from "./parser.fsh";
 import { made } from "./match.fsh";
 import { fields } from "./resolve.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR, isInteger, isNumeric, literalBase, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
+import { ASYNC_DISPOSE, ASYNC_ITERATOR, DISPOSE, ITERATOR, isInteger, isNumeric, literalBase, TypeMap, type DynType, type FutureType, type InterfaceType, type Typing } from "./typing.fsh";
 import type { DynRecord, ArrayType, Bound, ClassType, Method, ClosureType, Field, FunctionType, ObjectType, RefType, Type } from "./typing.fsh";
 import { typeParamsOf } from "./generics.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { isIteratorKey } from "./keys.fsh";
+import { isAsyncIteratorKey, isIteratorKey } from "./keys.fsh";
 import { STD_BASE } from "./std.fsh";
 import { parseArgsArgs, typedParseArgs, writtenCommands, writtenFields } from "./parseargs.fsh";
 import { loadEnvCall } from "./loadenv.fsh";
@@ -146,7 +146,7 @@ export class Calls<C extends Context> {
 
   /** @throws {CompileError} */
   private callee(this: Mut<this>, given: Ref<Call>): { type: Type; what: string } {
-    // `c[Symbol.iterator]()` calls the method that key names.
+    // `c[Symbol.iterator]()` and `c[Symbol.asyncIterator]()` call the method that key names.
     const now = this.ctx.tables().rewrites.rewritten(given.callee);
     if (now !== undefined) notByHand(now);
     else notByHand(given.callee);
@@ -155,11 +155,12 @@ export class Calls<C extends Context> {
     return this.calleeKeyed(given);
   }
 
-  // A call whose callee is `c[Symbol.iterator]`, made a call of the method that key names.
+  // A call whose callee is `c[Symbol.iterator]` or `c[Symbol.asyncIterator]`, made a call of the
+  // method that key names.
   private iteratorCallee(this: Mut<this>, e: Ref<Call>, key: Ref<Expr>): Expr | undefined {
-    if (key.kind !== "index" || !isIteratorKey(key.index)) return undefined;
+    if (key.kind !== "index" || !(isIteratorKey(key.index) || isAsyncIteratorKey(key.index))) return undefined;
     const tables = this.ctx.tables();
-    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: ITERATOR, optional: key.optional, start: key.start, end: key.end });
+    const member = tables.rewrites.replace(key, { id: 0, kind: "member", object: cloneExpr(key.object), name: isIteratorKey(key.index) ? ITERATOR : ASYNC_ITERATOR, optional: key.optional, start: key.start, end: key.end });
     const later = this.ctx.tables();
     return later.rewrites.replace(e, { ...callNode(e), callee: cloneExpr(member) });
   }
@@ -429,6 +430,7 @@ export class Calls<C extends Context> {
       if (filled.kind === "call") return this.calleeUtil(filled, targetId, util);
     }
     if (target.foreign === true && target.rust === undefined) {
+      for (const a of e.args) if (a.kind === "call" && a.callee.kind === "ident" && a.callee.name === "cString") this.ctx.st.cArgs.add(cloneExpr(a));
       const called = this.cCall(e, target.bodyId);
       if (called !== undefined) return called;
     }
@@ -730,10 +732,14 @@ export class Calls<C extends Context> {
     this.ctx.args(e.args, argTypes, instance, e);
     this.ctx.calls().set(e, instance);
     if (target.js) for (const a of e.args) this.interop().givenToJs(a, this.ctx.held().types.get(a)!);
+    if (target.js) this.interop().jsThrown(e, e.args, `'${target.name}'`);
     // An async function's call only makes its future; its error comes at the `await`.
     // The error a call raises is the implementation's own, since that is what it gives, or what
     // an abstract declaration says it may.
-    const declared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    // A generic declaration is the call's own target, whose instance has the call's type arguments.
+    const abstractDeclared = e.callee.kind === "member" ? this.receivers().abstractDeclaration(e.callee, "methods")?.bodyId : undefined;
+    const generic = abstractDeclared !== undefined && this.ctx.view().arenas.bodyOf(abstractDeclared).typeParams !== undefined && this.ctx.view().arenas.bodyOf(abstractDeclared).typeParams!.length > 0;
+    const declared = generic ? undefined : abstractDeclared;
     let error = this.ctx.errorOf(instance);
     if (error === undefined && declared !== undefined) {
       const declaredInstance = this.ctx.instanceOf(declared, undefined);
@@ -876,6 +882,7 @@ export class Calls<C extends Context> {
     const r = recOf(this.typing(), t);
     if (r?.kind === "function") {
       const want = js ? this.ctx.tables().typing.jsTakes(t as FunctionType) : t!;
+      if (js) this.ctx.tables().jsThrowing.addId(a.id);
       this.ctx.expect(a, want);
     }
     // A `new Promise` given for a `Promise<T>` parameter takes its T from there, unless T is still
@@ -898,6 +905,8 @@ export class Calls<C extends Context> {
     // A parameter of a function that isn't generic has its type before the call; an arrow
     // given to a package is a callback JS keeps, so it owns what it captures.
     const param = isKnown && i < known.length ? known[i] : undefined;
+    // A callback given to a package may throw: JS gets its error as an exception.
+    if (js && param !== undefined && recOf(this.typing(), param)?.kind === "function") this.ctx.tables().jsThrowing.addId(a.id);
     if (a.kind !== "arrow" && param !== undefined) {
       const want = js ? this.ctx.tables().typing.jsTakes(param) : param;
       this.ctx.expect(a, want);
@@ -906,9 +915,13 @@ export class Calls<C extends Context> {
       const want = this.ctx.tables().typing.jsTakes(param);
       this.ctx.expect(a, want);
     }
-    // An arrow for an optional callback is stored as the callable the Option holds.
-    const optional = param !== undefined && !js ? recOf(this.typing(), param) : undefined;
-    if (a.kind === "arrow" && optional !== undefined && optional.kind === "union" && optional.members.some((m) => this.expecting().isCallable(m))) this.ctx.expect(a, param!);
+    // An arrow for an optional callback, or a union holding one callable, is stored as that
+    // callable. A function generic only through other parameters still writes this one's type.
+    const callee = this.ctx.view().arenas.bodyOf(target);
+    const plain = !isKnown && a.kind === "arrow" && !bounds.has(i) && i < callee.params.length && callee.params[i]!.type !== undefined && (callee.typeParams?.length ?? 0) === 0 && (callee.scope?.size ?? 0) === 0 && callee.self === undefined && !callee.params.some((p) => p.comptime);
+    const callback = param !== undefined ? param : plain ? this.ctx.writtenParamType(target, i) : undefined;
+    const optional = callback !== undefined && !js ? recOf(this.typing(), callback) : undefined;
+    if (a.kind === "arrow" && optional !== undefined && optional.kind === "union" && optional.members.some((m) => this.expecting().isCallable(m))) this.ctx.expect(a, callback!);
     // In a generic function, an arrow for a parameter written as an optional function is stored,
     // so it owns what it captures.
     if (!isKnown && a.kind === "arrow") {
@@ -1107,6 +1120,8 @@ export class Calls<C extends Context> {
     if (error !== undefined) this.ctx.raise(e, error, name);
     // Where the signature says `Promise<T>`, the call gives the future of the closure it was given.
     const returns = run?.kind === "closure" && this.typing().promiseElement(declaredReturns) !== undefined ? run.returns : declaredReturns;
+    const promised = this.typing().promiseThrows(declaredReturns);
+    if (promised !== undefined && returns !== declaredReturns) this.ctx.exprsState.promisedThrows.set(cloneExpr(e), promised);
     // An async arrow's future holds a copy of what it captured, references too.
     if (kindOf(this.typing(), returns) === "future" && this.typing().holdsRef(returns)) this.expecting().borrowsAt(e, [cloneExpr(callee)]);
     return { type: returns, what: name };
@@ -1491,7 +1506,18 @@ export class Calls<C extends Context> {
       if (printable(this.typing(), type)) continue;
       if (!spread) this.ctx.tables().printed.addId(a.id);
       const part = this.typing().uninspectable(type);
-      if ((part === undefined)) continue;
+      if ((part === undefined)) {
+        // Node formats a function given to '%s' or a number's specifier from its source text,
+        // which a native binary doesn't keep, and '%o' shows its hidden properties.
+        const first: Ref<Expr> = args[from]!;
+        const lowered = this.ctx.tables().typing.lower(type);
+        const kind = this.typing().kindOf(lowered);
+        const specs: string[] = i > from && first.kind === "string" && (kind === "closure" || kind === "dyn") ? formatPlan(first.value, args.length - from).specs : [];
+        // Arguments past the format's specifiers are appended, as Node inspects them.
+        const spec = i > from && i - from - 1 < specs.length ? specs[(i - from - 1) as usize] : undefined;
+        if (spec !== undefined && spec !== "O") throw catalogued("E0510", "expr.formatFunction", [spec], a.start, a.end);
+        continue;
+      }
       const fn = typeof part !== "string" && (this.typing().kindOf(part) === "function" || this.typing().kindOf(part) === "closure" || this.typing().kindOf(part) === "dyn");
       throw fn ? catalogued("E0510", "expr.printFunction", [], a.start, a.end) : catalogued("E0510", "expr.printType", [this.typing().show(part)], a.start, a.end);
     }

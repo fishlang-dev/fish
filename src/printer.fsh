@@ -2086,6 +2086,7 @@ class Printer {
       case "literal": return this.pattern(left, "left", path, src);
       case "range": return this.pattern(left, "left", path, src);
       case "template": return this.pattern(left, "left", path, src);
+      case "regex": return this.pattern(left, "left", path, src);
       case "typed": return this.pattern(left, "left", path, src);
       case "at": return this.pattern(left, "left", path, src);
       case "variant": return this.pattern(left, "left", path, src);
@@ -2297,6 +2298,7 @@ class Printer {
       case "range":
         return [this.expr(p.low, "low", path, src), "..=", this.expr(p.high, "high", path, src)];
       case "template":
+      case "regex":
         return src.slice(p.start as i64, p.end as i64);
       case "typed":
         return [this.pattern(p.target, "target", path, src), ": ", this.type(p.type, "type", path, src)];
@@ -4055,20 +4057,22 @@ class Printer {
     return '""';
   }
 
-  // The module of an import or export: the string after `from`, or the only one in `import "m"`.
+  // The module of an import or export, `module`: the string after `from`, or the only one in
+  // `import "m"`, as written. A statement a codemod made or changed may not hold it at its span,
+  // so then it is `module` itself.
   /** @throws {Error | CompileError} */
-  moduleName(this: Mut<this>, s: Ref<Stmt>, src: string): string {
+  moduleName(this: Mut<this>, s: Ref<Stmt>, module: string, src: string): string {
     let tokens = lexer(src.slice(s.start as i64, s.end as i64));
     let previous = tokens.next();
     let t = tokens.next();
     while (t.kind !== "eof") {
-      if (t.kind === "string" && previous.kind === "ident" && (previous.text === "from" || previous.text === "import")) {
+      if (t.kind === "string" && previous.kind === "ident" && (previous.text === "from" || previous.text === "import") && t.text === module) {
         return this.quoted(src.slice((s.start + t.start) as i64, (s.start + t.end) as i64));
       }
       previous = t;
       t = tokens.next();
     }
-    return '""';
+    return this.quoted(JSON.stringify(module));
   }
 
   // `{ a, b as c }`: one specifier alone stays inline, several break together.
@@ -4140,7 +4144,7 @@ class Printer {
       parts.push(" from");
     }
     parts.push(" ");
-    parts.push(this.moduleName(s, src));
+    parts.push(this.moduleName(s, s.module, src));
     const attributes: Ref<Expr | undefined> = s.attributes;
     if (attributes !== undefined && attributes.kind === "object") {
       const printedAttributes = this.expr(attributes, "attributes", path, src);
@@ -4210,11 +4214,11 @@ class Printer {
       }
       case "exportNamed": {
         const list = this.specifierList(s.specifiers, src, true);
-        return ["export", s.typeOnly ? " type" : "", " ", list, s.module !== undefined ? [" from ", this.moduleName(s, src)] : "", ";"];
+        return ["export", s.typeOnly ? " type" : "", " ", list, s.module !== undefined ? [" from ", this.moduleName(s, s.module!, src)] : "", ";"];
       }
       case "exportAll": {
         const alias: Doc = s.alias !== undefined ? [" as ", this.exportAllAlias(s, src)] : "";
-        return ["export", s.typeOnly ? " type" : "", " *", alias, " from ", this.moduleName(s, src), ";"];
+        return ["export", s.typeOnly ? " type" : "", " *", alias, " from ", this.moduleName(s, s.module, src), ";"];
       }
       case "exportAssign":
         return ["export = ", this.expr(s.value, "expression", path, src), ";"];

@@ -258,3 +258,30 @@ async function main() {
   const next = ch.tryReceive();
   if (got !== null && next !== null) console.log(next);
 }
+// case: channel_inspect
+// expect: 0 3 false
+// expect: 2 3 false
+// expect: 1 3 true
+// expect: depth 1 of 3
+async function depth(ch: Ref<Channel<string>>): Promise<void> {
+  // A snapshot: other tasks may send or receive before it is printed.
+  console.log(`depth ${ch.length} of ${ch.capacity}`);
+}
+
+async function main() {
+  const ch = new Channel<string>(3);
+  console.log(ch.length, ch.capacity, ch.isClosed);
+  await ch.send("a");
+  await ch.send("b");
+  console.log(ch.length, ch.capacity, ch.isClosed);
+  await ch.receive();
+  ch.close();
+  console.log(ch.length, ch.capacity, ch.isClosed);
+  await depth(ch);
+}
+// case: channel_inspect_unknown
+// error: property 'size' does not exist on type 'Channel<i64>'
+function main() {
+  const ch = new Channel<i64>(2);
+  console.log(ch.size);
+}

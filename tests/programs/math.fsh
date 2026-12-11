@@ -536,3 +536,47 @@ function main() {
   const n = Number("4");
   if (n !== null) console.log(Number.isNaN(n));
 }
+// case: math_sum_precise
+// expect: 0.6 0.1 6 1e+308 1
+// expect: Infinity -Infinity 1.7976931348623157e+308 Infinity
+// expect: -0 -0 0 NaN Infinity NaN
+// expect: 4 0.75 3
+function* halves(): Generator<f64> {
+  yield 0.5;
+  yield 0.25;
+}
+
+class Pair {
+  a: f64;
+  b: f64;
+  constructor(a: f64, b: f64) {
+    this.a = a;
+    this.b = b;
+  }
+  *[Symbol.iterator](): Generator<f64> {
+    yield this.a;
+    yield this.b;
+  }
+}
+
+function main() {
+  const tenths: f64[] = [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1];
+  console.log(Math.sumPrecise([0.1, 0.2, 0.3]), Math.sumPrecise([1e20, 0.1, -1e20]), Math.sumPrecise([1, 2, 3]), Math.sumPrecise([1e308, 1e308, -1e308]), Math.sumPrecise(tenths));
+  const big = Math.pow(2, 1023);
+  const halfUlp = Math.pow(2, 970);
+  console.log(Math.sumPrecise([1e308, 1e308]), Math.sumPrecise([-1e308, -1e308]), Math.sumPrecise([big, big, -halfUlp, -1e-300]), Math.sumPrecise([big, big, -halfUlp]));
+  const inf = Number.POSITIVE_INFINITY;
+  console.log(Math.sumPrecise([]), Math.sumPrecise([-0.0, -0.0]), Math.sumPrecise([-0.0, 0.0]), Math.sumPrecise([inf, -inf]), Math.sumPrecise([inf, 1, inf]), Math.sumPrecise([Number.NaN, 1]));
+  console.log(Math.sumPrecise(new Set([1.5, 2.5])), Math.sumPrecise(halves()), Math.sumPrecise(new Pair(1, 2)));
+}
+// case: math_sum_precise_arity
+// error: 'Math.sumPrecise' takes one iterable of numbers
+function main() {
+  console.log(Math.sumPrecise([1.0], [2.0]));
+}
+// case: math_sum_precise_integers
+// error: is not assignable to parameter of type 'Iterable<number>'
+function main() {
+  const xs: i64[] = [1, 2];
+  console.log(Math.sumPrecise(xs));
+}

@@ -7,7 +7,7 @@ import { gunzipSync } from "node:zlib";
 import { catalogued, CompileError } from "./diag.fsh";
 import { firstLine, git as run } from "./git.fsh";
 import { openIndex, registryUrl, resolveVersions, Unresolved, type Index, type IndexEntry, type Request } from "./registry_index.fsh";
-import { compare, formatVersion, maxSatisfying, parseRange, parseVersion, satisfies, type Version } from "./semver.fsh";
+import { compare, formatVersion, maxSatisfying, parseRange, parseVersion, satisfies, type Range, type Version } from "./semver.fsh";
 import { untar, type TarFile } from "./tar.fsh";
 import type { Locking } from "./program.fsh";
 import { fieldError, findManifest, inManifest, MANIFEST, parseToml, type Dependency, type Manifest, type Table, type TomlValue } from "./manifest.fsh";
@@ -264,6 +264,18 @@ export function resolvePackages(entry: string, locking: Ref<Locking>, dev = true
 export function updateLock(entry: string, locking: Ref<Locking>): string[] {
   const r = resolved(entry, locking);
   return r === undefined ? [] : lockChanges(r.lock.file, r.lock.had, r.lock.text);
+}
+
+// The C libraries a program links: `given`, as `--link` names them, then each package's `links`, in
+// the packages' order, which puts a dependent before what it depends on, as static libraries need.
+export function packageLinks(packages: Ref<Package[] | undefined>, given: Ref<string[]>): string[] {
+  let out = [...given];
+  if (packages === undefined) return out;
+  for (const p of packages) {
+    if (p.manifest.links === undefined) continue;
+    for (const l of p.manifest.links!) if (!out.includes(`${l}`)) out.push(`${l}`);
+  }
+  return out;
 }
 
 // The packages, as resolvePackages gives them, and the lock as it was and as it is now.
@@ -931,6 +943,96 @@ export function localDependency(into: string, name: string | undefined, path: st
   const own = loadManifest(join(dir, MANIFEST), "lib").name;
   if (name !== undefined && name !== own) throw new Error(`the package at '${shown}' is named '${own}' in its ${MANIFEST}, not '${name}'; add it by that name`);
   return { name: own, line: `${own} = { ${source} }` };
+}
+
+// crates.io's sparse index, where `fishc add --rust` looks a crate up unless FISH_CRATES_INDEX
+// names another.
+export const CRATES_INDEX = "https://index.crates.io";
+
+// A crate's file in a sparse index, laid out as Cargo lays it out: by its lowercased name's
+// length up to 3, then by its first letters.
+export function crateIndexPath(crate: string): string {
+  const n = crate.toLowerCase();
+  if (n.length <= 2) return `${n.length}/${n}`;
+  if (n.length === 3) return `3/${n.slice(0, 1)}/${n}`;
+  return `${n.slice(0, 2)}/${n.slice(2, 4)}/${n}`;
+}
+
+// A Cargo version requirement as the npm range it means: comparators separated by commas, and a
+// bare version a caret one. Undefined when it isn't one.
+export function cargoRange(req: string): Range | undefined {
+  if (req.trim() === "" || /[\n\r"\\|]/.test(req)) return undefined;
+  let parts: string[] = [];
+  for (const raw of req.split(",")) {
+    const p = raw.trim().replace(/^(\^|~|>=?|<=?|=)\s+/, "$1");
+    if (p === "" || /\s/.test(p)) return undefined;
+    parts.push(/^\d/.test(p) ? `^${p}` : p);
+  }
+  return parseRange(parts.join(" "));
+}
+
+// The newest version a crate's index file lists that isn't yanked and is in `range`; with no
+// range, the newest release, or the newest pre-release when it has no release, as `cargo add`
+// chooses.
+export function newestCrate(index: string, range: Range | undefined): Version | undefined {
+  let all: Version[] = [];
+  for (const line of index.split("\n")) {
+    if (line.trim() === "") continue;
+    let entry: { vers?: string; yanked?: boolean } = {};
+    try {
+      entry = JSON.parse<{ vers?: string; yanked?: boolean }>(line);
+    } catch (_e) {
+      continue;
+    }
+    const vers = entry.vers;
+    if (vers === undefined || entry.yanked === true) continue;
+    const v = parseVersion(vers);
+    if (v !== undefined) all.push(v);
+  }
+  if (range !== undefined) return maxSatisfying(all, range!);
+  let pool = all.filter((v) => v.pre.length === 0);
+  if (pool.length === 0) pool = all;
+  pool.sort(compare);
+  return pool.at(-1);
+}
+
+// A crate's index file, fetched with curl; undefined when the index has no such crate.
+/** @throws {Error | IoError} */
+function crateIndex(crate: string): string | undefined {
+  const given = process.env.FISH_CRATES_INDEX;
+  const base = (given !== undefined && given !== "" ? given : CRATES_INDEX).replace(/\/+$/, "");
+  if (base.startsWith("-")) throw new Error(`the crates index '${base}' can't start with '-'`);
+  if (Bun.which("curl") === null) throw new Error(`looking '${crate}' up on crates.io needs the curl command, which isn't on PATH; install curl`);
+  const work = mkdtempSync(join(tmpdir(), "fishc-crate-"));
+  try {
+    const file = join(work, "index");
+    // A file:// index, as tests give, answers no HTTP status; curl's exit 37 is a file it can't read.
+    const got = Bun.spawnSync(["curl", "-q", "--silent", "--show-error", "--location", "--proto", "=https,http,file", "--proto-redir", "=https,http", "--max-filesize", "67108864", "--max-time", "60", "-o", file, "-w", "%{http_code}", "--", `${base}/${crateIndexPath(crate)}`], { stdout: "pipe", stderr: "pipe" });
+    const status = new TextDecoder().decode(got.stdout).trim();
+    if (status === "404" || status === "410" || got.exitCode === 37) return undefined;
+    if (got.exitCode !== 0 || (status !== "200" && status !== "000")) {
+      const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
+      throw new Error(`can't read the crates index '${base}': ${said !== "" ? said : `it answered ${status}`}`);
+    }
+    return readFileSync(file, "utf8");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+// The `[rust-dependencies]` line `fishc add --rust` writes for `crate`, and the requirement in it:
+// `req` as given once a version on crates.io fits it, else the newest version, which Cargo reads
+// as a caret requirement.
+/** @throws {Error | IoError} */
+export function rustDependencyLine(crate: string, req: string | undefined): { line: string; written: string } {
+  const range = req !== undefined ? cargoRange(req) : undefined;
+  if (req !== undefined && range === undefined) throw new Error(`'${req}' isn't a version requirement; write one as Cargo.toml does, as in 1.0`);
+  const index = crateIndex(crate);
+  if (index === undefined) throw new Error(`no crate '${crate}' on crates.io`);
+  const newest = newestCrate(index!, range);
+  if (newest === undefined) throw new Error(req !== undefined ? `no version of '${crate}' on crates.io fits '${req}'` : `'${crate}' has no version on crates.io that isn't yanked`);
+  const written = req ?? formatVersion(newest!);
+  return { line: `${crate} = ${JSON.stringify(written)}`, written };
 }
 
 // The package holding `file`: the one whose directory holds it most closely, so a package nested

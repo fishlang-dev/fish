@@ -144,6 +144,7 @@ type AstPattern =
   | { start: i64; end: i64; kind: "literal"; value: AstExpr }
   | { start: i64; end: i64; kind: "range"; low: AstExpr; high: AstExpr }
   | { start: i64; end: i64; kind: "template"; quasis: string[]; holes: AstPattern[] }
+  | { start: i64; end: i64; kind: "regex"; value: AstExpr; holes: AstPattern[] }
   | { start: i64; end: i64; kind: "typed"; target: AstPattern; type: AstType }
   | { start: i64; end: i64; kind: "at"; target: AstPattern; pattern: AstPattern }
   | { start: i64; end: i64; kind: "variant"; name: string; args: AstPattern[] | null }

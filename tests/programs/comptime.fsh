@@ -793,9 +793,10 @@ function main() {
 // case: comptime_print
 // note: hi
 // note: n = 3 [ 1, 2 ] { a: "x" } true
-// note: table ready
+// expect: table ready
 // expect: 1 4
 // Comptime code's console.log is a note the build prints at the call; nothing prints at run time.
+// A top-level const that prints is made as the program starts instead, so its line is output.
 function say(): i64 { console.log("hi"); console.log("n =", 3, [1, 2], { a: "x" }, true); return 1; }
 function table(): i64 { console.log("table ready"); return 4; }
 const SIZE = table();
@@ -1267,7 +1268,8 @@ function main() {
   for (const x of comptime range(0, 3)) console.log(x);
 }
 // case: comptime_regex_replace
-// error: 'replace' with a regex isn't supported in comptime code yet
+// expect: f00 b00
+// What comptime doesn't run yet is computed on the const's first read.
 const AT_BUILD = "foo boo".replace(/o/g, "0");
 function main() {
   console.log(AT_BUILD);

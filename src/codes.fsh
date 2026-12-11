@@ -1003,6 +1003,112 @@ function main() {
 }`,
     },
   },
+  W0014: {
+    title: "a 'let' that could be a 'const'",
+    long: {
+      text: `A 'let' is never assigned again, no field of it is written, and nothing borrows it mutably or
+calls a method on it that changes it, so 'const' could declare it. A 'const' says at the
+declaration that the value never changes, which a reader of a 'let' has to check by reading every
+use. It is a style warning, so it warns only where the program turns it on: a
+'// fish-warn prefer-const' comment turns it on for the rest of the file, and
+'@warn("prefer-const")' on a function, a method or a class for the whole declaration. It is a
+warning, so the program still builds.
+
+It doesn't warn where 'const' would give the variable another type, as a 'let' of a string literal
+holds any string and a 'const' of one only that string.
+
+ESLint's 'prefer-const' and Rust's 'unused_mut' are the same lint.
+
+To fix it, declare the variable with 'const'.`,
+      example: `// fish-warn prefer-const
+function main() {
+  let total = 1 + 2;
+  console.log(total);
+}`,
+      fixed: `// fish-warn prefer-const
+function main() {
+  const total = 1 + 2;
+  console.log(total);
+}`,
+    },
+  },
+  W0015: {
+    title: "a private member or file-local declaration nothing uses",
+    long: {
+      text: `A function, class, type, interface or enum that its file neither exports nor names anywhere
+outside its own declaration can't be reached, and neither can a '#x' or 'private' field its class
+never reads, or a private method it never calls. What a macro writes, a test names and a derive
+reads counts as a use. It is a warning, so the program still builds.
+
+A name that starts with '_' is meant to go unused and isn't warned about, and neither is 'main'.
+
+TypeScript's 'noUnusedLocals' and Rust's 'dead_code' are the same lint; turn it off as 'dead-code'.
+
+To fix it, remove the declaration, or export it when another file is meant to use it.`,
+      example: `function helper(): i64 {
+  return 1;
+}
+function main() {
+  console.log(2);
+}`,
+      fixed: `function main() {
+  console.log(2);
+}`,
+    },
+  },
+  W0016: {
+    title: "a value overwritten before anything reads it",
+    long: {
+      text: `A 'let' or an '=' gives a variable a value that every path from there assigns again before
+anything reads it, so the value is never used and the work computing it is wasted. It often means
+a read was meant to come between the two, or the second assignment was meant for another variable.
+It is a warning, so the program still builds.
+
+A value still unread where the function returns, throws or ends isn't warned about here, and
+neither is a variable a closure captures, since the closure may read it at any time.
+
+Rust's 'unused_assignments' and ESLint's 'no-useless-assignment' are the same lint; turn it off as
+'dead-store'.
+
+To fix it, remove the first assignment, or read the value before assigning again.`,
+      example: `function main() {
+  let total = 0;
+  total = 1 + 2;
+  console.log(total);
+}`,
+      fixed: `function main() {
+  const total = 1 + 2;
+  console.log(total);
+}`,
+    },
+  },
+  W0017: {
+    title: "a regex pattern whose quantifiers nest or overlap",
+    long: {
+      text: `A regex pattern that leaves Fish's own matcher repeats a part that itself repeats, as '(a+)+',
+or has quantifiers that can match the same characters one after the other or as two options of
+one repeat, as '\\d+\\d+' and '(\\w|\\d)+'. The same text then has many ways to match, and when
+a match fails a backtracking matcher tries every one of them: exponentially many for a nested
+repeat, so a few dozen characters can hang the program. Fish's own matcher runs in linear time,
+so a regex it runs never warns; the pattern warns where a backtracking one may run it: a regex's
+'.source', a string given to a JS package, and a string a file exports. It is a warning, so the
+program still builds.
+
+ESLint's 'regexp/no-super-linear-backtracking' and the 'safe-regex' check are the same lint; turn
+it off as 'regex-blowup'.
+
+To fix it, write the pattern so each character has one way to match: '(a+)+' is 'a+', and
+'(\\w|\\d)+' is '\\w+'.`,
+      example: `export const NAME = "^(a+)+$";
+function main() {
+  console.log(NAME);
+}`,
+      fixed: `export const NAME = "^a+$";
+function main() {
+  console.log(NAME);
+}`,
+    },
+  },
   W0003: { title: "a route left out of the OpenAPI document" },
   W0005: {
     title: "a reference-counted type that can hold itself",
@@ -1108,7 +1214,7 @@ function main() {
 '@allow("<name>")' on a function, a method or a class, which turns it off in the whole declaration,
 names a warning that isn't given there, or a name that is no warning or 'fishc lint' rule. A
 warning is named as 'unused', 'unreachable', 'blocking', 'rc-cycle', 'deprecated',
-'unused-throws', 'must-use' or 'unused-import', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
+'unused-throws', 'must-use', 'unused-import', 'prefer-const', 'dead-code', 'dead-store' or 'regex-blowup', or by its code, as 'W0001'; a lint rule by its id, as 'R3'. It is a
 warning, so the program still builds.
 
 ESLint reports the same with '--report-unused-disable-directives'.
@@ -1324,4 +1430,21 @@ export function explain(code: string): string | undefined {
   const indent = (text: string) => text.split("\n").map((line) => `    ${line}`).join("\n");
   const fails = name.startsWith("W") ? "warns" : "fails";
   return `${head}\n\n${found.long.text}\n\nFor example, this ${fails}:\n\n${indent(found.long.example)}\n\nand this compiles:\n\n${indent(found.long.fixed)}`;
+}
+
+// The explanation of `code` without its examples, in markdown, as an editor's hover shows it, or
+// undefined for a code 'fishc explain' doesn't know.
+export function explainShort(code: string): string | undefined {
+  const name = code.toUpperCase();
+  const found = CODES[name];
+  if (found === undefined) return undefined;
+  const head = `**${name}**: ${found.title}`;
+  return found.long === undefined ? head : `${head}\n\n${found.long.text}`;
+}
+
+// What 'fishc explain' prints with no code: every code and its title, one per line, in order.
+export function explainAll(): string {
+  let codes = Object.keys(CODES);
+  codes.sort();
+  return codes.map((code) => `${code}: ${CODES[code]!.title}`).join("\n");
 }

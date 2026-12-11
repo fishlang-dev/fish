@@ -21,8 +21,10 @@ import { lowerZod } from "./zod.fsh";
 import { copied, importNamespaces, INTL_MEMBERS, lowerNamespaces, memberPath, qualifyIntl, reexportSpaces, shownPath, type Reexported, type Spaces as Namespaces } from "./namespaces.fsh";
 import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
+import { lowerDynamicImports, lowerImportTypes } from "./dynimports.fsh";
+import { lowerWorkerSpawns, startWorkers, workerCalls, type WorkerCall } from "./workers.fsh";
 import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
-import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
+import { cloneClassMember, cloneExpr, cloneStmt, cloneTypeNode, rebuiltStmts, type Replacements } from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
@@ -95,6 +97,17 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
     throw e;
   }
   withoutUnusedOpenSsl(loader.modules);
+  if (loader.workers.length > 0) {
+    let at: usize[] = [];
+    for (const key of loader.workers) at.push(loader.modules.findIndex((m) => m.path === key) as usize);
+    const std = loader.modules.findIndex((m) => m.path === "std:worker") as usize;
+    try {
+      startWorkers(compilation.ids, loader.modules[0]!.statements, at, std);
+    } catch (e) {
+      if (e instanceof CompileError) e.sources = withStd(loader.sources);
+      throw e;
+    }
+  }
   for (const m of loader.modules) {
     const enabled = m.pkg === undefined || loader.fish === undefined ? undefined : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
     compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:"), pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!] });
@@ -167,6 +180,8 @@ class Loader {
   // is named through.
   rustScopes: Map<string, RustScope> = new Map<string, RustScope>();
   rust: RustCrate[] = [];
+  // The real path of each module a `spawnWorker` call runs, by its worker number.
+  workers: string[] = [];
 
   constructor(entry: string, fish: FishPackage[] | undefined) {
     this.entry = entry;
@@ -208,7 +223,20 @@ class Loader {
     }
     if (base > 0) shiftSpansStmts(parsed, base);
     if (!std) lowerImportMeta(cx.ids, parsed, key, this.modules.length === 0);
+    if (!std) lowerCommonJs(parsed);
     if (!std) foldBuildConditions(cx.ids, parsed, cx.session.build);
+    // Only a file whose text holds `import(` can hold a dynamic import or an import type, so no
+    // other file is walked for them.
+    if (!std && /\bimport\s*\(/.test(text)) {
+      lowerImportTypes(cx.ids, parsed);
+      lowerDynamicImports(cx.ids, parsed);
+    }
+    if (!std && /\bspawnWorker\b/.test(text)) {
+      const calls = workerCalls(parsed);
+      let numbers: usize[] = [];
+      for (const c of calls) numbers.push(this.workerNumber(cx, path, c));
+      lowerWorkerSpawns(cx.ids, parsed, calls, numbers);
+    }
     if (!std) lowerZod(cx.ids, parsed);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
     if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
@@ -280,6 +308,16 @@ class Loader {
     this.modules[index]!.targets = targets;
     this.modules[index]!.globals = globals;
     return handleOf(this.modules[index]!);
+  }
+
+  // The number of the worker module a `spawnWorker` call in the file at `path` names.
+  /** @throws {CompileError | IoError} */
+  workerNumber(this: Mut<this>, cx: Mut<Compilation>, path: string, c: Ref<WorkerCall>): usize {
+    const key = realpathSync(resolveSpecifier(path, c.path, { start: c.start, end: c.end }, cx.looked));
+    const known = this.workers.indexOf(key);
+    if (known >= 0) return known as usize;
+    this.workers.push(key);
+    return this.workers.length - 1;
   }
 
   // What the Fish file an `export * as ns` names exports, through its own `export *`s; undefined
@@ -1023,7 +1061,7 @@ function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<E
 /** @throws {CompileError} */
 function rustMember(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, path: string, m: Ref<ClassMember>): ClassMember {
   const named = m.kind === "constructor" ? "new" : m.kind === "method" && typeof m.name === "string" ? m.name : undefined;
-  if (named === undefined || (m.kind !== "constructor" && m.kind !== "method") || (m.kind === "method" && (m.optional || m.generator || m.typeParams.length > 0))) {
+  if (named === undefined || (m.kind !== "constructor" && m.kind !== "method") || (m.kind === "method" && (m.optional || m.generator))) {
     throw catalogued("E1004", "modules.rustMembers", [], m.start, m.end);
   }
   if (m.kind === "method" && m.name === "constructor") throw catalogued("E0407", "classes.methodConstructor", [], m.start, m.end);
@@ -1383,6 +1421,7 @@ export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, t
   let parsed = parse(text, ids);
   if (m.base > 0) shiftSpansStmts(parsed, m.base);
   lowerImportMeta(ids, parsed, m.path, index === 0);
+  lowerCommonJs(parsed);
   lowerZod(ids, parsed);
   if (parsed.some((s) => isRustBlock(s))) return { statements: [], fallback: "the file declares Rust" };
   if (m.rc === true) return { statements: [], fallback: "the file is in the reference-counted edition" };
@@ -1646,9 +1685,10 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     const to: usize = from !== undefined ? from : 0;
     if (entry && library && (s.kind === "exportAll" || s.kind === "exportDefault" || (s.kind === "exportNamed" && from !== undefined))) throw cOnly({ start: s.start, end: s.end });
     if (s.kind === "import") {
-      // A std module imported whole is reached through its name, as `os.hostname()`.
+      // A std module, a package or a file imported whole is reached through its name, as
+      // `os.hostname()` or `m.f()`.
       const whole = s.namespace !== undefined ? s.namespace : s.default;
-      const spaced = from !== undefined && modules[to]!.whole === true && (s.namespace !== undefined || s.default !== undefined);
+      const spaced = from !== undefined && (s.namespace !== undefined || (modules[to]!.whole === true && s.default !== undefined));
       if (whole !== undefined && (stdModule(s.module) !== undefined || spaced)) spaces.set(whole, { from: to, explicit: true });
       else if (s.namespace !== undefined) throw catalogued("E0801", "modules.namespaceImport", [s.module], s.start, s.end);
       else if (s.default !== undefined) {
@@ -1657,6 +1697,11 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
       }
       if (s.named !== undefined) {
         for (const sp of s.named) {
+          if (modules[to]!.path === "std:path" && (sp.name === "posix" || sp.name === "win32")) {
+            if (sp.name === "win32") throw catalogued("E0902", "modules.pathWin32", [], sp.start, sp.end);
+            spaces.set(sp.alias !== undefined ? sp.alias : sp.name, { from: to, explicit: true });
+            continue;
+          }
           if (modules[to]!.path === "std:buffer" && sp.name === "Buffer") {
             if (sp.alias !== undefined && sp.alias !== "Buffer") throw catalogued("E0907", "modules.bufferGlobal", [], sp.start, sp.end);
             continue;
@@ -1722,6 +1767,7 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
   for (const imp of l.imports.values()) if (ENCODED.has(modules[imp.from]!.path)) encoded = true;
   if (encoded) byEncoding(modules, l.body, l.imports);
   if (module.src.includes("fatal")) fatalDecoders(l.body);
+  timerShapes(modules, l.body, l.imports);
   optionLinks(modules, l.body, l.imports);
   let used = new Set<string>();
   renameIn(ids, l.body, (name) => {
@@ -1758,7 +1804,8 @@ function unnamed(f: Ref<Func>): boolean {
 type Bind = { alias: string; from: usize; name: string; at: Span };
 // What turning a std module's members into imports needs of the module bound whole: its file,
 // whether it is a package's, its exports, and how its members are read.
-type Space = { from: usize; explicit: boolean; path: string; file: string; whole: boolean; exports: string[]; values: Map<string, "value" | "table">; members: string[] };
+// `own`: a Fish file's module, whose exports the linker checks, through its re-exports too.
+type Space = { from: usize; explicit: boolean; path: string; file: string; whole: boolean; own: boolean; exports: string[]; values: Map<string, "value" | "table">; members: string[] };
 
 // Turns each `os.hostname` on a std module bound whole into a name imported from it, written
 // so no program can write it. A global's member the module doesn't have is left alone, since a
@@ -1810,6 +1857,24 @@ class Spaces implements Scoping {
   }
 
   visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
+    // `m.Point` and `typeof m.f` name the file's export as a type does.
+    if (x.of === "typeNode") {
+      const t = x.node;
+      if (t.kind !== "ref") return false;
+      const dot = t.name.indexOf(".");
+      if (dot < 0) return false;
+      const owner = t.name.slice(0, dot);
+      const space = this.spaces.get(owner);
+      if (space === undefined || !space.own || hidden.has(owner)) return false;
+      const rest = t.name.slice(dot + 1);
+      const next = rest.indexOf(".");
+      const name = next < 0 ? rest : rest.slice(0, next);
+      const alias = `${owner}:${name}`;
+      this.bind(alias, space.from, name, t);
+      for (const a of t.args) scopedWalk(this, { of: "typeNode", node: a }, hidden);
+      this.rewrites.replaceTypeNode(t, { id: 0, kind: "ref", name: next < 0 ? alias : alias + rest.slice(next), args: t.args.map((a) => cloneTypeNode(a)), start: t.start, end: t.end });
+      return true;
+    }
     if (x.of === "pattern") {
       const p = x.node;
       if (p.kind === "ident") return this.valuedName(p.id, p.name, p, hidden);
@@ -1868,7 +1933,11 @@ class Spaces implements Scoping {
       }
     }
     // `argv` imported by name reads as a value, calling it, except where it is called.
-    if (n.kind === "ident") return this.valuedName(n.id, n.name, n, hidden);
+    if (n.kind === "ident") {
+      const space = this.spaces.get(n.name);
+      if (space !== undefined && space.own && !hidden.has(n.name)) return this.fail(catalogued("E0801", "namespaces.notValue", [n.name], n.start, n.end));
+      return this.valuedName(n.id, n.name, n, hidden);
+    }
     if ((n.kind === "member" || n.kind === "index") && !n.optional) {
       const keyed = this.table(n.object, hidden);
       if (keyed !== undefined) {
@@ -1894,15 +1963,39 @@ class Spaces implements Scoping {
       }
       if (callee.kind === "member") {
         const owner: Ref<Expr> = callee.object;
+        const posix = this.posixOf(owner, hidden);
+        if (posix !== undefined) {
+          this.rewrite(callee, posix, false);
+          for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
+          return true;
+        }
         if (owner.kind === "ident" && this.spaces.has(owner.name) && !hidden.has(owner.name)) {
           this.rewrite(callee, owner.name, false);
           for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
           return true;
         }
+        // `process.hrtime.bigint()`: a member of a module's function, called through the module's
+        // `__hrtimeBigint`.
+        if (owner.kind === "member") {
+          const space: Ref<Expr> = owner.object;
+          const fn = `__${owner.name}${callee.name.slice(0, 1).toUpperCase()}${callee.name.slice(1)}`;
+          const on = space.kind === "ident" && !hidden.has(space.name) ? this.spaces.get(space.name) : undefined;
+          if (space.kind === "ident" && on !== undefined && on.exports.includes(fn)) {
+            let args: Expr[] = [];
+            for (const a of n.args) {
+              scopedWalk(this, { of: "expr", node: a }, hidden);
+              args.push(cloneExpr(a));
+            }
+            return this.tableCall(n, { from: on.from, owner: space.name }, fn, args);
+          }
+        }
       }
     }
     if (n.kind === "member") {
       const object: Ref<Expr> = n.object;
+      const posix = this.posixOf(object, hidden);
+      if (posix !== undefined) return this.rewrite(n, posix, true);
+      if (n.name === "win32" && this.pathSpace(object, hidden) !== undefined) return this.fail(catalogued("E0902", "modules.pathWin32", [], n.start, n.end));
       if (object.kind === "ident" && !hidden.has(object.name) && this.spaces.has(object.name)) return this.rewrite(n, object.name, true);
       if (object.kind === "member" && (object.name === "stdout" || object.name === "stderr") && n.name !== "write" && n.name !== "isTTY") {
         const owner: Ref<Expr> = object.object;
@@ -1933,6 +2026,18 @@ class Spaces implements Scoping {
     return { id: nextId(this.ids), kind: "string", value: name, start: n.start, end: n.end };
   }
 
+  // The name of a whole `std:path` an expression reads, if it does.
+  pathSpace(n: Ref<Expr>, hidden: Ref<Set<string>>): string | undefined {
+    if (n.kind !== "ident" || hidden.has(n.name)) return undefined;
+    const space = this.spaces.get(n.name);
+    return space !== undefined && space.path === "std:path" ? n.name : undefined;
+  }
+
+  // `path.posix` is `path` itself, Fish's path being POSIX's on every target.
+  posixOf(n: Ref<Expr>, hidden: Ref<Set<string>>): string | undefined {
+    return n.kind === "member" && n.name === "posix" && !n.optional ? this.pathSpace(n.object, hidden) : undefined;
+  }
+
   exportsHave(owner: string, name: string): boolean {
     const space = this.spaces.get(owner);
     return space !== undefined && space.exports.includes(name);
@@ -1943,7 +2048,7 @@ class Spaces implements Scoping {
     const space = this.spaces.get(owner);
     if (n.kind !== "member" || space === undefined) return false;
     const name = n.name;
-    if (!space.exports.includes(name)) {
+    if (!space.own && !space.exports.includes(name)) {
       // A package's module holds only the members the file uses, so what else it has isn't listed.
       if (space.explicit && space.whole) return this.fail(catalogued("E0902", "modules.noExport", [space.file, name], n.start, n.end));
       if (space.explicit) return this.fail(catalogued("E0902", "modules.noExportListed", [space.file, name, space.exports.map((e) => `'${e}'`).join(", ")], n.start, n.end));
@@ -1968,7 +2073,8 @@ function throughSpaces(ids: Mut<Ids>, modules: Ref<Module[]>, body: Mut<Stmt[]>,
   for (const [name, space] of spaces) {
     const m: Ref<Module> = modules[space.from]!;
     const members: string[] = m.path === "std:Bun" ? bunMembers(m) : [];
-    const made: Space = { from: space.from, explicit: space.explicit, path: m.path, file: m.file, whole: m.whole === true, exports: exportNames(m), values: valuesOf(m), members };
+    const own = m.whole !== true && !m.path.startsWith("std:");
+    const made: Space = { from: space.from, explicit: space.explicit, path: m.path, file: m.file, whole: m.whole === true, own, exports: exportNames(m), values: valuesOf(m), members };
     w.spaces.set(name, made);
   }
   w.valued = valued;
@@ -2192,6 +2298,69 @@ function optionLinks(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map
   rebuiltStmts(body, w.edits);
 }
 
+// std:timers/promises' setTimeout and setInterval, each linked to the function its call's shape
+// names: `Value` when it is given a value, and setTimeout's `Abortable` when it is given options,
+// which only then can throw. An `undefined` or `null` value is dropped, as Node passes on nothing.
+// std:http's createServer given an async listener written in place is linked to createServerAsync,
+// as a function type can't be either sync or async.
+class TimerShapes implements Scoping {
+  files: Map<string, { from: usize; name: string }> = new Map<string, { from: usize; name: string }>();
+  taken: Set<string> = new Set<string>();
+  binds: Bind[] = [];
+  edits: Edits = new Edits();
+
+  matters(name: string): boolean {
+    return this.files.has(name);
+  }
+
+  stopped(): boolean {
+    return false;
+  }
+
+  visit(this: Mut<this>, x: Ref<AnyNode>, hidden: Ref<Set<string>>): boolean {
+    if (x.of !== "expr") return false;
+    const n = x.node;
+    if (n.kind !== "call" || n.args.length < 1 || n.args.some((a) => a.kind === "spread")) return false;
+    const callee: Ref<Expr> = n.callee;
+    if (callee.kind !== "ident" || hidden.has(callee.name)) return false;
+    const target = this.files.get(callee.name);
+    if (target === undefined) return false;
+    let name = target.name;
+    if (target.name === "createServer") {
+      const listener: Ref<Expr> = n.args[0]!;
+      if ((listener.kind === "arrow" || listener.kind === "function") && listener.async) name = "createServerAsync";
+    } else if (n.args.length >= 2) {
+      const given: Ref<Expr> = n.args[1]!;
+      const value = !((given.kind === "ident" && given.name === "undefined") || given.kind === "null");
+      if (!value) this.edits.dropped.set(n.id, 1);
+      const options = target.name === "setTimeout" && n.args.length > 2;
+      name = `${target.name}${value ? "Value" : ""}${options ? "Abortable" : ""}`;
+    }
+    if (name === target.name) return false;
+    const alias = `${callee.name}:${name}`;
+    if (!this.taken.has(alias)) {
+      this.taken.add(alias);
+      this.binds.push({ alias, from: target.from, name, at: { start: n.start, end: n.end } });
+    }
+    this.edits.names.set(callee.id, alias);
+    return false;
+  }
+}
+
+/** @throws {CompileError} */
+function timerShapes(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map<string, Import>>): void {
+  let w = new TimerShapes();
+  for (const [alias, imp] of imports) {
+    w.taken.add(alias);
+    if (modules[imp.from]!.path === "std:timers/promises" && (imp.name === "setTimeout" || imp.name === "setInterval")) w.files.set(alias, { from: imp.from, name: imp.name });
+    if (modules[imp.from]!.path === "std:http" && imp.name === "createServer") w.files.set(alias, { from: imp.from, name: imp.name });
+  }
+  if (w.files.size === 0) return;
+  scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
+  for (const b of w.binds) bindIn(imports, b.alias, b.from, b.name, b.at);
+  rebuiltStmts(body, w.edits);
+}
+
 function fatalLiteral(start: usize, end: usize): CompileError {
   return catalogued("E0908", "modules.fatalLiteral", [], start, end);
 }
@@ -2338,6 +2507,34 @@ function decide(e: Ref<Expr>, names: Ref<Map<string, string>>, info: Ref<BuildIn
     default:
       return undefined;
   }
+}
+
+// TypeScript's CommonJS forms read as ES ones, keeping their ids: `import x = require("m")` as
+// `import x from "m"`, and `export = value` as `export default value`. A namespace isn't a value,
+// so `export = N` of one is refused, as a namespace merged with a function already is.
+/** @throws {CompileError} */
+function lowerCommonJs(statements: Mut<Stmt[]>): void {
+  for (let i: usize = 0; i < statements.length; i++) {
+    const lowered = commonJsOf(statements, statements[i]!);
+    if (lowered !== undefined) statements[i] = lowered;
+  }
+}
+
+/** @throws {CompileError} */
+function commonJsOf(statements: Ref<Stmt[]>, s: Ref<Stmt>): Stmt | undefined {
+  if (s.kind === "importEquals" && s.require !== undefined) {
+    return { id: s.id, kind: "import", typeOnly: s.typeOnly, defer: false, default: s.name, namespace: undefined, named: undefined, module: s.require!, attributes: undefined, start: s.start, end: s.end };
+  }
+  if (s.kind !== "exportAssign") return undefined;
+  const v: Ref<Expr> = s.value;
+  // A namespace sharing its name with a function is refused where namespaces are lowered.
+  if (v.kind === "ident" && statements.some((d) => namespaceNamed(d, v.name)) && !statements.some((d) => namesOf(d.kind === "export" ? d.body : d).includes(v.name))) throw catalogued("E0801", "namespaces.notValue", [v.name], v.start, v.end);
+  return { id: s.id, kind: "exportDefault", declaration: undefined, value: cloneExpr(s.value), start: s.start, end: s.end };
+}
+
+function namespaceNamed(s: Ref<Stmt>, name: string): boolean {
+  const inner: Ref<Stmt> = s.kind === "export" ? s.body : s;
+  return inner.kind === "namespace" && (inner.name === name || inner.name.startsWith(`${name}.`));
 }
 
 function lowerImportMeta(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: string, entry: boolean): void {

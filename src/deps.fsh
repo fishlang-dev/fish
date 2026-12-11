@@ -35,6 +35,7 @@ function equivalents(): Map<string, Equivalent> {
   m.set("dataloader", IN_STD("std:async's DataLoader"));
   m.set("abort-controller", IN_STD("AbortController"));
   add(m, ["url-parse", "whatwg-url", "query-string", "querystringify"], IN_STD("URL and URLSearchParams"));
+  m.set("urlpattern-polyfill", IN_STD("URLPattern, for pathnames and hostnames"));
   add(m, ["node-fetch", "axios", "undici", "got", "cross-fetch", "superagent", "ky"], IN_STD("fetch"));
   add(m, ["tough-cookie", "fetch-cookie"], IN_STD("CookieJar, given to fetch as cookieJar"));
   add(m, ["https-proxy-agent", "http-proxy-agent", "proxy-agent", "global-agent"], IN_STD("fetch, which reads HTTP_PROXY, HTTPS_PROXY and NO_PROXY"));
@@ -92,6 +93,7 @@ function equivalents(): Map<string, Equivalent> {
   add(m, ["http-problem-details", "problem-json"], IN_STD("std:problem's Problem"));
   add(m, ["express-sslify", "express-force-https"], IN_STD("httpsRedirect, served on port 80 beside the HTTPS server"));
   m.set("cors", IN_STD("std:cors's cors"));
+  m.set("morgan", IN_STD("std:logger's logger"));
   m.set("body-parser", IN_STD("req.json, req.text and req.formData"));
   m.set("server-timing", IN_STD("res.timing, which serve sends unless NODE_ENV is production"));
   m.set("compression", IN_STD("std:compress's compress"));

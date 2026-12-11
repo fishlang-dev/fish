@@ -11,11 +11,11 @@ export type Member = { name: string; dir: string };
 export type Workspace = { dir: string; file: string; members: Member[]; dependencies: Dependency[] };
 
 
-// Reads the workspace whose root manifest is `file`, finding and checking every member. Errors
-// render against the manifest they are about.
+// Reads the workspace whose root manifest is `file`, or `given` as its text, finding and checking
+// every member. Errors render against the manifest they are about.
 /** @throws {CompileError | IoError} */
-export function readWorkspace(file: string): Workspace {
-  const src = readFileSync(file, "utf8");
+export function readWorkspace(file: string, given?: string): Workspace {
+  const src = given ?? readFileSync(file, "utf8");
   const root = realpathSync(dirname(file));
   try {
     const tables = parseToml(src);
@@ -193,6 +193,20 @@ function fromWorkspace(dir: string, ws: Ref<Workspace | undefined>, listed: Depe
     } else if ("git" in shared) deps.push({ name: d.name, start: d.start, end: d.end, capabilities, git: shared.git, rev: shared.rev });
   }
   return deps;
+}
+
+// Checks `text` as the manifest at `file`, as a build would read it: its workspace, its package
+// and the workspace dependencies it inherits. Errors render against the manifest they are about.
+/** @throws {CompileError | IoError} */
+export function checkManifest(file: string, text: string) {
+  try {
+    const tables = parseToml(text);
+    if (tables.has("workspace")) readWorkspace(file, text);
+    if (tables.has("package") || !tables.has("workspace")) inherited(readManifest(text, dirname(file)));
+  } catch (e) {
+    if (e instanceof CompileError) throw inManifest(e, file, text);
+    throw e;
+  }
 }
 
 // Reads and checks the manifest at `file`, whose entry, or lib, must exist when `needs` says so.

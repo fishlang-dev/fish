@@ -490,6 +490,72 @@ function __httpRequestBody(body: string | u8[] | FormData | URLSearchParams, hea
   return __httpBody(body);
 }
 
+// A blob, as the File API's: immutable bytes and their media type.
+class Blob {
+  type: string;
+  #bytes: u8[];
+
+  constructor(parts?: (string | u8[] | Blob)[], options?: { type?: string }) {
+    let bytes: u8[] = [];
+    if (parts !== null) {
+      for (const part of parts) {
+        if (typeof part === "string") {
+          for (const b of new TextEncoder().encode(part)) bytes.push(b);
+        } else if (part instanceof Blob) {
+          for (const b of part.#bytes) bytes.push(b);
+        } else for (const b of part) bytes.push(b);
+      }
+    }
+    this.type = __blobType(options?.type ?? "");
+    this.#bytes = bytes;
+  }
+
+  get size(): i64 {
+    return this.#bytes.length as i64;
+  }
+
+  async bytes(): Promise<u8[]> {
+    return this.#bytes.clone();
+  }
+
+  // The bytes as UTF-8 text, each malformed sequence as U+FFFD.
+  async text(): Promise<string> {
+    return new TextDecoder().decode(this.#bytes);
+  }
+
+  // The bytes from start up to end, each counted from the end when negative and kept within the
+  // size, typed contentType or "".
+  slice(start?: i64, end?: i64, contentType?: string): Blob {
+    const size = this.#bytes.length as i64;
+    const from = __blobAt(start ?? 0, size);
+    const to = __blobAt(end ?? size, size);
+    let out = new Blob([], { type: contentType ?? "" });
+    for (let i = from; i < to; i++) out.#bytes.push(this.#bytes[i as usize]);
+    return out;
+  }
+
+  clone(): Blob {
+    let copy = new Blob([], { type: this.type });
+    copy.#bytes = this.#bytes.clone();
+    return copy;
+  }
+}
+
+// A Blob's type as the File API keeps one: lower case, or "" when it holds a character outside
+// U+0020 to U+007E.
+function __blobType(type: string): string {
+  for (let i = 0; i < type.length; i++) {
+    const c = type.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return "";
+  }
+  return type.toLowerCase();
+}
+
+function __blobAt(at: i64, size: i64): i64 {
+  if (at < 0) return Math.max(size + at, 0);
+  return Math.min(at, size);
+}
+
 // A file, as the File API's: its name, its media type in lower case, and its bytes.
 class File {
   name: string;
@@ -613,6 +679,68 @@ function __formPush(out: Mut<u8[]>, text: string) {
 function __formValue(value: Ref<FormDataEntryValue>): FormDataEntryValue {
   if (typeof value === "string") return value;
   return value.clone();
+}
+
+// A field of req.query<T>()'s type: its name, the text it reads ("string", "integer", "float" or
+// "boolean"), whether it takes every value of a repeated key, and whether it may be left out.
+type __QueryField = { name: string; kind: string; many: boolean; empty: boolean };
+
+// The fields of T as req.query<T>() reads them; comptime answers each call while compiling.
+function __queryFields<T>(): __QueryField[] {
+  assert(false, "__queryFields runs only while compiling");
+  return [];
+}
+
+// One query value as the JSON its field's kind reads, or a TypeError naming the parameter.
+function __queryValue(name: string, kind: string, value: string): string throws TypeError {
+  if (kind === "string") return JSON.stringify(value);
+  let ok = false;
+  let json = value;
+  let expected = "";
+  if (kind === "boolean") {
+    ok = value === "true" || value === "false";
+    expected = "true or false";
+  } else if (kind === "integer") {
+    const m = /^([+-]?)0*([0-9]+)$/.exec(value);
+    if (m !== null) {
+      ok = true;
+      json = (m[1] === "-" ? "-" : "") + m[2]!;
+    }
+    expected = "an integer";
+  } else {
+    const n = value.trim() === "" ? null : Number(value);
+    if (n !== null && Number.isFinite(n!)) {
+      ok = true;
+      json = JSON.stringify(n!);
+    }
+    expected = "a number";
+  }
+  if (!ok) throw new TypeError("query parameter '" + name + "': expected " + expected + ", got " + JSON.stringify(value));
+  return json;
+}
+
+// A URL's query read into a JSON object of the fields, each from the parameter of its name: an
+// array from every value, anything else from the first; one left out is null, or [] for an array,
+// when its field allows, and otherwise a TypeError.
+function __queryJson(url: string, fields: Ref<__QueryField[]>): string throws TypeError {
+  let end = url.indexOf("#");
+  if (end < 0) end = url.length as i64;
+  const at = url.indexOf("?");
+  const params = new URLSearchParams(at < 0 || at > end ? "" : url.slice(at + 1, end));
+  let parts: string[] = [];
+  for (const f of fields) {
+    const given = params.getAll(f.name);
+    let value = "";
+    if (f.many) {
+      let items: string[] = [];
+      for (const g of given) items.push(__queryValue(f.name, f.kind, g));
+      value = given.length === 0 && f.empty ? "null" : "[" + items.join(",") + "]";
+    } else if (given.length > 0) value = __queryValue(f.name, f.kind, given[0]);
+    else if (f.empty) value = "null";
+    else throw new TypeError("query parameter '" + f.name + "' is missing");
+    parts.push(JSON.stringify(f.name) + ":" + value);
+  }
+  return "{" + parts.join(",") + "}";
 }
 
 // A body as form data, as the Fetch standard's formData() reads one: URL-encoded pairs, or a
@@ -822,6 +950,8 @@ class Request {
   // instance makes it before its type parameter is bound. Once the request is cloned, the copy
   // that reads the stream to its end keeps the bytes in read for the others.
   #bytes: shared<{ s: Lock<Dyn<AsyncGenerator<u8[]>>[]>; read: Lock<u8[][]>; cloned: Atomic<i64> }>;
+  // 1 once the body is read; shared with the stream body hands out, which sets it on its first pull.
+  #used: shared<__bodyUse> = shared<__bodyUse>({ n: new Atomic(0) });
   signal: AbortSignal;
   // The :params a Router's route took from the path, as name then value.
   params: string[] = [];
@@ -899,6 +1029,7 @@ class Request {
   }
 
   __setBody(this: Mut<this>, body: string | u8[] | ReadableStream<u8[]> | FormData | URLSearchParams) {
+    this.#used = shared<__bodyUse>({ n: new Atomic(0) });
     if (body instanceof ReadableStream) {
       this.#body = [];
       const chunks = body.__values();
@@ -934,9 +1065,15 @@ class Request {
   // The body as a stream of bytes, or null when there is none.
   get body(): ReadableStream<u8[]> | null {
     const given = this.#bytes.s.update((s) => s.pop());
-    if (given !== null) return ReadableStream.from(__streamDyn(given));
+    if (given !== null) return ReadableStream.from(__streamUsed(given, this.#used.clone()));
     if (this.#body.length === 0) return null;
-    return ReadableStream.from(__streamOnce(this.#body.clone()));
+    return ReadableStream.from(__streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()));
+  }
+
+  // Whether the body has been read, through text(), bytes(), json() and the like, or a chunk of
+  // body; false when there is none.
+  get bodyUsed(): boolean {
+    return this.#used.n.load() === 1;
   }
 
   // The body as UTF-8 text, each malformed sequence as U+FFFD.
@@ -949,19 +1086,40 @@ class Request {
   async bytes(): Promise<u8[]> {
     const given = this.#bytes.s.update((s) => s.pop());
     if (given !== null) {
+      this.#used.n.store(1);
       const bytes = await __streamBytes(ReadableStream.from(__streamDyn(given)));
       this.keep(bytes);
       return bytes;
     }
     const kept = this.kept();
+    if (kept !== null || this.#body.length > 0) this.#used.n.store(1);
     if (kept !== null) return kept;
     return this.#body.clone();
+  }
+
+  // The body as a Blob typed by its Content-Type header; a streamed one read to its end, once.
+  async blob(): Promise<Blob> {
+    const bytes = await this.bytes();
+    return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
   }
 
   // The body read as JSON into a T.
   async json<T>(): Promise<T> throws JsonError {
     const text = await this.text();
     return JSON.parse<T>(text);
+  }
+
+  // The query string read into a T: each field from the parameter of its name, a number or boolean
+  // parsed from its text, an array from every value of a repeated key. A bad value, or a
+  // parameter left out that its field needs, is a TypeError naming it.
+  query<T>(): T throws TypeError {
+    const fields = comptime __queryFields<T>();
+    const json = __queryJson(this.url, fields);
+    try {
+      return JSON.parse<T>(json);
+    } catch (e) {
+      throw new TypeError("query parameters don't fit: " + e.message);
+    }
   }
 
   // The body as form data: URL-encoded fields, or multipart/form-data fields and files.
@@ -1100,6 +1258,9 @@ function __negotiateLanguage(range: string, tag: string): i64 {
 type ResponseInit = { status?: i64; statusText?: string; headers?: HeadersInit };
 // A response's trailers, at most one set, filled by whatever makes its body.
 type __trailerBox = { fields: Lock<Headers[]> };
+
+// Whether a Request's or Response's body was read, shared with the stream its body hands out.
+type __bodyUse = { n: Atomic<i64> };
 // One server-sent event: its data, and the event type, ID and reconnection delay it may name.
 type ServerSentEvent = { data: string; event?: string; id?: string; retry?: i64 };
 
@@ -1126,6 +1287,11 @@ class Response {
   url: string = "";
   // Whether fetch followed a redirect to get it.
   redirected: boolean = false;
+  // The Fetch standard's type: "basic" from fetch, "error" from Response.error(), and "default" for
+  // one the program built.
+  type: "basic" | "cors" | "default" | "error" | "opaque" | "opaqueredirect" = "default";
+  // 1 once the body is read; shared with the stream body hands out, which sets it on its first pull.
+  #used: shared<__bodyUse> = shared<__bodyUse>({ n: new Atomic(0) });
   // The cookies it sets and deletes, each sent as a Set-Cookie header of its own.
   cookies: CookieMap = new CookieMap();
   // Trailers sent after the body over HTTP/2, which a streamed body may fill as it ends, as gRPC's
@@ -1219,13 +1385,16 @@ class Response {
 
   // A network error, as Fetch's: status 0 and no body. serve answers it with a 500.
   static error(): Response {
-    return new Response(null, { status: 0 });
+    let res = new Response(null, { status: 0 });
+    res.type = "error";
+    return res;
   }
 
   // A network error serve answers by dropping the connection, as std:faults injects; a host that
   // can't drop one answers it with a 500, as Response.error().
   static __drop(): Response {
     let res = new Response(null, { status: 0 });
+    res.type = "error";
     res.#dropped = true;
     return res;
   }
@@ -1256,6 +1425,7 @@ class Response {
     }
     copy.url = this.url;
     copy.redirected = this.redirected;
+    copy.type = this.type;
     copy.cookies = this.cookies.clone();
     return copy;
   }
@@ -1305,6 +1475,7 @@ class Response {
 
   // Replaces the body, as std:compress does with the body coded.
   __setBody(this: Mut<this>, body: u8[] | ReadableStream<u8[]>) {
+    this.#used = shared<__bodyUse>({ n: new Atomic(0) });
     this.#stream.update((s) => { while (s.length > 0) s.pop(); });
     this.#bytes.update((s) => { while (s.length > 0) s.pop(); });
     if (body instanceof ReadableStream) {
@@ -1317,15 +1488,21 @@ class Response {
   // The body as a stream of bytes, or null when there is none. A streamed body is handed over
   // once, as reading it consumes it; its bytes are read from the stream, not kept.
   get body(): ReadableStream<u8[]> | null {
-    const given = this.__byteStream();
-    if (given !== null) return given;
+    const chunks = this.#bytes.update((s) => s.pop());
+    if (chunks !== null) return ReadableStream.from(__streamUsed(chunks, this.#used.clone()));
     const pieces = this.__stream();
     if (pieces !== null) {
       this.#read.store(1);
-      return ReadableStream.from(__streamEncoded(pieces));
+      return ReadableStream.from(__streamUsed(__streamEncoded(pieces), this.#used.clone()));
     }
     if (this.#body.length === 0) return null;
-    return ReadableStream.from(__streamOnce(this.#body.clone()));
+    return ReadableStream.from(__streamUsed(__streamOnce(this.#body.clone()), this.#used.clone()));
+  }
+
+  // Whether the body has been read, through text(), bytes(), json() and the like, or a chunk of
+  // body; false when there is none.
+  get bodyUsed(): boolean {
+    return this.#used.n.load() === 1;
   }
 
   // The session a WebSocket route's 101 hands the connection to, taken out, or null.
@@ -1344,12 +1521,17 @@ class Response {
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
+      this.#used.n.store(1);
       const bytes = await __streamBytes(given);
       return new TextDecoder().decode(bytes);
     }
     const stream = this.__stream();
-    if (stream === null) return new TextDecoder().decode(this.#body);
+    if (stream === null) {
+      if (this.#body.length > 0) this.#used.n.store(1);
+      return new TextDecoder().decode(this.#body);
+    }
     this.#read.store(1);
+    this.#used.n.store(1);
     let pieces = stream;
     let parts: string[] = [];
     for await (const piece of pieces) parts.push(piece);
@@ -1361,11 +1543,21 @@ class Response {
     const given = this.__byteStream();
     if (given !== null) {
       this.#read.store(1);
+      this.#used.n.store(1);
       return await __streamBytes(given);
     }
-    if (!this.#stream.update((s) => s.length > 0)) return this.#body.clone();
+    if (!this.#stream.update((s) => s.length > 0)) {
+      if (this.#body.length > 0) this.#used.n.store(1);
+      return this.#body.clone();
+    }
     const text = await this.text();
     return new TextEncoder().encode(text);
+  }
+
+  // The body as a Blob typed by its Content-Type header; a streamed one read as bytes() reads it.
+  async blob(): Promise<Blob> {
+    const bytes = await this.bytes();
+    return new Blob([bytes], { type: this.headers.get("content-type") ?? "" });
   }
 
   // The body read as JSON into a T, a streamed one read to its end first.
@@ -1393,6 +1585,13 @@ async function __streamBytes(stream: ReadableStream<u8[]>): Promise<u8[]> {
 async function* __streamEncoded(pieces: Dyn<AsyncGenerator<string>>): AsyncGenerator<u8[]> {
   let source = pieces;
   for await (const piece of source) yield new TextEncoder().encode(piece);
+}
+
+// A body's chunks, marking it used as the first is asked for.
+async function* __streamUsed(chunks: Dyn<AsyncGenerator<u8[]>>, used: shared<__bodyUse>): AsyncGenerator<u8[]> {
+  used.n.store(1);
+  let source = chunks;
+  for await (const chunk of source) yield chunk;
 }
 
 async function* __streamOnce(bytes: u8[]): AsyncGenerator<u8[]> {
@@ -1472,21 +1671,48 @@ type __routerMiddleware = (req: Request, next: __routerNext) => Promise<Response
 // The routes' segments also form a tree, node 0 its root, that a request's path walks to the routes
 // it can match: `edges` keys a node and a literal segment, or `\0:` for a :param, to the next node,
 // `ends` lists the routes ending at each node, and `dynamic` the prefix and '*' routes it can't hold.
-type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[] };
+// `patterns` keys each ':name{pattern}' segment to its compiled regex.
+type __routerRoutes = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; strictSlash: boolean; caseSensitive: boolean; edges: Map<string, usize>; ends: usize[][]; dynamic: usize[]; patterns: Map<string, RegExp> };
 // strictSlash: true has a path that misses a route only by a trailing slash redirected to the
 // route's form, keeping the query, as gorilla/mux's StrictSlash does: 301 for GET and HEAD, 308 for
 // other methods so the method and body are kept. caseSensitive: false matches a route's fixed
 // segments in any case; :params keep the case they were sent in.
 type RouterOptions = { strictSlash?: boolean; caseSensitive?: boolean };
 // A router's routes as a list, without its index or options: what mounting copies.
-type __routerList = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[] };
+type __routerList = { methods: string[]; paths: string[][]; handlers: ServeHandler[]; prefixes: boolean[]; groups: __routerMiddleware[][]; hosts: string[]; patterns: Map<string, RegExp> };
 type __routerVersion = { name: string; routes: __routerList };
 // A route of an API version whose response changed: the older version's prefix runs the newer
 // handler, and convert makes its response the older one's.
 type __routerConverted = { method: string; path: string; convert: (res: Response) => Promise<Response> };
 
 function __routerCopy(t: Ref<__routerList>): __routerList {
-  return { methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() };
+  return { methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone(), patterns: t.patterns.clone() };
+}
+
+// Whether a route's path segment is a ':name{pattern}'.
+function __routerPatterned(seg: Ref<string>): boolean {
+  return seg.startsWith(":") && seg.endsWith("}") && seg.includes("{");
+}
+
+// A ':name' or ':name{pattern}' segment's name.
+function __routerParamName(seg: Ref<string>): string {
+  const brace = seg.indexOf("{");
+  return brace < 0 ? seg.slice(1) : seg.slice(1, brace);
+}
+
+// Each ':name{pattern}' segment of a split path keyed to its regex, given in the order the segments
+// are written. The checker compiles them from a literal path; a path made while the program runs
+// has none to give.
+function __routerPatternsOf(split: Ref<string[]>, given: Ref<RegExp[]>): Map<string, RegExp> {
+  let out = new Map<string, RegExp>();
+  let next: usize = 0;
+  for (const seg of split) {
+    if (!__routerPatterned(seg)) continue;
+    assert(next < given.length, "the pattern of '" + seg + "' is compiled while compiling, so a route with one takes its path as a string literal");
+    out.set(seg.clone(), given[next].clone());
+    next++;
+  }
+  return out;
 }
 // A router's routes and middleware, shared so each middleware's next can hold them, and the
 // handler notFound set, when one was. Each is behind a read-write lock, so requests look them up
@@ -1692,6 +1918,126 @@ function __serveProduction(): boolean {
     if (!p.isNull()) env = fromCString(p);
   }
   return env === "production";
+}
+
+// A dev build's tests for panics: a request whose handler panics under serve is written down as
+// a test replaying it through the entry's exported app(), so the panic can be reproduced and,
+// once fixed, kept from coming back.
+declare function fsh_rt_panic_test_write(root: Ptr<u8>, name: Ptr<u8>, text: Ptr<u8>, length: i64): i64;
+
+// What a request a panic test replays holds, kept before its handler's task takes it.
+type __PanicRequest = { method: string; target: string; headers: string[][]; body: u8[] };
+
+// The headers and query parameters std:cassette scrubs, whose values a panic test doesn't keep,
+// and the headers it leaves out, which the test client's request sets or doesn't need.
+const __PANIC_SCRUBBED_HEADERS = ["authorization", "cookie", "proxy-authorization", "set-cookie", "x-api-key", "x-auth-token"];
+const __PANIC_SCRUBBED_PARAMS = ["access_token", "api_key", "apikey", "client_secret", "password", "secret", "token"];
+const __PANIC_DROPPED_HEADERS = ["host", "content-length", "connection", "transfer-encoding", "keep-alive", "upgrade"];
+
+// Where a dev build writes its panic tests: the package root, then on a line of its own the entry
+// file's path from it; empty in a release build or one whose entry exports no app, which writes
+// none. Its text differs per program, so the build counts this function as the program's own.
+function __panicTestsPlace(): string {
+  return __panicTestsText();
+}
+
+// Codegen writes the place's text in place of this call.
+function __panicTestsText(): string {
+  return "";
+}
+
+// The request as a panic test would replay it, or null when the build writes no panic tests.
+function __panicKeep(method: Ref<string>, target: Ref<string>, headers: Ref<Headers>, body: Ref<u8[]>): __PanicRequest | null {
+  if (__panicTestsPlace() === "") return null;
+  let kept: string[][] = [];
+  for (let i: usize = 0; i < headers.names.length; i++) {
+    const name = headers.names[i]!;
+    if (__PANIC_DROPPED_HEADERS.includes(name)) continue;
+    kept.push([name.clone(), __PANIC_SCRUBBED_HEADERS.includes(name) ? "[scrubbed]" : headers.__values[i]!.clone()]);
+  }
+  return { method: method.clone(), target: __panicScrubbedTarget(target), headers: kept, body: body.clone() };
+}
+
+// The target with the values of the query parameters std:cassette scrubs made [scrubbed].
+function __panicScrubbedTarget(target: Ref<string>): string {
+  const q = target.indexOf("?");
+  if (q < 0) return target.clone();
+  let out = target.slice(0, q + 1);
+  const pairs = target.slice(q + 1).split("&");
+  for (let i: usize = 0; i < pairs.length; i++) {
+    const pair = pairs[i]!;
+    if (i > 0) out += "&";
+    const eq = pair.indexOf("=");
+    const name = eq < 0 ? pair.clone() : pair.slice(0, eq);
+    out += eq >= 0 && __PANIC_SCRUBBED_PARAMS.includes(name.toLowerCase()) ? name + "=[scrubbed]" : pair.clone();
+  }
+  return out;
+}
+
+// The test's file name, <method>-<slug>-<hash>.fsh: the path made a slug, and FNV-1a over the
+// method, target, body and panic, so one panic of one request is written once.
+function __panicTestName(req: Ref<__PanicRequest>, panic: Ref<string>): string {
+  const q = req.target.indexOf("?");
+  const path = (q < 0 ? req.target.clone() : req.target.slice(0, q)).toLowerCase();
+  let slug = "";
+  for (let i: usize = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i) as i64;
+    const kept = (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+    if (kept) slug += path.charAt(i as i64);
+    else if (slug.length > 0 && !slug.endsWith("-")) slug += "-";
+    if (slug.length >= 40) break;
+  }
+  while (slug.endsWith("-")) slug = slug.slice(0, -1);
+  if (slug === "") slug = "root";
+  let h: i64 = 2166136261;
+  for (const part of [new TextEncoder().encode(req.method), new TextEncoder().encode(req.target), req.body.clone(), new TextEncoder().encode(panic)]) {
+    for (const b of part) h = ((h ^ (b as i64)) * 16777619) % 4294967296;
+    h = ((h ^ 255) * 16777619) % 4294967296;
+  }
+  return req.method.toLowerCase() + "-" + slug + "-" + __traceHex([h]).slice(8) + ".fsh";
+}
+
+// The test's text: the request built as it came, scrubbed, sent through the entry's app() by the
+// test client, expecting the panic.
+function __panicTestText(req: Ref<__PanicRequest>, panic: Ref<string>, entry: Ref<string>): string {
+  const q = req.target.indexOf("?");
+  const path = q < 0 ? req.target.clone() : req.target.slice(0, q);
+  let out = "// A request whose handler panicked under serve in a dev build, replayed through the app's\n";
+  out += "// router. It expects the panic until the handler is fixed; then assert the response instead.\n";
+  out += 'import { testClient } from "std:testclient";\n';
+  out += "import { app } from " + JSON.stringify("../../" + entry) + ";\n\n";
+  out += "test(" + JSON.stringify(req.method + " " + path + " panics") + ", async () => {\n";
+  let init = "method: " + JSON.stringify(req.method);
+  if (req.headers.length > 0) {
+    out += "  let headers = new Headers();\n";
+    for (const pair of req.headers) out += "  headers.append(" + JSON.stringify(pair[0]!) + ", " + JSON.stringify(pair[1]!) + ");\n";
+    init += ", headers";
+  }
+  if (req.body.length > 0 && req.method !== "GET" && req.method !== "HEAD") {
+    const text = new TextDecoder().decode(req.body);
+    init += ", body: " + (text.includes("�") ? "u8.fromBase64(" + JSON.stringify(req.body.toBase64()) + ")" : JSON.stringify(text));
+  }
+  out += "  const req = new Request(" + JSON.stringify("http://localhost" + req.target) + ", { " + init + " });\n";
+  out += "  const client = testClient(app());\n";
+  out += "  const panic = await client.panicOf(req);\n";
+  out += "  const expected = " + JSON.stringify(panic) + ";\n";
+  out += '  assert(panic === expected, "expected the handler to panic with: " + expected + "\\nbut it " + (panic === "" ? "answered" : "panicked with: " + panic));\n';
+  out += "});\n";
+  return out;
+}
+
+// Writes the test for a request whose handler panicked, and says where; a file already there for
+// the same panic is kept.
+function __panicWrite(req: Ref<__PanicRequest>, panic: Ref<string>): void {
+  const place = __panicTestsPlace();
+  const line = place.indexOf("\n");
+  if (line < 0) return;
+  const root = place.slice(0, line);
+  const name = __panicTestName(req, panic);
+  const text = new TextEncoder().encode(__panicTestText(req, panic, place.slice(line + 1)));
+  const wrote = unsafe { fsh_rt_panic_test_write(cString(root), cString(name), ptrOf(text[0]), text.length as i64) };
+  if (wrote === 1) console.error("serve: wrote tests/panics/" + name + " to replay the request whose handler panicked");
+  else if (wrote < 0) console.error("serve: couldn't write tests/panics/" + name + " under " + root + " to replay the request whose handler panicked");
 }
 
 // A listener serving TLS with serve's tls option's PEM certificate chain and key, when cert isn't
@@ -1990,6 +2336,8 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       const done = new AbortController();
       const watching = spawn(Http1.watch(conn.clone(), client, done.signal));
       // The body is set after, not passed in init, which would copy it.
+      // A dev build keeps the request to write a test replaying it should its handler panic.
+      const replay = __panicKeep(method, head.target, head.headers, body);
       let req = new Request((limits.secure ? "https://" : "http://") + authority + head.target, { method: method, headers: head.headers, signal: signal.clone() });
       req.__setBody(body);
       req.remoteAddr = __clientAddr(limits.peer, req.headers, limits.trustProxy);
@@ -2016,6 +2364,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
       } catch (e) {
         const spent = Http1.budgetSpent(budget);
         if (spent === 0) __errorsPanicked(e.message.clone(), method.clone(), head.target.split("?")[0]);
+        if (spent === 0 && replay !== null) __panicWrite(replay, e.message);
         let failed: Response;
         if (spent > 0) failed = Http1.overBudget(spent);
         else failed = await Http1.panicked(limits.error, e);
@@ -2104,7 +2453,7 @@ async function serveConnection(conn: TcpStream, handler: ServeHandler, host: str
 // The :name segments of a route's path, each a string, as a handler at that path reads them
 // through req.params.
 type RouteParams<P> = { [K in __RouteParamNames<P>]: string };
-type __RouteParamNames<S> = S extends `${infer A}/${infer B}` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends `:${infer N}` ? N : never;
+type __RouteParamNames<S> = S extends `${infer A}/${infer B}` ? __RouteParamNames<A> | __RouteParamNames<B> : S extends `:${infer N}{${infer _Pattern}}` ? N : S extends `:${infer N}` ? N : never;
 
 class Router {
   private table: shared<__routerTable>;
@@ -2122,7 +2471,7 @@ class Router {
     const caseSensitive = options === null || options.caseSensitive !== false;
     const ends: usize[][] = [[]];
     const dynamic: usize[] = [];
-    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive, edges: new Map<string, usize>(), ends, dynamic };
+    const routes: __routerRoutes = { methods: [], paths: [], handlers: handlers, prefixes: [], groups: groups, hosts: [], strictSlash: strictSlash, caseSensitive: caseSensitive, edges: new Map<string, usize>(), ends, dynamic, patterns: new Map<string, RegExp>() };
     const middleware: __routerMiddleware[] = [];
     const missing: ServeHandler[] = [];
     const table = shared<__routerTable>({ routes: new RwLock<__routerRoutes>(routes), middleware: new RwLock<__routerMiddleware[]>(middleware), notFound: new RwLock<ServeHandler[]>(missing) });
@@ -2153,13 +2502,15 @@ class Router {
     });
   }
 
-  get(this: Mut<this>, path: string, handler: ServeHandler) { this.add("GET", path, handler); }
-  post(this: Mut<this>, path: string, handler: ServeHandler) { this.add("POST", path, handler); }
-  put(this: Mut<this>, path: string, handler: ServeHandler) { this.add("PUT", path, handler); }
-  patch(this: Mut<this>, path: string, handler: ServeHandler) { this.add("PATCH", path, handler); }
-  delete(this: Mut<this>, path: string, handler: ServeHandler) { this.add("DELETE", path, handler); }
+  // A ':name{pattern}' segment matches only a value the whole pattern matches, as Hono's do; the
+  // checker writes `patterns`, compiled from the path, in the order they are written.
+  get(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("GET", path, handler, patterns); }
+  post(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("POST", path, handler, patterns); }
+  put(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("PUT", path, handler, patterns); }
+  patch(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("PATCH", path, handler, patterns); }
+  delete(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("DELETE", path, handler, patterns); }
   // A route for every method.
-  all(this: Mut<this>, path: string, handler: ServeHandler) { this.add("", path, handler); }
+  all(this: Mut<this>, path: string, handler: ServeHandler, patterns?: RegExp[]) { this.add("", path, handler, patterns); }
 
   // A route for a method, in any case, or a router mounted under a path prefix, as Hono's
   // app.route does: its routes join this one's in place, under the prefix, its middleware
@@ -2189,11 +2540,15 @@ class Router {
   }
 
   // A path without a leading '/' gets one.
-  private add(this: Mut<this>, method: string, path: string, handler: ServeHandler) {
+  private add(this: Mut<this>, method: string, path: string, handler: ServeHandler, patterns?: RegExp[]) {
     const upper = method.toUpperCase();
     const split = (path.startsWith("/") ? path : "/" + path).split("/");
     const none: __routerMiddleware[] = [];
+    let given: RegExp[] = [];
+    if (patterns !== undefined) given = patterns!;
+    const compiled = __routerPatternsOf(split, given);
     this.table.routes.update((t) => {
+      for (const [seg, re] of compiled) t.patterns.set(seg.clone(), re.clone());
       t.methods.push(upper);
       t.paths.push(split);
       t.handlers.push(handler);
@@ -2219,7 +2574,7 @@ class Router {
   // A copy of a router's routes, its middleware joined to each route's group, outermost first.
   private static unmounted(child: Ref<Router>): __routerList {
     const outer = child.table.middleware.read((all) => all.map((m) => m.clone()));
-    let t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone() }));
+    let t = child.table.routes.read((t) => ({ methods: t.methods.clone(), paths: t.paths.clone(), handlers: t.handlers.map((h) => h.clone()), prefixes: t.prefixes.clone(), groups: t.groups.map((g) => g.map((m) => m.clone())), hosts: t.hosts.clone(), patterns: t.patterns.clone() }));
     for (let i = 0; i < t.groups.length; i++) {
       let group = outer.map((m) => m.clone());
       for (const m of t.groups[i]) group.push(m.clone());
@@ -2232,6 +2587,10 @@ class Router {
   private place(this: Mut<this>, prefix: string, t: __routerList, host: string) {
     const base = Router.prefixPath(prefix);
     const drop = base.length as i64;
+    const patterns = t.patterns.clone();
+    this.table.routes.update((mine) => {
+      for (const [seg, re] of patterns) mine.patterns.set(seg.clone(), re.clone());
+    });
     for (let i = 0; i < t.paths.length; i++) {
       const path = Router.below(base, t.paths[i]);
       let handler = t.handlers[i].clone();
@@ -2295,6 +2654,7 @@ class Router {
         own.groups.push(before.groups[i].map((m) => m.clone()));
         own.hosts.push(before.hosts[i].clone());
       }
+      for (const [seg, re] of before.patterns) own.patterns.set(seg.clone(), re.clone());
     }
     this.place(name, __routerCopy(own), "");
     this.versions.push({ name: name, routes: own });
@@ -2554,7 +2914,7 @@ class Router {
   private static allowed(t: Ref<__routerRoutes>, have: Ref<string[]>, host: string): string[] {
     let out: string[] = [];
     for (let i = 0; i < t.paths.length; i++) {
-      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.match(t.paths[i], have, false, t.caseSensitive) === null) continue;
+      if (t.prefixes[i] || !__routerHostMatches(t.hosts[i], host) || Router.matchIn(t, i, have, false) === null) continue;
       const m = t.methods[i].clone();
       if (!out.includes(m)) out.push(m.clone());
       if (m === "GET" && !out.includes("HEAD")) out.push("HEAD");
@@ -2584,7 +2944,7 @@ class Router {
       const want = t.methods[i];
       if (want !== "" && want !== method && !(head && want === "GET")) continue;
       if (!__routerHostMatches(t.hosts[i], host)) continue;
-      const found = Router.match(t.paths[i], have, t.prefixes[i], t.caseSensitive);
+      const found = Router.matchIn(t, i, have, t.prefixes[i]);
       if (found !== null) return { handler: t.handlers[i].clone(), params: found, prefix: t.prefixes[i], next: i + 1, group: t.groups[i].map((m) => m.clone()) };
     }
     return null;
@@ -2662,6 +3022,21 @@ class Router {
     return out;
   }
 
+  // The :params route i takes from a path, or null when they don't match or a ':name{pattern}'
+  // segment's percent-decoded value doesn't match its whole pattern.
+  private static matchIn(t: Ref<__routerRoutes>, i: usize, have: Ref<string[]>, prefix: boolean): string[] | null {
+    const found = Router.match(t.paths[i], have, prefix, t.caseSensitive);
+    if (found === null || t.patterns.size === 0) return found;
+    const want: Ref<string[]> = t.paths[i];
+    for (let k: usize = 0; k < want.length; k++) {
+      const re = t.patterns.get(want[k]);
+      if (re === undefined) continue;
+      const value = __urlDecodeStrict(have[k]);
+      if (value === null || !re.test(value)) return null;
+    }
+    return found;
+  }
+
   // The :params a route's segments take from a path's, or null when they don't match. A prefix
   // route matches a path with more segments than its own, and a last '*' segment takes the rest
   // of the path, none included, as the param '*'. Fixed segments compare in any case unless
@@ -2674,7 +3049,7 @@ class Router {
     for (let i = 0; i < fixed; i++) {
       if (want[i].startsWith(":")) {
         if (have[i].length === 0) return null;
-        params.push(want[i].slice(1));
+        params.push(__routerParamName(want[i]));
         params.push(have[i]);
       } else if (want[i] !== have[i] && (sensitive || want[i].toLowerCase() !== have[i].toLowerCase())) return null;
     }
@@ -2744,12 +3119,12 @@ class StateRouter<S> {
     });
   }
 
-  get(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.get(path, this.bound(handler)); }
-  post(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.post(path, this.bound(handler)); }
-  put(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.put(path, this.bound(handler)); }
-  patch(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.patch(path, this.bound(handler)); }
-  delete(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.delete(path, this.bound(handler)); }
-  all(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.all(path, this.bound(handler)); }
+  get(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.get(path, this.bound(handler), patterns); }
+  post(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.post(path, this.bound(handler), patterns); }
+  put(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.put(path, this.bound(handler), patterns); }
+  patch(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.patch(path, this.bound(handler), patterns); }
+  delete(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.delete(path, this.bound(handler), patterns); }
+  all(this: Mut<this>, path: string, handler: (req: Request, state: S) => Promise<Response>, patterns?: RegExp[]) { this.router.all(path, this.bound(handler), patterns); }
   route(this: Mut<this>, method: string, path: string, handler: (req: Request, state: S) => Promise<Response>) { this.router.route(method, path, this.bound(handler)); }
 
   notFound(this: Mut<this>, handler: (req: Request, state: S) => Promise<Response>) { this.router.notFound(this.bound(handler)); }

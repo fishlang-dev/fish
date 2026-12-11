@@ -310,9 +310,11 @@ typedef struct {
   double compact;
   int whole;
   double width;
+  // console.table's cells: one line whatever its length, and a list's first 3 entries.
+  int flat;
 } fsh_ictx;
 
-static const fsh_ictx fsh_insp_defaults = {0, 0, 0, 3, 0, 80};
+static const fsh_ictx fsh_insp_defaults = {0, 0, 0, 3, 0, 80, 0};
 
 static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse);
 
@@ -333,7 +335,7 @@ static char *fsh_insp_string(fsh_ictx *c, fsh_insp *v) {
     n = i;
     units = 10000;
   }
-  if (!c->whole && units > 16 && units > c->width - c->indent - 4) {
+  if (!c->flat && !c->whole && units > 16 && units > c->width - c->indent - 4) {
     int64_t from = 0;
     for (int64_t i = 0; i < n; i++) {
       if (v->text[i] != '\n' && i != n - 1) continue;
@@ -450,7 +452,7 @@ static char *fsh_insp_reduce(fsh_ictx *c, char **output, int64_t n, const char *
     fsh_sb_str(&b, close);
     return fsh_sb_done(&b);
   }
-  if (array && n > 6 && c->compact >= 1) {
+  if (array && n > 6 && c->compact >= 1 && !c->flat) {
     grouped = fsh_rt_alloc(n * sizeof(char *));
     int64_t made = fsh_insp_group(c, output, n, more, numeric, grouped);
     if (made > 0) {
@@ -461,9 +463,9 @@ static char *fsh_insp_reduce(fsh_ictx *c, char **output, int64_t n, const char *
   fsh_sb b = {0};
   int done = 0;
   // A base of several lines, as an Error's header may be, never sits on one line with its parts.
-  if (c->compact >= 1 && c->depth - recurse < c->compact && entries == n && !strchr(open, '\n')) {
+  if (c->flat || (c->compact >= 1 && c->depth - recurse < c->compact && entries == n && !strchr(open, '\n'))) {
     int64_t start = n + c->indent + fsh_ulen(open) + 10;
-    if (fsh_insp_below(c, lines, n, start)) {
+    if (c->flat || fsh_insp_below(c, lines, n, start)) {
       fsh_sb joined = {0};
       for (int64_t i = 0; i < n; i++) {
         if (i > 0) fsh_sb_str(&joined, ", ");
@@ -605,6 +607,7 @@ static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse) {
   recurse++;
   c->depth = recurse;
   int64_t kept = v->kind == FSH_INSP_MAP ? (v->count - fields) / 2 : v->count - fields;
+  if (c->flat && v->kind != FSH_INSP_OBJECT && kept > 3) kept = 3;
   int64_t rest = size - kept;
   char **output = fsh_rt_alloc((kept + fields + 2) * sizeof(char *));
   int64_t n = 0;
@@ -694,6 +697,160 @@ fsh_str *fsh_rt_insp_done(fsh_insp *v) {
     fsh_rt_free(text);
   }
   fsh_insp_free(v);
+  return s;
+}
+
+// A console.table cell, inspected as Node's table inspects one: on one line, a list's first 3
+// entries, and an object of more than 2 keys cut to its name.
+static char *fsh_table_cell(fsh_insp *v) {
+  fsh_ictx c = fsh_insp_defaults;
+  c.flat = 1;
+  return fsh_insp_value(&c, v, v->kind == FSH_INSP_OBJECT && !v->error && v->count > 2 ? 3 : 2);
+}
+
+// A key JavaScript orders before the others: an array index, as an object's own keys list them.
+static int fsh_table_index(const char *k, uint64_t *at) {
+  uint64_t n = 0;
+  if (!*k || (k[0] == '0' && k[1])) return 0;
+  for (const char *p = k; *p; p++) {
+    if (*p < '0' || *p > '9' || n > 429496729) return 0;
+    n = n * 10 + (uint64_t)(*p - '0');
+  }
+  *at = n;
+  return n < 4294967295u;
+}
+
+typedef struct {
+  char **names;
+  // Each column's cells by row; a row without the column leaves it empty.
+  char ***cells;
+  int64_t n, rows;
+} fsh_table;
+
+static int64_t fsh_table_column(fsh_table *t, const char *name) {
+  for (int64_t i = 0; i < t->n; i++) if (strcmp(t->names[i], name) == 0) return i;
+  t->names[t->n] = fsh_insp_copy(name);
+  t->cells[t->n] = fsh_rt_alloc((t->rows + 1) * (int64_t)sizeof(char *));
+  memset(t->cells[t->n], 0, (t->rows + 1) * sizeof(char *));
+  return t->n++;
+}
+
+static void fsh_table_rule(fsh_sb *b, int64_t *widths, int64_t n, const char *left, const char *middle, const char *right) {
+  fsh_sb_str(b, left);
+  for (int64_t i = 0; i < n; i++) {
+    if (i > 0) fsh_sb_str(b, middle);
+    for (int64_t j = 0; j < widths[i] + 2; j++) fsh_sb_str(b, "─");
+  }
+  fsh_sb_str(b, right);
+}
+
+static void fsh_table_row(fsh_sb *b, fsh_table *t, int64_t *widths, int64_t row) {
+  fsh_sb_str(b, "\n│ ");
+  for (int64_t i = 0; i < t->n; i++) {
+    const char *cell = row < 0 ? t->names[i] : t->cells[i][row] ? t->cells[i][row] : "";
+    if (i > 0) fsh_sb_str(b, " │ ");
+    fsh_sb_str(b, cell);
+    fsh_sb_spaces(b, widths[i] - fsh_insp_width(cell));
+  }
+  fsh_sb_str(b, " │");
+}
+
+// console.table's text, the tree freed: an array's or object's entries as rows and their own
+// keys as columns, a Map's or Set's entries by iteration, as Node's console.table lays them out.
+// Anything else prints as console.log prints it.
+// ponytail: rows past the tree's first 100 entries are dropped, as inspection keeps no more; give
+// the tree a table's own limit if tables that long must print whole
+fsh_str *fsh_rt_console_table(fsh_insp *v) {
+  int collection = v->kind == FSH_INSP_MAP || v->kind == FSH_INSP_SET;
+  if (!collection && v->kind != FSH_INSP_ARRAY && !(v->kind == FSH_INSP_OBJECT && !v->error)) return fsh_rt_insp_done(v);
+  int64_t fields = 0;
+  if (collection)
+    while (fields < v->count && v->keys[v->count - 1 - fields]) fields++;
+  int64_t rows = v->kind == FSH_INSP_MAP ? (v->count - fields) / 2 : v->count - fields;
+  int64_t most = 3;
+  for (int64_t i = 0; i < rows && !collection; i++) most += v->items[i]->count;
+  fsh_table t = {fsh_rt_alloc(most * (int64_t)sizeof(char *)), fsh_rt_alloc(most * (int64_t)sizeof(char **)), 0, rows};
+  int64_t index = fsh_table_column(&t, collection ? "(iteration index)" : "(index)");
+  for (int64_t i = 0; i < rows; i++) {
+    char number[32];
+    snprintf(number, sizeof number, "%lld", (long long)i);
+    t.cells[index][i] = fsh_insp_copy(v->kind == FSH_INSP_OBJECT ? v->keys[i] : number);
+  }
+  if (v->kind == FSH_INSP_MAP) {
+    int64_t key = fsh_table_column(&t, "Key"), value = fsh_table_column(&t, "Values");
+    for (int64_t i = 0; i < rows; i++) {
+      t.cells[key][i] = fsh_table_cell(v->items[2 * i]);
+      t.cells[value][i] = fsh_table_cell(v->items[2 * i + 1]);
+    }
+  } else if (v->kind == FSH_INSP_SET) {
+    int64_t value = fsh_table_column(&t, "Values");
+    for (int64_t i = 0; i < rows; i++) t.cells[value][i] = fsh_table_cell(v->items[i]);
+  } else {
+    char **values = NULL;
+    for (int64_t i = 0; i < rows; i++) {
+      fsh_insp *row = v->items[i];
+      if (row->kind == FSH_INSP_TEXT || row->kind == FSH_INSP_STRING || row->kind == FSH_INSP_VARIANT) {
+        if (!values) {
+          values = fsh_rt_alloc((rows + 1) * (int64_t)sizeof(char *));
+          memset(values, 0, (rows + 1) * sizeof(char *));
+        }
+        values[i] = fsh_table_cell(row);
+        continue;
+      }
+      // A Map's or Set's entries are no own keys, so it fills no column.
+      if (row->kind == FSH_INSP_MAP || row->kind == FSH_INSP_SET) continue;
+      for (int64_t j = 0; j < row->count; j++) {
+        char number[32];
+        snprintf(number, sizeof number, "%lld", (long long)j);
+        int64_t column = fsh_table_column(&t, row->kind == FSH_INSP_ARRAY ? number : row->keys[j]);
+        t.cells[column][i] = fsh_table_cell(row->items[j]);
+      }
+    }
+    // Array-index keys come first, in order, as JavaScript lists an object's keys.
+    for (int64_t i = 2; i < t.n; i++) {
+      uint64_t at, before;
+      if (!fsh_table_index(t.names[i], &at)) continue;
+      int64_t j = i;
+      while (j > 1 && (!fsh_table_index(t.names[j - 1], &before) || before > at)) {
+        char *name = t.names[j];
+        char **cells = t.cells[j];
+        t.names[j] = t.names[j - 1];
+        t.cells[j] = t.cells[j - 1];
+        t.names[j - 1] = name;
+        t.cells[j - 1] = cells;
+        j--;
+      }
+    }
+    if (values) {
+      t.names[t.n] = fsh_insp_copy("Values");
+      t.cells[t.n++] = values;
+    }
+  }
+  int64_t *widths = fsh_rt_alloc(t.n * (int64_t)sizeof(int64_t));
+  for (int64_t i = 0; i < t.n; i++) {
+    widths[i] = fsh_insp_width(t.names[i]);
+    for (int64_t j = 0; j < rows; j++)
+      if (t.cells[i][j] && fsh_insp_width(t.cells[i][j]) > widths[i]) widths[i] = fsh_insp_width(t.cells[i][j]);
+  }
+  fsh_sb b = {0};
+  fsh_table_rule(&b, widths, t.n, "┌", "┬", "┐");
+  fsh_table_row(&b, &t, widths, -1);
+  fsh_sb_str(&b, "\n");
+  fsh_table_rule(&b, widths, t.n, "├", "┼", "┤");
+  for (int64_t j = 0; j < rows; j++) fsh_table_row(&b, &t, widths, j);
+  fsh_sb_str(&b, "\n");
+  fsh_table_rule(&b, widths, t.n, "└", "┴", "┘");
+  for (int64_t i = 0; i < t.n; i++) {
+    for (int64_t j = 0; j < rows; j++) fsh_rt_free(t.cells[i][j]);
+    fsh_rt_free(t.cells[i]);
+    fsh_rt_free(t.names[i]);
+  }
+  fsh_rt_free(t.cells);
+  fsh_rt_free(t.names);
+  fsh_rt_free(widths);
+  fsh_insp_free(v);
+  fsh_str *s = fsh_str_of(b.p, b.n);
+  fsh_rt_free(b.p);
   return s;
 }
 
@@ -923,7 +1080,7 @@ fsh_str *fsh_rt_inspect_with(fsh_farg *a, int64_t start, double compact, int32_t
   fsh_sb b = {0};
   if (a->kind != FSH_FARG_STRING && a->kind != FSH_FARG_PARTS) fsh_farg_plain(&b, a);
   else {
-    fsh_ictx c = {0, 0, 0, compact, whole, width};
+    fsh_ictx c = {0, 0, 0, compact, whole, width, 0};
     fsh_insp *quoted = a->kind == FSH_FARG_STRING ? fsh_rt_insp_string(a->text) : NULL;
     char *text = fsh_insp_value(&c, quoted ? quoted : a->tree, start);
     fsh_sb_str(&b, text);

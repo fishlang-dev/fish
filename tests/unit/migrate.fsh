@@ -80,7 +80,8 @@ test("R5 finds the arguments object, but not a binding of that name", () => {
 });
 
 test("R6 finds Symbol, but not a name the file declares", () => {
-  list(hits('const s = Symbol("s");\nclass C {\n  *[Symbol.asyncIterator]() {}\n}\nlet t: Symbol;\n'), ["R6 Symbol", "R6 Symbol", "R6 Symbol"], "Symbol");
+  list(hits('const s = Symbol("s");\nclass C {\n  *[Symbol.species]() {}\n}\nlet t: Symbol;\n'), ["R6 Symbol", "R6 Symbol", "R6 Symbol"], "Symbol");
+  list(hits("class C {\n  async *[Symbol.asyncIterator]() {}\n}\nconst it = c[Symbol.asyncIterator]();\n"), [], "Symbol.asyncIterator");
   list(hits("class C {\n  *[Symbol.iterator]() {}\n}\ninterface I {\n  [Symbol.iterator](): Iterator<i64>;\n}\nconst it = c[Symbol.iterator]();\nconst o = { [Symbol.iterator]: 1 };\n"), ["R6 Symbol"], "Symbol.iterator");
   list(hits("class C {\n  [Symbol.dispose]() {}\n}\ninterface I {\n  [Symbol.dispose](): void;\n}\nc[Symbol.dispose]();\nconst o = { [Symbol.dispose]() {} };\nclass D {\n  async [Symbol.asyncDispose]() {}\n}\nconst s = new DisposableStack();\n"), [], "Symbol.dispose");
   list(hits('import { Symbol } from "./symbols";\nconst s = Symbol(1);\n'), [], "an import");

@@ -6,13 +6,14 @@ import { selfOf, type Checked } from "./check.fsh";
 import { crossed as rustCrossing, type Crossing } from "./rust.fsh";
 import { Lowering } from "./arithmetic.fsh";
 import { catalogued, CompileError, locate, sourceOf, type Source } from "./diag.fsh";
+import { stdModuleAt } from "./program.fsh";
 import { comptimeBlock, comptimeBody, comptimeParameter, type ComptimeHost } from "./comptime.fsh";
 import { Printer, RUNTIME, type PrintHost } from "./runtime.fsh";
 import type { Expr, ObjectProp, Param, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions, llvmOf, structNames, typeDefinitions, type Leaf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { STD_BASE } from "./std.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, jsonAttributes, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, LIVE, type RecordOf, TypeMap, TypeSet, copyField, type FixedType, type RefType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, fullDigest, type ClassType, type Numeric, type ObjectType, type UnionType, type LiteralType, isNumeric, jsonAttributes, type Refinement, type Type, type TypeRecord } from "./typing.fsh";
 import { NodeMap, walk, walkWhile } from "./nodes.fsh";
 import { boxes, needsDrop, partsOf, PlaceFaults, Places } from "./places.fsh";
 import { assignedNames, closureAssigned } from "./flow.fsh";
@@ -38,6 +39,20 @@ import { Constants } from "./constants.fsh";
 import { Rendering } from "./rendering.fsh";
 import { StdCalls } from "./stdcalls.fsh";
 import { Evaluation } from "./evaluation.fsh";
+
+// What stops comptime that only the run can compute, beside its refusals and what it doesn't run yet:
+// a value only the run knows, a disposer, and a run too long, deep or large to finish while building.
+const RUN_TIME = new Set(["comptime.randomMath", "comptime.randomCrypto", "comptime.runtimeValue", "comptime.runtimeTarget", "comptime.disposable", "comptime.steps", "comptime.depth", "comptime.tooLarge", "comptime.longString", "comptime.stillChecking"]);
+
+// The expressions a const's initializer may hold and still only compute, as `pureInitializer` reads them.
+const PURE_KINDS = new Set(["int", "float", "string", "bigint", "bool", "null", "regex", "ident", "member", "index", "unary", "binary", "conditional", "as", "nonNull", "array", "object", "spread", "template"]);
+
+// The functions of std's `process` and `Bun` a const may call and still only read: the arguments,
+// the environment and what the process is, as `process.argv` and `process.env.HOME` call them.
+const PURE_READS = new Set(["argv", "env", "platform", "arch", "execPath", "pid", "ppid", "version"]);
+
+// The function the C entry point calls to run the consts that start with the program.
+const EAGER = '@"fsh.constants.eager"';
 
 // Lowers a checked program to LLVM IR text. The module names no target triple, so clang uses the host's.
 // User functions live under `fsh.` so the C entry point `main` can wrap Fish's `main()`.
@@ -157,6 +172,10 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   stringers: TypeMap<Type, string>;
   leaves: TypeMap<Type, Leaf[]>;
   constantGlobals: Map<InstanceId, string>;
+  // The consts whose global the binary holds already filled, and those comptime refused to run,
+  // made on their first read instead, as a `lazy` const is.
+  dataConsts: Set<InstanceId>;
+  runtimeConsts: Set<InstanceId>;
   uncopyable: Set<string>;
   settledOutput: boolean;
   elementDrops: TypeMap<Type, string>;
@@ -392,6 +411,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
 
     // The global each top-level const holding an aggregate lives in.
     this.constantGlobals = new Map<InstanceId, string>();
+    this.dataConsts = new Set<InstanceId>();
+    this.runtimeConsts = new Set<InstanceId>();
 
     // The thunks copying a Dyn that can't be copied that are made, by the Rust type they name or
     // "" for the general one, and whether the one dropping a settled JS promise's output is.
@@ -515,7 +536,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         this.numbers().raise();
       }
       this.ranComptime.add(instance);
-      comptimeBody(this, instance);
+      try {
+        comptimeBody(this, instance);
+      } catch (e) {
+        if (!this.madeAtRunTime(instance, e as CompileError)) throw e;
+        this.runtimeConsts.add(instance);
+      }
   }
 
 
@@ -544,7 +570,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
       this.pack(mark);
       mark = this.out.length;
     }
-    if (this.bodyAt(instance).comptime !== undefined) continue;
+    if (this.bodyAt(instance).comptime !== undefined && !this.runtimeConsts.has(instance)) continue;
     try {
       // A copy compiled as another instance of its function has no code of its own.
       if (this.shares.has(instance) && this.shares.get(instance)!.template !== instance) continue;
@@ -659,6 +685,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
         for (let i: usize = 0; i < frameFields.length; i++) {
           if (frameFields[i]!.name === GIVEN_RETURN) field(this, "%given.return", i);
           if (frameFields[i]!.name === GIVEN_ERROR) field(this, "%given.error", i);
+          if (frameFields[i]!.name === GIVEN_SENT) field(this, "%given.sent", i);
+          if (frameFields[i]!.name === GIVEN_SENT_HAS) field(this, "%given.sent.has", i);
         }
         this.startBlock(this.resuming!.start);
         // The first `next`'s value has no `yield` to go to.
@@ -1421,7 +1449,12 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return `${family}+${(at.start as i64) - (this.bodyAt(this.current).start as i64)}`;
   }
 
+  // Without the suffix a top-level name takes to tell it apart from another file's, as messages show it.
   frameName(i: InstanceId): string {
+    return this.writtenFrameName(i).replace(/(?<=[\w$])-fsh\d+\b/g, "");
+  }
+
+  private writtenFrameName(i: InstanceId): string {
     const closure = this.bodyAt(i).closure;
     if (closure !== undefined) {
       if (closure.self !== undefined) return closure.self;
@@ -1454,13 +1487,83 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     const made = this.constantGlobals.get(c);
     if ((made !== undefined && made !== "")) return made;
     // A lazy const's global has a state beside it: 0 unmade, 1 being made, 2 ready.
-    const lazily = this.bodyAt(c).comptime === undefined;
-    const name = lazily ? `@"fsh.lazy.${quoted(this.bodyAt(c).name.slice("lazy ".length as i64))}"` : `@"fsh.const.${quoted(this.bodyAt(c).name.slice("const ".length as i64))}"`;
+    const lazily = this.bodyAt(c).comptime === undefined || this.runtimeConsts.has(c);
+    const written = this.bodyAt(c).name;
+    const named = quoted(written.slice((written.indexOf(" ") + 1) as i64));
+    const name = lazily ? `@"fsh.lazy.${named}"` : `@"fsh.const.${named}"`;
     this.constantGlobals.set(c, name);
     const part = this.inst(c).returns;
-    this.globals.push(`${name} = internal global ${this.llvm(part)} zeroinitializer`);
+    const data = lazily ? undefined : this.constantData(c);
+    if (data !== undefined) this.dataConsts.add(c);
+    this.globals.push(`${name} = internal global ${this.llvm(part)} ${data ?? "zeroinitializer"}`);
     if (lazily) this.globals.push(`${lazyState(name)} = internal global i32 0`);
     return name;
+  }
+
+  // Whether a const comptime stopped is made on its first read instead, as a `lazy` const is: only
+  // when what stopped it is something only the run can do, or comptime doesn't do yet, and its body
+  // raises no error, which the read would have nowhere to send. A panic or a throw would fail every
+  // run, so it fails the build, as does one written `comptime`, which asks for its value now.
+  private madeAtRunTime(c: InstanceId, e: Ref<CompileError>): boolean {
+    if (this.bodyAt(c).comptime !== "const" || this.inst(c).raisedAt !== undefined) return false;
+    const given = this.bodyAt(c).body.at(0);
+    if (given !== undefined && given.kind === "return" && given.value !== undefined && given.value.kind === "comptime") return false;
+    return RUN_TIME.has(e.key) || e.key.startsWith("comptime.refused") || e.key.startsWith("comptime.unsupported");
+  }
+
+  // The consts made at run time that run as the program starts, in source order, as JavaScript
+  // runs a module's top level: every one whose initializer may do more than compute.
+  private eagerConsts(): InstanceId[] {
+    return [...this.runtimeConsts].filter((c) => this.bodyAt(c).comptime === "const" && !this.pureInitializer(c)).toSorted((a, b) => (this.bodyAt(a).start as i64) - (this.bodyAt(b).start as i64));
+  }
+
+  // Whether a const's initializer only reads and computes: literals, names and other consts,
+  // fields and elements read through no getter, operators, std's reads of the process, and arrays,
+  // objects and templates of those. Anything else, another call included, may have an effect.
+  private pureInitializer(c: InstanceId): boolean {
+    const body = this.bodyAt(c).body;
+    const given = body.at(0);
+    if (body.length !== 1 || given === undefined || given.kind !== "return" || given.value === undefined) return false;
+    const calls = this.inst(c).calls;
+    let pure = true;
+    walkWhile({ of: "expr", node: given.value }, (n) => {
+      if (!pure || n.of === "typeNode") return false;
+      if (n.of !== "expr") pure = false;
+      else if (n.node.kind === "call") pure = this.readsProcess(calls.get(n.node));
+      else if (calls.has(n.node)) pure = n.node.kind === "ident" && (this.bodyAt(calls.get(n.node)!).comptime === "const" || this.readsProcess(calls.get(n.node)));
+      else if (!PURE_KINDS.has(n.node.kind) || (n.node.kind === "unary" && (n.node.op === "await" || n.node.op === "delete"))) pure = false;
+      return pure;
+    });
+    return pure;
+  }
+
+  private readsProcess(callee: InstanceId | undefined): boolean {
+    if (callee === undefined) return false;
+    const body = this.bodyAt(callee);
+    const module = stdModuleAt(this.tables.files, body.start);
+    return (module === "std:process" || module === "std:Bun") && PURE_READS.has(body.name.replace(/-fsh\d+$/, ""));
+  }
+
+  // Runs the consts that start with the program, each as its first read would.
+  private startUp(this: Mut<this>): string[] {
+    const eager = this.eagerConsts();
+    if (eager.length === 0) return [];
+    this.current = this.main;
+    const saved = this.setAside();
+    for (const c of eager) this.lazyRead(c);
+    return this.helperLines(EAGER, saved);
+  }
+
+  // A const's value as data the global starts with, when all of it can be; computing it again
+  // gives the value comptime kept, and a failure is reported where the filler computes it.
+  private constantData(this: Mut<this>, c: InstanceId): string | undefined {
+    try {
+      const value = comptimeBody(this, c);
+      const returns = this.inst(c).returns;
+      return this.constants().data(value, returns);
+    } catch (_e) {
+      return undefined;
+    }
   }
 
   cParams(this: Mut<this>, i: InstanceId): string {
@@ -1511,8 +1614,8 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     // Each constant's value, computed while compiling, before the filler that stores it.
     // In the order of their globals' names, whichever function asked for each first.
     const sorted = [...this.constantGlobals].toSorted((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined);
-    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined);
+    const globals = sorted.filter(([c]) => this.bodyAt(c).comptime !== undefined && !this.runtimeConsts.has(c) && !this.dataConsts.has(c));
+    const lazies = sorted.filter(([c]) => this.bodyAt(c).comptime === undefined || this.runtimeConsts.has(c));
     let computed: Value[] = [];
     for (const [c, _name] of globals) computed.push(comptimeBody(this, c));
     // The helpers are written out in turn, as each closes the function before it.
@@ -1683,6 +1786,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A loop's condition and update run again after its body, which may leave first: each C
   // string they make gets its slot in the loop's scope up front, so every way out drops it.
   reserveC(this: Mut<this>, e: Ref<Expr>): void {
+    if (this.resuming !== undefined) return;
     walkWhile({ of: "expr", node: e }, (n) => {
       if (n.of !== "expr") return true;
       const call = n.node;
@@ -1701,12 +1805,20 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
   // A C string's buffer, owned by the enclosing block as an array of bytes it frees at its end;
   // a scope a match or a pipe opens isn't a block. A loop's condition makes one each time round,
   // so the slot drops what it holds first. C would read only up to a NUL inside, so a string
-  // holding one can't cross, as Rust's `CString` refuses it.
+  // holding one can't cross, as Rust's `CString` refuses it. In an async function or a generator
+  // the buffer is a temporary of its statement, settled before the statement pauses, so it never
+  // needs a place in the frame.
   forC(this: Mut<this>, s: string, at: Ref<Expr>): string {
     const [made, old, refused] = [this.temp(), this.temp(), this.temp()];
     this.transfers().unwinding(`call ptr @fsh_rt_str_cstring(ptr ${s})`, made);
     this.emit(`${refused} = icmp eq ptr ${made}, null`);
     this.lowering().panicIf(refused, "a string holding NUL can't cross to C, which would read only up to it", { start: at.start, end: at.end });
+    if (this.resuming !== undefined) {
+      const buffer = this.temp();
+      this.emit(`${buffer} = insertvalue ${ARRAY} zeroinitializer, ptr ${made}, 0`);
+      this.pending.push({ v: buffer, type: this.tables.typing.arrayType("u8") });
+      return made;
+    }
     let held = this.reserved.get(at);
     if ((held === undefined || held === "")) {
       held = this.alloca(ARRAY);
@@ -1975,7 +2087,19 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return `define i32 @${symbol}(i32 %argc, ptr %argv) ${this.unwinds} {`;
   }
 
+  // The C entry point, which runs the consts that start with the program once the runtime holds
+  // its arguments, then `main`. An async main's runtime runs them itself once its executor is up,
+  // so a timer or task they start joins that executor.
   entry(this: Mut<this>): string[] {
+    const started = this.startUp();
+    const lines = this.entered();
+    if (started.length === 0) return lines;
+    const at = lines.findIndex((l) => l.includes("@fsh_rt_args("));
+    const run = this.inst(this.main).future !== undefined ? `  call void @fsh_rt_on_start(ptr ${EAGER})` : `  call void ${EAGER}()`;
+    return [...started, ...lines.slice(0, at + 1), run, ...lines.slice(at + 1)];
+  }
+
+  private entered(this: Mut<this>): string[] {
     if (this.inst(this.main).future !== undefined) {
       const part = this.inst(this.main).future!;
       return this.driver(part);
@@ -2637,6 +2761,14 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.jsValues().fromJs(box, type, what, at);
   }
 
+  thrownToJs(this: Mut<this>, v: string, type: Type): string {
+    return this.jsValues().thrownToJs(v, type);
+  }
+
+  jsText(this: Mut<this>, v: string, type: Type): string {
+    return this.rendering().jsText(v, type);
+  }
+
   box(this: Mut<this>, v: string, type: Type, to: DynType): string {
     return this.dynamic().box(v, type, to);
   }
@@ -2709,7 +2841,7 @@ class Codegen implements PrintHost, ComptimeHost, CodegenHost {
     return this.arrays().fresh(eGiven);
   }
 
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void {
+  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type[]): void {
     this.stdCalls().cloneAll(out, from, element, inner);
   }
 

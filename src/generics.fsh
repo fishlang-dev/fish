@@ -1405,7 +1405,9 @@ function rebound<H extends InstancingHost>(host: Mut<H>, bound: Bound, decided: 
   }
   if (promised !== undefined) {
     const gives = host.replaced(promised, decided);
-    return host.tables.typing.promiseInterface(gives);
+    const thrown = host.tables.typing.promiseThrows(bound);
+    const throws = thrown === undefined ? undefined : host.replaced(thrown, decided);
+    return host.tables.typing.promiseInterface(gives, throws);
   }
   const b = host.tables.typing.rec(bound);
   return b.kind === "function" || (b.kind === "interface" && b.generic !== undefined) ? host.replaced(bound, decided) as Bound : bound;
@@ -1686,7 +1688,7 @@ export class GenericClasses<H extends GenericClassesHost> {
     let bindings = new Map<string, Type>();
     let hasConstructor = false;
     for (const m of template.members) {
-      if (m.kind !== "constructor" || hasConstructor) continue;
+      if (m.kind !== "constructor" || m.body === undefined || hasConstructor) continue;
       hasConstructor = true;
       for (let i: usize = 0; i < m.params.length; i++) {
         if (m.params[i]!.type !== undefined && i < argTypes.length) infer(this.host.tables, this.host.decls, m.params[i]!.type!, argTypes[i]!, names, bindings, { start: at.start, end: at.end });

@@ -208,8 +208,7 @@ export class Interop<C extends Context> {
       if (refused.note === undefined) refused.note = noted("expr.usedHere", [f.js!.name], e.start, e.end);
       throw refused;
     }
-    const noun = construct ? "classes" : "functions";
-    if (f.throws !== undefined) throw unsupported(`unsupported.${noun}ThrowUsedValues`, e);
+    if (construct && f.throws !== undefined) throw unsupported("unsupported.classesThrowUsedValues", e);
     // Typed where it is declared, so a type name means what it means there.
     const fnInstance = this.ctx.instanceOf(fId, undefined);
     const types = this.ctx.paramTypes(fnInstance);
@@ -278,6 +277,8 @@ export class Interop<C extends Context> {
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replaceAt(id, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, start: at.start, end: at.end });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    // Printed, it is the function it calls, under that function's own name.
+    this.ctx.tables().arrowNames.setId(arrow.id, written.slice(written.lastIndexOf(".") + 1));
     if (construct) this.ctx.tables().constructArrows.addId(arrow.id);
     return arrow;
   }
@@ -694,6 +695,16 @@ export class Interop<C extends Context> {
     return this.timerHelper(e, "timerSet", [wrapper, ms, kindArg, loop]);
   }
 
+  // `t.unref()`, `t.ref()` and `t.hasRef()` on a timer's id, calls of the prelude's helpers.
+  timerMethod(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>): Call {
+    const helper = callee.name === "unref" ? "timeout unref" : callee.name === "ref" ? "timeout ref" : "timeout has ref";
+    const named: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: helper, start: callee.start, end: callee.end };
+    const made = this.replacedCall(e, { ...callNode(e), callee: named, args: [cloneExpr(callee.object)], typeArgs: [] });
+    // The receiver was checked already; its check as the argument reads the type it gave.
+    this.ctx.exprsState.once.add(callee.object.id);
+    return made;
+  }
+
   // A call of the std's timer helper `named` in place of `e`.
   private timerHelper(this: Mut<this>, e: Ref<Call>, named: string, args: Expr[]): Call {
     const callee: Expr = { id: nextId(this.ctx.tables().ids), kind: "ident", name: named, start: e.callee.start, end: e.callee.end };
@@ -847,6 +858,7 @@ export class Interop<C extends Context> {
       return undefined;
     }
     const where: Ref<Expr> = e.args[e.args.length - 2]!;
+    const patterns = where.kind === "string" ? this.routePatterns(where.value, where, added) : undefined;
     const reading = where.kind === "string" ? this.paramsRead(given, where.value) : undefined;
     const rewrote = reading !== undefined;
     const handler: Expr = reading ?? cloneExpr(given);
@@ -856,10 +868,11 @@ export class Interop<C extends Context> {
     const verb = added ? callee.name : first.kind === "string" ? first.value.toLowerCase() : undefined;
     if (record) this.ctx.tables().routes.set(cloneExpr(e), { mount: false, method: verb === undefined ? undefined : verb.toUpperCase(), path: where.kind === "string" ? where.value : undefined, router, body: typed?.reads, response: into ? undefined : typed?.gives });
     if (typed === undefined) {
-      if (!rewrote) return undefined;
+      if (!rewrote && patterns === undefined) return undefined;
       let plain: Expr[] = [];
       for (let i: usize = 0; i + 1 < e.args.length; i++) plain.push(cloneExpr(e.args[i]!));
       plain.push(handler);
+      if (patterns !== undefined) plain.push(patterns!);
       return plain;
     }
     const stated = state !== undefined;
@@ -935,7 +948,26 @@ export class Interop<C extends Context> {
     let args: Expr[] = [];
     for (let i: usize = 0; i + 1 < e.args.length; i++) args.push(cloneExpr(e.args[i]!));
     args.push(wrapped);
+    if (patterns !== undefined) args.push(patterns!);
     return args;
+  }
+
+  // The ':name{pattern}' segments of a route's literal path as the array of regexes std's Router
+  // takes after the handler, each matching a whole segment, in the order they are written. Each is
+  // a `new RegExp` of a string literal at the path, so it is compiled, and refused, while
+  // compiling. Undefined when the path has none.
+  /** @throws {CompileError} */
+  private routePatterns(this: Mut<this>, path: string, at: Ref<Expr>, added: boolean): Expr | undefined throws CompileError {
+    let made: string[] = [];
+    for (const s of path.split("/")) {
+      const brace = s.indexOf("{");
+      if (!s.startsWith(":") || brace < 0) continue;
+      if (!s.endsWith("}")) throw catalogued("E0508", "expr.routePatternSlash", [s.slice(1, brace)], at.start, at.end);
+      made.push(`new RegExp(${JSON.stringify(`^(?:${s.slice(brace + 1, -1)})$`)})`);
+    }
+    if (made.length === 0) return undefined;
+    if (!added) throw catalogued("E0508", "expr.routePatternMethod", [], at.start, at.end);
+    return respanExpr(parseExpression(`[${made.join(", ")}]`, this.ctx.tables().ids), { start: at.start, end: at.end });
   }
 
   // `api.version(name, router, converters?)`, recorded as a mount under `/<name>` and checked
@@ -1092,7 +1124,10 @@ export class Interop<C extends Context> {
     });
     if (reads.length === 0) return undefined;
     let names: string[] = [];
-    for (const s of path.split("/")) if (s.startsWith(":") && !names.includes(s.slice(1))) names.push(s.slice(1));
+    for (const s of path.split("/")) {
+      const name = s.includes("{") ? s.slice(1, s.indexOf("{")) : s.slice(1);
+      if (s.startsWith(":") && !names.includes(name)) names.push(name);
+    }
     const props = names.map((n) => `${JSON.stringify(n)}: ${req}.param(${JSON.stringify(n)})`).join(", ");
     const text = `(() => { const fsh_params: RouteParams<${JSON.stringify(path)}> = { ${props} }; return fsh_value; })`;
     const at: Span = { start: handler.start, end: handler.end };
@@ -1412,7 +1447,7 @@ export class Interop<C extends Context> {
         return `property '${f.name}' is missing`;
       }
       if (!this.ctx.passesJs(found.type, f.type)) return `property '${f.name}' is a '${this.typing().show(found.type)}', not a '${this.typing().show(f.type)}'`;
-      const why = own !== undefined ? undefined : this.typing().uncrossable(found.type);
+      const why = own !== undefined ? undefined : this.typing().uncrossable(found.type, true);
       if (why !== undefined && why !== "") return `property '${f.name}' is a '${this.typing().show(found.type)}', which can't cross between Fish and JS yet: ${why}`;
     }
     return undefined;
@@ -1458,7 +1493,7 @@ export class Interop<C extends Context> {
     // of its shape the same way.
     const shape = this.typing().jsShape(to) ?? (r.kind === "object" && (r.tuple === undefined) ? (to as ObjectType) : undefined);
     if ((shape !== undefined)) return this.takesShape(from, shape);
-    return r.kind === "block" && r.which === "JsValue" && this.typing().uncrossable(from) === undefined;
+    return r.kind === "block" && r.which === "JsValue" && this.typing().uncrossable(from, true) === undefined;
   }
 
   // Whether a type holds a JS handle or an any, where Fish values of other types pass.
@@ -1488,10 +1523,10 @@ export class Interop<C extends Context> {
   // A type a handle's member gives or takes, refused when it can't cross between Fish and JS.
   /** @throws {CompileError} */
   // `key` is the message refusing it, given `args` and then the type and why it can't cross.
-  crossing(this: Mut<this>, t: Type, key: string, args: Ref<string[]>, at: Ref<Span>): Type {
+  crossing(this: Mut<this>, t: Type, key: string, args: Ref<string[]>, at: Ref<Span>, given = false): Type {
     // A generic body's definition holds placeholders, which each instance checks as what they are.
     if (this.typing().holdsPart(t, (p) => placeholder(this.typing(), p))) return t;
-    const why = t === "void" ? undefined : this.typing().uncrossable(t);
+    const why = t === "void" ? undefined : this.typing().uncrossable(t, given);
     if ((why !== undefined)) throw catalogued("E1005", key, [...args, this.typing().show(t), why!], at.start, at.end);
     return t;
   }
@@ -1571,7 +1606,7 @@ export class Interop<C extends Context> {
       this.ctx.coerce(e.args[0]!, given, "string", `'invoke' takes the method's name, as a 'string', not '${this.typing().show(given)}'`);
       first = 1;
     }
-    for (let i = first; i < e.args.length; i++) this.jsArg(e.args[i]!, js);
+    for (let i = first; i < e.args.length; i++) this.jsArg(e.args[i]!, js, true);
     this.ctx.tables().jsCrossings.addId(e.id);
     this.ctx.tables().jsAccessors.addId(e.id);
     const error = this.ctx.view().arenas.classOf(this.ctx.classes().get("JsError")!).type;
@@ -1623,7 +1658,7 @@ export class Interop<C extends Context> {
     let params: Type[] = [];
     for (const p of method.params) params.push(this.ctx.tables().typing.jsTakes(p));
     const takes = [callee.name, this.typing().show(t)];
-    for (const p of params) this.crossing(p, "expr.jsTakes", takes, e);
+    for (const p of params) this.crossing(p, "expr.jsTakes", takes, e, true);
     this.jsArgs(e, params, method.optional !== undefined ? method.optional : []);
     const returns = method.returns === "void" ? "void" : this.ctx.tables().typing.jsView(method.returns);
     return { type: this.crossing(returns, "expr.jsGives", [callee.name, this.typing().show(t)], e), what: `'${callee.name}'` };
@@ -1638,7 +1673,7 @@ export class Interop<C extends Context> {
     const given = [name, this.typing().show(t)];
     for (const a of e.args) {
       const at = this.ctx.held().types.get(a);
-      this.crossing(at !== undefined ? at : "void", "expr.jsGiven", given, { start: a.start, end: a.end });
+      this.crossing(at !== undefined ? at : "void", "expr.jsGiven", given, { start: a.start, end: a.end }, true);
     }
     const returns = typed.type === "void" ? "void" : this.ctx.tables().typing.jsView(typed.type);
     return { type: this.crossing(returns, "expr.jsGives", [name, this.typing().show(t)], e), what: typed.what };
@@ -1782,6 +1817,116 @@ export class Interop<C extends Context> {
     throw catalogued("E0507", "expr.noOverload", [writtenAs(impl.name), args.join(", "), shown.join(", ")], e.start, e.end);
   }
 
+  // A class's constructor overload signatures, its nearest base's where it declares no constructor:
+  // a `new` or `super(...)` passes for the first it can in the order declared, as a call of an
+  // overloaded function does, and runs the implementation whichever it is. `valued` are the
+  // arguments' types where they were already checked.
+  /** @throws {CompileError} */
+  constructorOverload(this: Mut<this>, at: Ref<Span>, args: Ref<Expr[]>, made: ClassType, valued: Type[] | undefined): void {
+    let t: ClassType | undefined = made;
+    let signatures: Param[][] = [];
+    let scope = new Map<string, Type>();
+    let name = "";
+    while (t !== undefined) {
+      const c = this.expecting().cls(t!);
+      let own = false;
+      for (const m of c.node.members) {
+        if (m.kind !== "constructor") continue;
+        own = true;
+        if (m.body !== undefined) continue;
+        let params: Param[] = [];
+        for (const p of m.params) params.push(cloneParam(p));
+        signatures.push(params);
+      }
+      scope = joinedScope(c.scope, new Map<string, Type>());
+      name = this.typing().rec(t!).name;
+      t = own ? undefined : this.typing().rec(t!).base;
+    }
+    if (signatures.length === 0) return;
+    let given: (Type | undefined)[] = [];
+    for (let i: usize = 0; i < args.length; i++) {
+      const a: Ref<Expr> = args[i]!;
+      given.push(a.kind === "arrow" ? undefined : valued !== undefined ? valued[i]! : a.kind === "spread" ? this.spreadElement(a.value) : this.tried(a));
+    }
+    let shown: string[] = [];
+    for (const params of signatures) {
+      let types: Type[] = [];
+      let parts: string[] = [];
+      for (const p of params) {
+        if (p.type === undefined) throw catalogued("E0104", "resolve.paramImplicitAny", [patternName(p.pattern)], p.start, p.end);
+        const declared = this.ctx.resolveWith(p.type!, joinedScope(scope, new Map<string, Type>()));
+        const lowered = this.ctx.tables().typing.lower(declared);
+        const r = recOf(this.typing(), lowered);
+        types.push(p.optional ? this.ctx.tables().typing.unionType([declared, "null"]) : p.rest && r !== undefined && r.kind === "array" ? r.element : declared);
+        parts.push(`${p.rest ? "..." : ""}${patternName(p.pattern)}${p.optional ? "?" : ""}: ${this.typing().show(declared)}`);
+      }
+      if (this.constructorFits(args, given, params, types)) return;
+      shown.push(`(${parts.join(", ")})`);
+    }
+    let shownArgs: string[] = [];
+    for (let i: usize = 0; i < given.length; i++) {
+      const g = given[i];
+      if (args[i]!.kind === "spread" && g !== undefined) {
+        const array = this.ctx.tables().typing.arrayType(g);
+        shownArgs.push(`...${this.typing().show(array)}`);
+      } else if (args[i]!.kind === "spread") shownArgs.push("a spread");
+      else shownArgs.push(g === undefined ? "a function" : this.typing().show(g));
+    }
+    throw catalogued("E0507", "expr.noOverload", [`new ${name}`, shownArgs.join(", "), shown.join(", ")], at.start, at.end);
+  }
+
+  // Whether a constructor signature's parameters, of these types, take a `new`'s arguments.
+  /** @throws {CompileError} */
+  private constructorFits(this: Mut<this>, args: Ref<Expr[]>, given: Ref<(Type | undefined)[]>, params: Ref<Param[]>, types: Ref<Type[]>): boolean {
+    let required: usize = 0;
+    for (const p of params) if (!p.optional && !p.rest) required++;
+    const restLast = params.length > 0 && params[params.length - 1]!.rest;
+    if (args.length < required || (args.length > params.length && !restLast)) return false;
+    for (let i: usize = 0; i < args.length; i++) {
+      if (args[i]!.kind === "spread" && (!restLast || i + 1 < params.length)) return false;
+      const k = i < types.length - 1 ? i : types.length - 1;
+      if (!this.passes(args[i]!, given[i], types[k]!)) return false;
+    }
+    return true;
+  }
+
+  // The overload a call of an interface's method declared with several signatures takes, named
+  // `<name> overload <n>` once lowered: the first whose parameters its arguments pass for, as
+  // TypeScript picks one, or nothing when the method has one signature.
+  /** @throws {CompileError} */
+  interfaceOverload(this: Mut<this>, e: Ref<Call>, callee: Ref<Extract<Expr, { kind: "member" }>>, receiver: Type): string | undefined {
+    const r = recOf(this.typing(), receiver);
+    const t = r === undefined ? undefined : r.kind === "dyn" ? r.of : r.kind === "param" ? r.bound : r.kind === "interface" ? receiver : undefined;
+    const trait = recOf(this.typing(), t);
+    if (trait === undefined || trait.kind !== "interface" || trait.methods.some((m) => m.name === callee.name)) return undefined;
+    let signatures: Method[] = [];
+    let next = trait.methods.find((m) => m.name === `${callee.name} overload 1`);
+    while (next !== undefined) {
+      signatures.push({ ...next });
+      const name = `${callee.name} overload ${signatures.length + 1}`;
+      next = trait.methods.find((m) => m.name === name);
+    }
+    if (signatures.length === 0) return undefined;
+    let given: (Type | undefined)[] = [];
+    for (const a of e.args) given.push(a.kind === "arrow" ? undefined : this.tried(a));
+    for (let k: usize = 0; k < signatures.length; k++) {
+      const m: Ref<Method> = signatures[k]!;
+      if (m.params.length !== e.args.length) continue;
+      let fits = true;
+      if (m.generic === undefined) for (let i: usize = 0; i < e.args.length; i++) if (fits && (e.args[i]!.kind === "spread" || !this.passes(e.args[i]!, given[i], m.params[i]!))) fits = false;
+      if (fits) return `${callee.name} overload ${k + 1}`;
+    }
+    let shown: string[] = [];
+    for (const m of signatures) {
+      let parts: string[] = [];
+      for (const p of m.params) parts.push(this.typing().show(p));
+      shown.push(`(${parts.join(", ")}): ${this.typing().show(m.returns)}`);
+    }
+    let args: string[] = [];
+    for (let i: usize = 0; i < given.length; i++) args.push(e.args[i]!.kind === "spread" ? "a spread" : given[i] === undefined ? "a function" : this.typing().show(given[i]!));
+    throw catalogued("E0507", "expr.noOverload", [callee.name, args.join(", "), shown.join(", ")], e.start, e.end);
+  }
+
   // Whether an overload's parameters take a call's arguments.
   /** @throws {CompileError} */
   private overloadFits(this: Mut<this>, e: Ref<Call>, id: BodyId, given: Ref<(Type | undefined)[]>): boolean {
@@ -1796,8 +1941,7 @@ export class Interop<C extends Context> {
     if (types === undefined) return true;
     for (let i: usize = 0; i < e.args.length; i++) {
       const t = i < types.length - 1 ? i : types.length - 1;
-      const p = i < params.length - 1 ? i : params.length - 1;
-      if (!this.passes(e.args[i]!, given[i], types[t]!, params[p]!)) return false;
+      if (!this.passes(e.args[i]!, given[i], types[t]!)) return false;
     }
     return true;
   }
@@ -1876,12 +2020,12 @@ export class Interop<C extends Context> {
   // Whether an argument passes for a parameter, as choosing an overload asks before the call
   // checks it against the one chosen.
   /** @throws {CompileError} */
-  private passes(this: Mut<this>, a: Ref<Expr>, given: Type | undefined, to: Type, p: Ref<Param>): boolean {
+  private passes(this: Mut<this>, a: Ref<Expr>, given: Type | undefined, to: Type): boolean {
     if (a.kind === "arrow") return this.arrowPasses(a, to);
     if (given === undefined) return true;
     if (this.ctx.tables().typing.fits(given, to)) return true;
-    if (isRefType(this.typing(), to)) return this.passes(a, isRefType(this.typing(), given) ? this.typing().rec(given).to : given, this.typing().rec(to).to, p);
-    if (isRefType(this.typing(), given)) return this.passes(a, this.typing().rec(given).to, to, p);
+    if (isRefType(this.typing(), to)) return this.passes(a, isRefType(this.typing(), given) ? this.typing().rec(given).to : given, this.typing().rec(to).to);
+    if (isRefType(this.typing(), given)) return this.passes(a, this.typing().rec(given).to, to);
     const n = numberLiteral(a);
     if (typeof to === "string") {
       if (n === undefined || !isNumeric(to)) return false;
@@ -1891,11 +2035,11 @@ export class Interop<C extends Context> {
     const r = this.typing().rec(to);
     if (r.kind === "union") {
       const members = r.members.slice();
-      for (const m of members) if (this.passes(a, given, m, p)) return true;
+      for (const m of members) if (this.passes(a, given, m)) return true;
       return false;
     }
     if (isInterface(this.typing(), to)) return unsatisfied(given, to, this.ctx.members(), { start: a.start, end: a.end }) === undefined;
-    if (r.kind === "object" && a.kind === "object") return this.objectPasses(a, given, r.fields.slice(), p);
+    if (r.kind === "object" && a.kind === "object") return this.objectPasses(a, given, r.fields.slice());
     if (r.kind === "literal") {
       if (a.kind === "string") return a.value === r.value;
       if (a.kind === "bool") return a.value === r.value;
@@ -1907,7 +2051,7 @@ export class Interop<C extends Context> {
   // An object literal passes field by field, as TypeScript reads one, so `{ withFileTypes: true }`
   // takes the overload wanting `true` where its type alone, widened to boolean, takes none.
   /** @throws {CompileError} */
-  private objectPasses(this: Mut<this>, a: Ref<Extract<Expr, { kind: "object" }>>, given: Type, fields: Ref<Field[]>, p: Ref<Param>): boolean {
+  private objectPasses(this: Mut<this>, a: Ref<Extract<Expr, { kind: "object" }>>, given: Type, fields: Ref<Field[]>): boolean {
     const r = recOf(this.typing(), given);
     if (r === undefined || r.kind !== "object") return false;
     for (const prop of a.props) if (prop.kind !== "property") return false;
@@ -1918,7 +2062,7 @@ export class Interop<C extends Context> {
         if (f.optional === undefined) return false;
         continue;
       }
-      if (!this.passes(prop.value, held.type, f.type, p)) return false;
+      if (!this.passes(prop.value, held.type, f.type)) return false;
     }
     return true;
   }
@@ -1967,13 +2111,31 @@ export class Interop<C extends Context> {
       const expected = required === params.length ? `${required}` : `${required}-${params.length}`;
       throw catalogued("E0501", expected === "1" ? "expr.expectedOneArg" : "expr.expectedArgs", [expected, `${count}`], e.start, e.end);
     }
-    for (let i: usize = 0; i < count; i++) this.jsArg(e.kind === "call" ? e.args[i]! : e.args![i]!, params[i]!);
+    for (let i: usize = 0; i < count; i++) this.jsArg(e.kind === "call" ? e.args[i]! : e.args![i]!, params[i]!, e.kind === "call");
+    if (e.kind === "call") this.jsThrown(e, e.args, e.callee.kind === "member" ? `'${e.callee.name}'` : "the call");
+  }
+
+  // A call given a callback that throws throws a JsError: JS gets the callback's error as an
+  // exception, and one it lets out of the call comes back as the call's.
+  /** @throws {CompileError} */
+  jsThrown(this: Mut<this>, e: Ref<Expr>, args: Ref<Expr[]>, what: string): void {
+    for (const a of args) {
+      if (!this.ctx.tables().jsThrowing.has(a)) continue;
+      const r = recOf(this.typing(), this.ctx.held().types.get(a));
+      if ((r?.kind === "closure" || r?.kind === "function") && r.throws !== undefined) {
+        this.ctx.raise(e, this.typing().jsErrorType()!, what);
+        return;
+      }
+    }
   }
 
   // An argument given to a JS declaration's parameter.
   /** @throws {CompileError} */
-  private jsArg(this: Mut<this>, a: Ref<Expr>, param: Type): void {
+  private jsArg(this: Mut<this>, a: Ref<Expr>, param: Type, call: boolean): void {
     if (a.kind === "spread") throw catalogued("E1005", "expr.jsSpread", [], a.start, a.end);
+    // A callback a call gives may throw.
+    const p = recOf(this.typing(), param);
+    if (call && p?.kind === "dyn" && this.typing().callableOf.has(p.of)) this.ctx.tables().jsThrowing.addId(a.id);
     this.ctx.expect(a, param);
     const given = this.ctx.value(a);
     this.ctx.coerceAs(a, given, param, "expr.argumentNotAssignable", []);
@@ -2006,18 +2168,27 @@ export class Interop<C extends Context> {
       if (blocker !== undefined) throw catalogued("E1005", "expr.jsCallbackOwn", [this.typing().show(blocker)], a.start, a.end);
       return;
     }
-    // JS keeps a callback or a future, so one only borrowed here can't be given; one inside
-    // another value would be dropped by Fish as well as kept by JS.
-    if (isRefType(this.typing(), given) && this.typing().keptByJs(this.typing().rec(given).to)) throw catalogued("E1005", "expr.jsKeptOwned", [], a.start, a.end);
+    // JS keeps a callback or a future, so one only borrowed here can't be given. One inside
+    // another value is JS's too, which frees it with the JS value holding it.
+    if (isRefType(this.typing(), given) && this.typing().holdsPart(this.typing().rec(given).to, (u) => this.typing().keptByJs(u))) throw catalogued("E1005", "expr.jsKeptOwned", [], a.start, a.end);
     const parts = this.typing().partsOf(given);
-    let inside = false;
     let open = false;
     for (const u of parts) {
-      if (u !== given && this.typing().keptByJs(u)) inside = true;
+      if (u !== given && this.typing().keptByJs(u)) this.keptInside(a, u);
       if (placeholder(this.typing(), u)) open = true;
     }
-    if (inside) throw catalogued("E1005", "expr.jsKeptInside", [], a.start, a.end);
     if (!open && !this.typing().jsConverts(given)) throw catalogued("E1005", "expr.jsNoForm", [this.typing().show(given)], a.start, a.end);
+  }
+
+  // A callback or a Promise inside a value given to JS, held as a stored one: a Promise runs as a
+  // task from when it is given, and either may be used from another task, as one given alone is.
+  /** @throws {CompileError} */
+  private keptInside(this: Mut<this>, a: Ref<Expr>, t: Type): void {
+    const r = recOf(this.typing(), t);
+    const promise = r !== undefined && (r.kind === "future" || r.kind === "handle" || (r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined));
+    if (promise && !this.ctx.st.async) throw catalogued("E1005", "expr.jsPromiseAsync", [], a.start, a.end);
+    const blocker = this.unsent(t);
+    if (blocker !== undefined) throw catalogued("E1005", promise ? "expr.jsPromiseOwn" : "expr.jsCallbackOwn", [this.typing().show(blocker)], a.start, a.end);
   }
 
   // A package's declared parameters as Fish types: an optional one is an Option. A generic
@@ -2063,7 +2234,7 @@ export class Interop<C extends Context> {
       scope = this.jsTypeArgs(c.typeParams, constructor, e.typeArgs, e.args !== undefined ? e.args : none, wanted, `new ${c.name}`, e);
     } else if (e.typeArgs.length > 0) throw new CompileError("E0106", `'${c.name}' takes no type arguments`, e.start, e.end);
     const params = this.jsParams(constructor, scope !== undefined ? joinedScope(scope, new Map<string, Type>()) : undefined);
-    for (const p of params) this.crossing(p, "expr.jsConstructorTakes", [c.name], e);
+    for (const p of params) this.crossing(p, "expr.jsConstructorTakes", [c.name], e, true);
     let optional: boolean[] = [];
     for (const p of constructor) optional.push(p.optional);
     this.jsArgs(e, params, optional);
@@ -2158,8 +2329,9 @@ export class Interop<C extends Context> {
     return found;
   }
 
-  // `c.signal` on a controller, another handle to its signal, and `signal.aborted`, whether
-  // its controller has aborted: values computed by the runtime, not fields.
+  // `c.signal` on a controller, another handle to its signal, `signal.aborted`, whether
+  // its controller has aborted, and a channel's `length`, `capacity` and `isClosed`: values
+  // computed by the runtime, not fields.
   /** @throws {CompileError} */
   blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>, t: BlockType): Type {
     if (this.receivers().linked(e)) throw unsupported("unsupported.optionalChainsThroughNamedValues", e, [this.typing().rec(t).which]);
@@ -2170,6 +2342,8 @@ export class Interop<C extends Context> {
     if (this.typing().rec(t).which === "AbortSignal" && e.name === "reason") return this.ctx.tables().typing.unionType(["string", "null"]);
     if (this.typing().rec(t).which === "TaskGroup" && e.name === "signal") return this.ctx.tables().typing.blockType("AbortSignal");
     if ((this.typing().rec(t).which === "TcpListener" || this.typing().rec(t).which === "UdpSocket") && e.name === "port") return "i64";
+    if (this.typing().rec(t).which === "Channel" && (e.name === "length" || e.name === "capacity")) return "i64";
+    if (this.typing().rec(t).which === "Channel" && e.name === "isClosed") return "boolean";
     throw catalogued("E0502", "expr.noProperty", [shownName(e.name), this.typing().show(t), ""], e.start, e.end);
   }
 
@@ -2418,6 +2592,7 @@ export class Interop<C extends Context> {
       const element = lr !== undefined && lr.kind === "array" ? lr.element : undefined;
       const er = recOf(this.typing(), element);
       if (er === undefined || er.kind !== "dyn" || this.typing().promiseElement(er.of) === undefined || !isArray(this.typing(), t)) throw catalogued("E0305", "expr.combinerArrayType", [`${kind}`, this.typing().show(t)], list.start, list.end);
+      if (this.typing().promiseThrows(element!) !== undefined) throw unsupported("unsupported.combinersOverThrowingPromiseArrays", list, [`${kind}`]);
       this.ctx.tables().combinedCalls.addId(e.id);
       // Boxed futures throw nothing, so an `any` over them fails only when the array is empty,
       // with no errors, typed as null.
@@ -2540,7 +2715,11 @@ export class Interop<C extends Context> {
     if (rust !== undefined) return rust.local ? t : undefined;
     let parts: Type[] = [];
     if (r.kind === "interior") parts.push(r.of);
-    else if (r.kind === "future" || r.kind === "generator") for (const f of r.params) parts.push(f.type);
+    else if (r.kind === "future" || r.kind === "generator") {
+      for (const f of r.params) parts.push(f.type);
+      // What an async generator's `next(x)` sends waits in its frame for the `yield` to take it.
+      if (r.kind === "generator" && r.sends !== undefined) parts.push(r.sends);
+    }
     else if (r.kind === "union") for (const m of r.members) parts.push(m);
     else if (r.kind === "array" || r.kind === "fixed") parts.push(r.element);
     else if (r.kind === "map") {
@@ -2570,7 +2749,6 @@ export class Interop<C extends Context> {
     if (this.receivers().linked(callee) && async) throw unsupported("unsupported.optionalChainsCallingAsyncGeneratorNext", callee);
     if (this.receivers().linkedRef(callee)) throw unsupported("unsupported.optionalChainsCallingGeneratorMethodsThroughRef", callee);
     const sends = this.typing().generatorSends(generator);
-    if (e.args.length > 0 && async) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e.args[0]!);
     if (e.args.length > 0 && sends === undefined) throw catalogued("E0606", "expr.generatorTakesNothing", [this.typing().show(yields)], e.args[0]!.start, e.args[0]!.end);
     if (e.args.length > 1) throw catalogued("E0606", "expr.nextArgs", [], e.args[1]!.start, e.args[1]!.end);
     // Like JavaScript, `next()` with nothing sent is allowed; a `yield` whose value is used panics.

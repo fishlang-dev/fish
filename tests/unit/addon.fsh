@@ -1,10 +1,11 @@
 // `fishc build --addon`: the declarations and wrappers generated for a file's exports, in process,
 // and an addon built by the native fishc. Loading one takes Node or Bun, which no test runs; the
 // declarations are what a JavaScript caller sees, so they are what is checked here.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addonOf, type Addon } from "../../src/addon.fsh";
-import { fishc, removed, same, scratch } from "./support.fsh";
+import { fishc, fishcPath, removed, same, scratch, type Ran } from "./support.fsh";
 
 const SAMPLE = `export type Point = { x: f64; y: f64 };
 interface Tagged { name: string; score?: i32; tags: string[] }
@@ -32,7 +33,7 @@ export function fail(message: string): void throws Error {
 export async function later(n: i64): Promise<Point> {
   return { x: n as f64, y: 0 };
 }
-function hidden(): void {}
+@allow("dead-code") function hidden(): void {}
 `;
 
 function sampleAddon(): Addon {
@@ -101,4 +102,47 @@ function builds(root: string): void {
   writeFileSync(join(root, "bad.fsh"), `export function f(x: [i64, i64]): void {}\n`);
   const refused = fishc(root, ["build", "--addon", "bad.fsh"]);
   assert(refused.code === 1 && refused.err.includes("bad.fsh:1:22: error[E1003]: an addon can't pass a tuple to JavaScript"), `the refusal: ${refused.err}`);
+}
+
+test("fishc build --addon --cache keeps the addon in the cache and its declarations beside the file", () => {
+  const root = scratch("fish-addon-cache-");
+  try {
+    caches(root);
+  } catch (e) {
+    assert(false, `the cached addon: ${e.message}`);
+  }
+  removed(root);
+}, { timeout: 240_000 });
+
+// fishc in `root` with its cache in `root/cache`, as a Bun plugin runs it.
+function cached(root: string, args: string[]): Ran {
+  const run = spawnSync("env", [`FISH_CACHE_DIR=${join(root, "cache")}`, fishcPath(), ...args], { cwd: root });
+  const decoder = new TextDecoder();
+  return { code: run.status ?? -1, out: decoder.decode(run.stdout), err: decoder.decode(run.stderr) };
+}
+
+/** @throws {IoError} */
+function caches(root: string): void {
+  writeFileSync(join(root, "math.fsh"), `export function add(a: i64, b: i64): i64 {\n  return a + b;\n}\n`);
+  const first = cached(root, ["build", "--addon", "math.fsh", "--cache"]);
+  same(`${first.code} ${first.err}`, "0 ", "the first build");
+  const path = first.out.trim();
+  assert(path.startsWith(join(root, "cache", "addons", "dev")) && path.endsWith("addon.node") && existsSync(path), `the path printed: ${first.out}`);
+  assert(!existsSync(join(root, "math.node")), "nothing is written beside the file but its declarations");
+  same(readFileSync(join(root, "math.d.fsh.ts"), "utf8"), "export declare function add(a: number, b: number): number;\n", "the declarations TypeScript finds for ./math.fsh");
+  const built = statSync(path).mtimeMs;
+  const again = cached(root, ["build", "--addon", "math.fsh", "--cache"]);
+  same(`${again.code} ${again.out.trim()} ${again.err}`, `0 ${path} `, "the second import");
+  assert(statSync(path).mtimeMs === built, "an unchanged file isn't built again");
+  writeFileSync(join(root, "math.fsh"), `export function add(a: i64, b: i64): i64 {\n  return a + b;\n}\nexport function neg(a: i64): i64 {\n  return -a;\n}\n`);
+  const edited = cached(root, ["build", "--addon", "math.fsh", "--cache"]);
+  same(`${edited.code} ${edited.out.trim()} ${edited.err}`, `0 ${path} `, "the import after an edit");
+  assert(statSync(path).mtimeMs !== built, "an edited file is built again");
+  same(readFileSync(join(root, "math.d.fsh.ts"), "utf8"), "export declare function add(a: number, b: number): number;\nexport declare function neg(a: number): number;\n", "the declarations after the edit");
+  const release = cached(root, ["build", "--addon", "math.fsh", "--cache", "--release"]);
+  assert(release.code === 0 && release.out.trim().startsWith(join(root, "cache", "addons", "release")), `a release build is kept apart: ${release.out}${release.err}`);
+  for (const args of [["build", "--addon", "math.fsh", "--cache", "-o", "x.node"], ["build", "--addon", "math.fsh", "--cache", "-g"], ["build", "math.fsh", "--cache"]]) {
+    const refused = cached(root, args.clone());
+    assert(refused.code !== 0 && refused.err.includes("fishc build --addon <file.fsh> --cache [--release]"), `fishc ${args.join(" ")}: ${refused.err}`);
+  }
 }

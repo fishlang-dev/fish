@@ -267,3 +267,201 @@ const TypeError = 5;
 async function main(): Promise<void> {
   console.log(TypeError, new Response("hi").status);
 }
+// case: error_stack
+// stderr: Error: deep
+// stderr:     at inner (error_stack.fsh:7:10)
+// stderr:     at outer (error_stack.fsh:10:13)
+// stderr:     at main (error_stack.fsh:14:17)
+// An Error records where it was made, innermost first, each frame at the call it was making.
+function inner(): Error {
+  return new Error("deep");
+}
+function outer(): Error {
+  const e = inner();
+  return e;
+}
+function main() {
+  console.error(outer().stack);
+}
+// case: error_stack_subclass
+// expect: 3
+// stderr: Boom: bad
+// stderr:     at Boom.constructor (error_stack_subclass.fsh:12:5)
+// stderr:     at thrower (error_stack_subclass.fsh:17:9)
+// stderr:     at main (error_stack_subclass.fsh:21:5)
+// stderr: Error
+// stderr:     at main (error_stack_subclass.fsh:26:17)
+// A subclass's stack is headed by the name and message it has when read, and an Error with no
+// message by its name alone.
+class Boom extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "Boom";
+  }
+}
+function thrower(): void throws Boom {
+  throw new Boom("bad");
+}
+function main() {
+  try {
+    thrower();
+  } catch (b) {
+    console.error(b.stack);
+    console.log(b.stack.split("\n").length - 1);
+  }
+  console.error(new Error().stack);
+}
+// case: error_stack_limit
+// expect: 11
+// expect:     at down (error_stack_limit.fsh:6:13)
+// Only the innermost 10 frames are kept, as V8 keeps by default.
+function down(n: i64): Error {
+  if (n === 0) return new Error("bottom");
+  const e = down(n - 1);
+  return e;
+}
+function main() {
+  const lines = down(30).stack.split("\n");
+  console.log(lines.length);
+  console.log(lines[10]!.replace(/\(.*\//, "("));
+}
+// case: error_stack_type_error
+// expect: TypeError: wrong
+// expect: 2
+// TypeError records its stack too.
+function main() {
+  const lines = new TypeError("wrong").stack.split("\n");
+  console.log(lines[0]!);
+  console.log(lines.length);
+}
+// case: error_stack_release
+// mode: release
+// expect: Error: deep
+// expect: Boom
+// A release build keeps no frames, so a stack is its header alone.
+class Boom extends Error {
+  constructor() {
+    super();
+    this.name = "Boom";
+  }
+}
+function main() {
+  console.log(new Error("deep").stack);
+  console.log(new Boom().stack);
+}
+// case: error_stack_comptime
+// expect: Error: made while compiling
+// An Error made while compiling has no frames.
+const STACK = comptime new Error("made while compiling").stack;
+function main() {
+  console.log(STACK);
+}
+// case: error_is_error
+// expect: true true true true true
+// expect: false false false false
+// expect: true false
+// expect: failed: boom
+// expect: got: fine
+class NotFound extends Error {
+  constructor(what: string) {
+    super(`${what} not found`);
+    this.name = "NotFound";
+  }
+}
+
+function describe(v: Error | string): string {
+  if (Error.isError(v)) return `failed: ${v.message}`;
+  return `got: ${v}`;
+}
+
+function main() {
+  const failure: Error | string = new Error("x");
+  const plain: Error | string = "y";
+  console.log(Error.isError(new Error("a")), Error.isError(new TypeError("b")), Error.isError(new NotFound("c")), Error.isError(new AggregateError([1])), Error.isError(failure));
+  console.log(Error.isError(1), Error.isError("Error"), Error.isError({ name: "Error", message: "m" }), Error.isError(plain));
+  const maybe: NotFound | null = new NotFound("d");
+  const none: NotFound | null = null;
+  console.log(Error.isError(maybe), Error.isError(none));
+  console.log(describe(new Error("boom")));
+  console.log(describe("fine"));
+}
+// case: error_is_error_arity
+// error: 'Error.isError' takes the value to test
+function main() {
+  console.log(Error.isError());
+}
+// case: error_is_error_dyn
+// error: keeps no record of its value's class, so 'Error.isError' can't test it
+interface Named {
+  name: string;
+}
+
+class Thing {
+  name = "thing";
+}
+
+function main() {
+  const d: Dyn<Named> = new Thing();
+  console.log(Error.isError(d));
+}
+// case: error_standard_classes
+// RangeError, SyntaxError, ReferenceError, URIError and EvalError are Errors by their names.
+// expect: RangeError r true true
+// expect: SyntaxError s true true
+// expect: ReferenceError f true true
+// expect: URIError u true true
+// expect: EvalError e true true
+// expect: [RangeError: plain]
+// expect: [SyntaxError: bad] { [cause]: [Error: root] }
+// expect: 0 ReferenceError
+// expect: SyntaxError: x
+function main() {
+  const r = new RangeError("r");
+  const s = new SyntaxError("s");
+  const f = new ReferenceError("f");
+  const u = new URIError("u");
+  const e = new EvalError("e");
+  console.log(r.name, r.message, r instanceof Error, Error.isError(r));
+  console.log(s.name, s.message, s instanceof Error, Error.isError(s));
+  console.log(f.name, f.message, f instanceof Error, Error.isError(f));
+  console.log(u.name, u.message, u instanceof Error, Error.isError(u));
+  console.log(e.name, e.message, e instanceof Error, Error.isError(e));
+  console.log(new RangeError("plain"));
+  console.log(new SyntaxError("bad", { cause: new Error("root") }));
+  const empty = new ReferenceError();
+  console.log(empty.message.length, empty.name);
+  console.log(new SyntaxError("x").stack.split("\n")[0]);
+}
+// case: error_standard_classes_thrown
+// A function throwing two of them is caught and told apart by instanceof.
+// expect: range 5 is out of range
+// expect: syntax unexpected token
+// expect: 1
+function parse(n: i64): i64 throws RangeError | SyntaxError {
+  if (n > 3) throw new RangeError(String(n) + " is out of range");
+  if (n < 0) throw new SyntaxError("unexpected token");
+  return n;
+}
+function main() {
+  for (const n of [5, -1, 1]) {
+    try {
+      console.log(parse(n));
+    } catch (e) {
+      if (e instanceof RangeError) console.log("range", e.message);
+      else console.log("syntax", e.message);
+    }
+  }
+}
+// case: error_own_range_error_class
+// A program's own RangeError class is the one it names, beside std's for Buffer.
+// expect: mine 3
+// expect: RangeError ERR_BUFFER_OUT_OF_BOUNDS
+class RangeError { constructor(public at: i64) {} }
+function main() {
+  console.log("mine", new RangeError(3).at);
+  try {
+    Buffer.from([1, 2]).readUInt32LE(0);
+  } catch (e) {
+    console.log(e.name, e.code);
+  }
+}

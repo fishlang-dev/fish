@@ -281,6 +281,29 @@ test("the usage text lists --leaks", () => {
   const root = scratch("fish-leaks-");
   const bad = fishc(root, ["build", "x.fsh", "--panic=no"]);
   assert(bad.code === 2, `exited with ${bad.code}`);
-  assert(bad.err.includes("[--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks] [--timings] [--error-format human|github] [--emit-llvm | --emit-asm | --emit-obj]"), `stderr:\n${bad.err}`);
+  assert(bad.err.includes("[--lib[=static|shared]] [--target <triple>] [--sysroot <dir>] [--arena <bytes>] [--static [--dockerfile [--expose <port>]... [--ca-certs]]] [--leaks] [--timings] [--error-format human|github] [--explain] [--emit-llvm | --emit-asm | --emit-obj]"), `stderr:\n${bad.err}`);
+  removed(root);
+}, { timeout: 60_000 });
+
+// A panic two calls deep, which every build makes.
+function panicking(): string {
+  return "function half(n: i64): i64 {\n  return 10 / n;\n}\n\nfunction main() {\n  console.log(half(0) + 0);\n}\n";
+}
+
+test("FISH_BACKTRACE=0 silences a debug build's backtrace", () => {
+  const root = scratch("fish-leaks-");
+  const shown = run(root, "debug", panicking(), false, false, []);
+  assert(shown.code === 101 && shown.err.includes("stack backtrace:\n   0: half at main.fsh:2:10\n"), `unset:\n${shown.err}`);
+  const silent = run(root, "debug-off", panicking(), false, false, ["FISH_BACKTRACE=0"]);
+  equal(silent, { code: 101, out: "", err: "panicked at main.fsh:2:10:\nattempt to divide by zero\n" }, "FISH_BACKTRACE=0");
+  removed(root);
+}, { timeout: 60_000 });
+
+test("FISH_BACKTRACE=1 asks a release build keeping its frames for a backtrace", () => {
+  const root = scratch("fish-leaks-");
+  const silent = run(root, "release", panicking(), true, true, ["FISH_CRASH_REPORTS=0"]);
+  assert(silent.code === 101 && silent.err.includes("attempt to divide by zero") && !silent.err.includes("stack backtrace:"), `unset:\n${silent.err}`);
+  const shown = run(root, "release-on", panicking(), true, true, ["FISH_CRASH_REPORTS=0", "FISH_BACKTRACE=1"]);
+  assert(shown.code === 101 && shown.err.includes("stack backtrace:\n   0: half at main.fsh:2:10\n   1: main at main.fsh:6:15\n"), `FISH_BACKTRACE=1:\n${shown.err}`);
   removed(root);
 }, { timeout: 60_000 });

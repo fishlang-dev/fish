@@ -269,6 +269,8 @@ export class ResolverState {
   enumInstances = new Map<string, EnumInstance>();
   // Where a data-carrying enum instance holds itself, by enum and type arguments.
   enumBlocks = new Map<string, RecursiveType>();
+  // The node of the `extends` clause being resolved, which may name an abstract class.
+  base: usize | undefined = undefined;
 }
 
 // Resolves type annotations and aliases. A generic alias is checked with placeholders for its
@@ -794,11 +796,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
 
   // What a function type's `throws` clause names, as a declared function's may name.
   /** @throws {CompileError} */
-  private thrownBy(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "function" }>>, returns: Type): Type | undefined {
+  private thrownBy(this: Mut<this>, t: Ref<Extract<TypeNode, { kind: "function" }>>): Type | undefined {
     if (t.throws === undefined) return undefined;
     const thrown: Ref<TypeNode> = t.throws;
-    // An async function's error comes at the `await`, with its future, not from the call.
-    if (this.host.tables.typing.promiseElement(returns) !== undefined) throw unsupported("unsupported.functionTypesGivingPromiseThrow", thrown);
     const error = this.resolveType(t.throws!);
     if (error === "void") throw catalogued("E0118", "check.throwsVoid", [], thrown.start, thrown.end);
     if (this.host.tables.typing.holdsRef(error)) throw unsupported("unsupported.errorsHoldingReferences", thrown);
@@ -936,8 +936,12 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       for (const p of t.params) names.push(paramName(p));
       let params: Type[] = [];
       for (const p of t.params) params.push(this.callbackParam(p));
-      const thrown = this.thrownBy(t, returns);
-      const fn = this.host.tables.typing.functionType(names, params, returns, thrown, rest, t.construct);
+      const thrown = this.thrownBy(t);
+      // An async function's error comes at the `await`, with its future, not from the call: the
+      // Promise it gives carries it.
+      const gives = this.host.tables.typing.promiseElement(returns);
+      const promise = thrown !== undefined && gives !== undefined ? this.host.tables.typing.promiseInterface(gives, thrown) : undefined;
+      const fn = promise !== undefined ? this.host.tables.typing.functionType(names, params, promise, undefined, rest, t.construct) : this.host.tables.typing.functionType(names, params, returns, thrown, rest, t.construct);
       return fn;
     }
     if (t.kind === "object") {
@@ -1121,10 +1125,9 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
         }
       }
       const sends = t.args.length > 2 ? this.resolveType(t.args[2]!) : undefined;
-      if (sends !== undefined && t.name === "AsyncGenerator") throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", t.args[2]!);
       if (sends !== undefined && this.host.tables.typing.holdsRef(sends)) throw unsupported("unsupported.referencesSentIntoGenerators", t.args[2]!);
       const yields = this.resolveType(t.args[0]!);
-      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields);
+      return t.name === "Generator" ? this.host.tables.typing.generatorInterface(yields, sends, returned) : this.host.tables.typing.asyncGeneratorInterface(yields, sends);
     }
     if (t.name === "Option") {
       if (t.args.length !== 1) throw catalogued("E0116", "resolve.optionArgs", [], t.start, t.end);
@@ -1160,7 +1163,7 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
     }
     if (alias !== undefined) return this.aliasType(alias, args, t);
     const named = this.host.classNamed(t.name, copyTypes(args), spanOf(t));
-    if (named !== undefined && this.host.tables.typing.rec(named).abstract === true) throw catalogued("E0701", "resolve.abstractClassType", [t.name], t.start, t.end);
+    if (named !== undefined && this.host.tables.typing.rec(named).abstract === true && t.id !== this.host.resolverState.base) throw catalogued("E0701", "resolve.abstractClassType", [t.name], t.start, t.end);
     if (named !== undefined) return named;
     const parts = t.name.split(".");
     const owner = parts[0]!;
@@ -1256,9 +1259,11 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       return this.typeFns().utility(t.name, args, spanOf(t), argAt);
     }
     // TypeScript's iterator types, unless the program declares its own of the name: an iterator is
-    // what a generator is, and an iterable anything `for...of` reads.
+    // what a generator is, an async one what an async generator is, and an iterable anything
+    // `for...of` reads.
     if (ITERATORS.includes(t.name)) {
       if (args.length !== 1) throw catalogued("E0116", "resolve.givesArgs", [t.name], t.start, t.end);
+      if (t.name.startsWith("Async")) return this.host.tables.typing.asyncGeneratorInterface(args[0]!);
       return t.name === "Iterable" ? this.host.tables.typing.iterableInterface(args[0]!) : this.host.tables.typing.generatorInterface(args[0]!);
     }
     if (t.name === "this") throw catalogued("E0105", "resolve.thisType", [], t.start, t.end);
@@ -2769,7 +2774,7 @@ function unlocked(typing: Ref<Typing>, u: Type): boolean {
   return r.kind === "ref" || r.kind === "pointer" || (r.kind === "interior" && r.which === "Cell") || (r.kind === "shared" && r.which !== "shared") || (r.kind === "class" && r.rust?.local === true);
 }
 
-const ITERATORS = ["Iterator", "IterableIterator", "Iterable"];
+const ITERATORS = ["Iterator", "IterableIterator", "Iterable", "AsyncIterator", "AsyncIterableIterator"];
 
 const INTEGER_NAMES = ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"];
 const REFINEMENTS = ["Range", "MinLength", "MaxLength"];

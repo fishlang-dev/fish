@@ -137,10 +137,10 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   has(refused(`[package]\nname = "a"\nversion = "01.0.0"\n`), "a version is MAJOR.MINOR.PATCH", "a leading zero");
   is(refused(`[package]\nname = 1\nversion = "1.0.0"\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "a number name");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nentry = "main.ts"\n`), `fish.toml:4:9: error[E0905]: the entry is a .fsh file, as in entry = "src/main.fsh"`, "a .ts entry");
-  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, description, license, repository, authors", "a misspelled key");
+  is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, description, license, repository, authors, links", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
 });
@@ -169,7 +169,7 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
   is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an array of packages");
+  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [dev-dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace], [workspace.dependencies], [dist] and [scripts]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
@@ -360,7 +360,7 @@ test("[fmt] width is a whole number of columns, at least 1", () => {
   is(refused(head + `width = "100"\n`), `fish.toml:5:9: ${form}`, "a string");
   is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");
   is(refused(head + "width = 80.5\n"), `fish.toml:5:9: ${form}`, "a float");
-  is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width", "a misspelled key");
+  is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width, sortImports", "a misspelled key");
 });
 
 // The paths an alias gives `specifier`, space-separated, or "" when none matches.
@@ -393,4 +393,35 @@ test("an alias that isn't a bare specifier with one '*', or a path that leaves t
   has(refused(`${head}"@/*" = []\n`), "an alias names a path", "an empty list");
   is(refused(`${head}"db" = "src/*.fsh"\n`), "fish.toml:5:8: error[E0905]: 'db' has no '*', so its path has none either", "a star in an exact alias's path");
   has(refused(`${head}"@/*" = "src/*/*"\n`), "a path has at most one '*'", "two stars in a path");
+});
+
+test("[dist] targets lists the static targets fishc dist builds, and refuses others where they are", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[dist]\n`;
+  is(manifest(`${head}targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"]\n`).distTargets!.join(","), "aarch64-apple-darwin,x86_64-unknown-linux-musl", "two targets");
+  is(`${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).distTargets === undefined}`, "true", "no [dist]");
+  is(refused(`${head}targets = ["x86_64-unknown-linux-gnu"]\n`), "fish.toml:5:12: error[E0905]: 'x86_64-unknown-linux-gnu' links glibc when it runs, and fishc dist builds static binaries; list 'x86_64-unknown-linux-musl' instead", "a glibc target");
+  is(refused(`${head}targets = ["wasm32-wasip1"]\n`), "fish.toml:5:12: error[E0905]: fishc dist doesn't build for 'wasm32-wasip1'; it builds for aarch64-apple-darwin, x86_64-apple-darwin, aarch64-unknown-linux-musl, x86_64-unknown-linux-musl", "an unsupported target");
+  is(refused(`${head}targets = ["x86_64-apple-darwin", "x86_64-apple-darwin"]\n`), "fish.toml:5:35: error[E0905]: 'x86_64-apple-darwin' is listed twice", "a target twice");
+  has(refused(`${head}targets = "x86_64-apple-darwin"\n`), "'targets' is a list of the targets fishc dist builds", "a string");
+  has(refused(`${head}target = []\n`), "[dist] has no key 'target'; it has targets", "a misspelled key");
+});
+
+test("[scripts] maps names to shell commands, and refuses a script that isn't one where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n[scripts]\n`;
+  const scripts = manifest(`${head}test = "fishc test"\n"db:reset" = 'sh scripts/reset.sh --yes'\n`).scripts!;
+  is(scripts.map((s) => `${s.name}=${s.command}`).join("|"), "test=fishc test|db:reset=sh scripts/reset.sh --yes", "two scripts, in order");
+  is(`${manifest(`[package]\nname = "a"\nversion = "1.0.0"\n`).scripts === undefined}`, "true", "no [scripts]");
+  is(refused(`${head}test = 1\n`), "fish.toml:5:8: error[E0905]: a script is the shell command 'fishc run <name>' runs, as in test = \"fishc test\"", "a number");
+  has(refused(`${head}test = "  "\n`), "a script is the shell command", "a blank command");
+  has(refused(`${head}test = ["fishc", "test"]\n`), "a script is the shell command", "a list");
+});
+
+test("[package] links lists C libraries by name, each once, and refuses a flag or a path where it is", () => {
+  const head = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  is(manifest(`${head}links = ["sqlite3", "z", "sqlite3"]\n`).links!.join(","), "sqlite3,z", "two libraries, the repeat dropped");
+  is(`${manifest(head).links === undefined}`, "true", "no links");
+  is(refused(`${head}links = ["-Wl,-rpath,/tmp"]\n`), "fish.toml:4:10: error[E0905]: 'links' is a list of the C libraries the package links, each a name as '--link' takes it, as in links = [\"sqlite3\"]", "a flag");
+  has(refused(`${head}links = ["../lib/x"]\n`), "'links' is a list of the C libraries", "a path");
+  has(refused(`${head}links = "sqlite3"\n`), "'links' is a list of the C libraries", "a string");
+  has(refused(`${head}links = [3]\n`), "'links' is a list of the C libraries", "a number");
 });

@@ -859,6 +859,115 @@ test("expect().toMatchSnapshot() writes a snapshot the first run, fails on a cha
   removed(root);
 }, { timeout: 90_000 });
 
+test("--bail stops at the first failing test reported, counting those it never ran", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "bails", [["src/main.fsh", 'function main() {}\ntest("a", () => {});\ntest("b", () => {\n  process.exit(2);\n});\ntest("c", () => {});\ntest("d", () => {});\n']]);
+  equal(fishcTest(dir, ["--bail"]), { code: 1, out: "ok src/main.fsh > a\nFAIL src/main.fsh > b\nexited with 2\n1 passed, 1 failed, 2 not run\n", err: "" }, "--bail");
+  equal(fishcTest(dir, ["--bail", "--jobs", "1"]), { code: 1, out: "ok src/main.fsh > a\nFAIL src/main.fsh > b\nexited with 2\n1 passed, 1 failed, 2 not run\n", err: "" }, "--bail --jobs 1");
+  equal(fishcTest(dir, ["c"]), { code: 0, out: "ok src/main.fsh > c\n1 passed, 0 failed\n", err: "" }, "nothing failing to stop at");
+  const refused = fishcTest(dir, ["--bail", "--update"]);
+  assert(refused.code === 2 && refused.err.includes("--bail stops before every test has run"), shown(refused));
+  removed(root);
+}, { timeout: 60_000 });
+
+test("--shuffle runs and reports the tests in a seeded order, printing the seed, and --seed repeats it", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "shuffles", [["src/main.fsh", 'function main() {}\ntest("a", () => {});\ntest("b", () => {});\ntest("c", () => {});\ntest("d", () => {});\n']]);
+  const want = "shuffled with seed 7\nok src/main.fsh > b\nok src/main.fsh > c\nok src/main.fsh > a\nok src/main.fsh > d\n4 passed, 0 failed\n";
+  equal(fishcTest(dir, ["--shuffle", "--seed", "7"]), { code: 0, out: want, err: "" }, "--shuffle --seed 7");
+  equal(fishcTest(dir, ["--shuffle", "--seed", "7", "--jobs", "1"]), { code: 0, out: want, err: "" }, "the same seed, one at a time");
+  const drawn = fishcTest(dir, ["--shuffle"]);
+  const seed = /^shuffled with seed (\d+)\n/.exec(drawn.out);
+  assert(drawn.code === 0 && seed !== null, shown(drawn));
+  same(fishcTest(dir, ["--shuffle", "--seed", seed![1]]).out, drawn.out, "a drawn seed given back");
+  removed(root);
+}, { timeout: 60_000 });
+
+// Tests whose unsafe code is wrong in each way --check-unsafe finds, one of them right, and one
+// calling C, which the interpreter can't run.
+function unsafeTests(): string {
+  return `declare function abs(x: i32): i32;
+function main() {}
+function dangling(): Ptr<i64> {
+  const x = 7;
+  return ptrOf(x);
+}
+function other(): i64 {
+  const y = 8;
+  return y;
+}
+test("sums in bounds", () => {
+  const xs = [10, 20, 30, 40];
+  const p = ptrOf(xs[0]);
+  let total = 0;
+  for (let i = 0; i < 4; i++) total += unsafe { p.offset(i).read() };
+  assert(total === 100);
+  const a = unsafe { p as usize };
+  const q = unsafe { (a + 8) as Ptr<i64> };
+  assert(unsafe { q.read() } === 20);
+  assert(q === ptrOf(xs[1]));
+});
+test("reads past the end", () => {
+  const xs = [10, 20];
+  const p = ptrOf(xs[0]);
+  assert(unsafe { p.offset(2).read() } !== 0);
+});
+test("offsets past the end", () => {
+  const x = 5;
+  const p = ptrOf(x);
+  assert(!unsafe { p.offset(2).isNull() });
+});
+test("reads a returned call's local", () => {
+  const p = dangling();
+  assert(other() === 8);
+  assert(unsafe { p.read() } === 7);
+});
+test("writes into an array after it grew", () => {
+  let xs = [1, 2];
+  const p = mutPtrOf(xs[1]);
+  xs.push(3);
+  unsafe { p.write(9); }
+});
+test("reads a misaligned address", () => {
+  const xs = [1, 2];
+  const a = unsafe { ptrOf(xs[0]) as usize };
+  const p = unsafe { (a + 1) as Ptr<i64> };
+  assert(unsafe { p.read() } !== 0);
+});
+test("reads null", () => {
+  const p = unsafe { nullPtr<i64>() };
+  assert(unsafe { p.read() } !== 0);
+});
+test("calls C", () => {
+  assert(unsafe { abs(-5) } === 5);
+});
+`;
+}
+
+test("--check-unsafe runs unsafe code in the interpreter, failing a test at its out-of-bounds access, use after free, misaligned or null pointer, and names the tests it couldn't check", () => {
+  const root = scratch("fish-test-");
+  const dir = pkg(root, "unsafe", [["src/main.fsh", unsafeTests()]]);
+  const got = fishcTest(dir, ["--check-unsafe"]);
+  assert(got.code === 1, shown(got));
+  const wanted: [string, string][] = [
+    ["reads past the end", "undefined behavior: out-of-bounds access: element 2 of an allocation of 2"],
+    ["offsets past the end", "undefined behavior: out-of-bounds pointer arithmetic: offset 2 from element 0 of an allocation of 1"],
+    ["reads a returned call's local", "undefined behavior: use after free: the pointer points at a local of a call that has returned"],
+    ["writes into an array after it grew", "undefined behavior: use after free: the array the pointer points into grew, shrank or was replaced"],
+    ["reads a misaligned address", "undefined behavior: misaligned pointer: byte 1 of its allocation, for a value aligned to 8 bytes"],
+    ["reads null", "undefined behavior: null pointer dereference"],
+  ];
+  for (const [name, message] of wanted) {
+    const at = got.out.indexOf(`FAIL src/main.fsh > ${name} (interpreted)\n`);
+    assert(at >= 0 && got.out.indexOf(message, at) > at, `${name}:\n${shown(got)}`);
+  }
+  assert(got.out.includes("ok src/main.fsh > sums in bounds (interpreted)\n") && got.out.includes("ok src/main.fsh > calls C (native)\n") && got.out.endsWith("2 passed, 6 failed\n"), shown(got));
+  assert(got.err.includes("not checked: calls C runs natively, as the C function 'abs' can't run while compiling"), shown(got));
+  const both = fishcTest(dir, ["--check-unsafe", "--interpret"]);
+  assert(both.code !== 0 && both.err.includes(usageOf("test")), shown(both));
+  removed(root);
+}, { timeout: 60_000 });
+
 // A package whose test prints the machine it ran on and passes, and one that fails.
 function anywhere(root: string): string {
   return pkg(root, "anywhere", [["src/main.fsh", 'function main() {}\ntest("runs there", () => {\n  console.log(process.platform, process.arch);\n});\ntest("fails there", () => {\n  assert(1 > 2, "one isn\'t more than two");\n});\n']]);

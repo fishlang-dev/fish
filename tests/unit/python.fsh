@@ -35,7 +35,7 @@ export function big(n: bigint): bigint {
 export function fail(message: string): void throws Error {
   throw new Error(message);
 }
-function hidden(): void {}
+@allow("dead-code") function hidden(): void {}
 `;
 
 function sampleModule(): PythonModule {

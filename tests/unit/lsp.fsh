@@ -12,7 +12,7 @@ import { newCompilation } from "../../src/compilation.fsh";
 import { compiledOf } from "../../src/emit.fsh";
 import { CompileError } from "../../src/diag.fsh";
 import { type Kept } from "../../src/incremental.fsh";
-import { diagnose, frames, outline, packageDiagnostics, workspaceSymbols } from "../../src/lsp.fsh";
+import { diagnose, foldingRanges, frames, migrationDiagnostics, outline, packageDiagnostics, selectionRanges, workspaceSymbols } from "../../src/lsp.fsh";
 import { analyze } from "../../src/main.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
@@ -127,6 +127,33 @@ function refusedAt(src: string, path: string): string {
   }
 }
 
+// Each migration hint for `src` as a `.ts` file named `name`, as its code, source and severity
+// and the line it starts on, sorted.
+function portingHints(dir: string, name: string, src: string): string {
+  let found: string[] = [];
+  for (const d of migrationDiagnostics(file(dir, name, src), src)) found.push(`${d.code} ${d.source} ${d.severity} ${d.range.start.line}`);
+  found.sort();
+  return found.join("\n");
+}
+
+test("a .ts file's migration hints are the lint's hits and the survey's other findings, each at its line", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'export function f(n: number) {\n  var m = n;\n  if (m == 1) eval("m");\n  return new WeakSet();\n}\n';
+  const got = portingHints(dir, "port.ts", src).split("\n");
+  for (const want of ["A1 fish lint 3 1", "A3 fish lint 3 2", "R1 fish lint 2 2", "collections fish survey 2 3"]) assert(got.includes(want), `expected ${want} among:\n${got.join("\n")}`);
+  same(portingHints(dir, "quiet.ts", "export const n = 1;\n"), "", "a file with nothing to change");
+  same(portingHints(dir, "types.d.ts", "declare var x: number;\n"), "", "a declaration file");
+  same(portingHints(dir, "broken.ts", "export const = ;\n").split(" ")[2]!, "1", "an unparsable file's error severity");
+  removed(dir);
+});
+
+test("a suppression comment turns a lint hint off in the editor as it does for fishc lint", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = 'export function f(n: number): boolean {\n  // fish-ignore-next-line A3\n  return n == 1;\n}\n';
+  same(portingHints(dir, "quiet.ts", src), "", "the hints with A3 turned off");
+  removed(dir);
+});
+
 test("a type error is thrown at its span", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main() {\n  const n: i64 = true;\n}\n";
@@ -174,6 +201,26 @@ test("frames are split by their byte lengths, and a partial one waits", () => {
   assert(next === ['{"c":3}'], `the bodies after the rest: ${JSON.stringify(next)}`);
 });
 
+test("functions, classes, match arms and an import group fold, each keeping its closing bracket in sight", () => {
+  const src = 'import { a } from "./a.fsh";\nimport {\n  b,\n} from "./b.fsh";\n\nclass Box {\n  n: i64;\n  constructor() {\n    this.n = 1;\n  }\n}\n\nfunction sign(n: i64): i64 {\n  return match (n) {\n    case 0 => {\n      return 0;\n    },\n    case _ => 1,\n  };\n}\n';
+  same(foldingRanges(src), '[{"startLine":0,"endLine":3,"kind":"imports"},{"startLine":5,"endLine":9},{"startLine":7,"endLine":8},{"startLine":12,"endLine":18},{"startLine":14,"endLine":15}]', "the folding ranges");
+  same(foldingRanges("function main() {\n  print(1);\n"), "null", "the folding ranges of a document that doesn't parse");
+});
+
+test("a selection grows from the node at the cursor through each node holding it to the whole document", () => {
+  const src = "function f() {\n  return 1 + 2;\n}\n";
+  // An object's fields are stringified in name order.
+  const range = (a: string, b: string): string => `{"end":${b},"start":${a}}`;
+  const pos = (line: i64, character: i64): string => `{"character":${character},"line":${line}}`;
+  const document = `{"range":${range(pos(0, 0), pos(3, 0))}}`;
+  const fn = `{"range":${range(pos(0, 0), pos(2, 1))},"parent":${document}}`;
+  const ret = `{"range":${range(pos(1, 2), pos(1, 14))},"parent":${fn}}`;
+  const sum = `{"range":${range(pos(1, 9), pos(1, 14))},"parent":${ret}}`;
+  const one = `{"range":${range(pos(1, 9), pos(1, 10))},"parent":${sum}}`;
+  same(selectionRanges(src, [{ line: 1, character: 9 }, { line: 3, character: 0 }]), `[${one},${document}]`, "the selection ranges");
+  same(selectionRanges("function f( {", [{ line: 0, character: 0 }]), "null", "the selection ranges of a document that doesn't parse");
+});
+
 // What every driver starts with: a running `fishc lsp` and the messages it has sent, the JSON it
 // reads them as, and the requests and notifications the tests send.
 function prelude(): string {
@@ -184,7 +231,7 @@ import { pathToFileURL } from "node:url";
 import type { Subprocess } from "bun";
 
 // A JSON value with its objects' keys sorted, so two runs print it alike.
-function canon(v: Ref<Json>): string {
+export function canon(v: Ref<Json>): string {
   if (v === null) return "null";
   if (typeof v === "boolean") return v ? "true" : "false";
   if (typeof v === "number") return String(v);
@@ -203,7 +250,7 @@ function canon(v: Ref<Json>): string {
 }
 
 // The member 'key' of an object, or null for anything else or a key it lacks.
-function at(v: Ref<Json>, key: string): Json {
+export function at(v: Ref<Json>, key: string): Json {
   if (v instanceof Map) {
     const got = v.get(key);
     if (got !== undefined) return got.clone();
@@ -212,32 +259,32 @@ function at(v: Ref<Json>, key: string): Json {
 }
 
 // The element 'i' of an array, or null.
-function item(v: Ref<Json>, i: usize): Json {
+export function item(v: Ref<Json>, i: usize): Json {
   if (Array.isArray(v) && i < v.length) return v[i]!.clone();
   return null;
 }
 
 // The elements of an array, or none.
-function items(v: Ref<Json>): Json[] {
+export function items(v: Ref<Json>): Json[] {
   let out: Json[] = [];
   if (Array.isArray(v)) for (const x of v) out.push(x.clone());
   return out;
 }
 
 // A value as a fact prints it: a string as it is, anything else as JSON.
-function shown(v: Ref<Json>): string {
+export function shown(v: Ref<Json>): string {
   return typeof v === "string" ? v : canon(v);
 }
 
-function has(v: Ref<Json>, key: string): boolean {
+export function has(v: Ref<Json>, key: string): boolean {
   return v instanceof Map && v.has(key);
 }
 
-function frame(body: string): string {
+export function frame(body: string): string {
   return "Content-Length: " + String(new TextEncoder().encode(body).length) + "\r\n\r\n" + body;
 }
 
-function uriOf(path: string): string {
+export function uriOf(path: string): string {
   return pathToFileURL(path).href;
 }
 
@@ -312,7 +359,7 @@ class Server {
 
 // 'fishc lsp' started in 'dir', reading one named pipe and writing the other.
 // With 'log', the server records its traffic there, as 'fishc lsp --log' does.
-async function server(fishc: string, dir: string, n: i64, log: string = ""): Promise<Server> throws IoError {
+export async function server(fishc: string, dir: string, n: i64, log: string = ""): Promise<Server> throws IoError {
   const [inPipe, outPipe] = [join(dir, "lsp-in-" + String(n)), join(dir, "lsp-out-" + String(n))];
   const pipes = [inPipe.clone(), outPipe.clone()];
   const _made = await spawnBlocking(() => spawnSync("mkfifo", pipes));
@@ -323,7 +370,7 @@ async function server(fishc: string, dir: string, n: i64, log: string = ""): Pro
   return new Server(child, toServer, fromServer);
 }
 
-async function started(fishc: string, dir: string, n: i64): Promise<Server> throws IoError | JsonError {
+export async function started(fishc: string, dir: string, n: i64): Promise<Server> throws IoError | JsonError {
   let s = await server(fishc, dir, n);
   const init = await s.request("initialize", "{\"capabilities\":{}}");
   const _done = await s.next(answering(init));
@@ -332,42 +379,42 @@ async function started(fishc: string, dir: string, n: i64): Promise<Server> thro
 }
 
 // Whether a message answers the request 'id', or for 'id' -1, one that answers none.
-function answering(id: i64): (m: Json) => boolean {
+export function answering(id: i64): (m: Json) => boolean {
   return (m) => has(m, "id") && canon(at(m, "id")) === (id < 0 ? "null" : String(id));
 }
 
-function published(uri: string): (m: Json) => boolean {
+export function published(uri: string): (m: Json) => boolean {
   return (m) => at(m, "method") === "textDocument/publishDiagnostics" && at(at(m, "params"), "uri") === uri;
 }
 
-function diagnostics(m: Ref<Json>): Json[] {
+export function diagnostics(m: Ref<Json>): Json[] {
   return items(at(at(m, "params"), "diagnostics"));
 }
 
-async function opened(s: Mut<Server>, uri: string, text: string): Promise<void> throws IoError {
+export async function opened(s: Mut<Server>, uri: string, text: string): Promise<void> throws IoError {
   await s.notify("textDocument/didOpen", "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + ",\"languageId\":\"fish\",\"version\":1,\"text\":" + JSON.stringify(text) + "}}");
 }
 
-async function changed(s: Mut<Server>, uri: string, version: i64, text: string): Promise<void> throws IoError {
+export async function changed(s: Mut<Server>, uri: string, version: i64, text: string): Promise<void> throws IoError {
   await s.notify("textDocument/didChange", "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + ",\"version\":" + String(version) + "},\"contentChanges\":[{\"text\":" + JSON.stringify(text) + "}]}");
 }
 
 // The result of the request 'method' at 'position' in the document at 'uri', with 'more' after it.
-async function asked(s: Mut<Server>, method: string, uri: string, position: string, more: string = ""): Promise<Json> throws IoError | JsonError {
+export async function asked(s: Mut<Server>, method: string, uri: string, position: string, more: string = ""): Promise<Json> throws IoError | JsonError {
   const id = await s.request(method, "{\"textDocument\":{\"uri\":" + JSON.stringify(uri) + "},\"position\":" + position + more + "}");
   const got = await s.next(answering(id));
   return at(got, "result");
 }
 
 // The starts of the ranges of the locations in 'v', as JSON.
-function starts(v: Ref<Json>): string {
+export function starts(v: Ref<Json>): string {
   let out: string[] = [];
   for (const l of items(v)) out.push(canon(at(at(l, "range"), "start")));
   return "[" + out.join(",") + "]";
 }
 
 // Shuts the server down as the protocol asks and gives its exit code.
-async function finish(s: Mut<Server>): Promise<string> throws IoError {
+export async function finish(s: Mut<Server>): Promise<string> throws IoError {
   const _id = await s.request("shutdown");
   await s.notify("exit");
   await s.toServer.close();
@@ -450,7 +497,7 @@ await s.notify("exit");
 await s.toServer.close();
 const code = await s.child.exited;
 facts.set("exit", String(code));`);
-  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1,"workspaceSymbolProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
+  same(fact(r, "init"), `{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix","refactor.extract"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":false},"completionProvider":{"triggerCharacters":["."]},"definitionProvider":true,"documentFormattingProvider":true,"documentSymbolProvider":true,"foldingRangeProvider":true,"hoverProvider":true,"inlayHintProvider":true,"referencesProvider":true,"renameProvider":true,"selectionRangeProvider":true,"semanticTokensProvider":{"full":true,"legend":{"tokenModifiers":["declaration","readonly","mutable","mutableBorrow"],"tokenTypes":["variable","parameter"]}},"signatureHelpProvider":{"triggerCharacters":["(",","]},"textDocumentSync":1,"workspaceSymbolProvider":true},"serverInfo":{"name":"fishc"}}`, "initialize's result");
   same(fact(r, "unknown"), "-32601", "an unknown request's error code");
   same(fact(r, "log"), "1", "the logged message's type");
   same(fact(r, "parse"), "-32700", "unreadable JSON's error code");
@@ -508,6 +555,44 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("an open fish.toml's error is published at its span, cleared when fixed, and Fish's requests answer nothing for it", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = '[package]\nname = "app"\nversion = "1.0"\n';
+  // The manifest sits below the driver, which a broken one beside it would fail to build.
+  made(join(dir, "app"));
+  file(dir, "app/fish.toml", src);
+  const r = run(dir, `const src = ${JSON.stringify(src)};
+const uri = uriOf(join(dir, "app", "fish.toml"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, src);
+const first = await s.next(published(uri));
+const found = diagnostics(first);
+const d = item(at(at(first, "params"), "diagnostics"), 0);
+facts.set("count", String(found.length));
+facts.set("line", shown(at(at(at(d, "range"), "start"), "line")));
+facts.set("code", shown(at(d, "code")));
+const id = await s.request("textDocument/formatting", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"options\\":{\\"tabSize\\":2,\\"insertSpaces\\":true}}");
+const formatted = await s.next(answering(id));
+facts.set("formatted", canon(at(formatted, "result")));
+await changed(s, uri, 2, src.replace("1.0", "1.0.0"));
+const fixed = await s.next(published(uri));
+facts.set("fixed", canon(at(at(fixed, "params"), "diagnostics")));
+await changed(s, uri, 3, src.replace("[package]", "[package]\\nnmae = \\"x\\"").replace("1.0", "1.0.0"));
+const typo = await s.next(published(uri));
+const t = item(at(at(typo, "params"), "diagnostics"), 0);
+facts.set("typo", shown(at(at(at(t, "range"), "start"), "line")) + " " + shown(at(t, "code")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  same(fact(r, "count"), "1", "the diagnostics published");
+  same(fact(r, "line"), "2", "the version's line");
+  same(fact(r, "code"), "E0905", "the code");
+  same(fact(r, "formatted"), "null", "formatting the manifest");
+  same(fact(r, "fixed"), "[]", "the diagnostics once fixed");
+  same(fact(r, "typo"), "1 E0905", "a misspelled key at its line");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
 test("each function's error in a document is published, in source order", () => {
   const dir = scratch("fishc-lsp-");
   const src = 'function a(): i64 {\n  return "x";\n}\nfunction main() {\n  const _n: i64 = true;\n  console.log(a());\n}\n';
@@ -527,7 +612,7 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
-test("a document's warnings are published with warning severity, and an error replaces them", () => {
+test("a document's warnings are published with warning severity and unused or unreachable code tagged unnecessary, and an error replaces them", () => {
   const dir = scratch("fishc-lsp-");
   const src = "function main() {\n  const unused = 1;\n  return;\n  print(2);\n}\n";
   file(dir, "warned.fsh", src);
@@ -537,7 +622,7 @@ let s = await started(fishc, dir, 0);
 await opened(s, uri, src);
 const first = await s.next(published(uri));
 let found: string[] = [];
-for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(d, "message")) + "," + canon(at(at(d, "range"), "start")) + "]");
+for (const d of diagnostics(first)) found.push("[" + canon(at(d, "severity")) + "," + canon(at(d, "code")) + "," + canon(at(d, "message")) + "," + canon(at(at(d, "range"), "start")) + "," + canon(at(d, "tags")) + "]");
 facts.set("found", "[" + found.join(",") + "]");
 await changed(s, uri, 2, src.replace("= 1", "= true + 1"));
 const broken = await s.next(published(uri));
@@ -546,7 +631,7 @@ for (const d of diagnostics(broken)) severities.push(canon(at(d, "severity")));
 facts.set("broken", "[" + severities.join(",") + "]");
 const code = await finish(s);
 facts.set("exit", code);`);
-  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1}],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3}]]`, "the warnings");
+  same(fact(r, "found"), `[[2,"W0001","unused variable 'unused'; if it's intentional, name it '_unused'",{"character":8,"line":1},[1]],[2,"W0002","unreachable code after 'return'",{"character":2,"line":3},[1]]]`, "the warnings");
   same(fact(r, "broken"), "[1]", "the severities once broken");
   exited(r, 0);
   removed(dir);
@@ -585,7 +670,7 @@ function fixesAt(uri: string, line: i64): string {
 function fixed(uri: string, v: Ref<Json>): string {
   let out: string[] = [];
   for (const a of items(v)) {
-    if (shown(at(a, "kind")) !== "quickfix") continue;
+    if (shown(at(a, "kind")) !== "quickfix" || shown(at(a, "title")).startsWith("Explain ")) continue;
     const edits = at(at(at(a, "edit"), "changes"), uri);
     out.push(shown(at(a, "title")) + " " + shown(at(a, "kind")) + " " + canon(item(edits, 0)));
   }
@@ -843,6 +928,31 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 20_000 });
 
+test("a use that moves a value is hinted, and still is once a later use of it fails the check", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "type Box = { items: string[] };\nfunction main() {\n  const b: Box = { items: [\"a\"] };\n  let kept: Box[] = [];\n  kept.push(b);\n  print(kept.length);\n}\n";
+  const broken = src.replace("  print(kept.length);", "  print(kept.length);\n  print(b.items.length);");
+  file(dir, "moved.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "moved.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const all = "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":0,\\"character\\":0},\\"end\\":{\\"line\\":99,\\"character\\":0}}}";
+const id = await s.request("textDocument/inlayHint", all);
+const hinted = await s.next(answering(id));
+facts.set("clean", canon(at(hinted, "result")));
+await changed(s, uri, 2, ${JSON.stringify(broken)});
+const again = await s.request("textDocument/inlayHint", all);
+const failed = await s.next(answering(again));
+facts.set("broken", canon(at(failed, "result")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const want = `[{"label":"move","paddingRight":true,"position":${spot(src, "kept.push(b", 10)}}]`;
+  same(fact(r, "clean"), want, "the move hints");
+  same(fact(r, "broken"), want, "the move hint once a later use fails");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 20_000 });
+
 function typedHints(): string {
   return `const LIMIT = 10;
 const doubled = LIMIT * 2;
@@ -895,6 +1005,7 @@ facts.set("exit", code);`);
     typeHint(src, "let a", ": i64"),
     typeHint(src, "1, b", ": string"),
     typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
+    `{"label":"move","paddingRight":true,"position":${spot(src, "const copy = longer", 13)}}`,
   ];
   same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   exited(r, 0);
@@ -1318,6 +1429,37 @@ facts.set("exit", code);`);
   removed(dir);
 }, { timeout: 60_000 });
 
+test("hovering an error shows its explanation, and its quick fix and fish/explain give the whole of it", () => {
+  const dir = scratch("fishc-lsp-");
+  const bad = 'function main() { const x: i64 = "no"; }\n';
+  file(dir, "bad.fsh", bad);
+  const r = run(dir, `const uri = uriOf(join(dir, "bad.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(bad)});
+const hovered = await asked(s, "textDocument/hover", uri, "{\\"line\\":0,\\"character\\":35}");
+facts.set("hover", shown(at(at(hovered, "contents"), "value")));
+const away = await asked(s, "textDocument/hover", uri, "{\\"line\\":0,\\"character\\":2}");
+facts.set("away", canon(away));
+const acting = await s.request("textDocument/codeAction", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "},\\"range\\":{\\"start\\":{\\"line\\":0,\\"character\\":35},\\"end\\":{\\"line\\":0,\\"character\\":35}},\\"context\\":{\\"diagnostics\\":[]}}");
+const action = item(at(await s.next(answering(acting)), "result"), 0);
+facts.set("action", shown(at(action, "title")) + " " + shown(at(action, "kind")) + " " + shown(at(at(action, "command"), "command")) + " " + canon(at(at(action, "command"), "arguments")) + " " + shown(at(item(at(action, "diagnostics"), 0), "code")));
+const whole = await s.request("fish/explain", "{\\"code\\":\\"E0101\\"}");
+facts.set("whole", shown(at(at(await s.next(answering(whole)), "result"), "text")));
+const unknown = await s.request("fish/explain", "{\\"code\\":\\"E9999\\"}");
+facts.set("unknown", canon(at(at(await s.next(answering(unknown)), "error"), "code")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const hover = fact(r, "hover");
+  assert(hover.startsWith("**E0101**: mismatched types\n\n") && !hover.includes("For example"), `the hover: ${hover}`);
+  same(fact(r, "away"), "null", "a hover off the error");
+  same(fact(r, "action"), `Explain E0101: mismatched types quickfix fsh.explain ["E0101"] E0101`, "the quick fix");
+  const whole = fact(r, "whole");
+  assert(whole.startsWith("E0101: mismatched types\n\n") && whole.includes("For example, this fails:"), `the whole explanation: ${whole}`);
+  same(fact(r, "unknown"), "-32602", "a code fishc doesn't explain");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });
+
 // `count` locals, each its own line, which an edit adds to a body.
 function spares(count: usize): string {
   let out = "";
@@ -1456,3 +1598,49 @@ test("fishc lsp --log refuses a log it can't open", () => {
   assert(text(ran.stderr).includes("fishc can't write the log"), text(ran.stderr));
   removed(dir);
 });
+
+// The semantic tokens `wants` gives, each a name found by the text before it and `by` past it, its
+// length, type and modifiers' bits, encoded as LSP encodes them, relative to the token before.
+function tokens(src: string, wants: [string, usize, usize, usize, usize][]): string {
+  let out: string[] = [];
+  let line: usize = 0;
+  let character: usize = 0;
+  for (const [needle, by, length, kind, bits] of wants) {
+    const found = src.indexOf(needle);
+    assert(found >= 0, `no '${needle}' in the source`);
+    const lines = src.slice(0, found + (by as i64)).split("\n");
+    const l = (lines.length - 1) as usize;
+    const c = lines[lines.length - 1]!.length;
+    out.push(`${l - line},${l === line ? c - character : c},${length},${kind},${bits}`);
+    line = l;
+    character = c;
+  }
+  return `[${out.join(",")}]`;
+}
+
+test("semantic tokens mark constant and mutable bindings, parameters and Mut borrows", () => {
+  const dir = scratch("fishc-lsp-");
+  const src = "type P = { x: i64 };\nfunction poke(m: Mut<P>, by: i64): i64 {\n  m.x = m.x + by;\n  return m.x;\n}\nfunction main() {\n  const fixed = 1;\n  let p: P = { x: 0 };\n  let total = poke(p, fixed);\n  total = total + 1;\n  print(total);\n}\n";
+  file(dir, "tokens.fsh", src);
+  const r = run(dir, `const uri = uriOf(join(dir, "tokens.fsh"));
+let s = await started(fishc, dir, 0);
+await opened(s, uri, ${JSON.stringify(src)});
+const id = await s.request("textDocument/semanticTokens/full", "{\\"textDocument\\":{\\"uri\\":" + JSON.stringify(uri) + "}}");
+const answered = await s.next(answering(id));
+facts.set("tokens", canon(at(at(answered, "result"), "data")));
+const code = await finish(s);
+facts.set("exit", code);`);
+  const want = tokens(src, [
+    ["poke(m", 5, 1, 1, 11], ["by: i64)", 0, 2, 1, 5],
+    ["m.x = m", 0, 1, 1, 10], ["m.x = m", 6, 1, 1, 10], ["by;", 0, 2, 1, 4],
+    ["return m", 7, 1, 1, 10],
+    ["fixed = 1", 0, 5, 0, 3],
+    ["p: P =", 0, 1, 0, 5],
+    ["total = poke", 0, 5, 0, 5], ["p, fixed", 0, 1, 0, 4], ["fixed)", 0, 5, 0, 2],
+    ["total = total", 0, 5, 0, 4], ["total = total", 8, 5, 0, 4],
+    ["total);", 0, 5, 0, 4],
+  ]);
+  same(fact(r, "tokens"), want, "the tokens");
+  exited(r, 0);
+  removed(dir);
+}, { timeout: 60_000 });

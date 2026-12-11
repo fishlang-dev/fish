@@ -252,6 +252,59 @@ test("[fmt] exclude and --exclude leave matching files and directories as they a
   done(top);
 });
 
+test("[fmt] sortImports orders each run of imports and the names in them, keeping barriers and comments", () => {
+  const top = fresh();
+  const unsorted = [
+    "// header",
+    'import { readFileSync, existsSync, type Dirent } from "node:fs";',
+    'import { b } from "./b.fsh";',
+    "// about a",
+    'import { z, a as y, A } from "./a.fsh"; // trailing a',
+    'import pkg from "pkg";',
+    'import "./setup.fsh";',
+    'import { d } from "./d.fsh";',
+    'import { c } from "./c.fsh";',
+    "",
+    'import { f } from "./f.fsh";',
+    'import { e } from "./e.fsh";',
+    "const x = 1;",
+    'import { h } from "./h.fsh";',
+    'import { g } from "./g.fsh";',
+    "",
+  ].join("\n");
+  const sorted = [
+    "// header",
+    'import { type Dirent, existsSync, readFileSync } from "node:fs";',
+    'import pkg from "pkg";',
+    "// about a",
+    'import { A, a as y, z } from "./a.fsh"; // trailing a',
+    'import { b } from "./b.fsh";',
+    'import "./setup.fsh";',
+    'import { c } from "./c.fsh";',
+    'import { d } from "./d.fsh";',
+    "",
+    'import { e } from "./e.fsh";',
+    'import { f } from "./f.fsh";',
+    "const x = 1;",
+    'import { g } from "./g.fsh";',
+    'import { h } from "./h.fsh";',
+    "",
+  ].join("\n");
+  const plain = files(top, "plain", [["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n'], ["src/main.fsh", unsorted]]);
+  ran(fmt(plain, ["--check"]), 0, "", "", "without sortImports");
+  const manifest = '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nsortImports = true\n';
+  const pkg = files(top, "pkg", [["fish.toml", manifest], ["src/main.fsh", unsorted]]);
+  ran(fmt(pkg, ["-"], unsorted), 0, sorted, "", "- with sortImports");
+  ran(fmt(pkg, ["--check"]), 1, "src/main.fsh\n", "", "--check with sortImports");
+  ran(fmt(pkg, []), 0, "", "", "fmt with sortImports");
+  same(at(pkg, "src/main.fsh"), sorted, "the sorted file");
+  ran(fmt(pkg, ["--check"]), 0, "", "", "--check once sorted");
+  files(top, "pkg", [["fish.toml", '[package]\nname = "app"\nversion = "0.1.0"\n[fmt]\nsortImports = "yes"\n']]);
+  const wrong = fmt(pkg, []);
+  assert(wrong.code === 1 && wrong.err.includes("'sortImports' is true or false, as in sortImports = true"), `sortImports = "yes": exit code ${wrong.code}, stderr: ${wrong.err}`);
+  done(top);
+});
+
 // Every path under `dir`, relative to it, each file followed by its text, sorted by path.
 function snapshot(dir: string, under: string, out: Mut<string[]>): void {
   let names: string[] = [];

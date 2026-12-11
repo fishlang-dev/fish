@@ -1075,3 +1075,117 @@ function main(): void throws JsonError {
     console.log(JSON.stringify(e.message));
   }
 }
+// case: json_parse_fixed
+// expect: 1 2.5 -3
+// expect: 7 a b
+// expect: 3 6
+// expect: [1,2.5,-3]
+// A fixed array reads exactly its length, at the top level and inside other values.
+type Shot = { id: i64; tags: FixedArray<string, 2> };
+function main() throws JsonError {
+  const v = JSON.parse<FixedArray<f64, 3>>("[1, 2.5, -3]");
+  console.log(v[0], v[1], v[2]);
+  const s = JSON.parse<Shot>("{\"tags\": [\"a\", \"b\"], \"id\": 7}");
+  console.log(s.id, s.tags[0], s.tags[1]);
+  const grid = JSON.parse<FixedArray<i64, 2>[]>("[[1, 2], [3, 4]]");
+  console.log(grid[1][0], grid[0][1] + grid[1][1]);
+  console.log(JSON.stringify(v));
+}
+// case: json_parse_fixed_failures
+// expect: expected an array of 3 at $
+// expect: expected an array of 3 at $
+// expect: expected f64 at $[1]
+// expect: expected array at $
+// expect: expected an array of 2 at $.tags
+// expect: expected string at $.tags[1]
+// expect: ok 0
+// A fixed array of any other length fails as a tuple does, dropping what it read.
+type Named = { tags: FixedArray<string, 2> };
+function tryV(s: string) {
+  try {
+    const v = JSON.parse<FixedArray<f64, 3>>(s);
+    console.log("ok", v[0]);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function tryN(s: string) {
+  try {
+    const n = JSON.parse<Named>(s);
+    console.log("ok", n.tags[0]);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+function main() {
+  tryV("[1, 2]");
+  tryV("[1, 2, 3, 4]");
+  tryV("[1, \"x\", 3]");
+  tryV("{}");
+  tryN("{\"tags\": [\"a\", \"c\", \"d\"]}");
+  tryN("{\"tags\": [\"a\", 1]}");
+  try {
+    const e = JSON.parse<FixedArray<i64, 0>>("[]");
+    console.log("ok", e.length);
+  } catch (e) {
+    console.log(e.message);
+  }
+}
+
+// case: json_raw
+// expect: {"big":1e1000,"exact":12345678901234567890,"label":"x"}
+// expect: [1e1000,2]
+// expect: "\u00e9"
+// expect: true false
+// expect: true false
+// expect: 1e1000
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: Invalid value for JSON.rawJSON
+// expect: bad
+type Row = { label: string; big: RawJSON; exact: RawJSON };
+function tryRaw(text: string) {
+  try {
+    console.log(JSON.rawJSON(text).rawJSON);
+  } catch (e) {
+    console.log(e.message.startsWith("Invalid") ? e.message : "bad");
+  }
+}
+function main() throws JsonError {
+  const row: Row = { label: "x", big: JSON.rawJSON("1e1000"), exact: JSON.rawJSON("12345678901234567890") };
+  console.log(JSON.stringify(row));
+  const many: (RawJSON | i64)[] = [JSON.rawJSON("1e1000"), 2];
+  console.log(JSON.stringify(many));
+  console.log(JSON.stringify(JSON.rawJSON("\"\\u00e9\"")));
+  const r = JSON.rawJSON("null");
+  console.log(JSON.isRawJSON(r), JSON.isRawJSON(5));
+  const first: RawJSON | i64 = JSON.rawJSON("1e1000");
+  const second: RawJSON | i64 = 2;
+  console.log(JSON.isRawJSON(first), JSON.isRawJSON(second));
+  if (JSON.isRawJSON(first)) console.log(first.rawJSON);
+  tryRaw("");
+  tryRaw("{}");
+  tryRaw("[1]");
+  tryRaw(" 1");
+  tryRaw("nope");
+}
+
+// case: json_raw_own_class
+// expect: {"rawJSON":"1"} 1
+class RawJSON { constructor(public rawJSON: string) {} }
+function main() throws JsonError {
+  const own = new RawJSON("1");
+  console.log(JSON.stringify({ rawJSON: own.rawJSON }), JSON.stringify(JSON.rawJSON("1")));
+}
+
+// case: json_raw_parse_refused
+// error: a 'RawJSON' can't be read from JSON
+function main() {
+  try {
+    const r = JSON.parse<RawJSON>("{\"rawJSON\":\"1\"}");
+    console.log(r.rawJSON);
+  } catch (e) {
+    console.log(e.message);
+  }
+}

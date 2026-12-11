@@ -50,10 +50,19 @@ export function keep(f) { kept = f; }
 export function fire(s) { return kept === null ? "none" : kept(s); }
 export function forget() { kept = null; }
 export function misuse(f) { return f("not a number"); }
+export function guarded(f) { try { return f("x"); } catch (e) { return "caught " + e.name + ": " + e.message; } }
 export async function plusOne(p) { const v = await p; return v + 1; }
 export function ignore(p) { return "ignored"; }
 export function never() { return new Promise(() => {}); }
 export function withOpts(o) { return o.cb(1); }
+export function both(o) { return o.cbs.map((f) => f(2)).join(","); }
+export function maybeCb(f) { return f === undefined || f === null ? "none" : f("x"); }
+export function pick(h) { return typeof h === "string" ? h : h("v"); }
+export async function fromObj(o) { return (await o.p) + 1; }
+let held = null;
+export function hold(o) { held = o; }
+export function fireHeld(s) { return held === null ? "none" : held.on(s) + held.tag; }
+export function dropHeld() { held = null; }
 export function deep(o) { return o.inner.v; }
 export function listed(o) { return o.list.length; }
 export function optional() { try { return require("not-installed-anywhere").x; } catch { return "caught"; } }
@@ -119,10 +128,18 @@ export declare function keep(f: (s: string) => string): void;
 export declare function fire(s: string): string;
 export declare function forget(): void;
 export declare function misuse(f: (n: number) => number): number;
+export declare function guarded(f: (s: string) => string): string;
 export declare function plusOne(p: Promise<number>): Promise<number>;
 export declare function ignore(p: Promise<void>): string;
 export declare function never(): Promise<string>;
 export declare function withOpts(o: { cb: (x: number) => number }): number;
+export declare function both(o: { cbs: ((x: number) => number)[] }): string;
+export declare function maybeCb(f?: (s: string) => string): string;
+export declare function pick(h: string | ((s: string) => string)): string;
+export declare function fromObj(o: { p: Promise<number> }): Promise<number>;
+export declare function hold(o: { on: (s: string) => string; tag: string }): void;
+export declare function fireHeld(s: string): string;
+export declare function dropHeld(): void;
 export declare function deep(o: { inner: { v: number } }): number;
 export declare function listed(o: { list: string[] }): number;
 export declare function optional(): string;
@@ -507,7 +524,7 @@ test("a Fish value can't become a handle, and a package can't run while compilin
   const root = scratch("fish-packages-");
   const handle = refusal(root, "p0", `import { Result } from "esm";\nfunction main() {\n  const r: Result = { count: 1, label: "x" };\n}\n`);
   assert(handle.startsWith("main.fsh:3:21: error[E1005]: turning a Fish value into a JS value isn't supported yet"), `a Fish value as a handle: ${handle}`);
-  same(refusal(root, "p1", `import { id } from "esm";\nconst X = id("x");\nfunction main() {}\n`), "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values", "a package while compiling");
+  same(refusal(root, "p1", `import { id } from "esm";\nconst X = comptime id("x");\nfunction main() {}\n`), "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values", "a package while compiling");
   removed(root);
 }, { timeout: 30_000 });
 
@@ -686,6 +703,37 @@ test("a callback holding what isn't Send is refused, and one JS gives the wrong 
   removed(root);
 }, { timeout: 30_000 });
 
+test("a callback that throws raises a JS exception, which JS catches or lets out as the call's JsError", () => {
+  const root = scratch("fish-packages-");
+  const main = `import { guarded, mapped } from "esm";
+class TooLong extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TooLong";
+  }
+}
+function short(s: string): string throws TooLong {
+  if (s.length > 0) throw new TooLong(\`'\${s}' is too long\`);
+  return s;
+}
+function main(): void throws JsError {
+  console.log(guarded((s) => { throw new TooLong(s + "!"); }));
+  console.log(guarded(short));
+  console.log(guarded((s) => { if (s === "x") throw "plain"; return s; }));
+  try {
+    const got = mapped(["a", "b"], (s) => { if (s === "b") throw new TooLong(s); return s; });
+    console.log(got);
+  } catch (e) {
+    console.log(e.name, e.message);
+  }
+}
+`;
+  sameOut(sanitized(project(root, "p", main), main), ok("caught TooLong: x!\ncaught TooLong: 'x' is too long\ncaught undefined: undefined\nJsError b\n"), "the program");
+  const undeclared = refusal(root, "p1", `import { mapped } from "esm";\nfunction main() {\n  mapped(["a"], (s) => { throw new Error(s); });\n}\n`);
+  assert(undeclared.startsWith("main.fsh:3:3: error[E0602]: 'main' must declare 'throws JsError'"), `a call not declaring the JsError: ${undeclared}`);
+  removed(root);
+}, { timeout: 30_000 });
+
 test("a Fish future given to JS is a promise, running as a task from when it is given", () => {
   const root = scratch("fish-packages-");
   const main = `import { plusOne, ignore } from "esm";
@@ -794,10 +842,31 @@ function main() {
   removed(root);
 }, { timeout: 30_000 });
 
-test("a callback inside an object given to JS waits", () => {
+test("callbacks and Promises inside objects, arrays and unions go to JS, freed with the JS value holding them", () => {
   const root = scratch("fish-packages-");
-  const got = refusal(root, "p", `import { withOpts } from "esm";\nfunction main() {\n  console.log(withOpts({ cb: (x) => x + 1 }));\n}\n`);
-  assert(got.startsWith("node_modules/esm/index.d.ts:"), `the refusal: ${got}`);
+  const main = `import { withOpts, both, maybeCb, pick, fromObj, hold, fireHeld, dropHeld } from "esm";
+async function seven(): Promise<f64> {
+  await sleep(5);
+  return 7;
+}
+async function main(): Promise<void> throws JsError {
+  const tail = "!";
+  console.log(withOpts({ cb: (x) => x + 1 }));
+  console.log(both({ cbs: [(x) => x * 10, (x) => x + 1] }));
+  console.log(maybeCb((s) => s + tail), maybeCb());
+  console.log(pick("plain"), pick((s) => s + "?"));
+  const opts: { on: (s: string) => string; tag: string } = { on: (s) => s.toUpperCase() + tail, tag: "t" };
+  hold(opts);
+  console.log(fireHeld("a"));
+  dropHeld();
+  console.log(fireHeld("b"));
+  console.log(await fromObj({ p: seven() }));
+}
+`;
+  sameOut(sanitized(project(root, "p0", main), main), ok("2\n20,3\nx! none\nplain v?\nA!t\nnone\n8\n"), "the program");
+  const moved = refusal(root, "p1", `import { hold } from "esm";\nfunction main() {\n  const opts: { on: (s: string) => string; tag: string } = { on: (s) => s, tag: "t" };\n  hold(opts);\n  hold(opts);\n}\n`);
+  assert(moved.startsWith("main.fsh:5:8: error") && moved.includes("'opts' was moved"), `a value holding a callback given twice: ${moved}`);
+  same(refusal(root, "p2", `import { fromObj } from "esm";\nasync function seven(): Promise<f64> {\n  return 7;\n}\nfunction main() {\n  fromObj({ p: seven() });\n}\n`), "main.fsh:6:11: error[E1005]: a Promise given to JS starts running as a task when it is given, so it is given only inside an 'async' function", "a Promise inside an object outside async code");
   removed(root);
 }, { timeout: 30_000 });
 

@@ -77,8 +77,8 @@ export const LITERAL_OPERATORS = new Set<string>(["+", "-", "*", "/", "%", "**",
 export const BITWISE_OPERATORS = new Set<string>(["&", "|", "^", "<<", ">>", ">>>"]);
 
 // The console methods that print their arguments as `console.log` does, and those writing to stdout.
-const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace"]);
-const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group"]);
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "debug", "info", "group", "assert", "trace", "table"]);
+const CONSOLE_STDOUT = new Set(["log", "debug", "info", "group", "table"]);
 // The console methods taking a label, or nothing: what they print the runtime writes.
 export const CONSOLE_LABELS = new Set(["time", "timeEnd", "count", "groupEnd"]);
 
@@ -197,6 +197,8 @@ export class ContextState {
   matching: boolean[] = [];
   // Whether the body is a closure written inside `unsafe`.
   unsafe: boolean = false;
+  // The `cString(...)` calls written straight as a C function's arguments.
+  cArgs: NodeSet<Expr> = new NodeSet<Expr>();
 }
 
 export interface Context {
@@ -363,6 +365,9 @@ export interface Context {
   // A closure written inside `unsafe` is checked inside it too.
   /** @throws {CompileError} */
   closure(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>, expected: FunctionType | undefined, unsafe: boolean | undefined, owning: boolean | undefined): ClosureType;
+  // Whether a function written in a body takes an interface, which makes it generic.
+  /** @throws {CompileError} */
+  takesInterface(this: Mut<this>, params: Ref<Param[]>): boolean;
   // Makes a generic arrow written as a value a generic function of its own, the arrow its name.
   /** @throws {CompileError} */
   liftArrow(this: Mut<this>, e: Ref<Extract<Expr, { kind: "arrow" }>>): Expr;
@@ -373,6 +378,9 @@ export interface Context {
   // The bounds of a body's implicit type parameters, by parameter index.
   /** @throws {CompileError} */
   implicitOf(this: Mut<this>, f: BodyId): Map<usize, Bound>;
+  // A parameter's type as written, read in its function's own sight and with no type parameters.
+  /** @throws {CompileError} */
+  writtenParamType(this: Mut<this>, f: BodyId, i: usize): Type;
   // The type an arrow argument of a generic body is checked against, once the others are known.
   /** @throws {CompileError} */
   callbackType(this: Mut<this>, f: BodyId, typeArgs: Ref<TypeNode[]>, argTypes: (Type | undefined)[], i: usize, at: Ref<Span>): FunctionType | undefined;
@@ -498,6 +506,7 @@ export type Combiner = "all" | "race" | "allSettled" | "any";
 export const COMBINERS: string[] = ["all", "race", "allSettled", "any"];
 // The timer globals, Node's and the browser's, and std's behind `process.nextTick`.
 export const TIMER_CALLS = new Set(["setTimeout", "setInterval", "clearTimeout", "clearInterval", "setImmediate", "clearImmediate", "queueMicrotask", "__nextTick"]);
+export const TIMER_METHODS = new Set(["unref", "ref", "hasRef"]);
 // The timers that schedule a callback, by the runtime's number for their kind.
 export const TIMER_KINDS: string[] = ["setTimeout", "setInterval", "__nextTick", "queueMicrotask", "setImmediate"];
 
@@ -636,6 +645,9 @@ export class ExpressionsState {
   wanted = new NodeMap<Expr, Type>();
   // The T a `new Promise` or `Promise.resolve` is awaited where a T is wanted for.
   awaitedAs = new NodeMap<Expr, Type>();
+  // What the Promise of a function-typed parameter's call throws when awaited, as its type says,
+  // though the closure an instance was given may throw less.
+  promisedThrows = new NodeMap<Expr, Type>();
   // The pairs of JS shapes being compared, each taken to fit while it is.
   comparing = new TypeMap<Type, TypeSet<Type>>();
   // The pairs `passesJs` is comparing, by their ids, which a type referring to itself meets again.
@@ -944,6 +956,8 @@ export function infoOf(type: Type, test: PatternTest): PatternInfo {
       return { type, kind: "range", member: test.member, low: test.low, high: test.high };
     case "template":
       return { type, kind: "template", quasis: test.quasis, holes: test.holes };
+    case "regex":
+      return { type, kind: "regex", regex: test.regex, holes: test.holes };
     case "typed":
       return { type, kind: "typed", held: test.held, inner: test.inner, arg: test.arg };
     case "at":

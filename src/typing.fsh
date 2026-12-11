@@ -124,7 +124,7 @@ export function jsonAttributes(r: Ref<ClassRecord>, name: string): JsonAttribute
 // `rust`: the Rust type a class a Rust module declares stands for. An abstract class only ever
 // exists embedded in a concrete one, so it is never a value's type.
 // `json`: what `@json.rename`, `@json.skip` and `@json.default` say of its own fields.
-export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true; hash?: true; json?: JsonAttributes[] };
+export type ClassRecord = { kind: "class"; name: string; fields: Field[]; base?: ClassType; generic?: { name: string; args: Type[] }; rust?: RustClass; abstract?: true; disposes?: true; c?: true; copy?: true; hash?: true; raw?: true; json?: JsonAttributes[] };
 // A field's JSON key when renamed, whether JSON leaves it out, and the JSON text a missing one reads as.
 export type JsonAttributes = { field: string; key?: string; skip?: true; fallback?: string };
 export type ClassType = Brand<usize, "class">;
@@ -247,9 +247,12 @@ export type Bound = ObjectType | InterfaceType | FunctionType | RegexType;
 export type Integer = "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize";
 export type Numeric = Integer | "f32" | "f64";
 
-// The frame fields holding what `return(v)` and `throw(e)` hand a synchronous generator.
+// The frame fields holding what `return(v)` and `throw(e)` hand a synchronous generator, and
+// what an async one's `next(x)` sends it and whether it sent one.
 export const GIVEN_RETURN = "return value";
 export const GIVEN_ERROR = "thrown";
+export const GIVEN_SENT = "sent";
+export const GIVEN_SENT_HAS = "sent given";
 
 export const INTEGERS: Record<Integer, { bits: usize; signed: boolean }> = {
   i8: { bits: 8, signed: true }, i16: { bits: 16, signed: true }, i32: { bits: 32, signed: true },
@@ -479,6 +482,8 @@ export type RecordOf<T> = T extends ObjectType ? ObjectRecord
 
 // The name a `[Symbol.iterator]` method takes, which no identifier or member read can spell.
 export const ITERATOR = "[Symbol.iterator]";
+// The name a `[Symbol.asyncIterator]` method takes, which `for await` over its class calls.
+export const ASYNC_ITERATOR = "[Symbol.asyncIterator]";
 
 // The name a class's `[Symbol.dispose]` method takes, its disposer, which runs when an instance is
 // dropped and which no call can name.
@@ -924,9 +929,9 @@ export class Typing {
     return this.isPlainJs(r?.kind === "ref" ? r.to : t);
   }
 
-  private thrownBy(f: FutureType | HandleType | DynType): Type | undefined {
+  thrownBy(f: FutureType | HandleType | DynType): Type | undefined {
     const r = this.rec(f);
-    return r.kind === "dyn" ? undefined : r.throws;
+    return r.kind === "dyn" ? this.promiseThrows(f) : r.throws;
   }
 
   // The part of a type that keeps `===` from comparing its values, or undefined when every part
@@ -1000,8 +1005,8 @@ export class Typing {
   }
 
   // The part of a type that `console.log` can't print as Node's util.inspect would, or undefined:
-  // every value but functions, handles and other runtime objects prints, a type parameter in each
-  // instance once it is concrete.
+  // every value but handles and other runtime objects prints, a type parameter in each instance once
+  // it is concrete.
   uninspectable(t: Type): Type | undefined {
     let seen = new TypeSet<Type>();
     return this.uninspectableIn(t, seen);
@@ -1034,6 +1039,11 @@ export class Typing {
       // What an unknown holds prints, as nothing that doesn't goes in.
       case "unknown":
         return undefined;
+      // A function prints as its name, a stored callable as the function it holds.
+      case "closure":
+        return undefined;
+      case "dyn":
+        return this.callableOf.has(r.of) ? undefined : t;
       case "array":
       case "fixed":
         return this.uninspectableIn(r.element, seen);
@@ -1570,40 +1580,42 @@ export class Typing {
 
   // Why a type can't cross between Fish and JS yet, when it can't: what crosses is strings,
   // booleans, numbers, null, literals, unions and Options of them, arrays and tuples of them,
-  // copied across, and opaque JS values.
-  uncrossable(t: Type): string | undefined {
+  // copied across, and opaque JS values. With `given` the value goes from Fish to JS, which takes
+  // over the callbacks and Promises anywhere in it; what a callback gives or a Promise settles
+  // with is converted and then dropped, so it holds neither.
+  uncrossable(t: Type, given = false): string | undefined {
     let within = new TypeSet<Type>();
-    return this.uncrossableIn(t, within);
+    return this.uncrossableIn(t, within, given);
   }
 
-  private uncrossableIn(t: Type, within: Mut<TypeSet<Type>>): string | undefined {
+  private uncrossableIn(t: Type, within: Mut<TypeSet<Type>>, given: boolean): string | undefined {
     // An empty array's element type, `never`, holds no value to cross.
     if (t === "string" || t === "boolean" || t === "null" || t === "never" || isNumeric(t)) return undefined;
     if (typeof t === "string") return t === "void" ? "'void' gives no value" : "Fish has no JS form for it";
     // A type holding itself has no JS form yet, as converting it would never end.
     if (within.has(t)) return "a type holding itself has no JS form yet";
     within.add(t);
-    const why = this.crossing(t, within);
+    const why = this.crossing(t, within, given);
     within.delete(t);
     return why;
   }
 
-  private crossing(t: Exclude<Type, string>, within: Mut<TypeSet<Type>>): string | undefined {
-    // A callback or a stored Promise crosses on its own, as JS keeps it, not inside another value.
-    const kept = (u: Type) => this.kindOf(u) === "dyn" && this.keptByJs(u as DynType);
+  private crossing(t: Exclude<Type, string>, within: Mut<TypeSet<Type>>, given: boolean): string | undefined {
+    // A callback or a stored Promise inside another value crosses only into JS, which keeps it.
+    const kept = (u: Type) => !given && this.kindOf(u) === "dyn" && this.keptByJs(u as DynType);
     const r = this.rec(t);
     switch (r.kind) {
       case "brand":
-        return this.uncrossableIn(r.base, within);
+        return this.uncrossableIn(r.base, within, given);
       case "literal":
         return undefined;
       case "param":
         if (r.bound !== undefined && this.kindOf(r.bound) === "function") return "functions crossing between Fish and JS aren't supported yet";
-        return r.concrete === undefined ? "a type parameter's value isn't known here" : this.uncrossableIn(r.concrete, within);
+        return r.concrete === undefined ? "a type parameter's value isn't known here" : this.uncrossableIn(r.concrete, within, given);
       case "union": {
         if (r.members.some((m) => kept(m))) return "a callback or a Promise in a union, as an optional parameter holds one, isn't supported yet";
         for (const m of r.members) {
-          const w = this.uncrossableIn(m, within);
+          const w = this.uncrossableIn(m, within, given);
           if (w !== undefined) return w;
         }
         return undefined;
@@ -1611,12 +1623,12 @@ export class Typing {
       case "array":
       case "fixed":
         if (this.holdsPart(r.element, (u) => kept(u))) return "a callback or a Promise inside an array isn't supported yet; give it on its own";
-        return this.uncrossableIn(r.element, within);
+        return this.uncrossableIn(r.element, within, given);
       case "object": {
         const parts = r.tuple === true ? this.elementsOf(t as ObjectType) : r.fields.map((f) => f.type);
         if (parts.some((u) => this.holdsPart(u, (v) => kept(v)))) return "a callback or a Promise inside an object isn't supported yet; give it on its own";
         for (const p of parts) {
-          const w = this.uncrossableIn(p, within);
+          const w = this.uncrossableIn(p, within, given);
           if (w !== undefined) return w;
         }
         return undefined;
@@ -1628,7 +1640,7 @@ export class Typing {
         return "functions crossing between Fish and JS aren't supported yet";
       case "future":
       case "handle":
-        if (r.kind === "future" && this.leafOf.get(t as FutureType)?.method === "jsAwait") return r.gives === "void" ? undefined : this.uncrossableIn(r.gives, within);
+        if (r.kind === "future" && this.leafOf.get(t as FutureType)?.method === "jsAwait") return r.gives === "void" ? undefined : this.uncrossableIn(r.gives, within, false);
         return "Promises crossing between Fish and JS aren't supported yet";
       case "interface":
       case "dyn":
@@ -1646,7 +1658,7 @@ export class Typing {
           if (fn.throws !== undefined) return "a callback that throws isn't supported yet; catch inside it";
           const ret: Type[] = fn.returns === "void" ? [] : [fn.returns];
           for (const p of [...fn.params, ...ret]) {
-            const w = this.uncrossableIn(p, within);
+            const w = this.uncrossableIn(p, within, false);
             if (w !== undefined) return w;
           }
           return undefined;
@@ -1655,7 +1667,8 @@ export class Typing {
           // A Fish future given to JS is a promise of what it gives.
           const promised = this.promiseElement(r.kind === "dyn" ? r.of : t);
           if (promised === undefined) return "Fish has no JS form for it";
-          return r.kind === "dyn" ? (promised === "void" ? undefined : this.uncrossableIn(promised, within)) : "Promises crossing between Fish and JS aren't supported yet";
+          if (this.promiseThrows(t) !== undefined) return "a Promise that throws isn't supported yet; catch inside the async function";
+          return r.kind === "dyn" ? (promised === "void" ? undefined : this.uncrossableIn(promised, within, false)) : "Promises crossing between Fish and JS aren't supported yet";
         }
       default:
         return "Fish has no JS form for it";
@@ -1673,6 +1686,10 @@ export class Typing {
   private jsError: Type | undefined = undefined;
   setJsError(this: Mut<this>, t: Type | undefined) {
     this.jsError = t;
+  }
+
+  jsErrorType(): Type | undefined {
+    return this.jsError;
   }
 
   // What a declared type is when JS gives it: an object, as a handle of its shape, inside unions,
@@ -1811,13 +1828,11 @@ export class Typing {
     const r = this.rec(t);
     if ((r.kind !== "function" && r.kind !== "closure") || r.generic !== undefined) return t;
     if (r.kind === "function") return this.callableType(t as FunctionType);
-    // An async closure gives a Promise, as a written `() => Promise<T>` does. One whose future
-    // throws has no written form yet, so it stays as it is, for its holder to refuse.
+    // An async closure gives a Promise, as a written `() => Promise<T> throws E` does.
     const gives = this.recOf(r.returns);
     const future = gives?.kind === "future" ? gives : undefined;
-    if (future?.throws !== undefined) return t;
     // What it gives widens as a `let` would, so `() => "a"` and `() => "b"` meet as `() => string`.
-    const returns = future !== undefined ? this.promiseInterface(future.gives) : this.widenLet(r.returns);
+    const returns = future !== undefined ? this.promiseInterface(future.gives, future.throws) : this.widenLet(r.returns);
     const fn = this.functionType(r.params.map((_, i) => `p${i}`), r.params, returns, r.throws, r.rest === true, r.construct === true);
     // Shown as the closure was written, with its own parameter names, when that is still its type.
     return returns === r.returns ? this.callableFrom({ ...this.rec(fn), name: r.name }) : this.callableType(fn);
@@ -1880,6 +1895,12 @@ export class Typing {
       return this.unionType(members);
     }
     if (r.kind === "function" || (r.kind === "interface" && this.promiseElement(t as InterfaceType) !== undefined)) return this.stored(t);
+    // An element already stored as a callback or a Promise is one JS keeps, as a parameter is.
+    if (r.kind === "dyn" && this.keptByJs(t)) return t;
+    if (r.kind === "array") {
+      const element = this.jsTakes(r.element);
+      return this.arrayType(element);
+    }
     return this.jsView(t);
   }
 
@@ -2107,18 +2128,29 @@ export class Typing {
 
   private promises = new Map<string, InterfaceType>();
   private promised = new TypeMap<InterfaceType, Type>();
+  // What awaiting a `Promise<T> throws E` a function type gives can throw.
+  private promiseErrors = new TypeMap<InterfaceType, Type>();
 
   // `Promise<T>`: any future giving a `T` once awaited, as TypeScript's type of an async result is.
-  promiseInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = this.part(t);
+  // With `throws`, one whose await may throw it, as a function type giving it writes.
+  promiseInterface(this: Mut<this>, t: Type, throws?: Type): InterfaceType {
+    const key = throws === undefined ? this.part(t) : `${this.part(t)} throws ${this.part(throws)}`;
     let found = this.promises.get(key);
     if (found === undefined) {
       const shown = this.show(t);
-      found = this.interfaceType(`Promise<${shown}>`);
+      found = this.interfaceType(throws === undefined ? `Promise<${shown}>` : `Promise<${shown}> throws ${this.show(throws)}`);
       this.promises.set(key, found);
       this.promised.set(found, t);
+      if (throws !== undefined) this.promiseErrors.set(found, throws);
     }
     return found;
+  }
+
+  // What awaiting a `Promise<T>`, or a boxed one, can throw.
+  promiseThrows(t: Type): Type | undefined {
+    const r = this.recOf(t);
+    const of = r?.kind === "dyn" ? r.of : t;
+    return this.kindOf(of) === "interface" ? this.promiseErrors.get(of as InterfaceType) : undefined;
   }
 
   // The boxed future a Dyn's async method gives: a `Promise<T>` that borrows the Dyn's value, so
@@ -2291,7 +2323,8 @@ export class Typing {
           parts = [r.value];
           break;
         case "class": {
-          if (!json(t as ClassType)) return t;
+          // std's RawJSON is written as its text, so it is Json without deriving it.
+          if (r.raw !== true && !json(t as ClassType)) return t;
           const base: Type[] = r.base !== undefined ? [r.base] : [];
           parts = [...base, ...r.fields.filter((f) => !f.name.startsWith("#") && jsonAttributes(r, f.name)?.skip !== true).map((f) => f.type)];
           break;
@@ -2556,33 +2589,36 @@ export class Typing {
     const gives = this.promised.get(of);
     if (gives !== undefined) {
       const lowered = this.lower(gives);
-      if (lowered === gives) return undefined;
-      if (!this.borrowing.has(of)) return this.promiseInterface(lowered);
+      const thrown = this.promiseErrors.get(of);
+      const loweredThrown = thrown === undefined ? undefined : this.lower(thrown);
+      if (lowered === gives && loweredThrown === thrown) return undefined;
+      if (!this.borrowing.has(of)) return this.promiseInterface(lowered, loweredThrown);
       const lent = this.lentPromise(lowered);
       return this.rec(lent).of;
     }
+    const sends = this.sent.get(of);
+    const sendsLowered = sends === undefined ? undefined : this.lower(sends);
     const yieldsAsync = this.asyncElements.get(of);
     if (yieldsAsync !== undefined) {
       const lowered = this.lower(yieldsAsync);
-      return lowered === yieldsAsync ? undefined : this.asyncGeneratorInterface(lowered);
+      return lowered === yieldsAsync && sendsLowered === sends ? undefined : this.asyncGeneratorInterface(lowered, sendsLowered);
     }
     const yields = this.elements.get(of);
     if (yields === undefined) return undefined;
     const lowered = this.lower(yields);
-    const sends = this.sent.get(of);
-    const sendsLowered = sends === undefined ? undefined : this.lower(sends);
     const returned = this.returned.get(of);
     const returnedLowered = returned === undefined ? undefined : this.lower(returned);
     if (lowered === yields && sendsLowered === sends && returnedLowered === returned) return undefined;
     return this.generatorInterface(lowered, sendsLowered, returnedLowered);
   }
 
-  // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s.
-  asyncGeneratorInterface(this: Mut<this>, t: Type): InterfaceType {
-    const key = `async ${this.part(t)}`;
+  // `AsyncGenerator<T>`: anything whose awaited `next()` gives `T`s. `AsyncGenerator<T, void, N>`
+  // is one whose `next(x)` takes `N`s too.
+  asyncGeneratorInterface(this: Mut<this>, t: Type, sends?: Type): InterfaceType {
+    const key = `async ${this.part(t)}${sends === undefined ? "" : ` sends ${this.part(sends)}`}`;
     let found = this.generators.get(key);
     if (found === undefined) {
-      const shown = this.show(t);
+      const shown = sends === undefined ? this.show(t) : `${this.show(t)}, void, ${this.show(sends)}`;
       found = this.interfaceType(`AsyncGenerator<${shown}>`);
       const next = this.nextResult(t);
       const returns = this.promiseInterface(next);
@@ -2591,6 +2627,7 @@ export class Typing {
       this.setRec(found, ir);
       this.generators.set(key, found);
       this.asyncElements.set(found, t);
+      if (sends !== undefined) this.sent.set(found, sends);
     }
     return found;
   }
@@ -2722,6 +2759,7 @@ export class Typing {
     if (t === undefined) {
       t = this.made<ClosureType>({ kind: "closure", name: shown, params: [], returns: "void", fields: [], concrete: true, generic: name }, `generic function ${name}`);
       this.genericValues.set(name, t);
+      this.functionLabels.set(t, `Function: ${name}`);
     }
     return t;
   }
@@ -3483,10 +3521,12 @@ export class Typing {
     const gives = r.kind === "interface" ? this.promised.get(t as InterfaceType) : undefined;
     if (gives !== undefined) {
       const rep = this.replaced(gives, swap);
-      if (rep === gives) return t;
+      const thrown = this.promiseErrors.get(t as InterfaceType);
+      const repThrown = thrown === undefined ? undefined : this.replaced(thrown, swap);
+      if (rep === gives && repThrown === thrown) return t;
       if (!this.borrowing.has(t as InterfaceType)) {
         const held = this.heldArgument(rep);
-        return this.promiseInterface(held);
+        return this.promiseInterface(held, repThrown);
       }
       this.lentPromise(rep);
       return this.lent.get(this.part(rep))!;
@@ -3918,7 +3958,8 @@ export class Typing {
     // A future fits the `Promise<T>` describing it, as an async function's result.
     if (tk === "interface" && this.promised.has(to as InterfaceType) && fk === "future") {
       const fr = this.rec(from as FutureType);
-      return fr.throws === undefined && this.lower(fr.gives) === this.lower(this.promised.get(to as InterfaceType)!);
+      const thrown = this.promiseErrors.get(to as InterfaceType);
+      return (fr.throws === undefined || (thrown !== undefined && this.fits(fr.throws, thrown))) && this.lower(fr.gives) === this.lower(this.promised.get(to as InterfaceType)!);
     }
     // A reference reads the value where it lives, so it fits only a reference to the same type;
     // a mutable one also lends itself as shared. Lifetimes are checked on their own.
@@ -4052,6 +4093,8 @@ export class Typing {
   // The instance each closure, future and generator type is made for: what tells it apart from
   // others of its signature, which show alike.
   madeFor = new TypeMap<Exclude<Type, string>, string>();
+  // How `console.log` prints each closure, as Node does inside its brackets: `Function: f`.
+  functionLabels = new TypeMap<ClosureType, string>();
   private describing = false;
 
   // `show`, but with closures, futures and generators anywhere in the type named by the instance

@@ -10,7 +10,7 @@ import { unsatisfied, type Members } from "./interfaces.fsh";
 import { parseExpression, type ClassNode, type Expr, type Param, type Span, type TypeNode } from "./parser.fsh";
 import { CLASS_ASKER, type InstancingState } from "./generics.fsh";
 import { cloneTypeNode } from "./rebuild.fsh";
-import { storable } from "./resolve.fsh";
+import { type ResolverState, storable } from "./resolve.fsh";
 import { EMBEDDED, type Field, type MapType, type InterfaceType, type ObjectType, TypeMap, TypeSet, type ClassType, type Type, type VariantType, type Typing, copyField, isNumeric } from "./typing.fsh";
 
 // A member a class's `override` replaces: its name as shown, its parameters' types and its result.
@@ -31,6 +31,7 @@ export interface RegistryHost {
   templates: Map<string, ClassNode & { name: string }>;
   members(this: Mut<this>): Members;
   registryState: RegistryState;
+  resolverState: ResolverState;
   // A type written in a scope of type parameters, or in none.
   /** @throws {CompileError} */
   resolveIn(this: Mut<this>, scope: Ref<Map<string, Type>> | undefined, t: Ref<TypeNode>): Type;
@@ -327,8 +328,14 @@ export class Registry<H extends RegistryHost> {
     let scope = new Map<string, Type>();
     for (const [n, t] of this.host.tables.arenas.classOf(c).scope) scope.set(n, t);
     const refId = nextId(this.host.tables.ids);
-    const type = this.host.resolveIn(scope, { id: refId, kind: "ref", name, args, start: at.start, end: at.end }) as ClassType;
-    return this.host.registryState.infoOf.get(type)!;
+    // An abstract base is embedded, not a value's type, so its instance may be named here.
+    this.host.resolverState.base = refId;
+    try {
+      const type = this.host.resolveIn(scope, { id: refId, kind: "ref", name, args, start: at.start, end: at.end }) as ClassType;
+      return this.host.registryState.infoOf.get(type)!;
+    } finally {
+      this.host.resolverState.base = undefined;
+    }
   }
 
   // Resolves a class's field types. An unannotated field takes its initializer's type, which

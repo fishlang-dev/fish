@@ -7,7 +7,7 @@ import { cloneExpr } from "./rebuild.fsh";
 import { ARRAY, DYN, Conversions } from "./layout.fsh";
 import { bindings, made, type PatternInfo } from "./match.fsh";
 import { dispatchOf, HASHED_ARMS, i32Text, type Dispatch } from "./perfect.fsh";
-import { GIVEN_ERROR, GIVEN_RETURN, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type UnionType, type Type } from "./typing.fsh";
+import { GIVEN_ERROR, GIVEN_RETURN, GIVEN_SENT, GIVEN_SENT_HAS, isLock, integerInfo, type Integer, type FixedType, type ArrayType, type MapType, type FutureType, type HandleType, type GeneratorType, type BlockType, type DynType, type ClassType, type ObjectType, type RegexType, type UnionType, type Type } from "./typing.fsh";
 import { CLOSING, THROWING, type CodegenHost, Hooks, debugType, keyAt, literalTexts, quoted, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { captured, counting, proven } from "./bounds.fsh";
@@ -427,16 +427,17 @@ export class Statements<H extends CodegenHost> {
       this.dropSent();
       return "";
     }
+    const [sent, has] = this.sentValue();
     // JavaScript gives `undefined` when nothing was sent, which no Fish type holds.
     const [fail, ok] = [this.host.label(), this.host.label()];
-    this.host.emit(`br i1 %sent.has, label %${ok}, label %${fail}`);
+    this.host.emit(`br i1 ${has}, label %${ok}, label %${fail}`);
     this.host.startBlock(fail);
     const panicPlace = this.host.where({ start: e.start, end: e.end });
     const line2 = `call void @fsh_rt_panic(ptr ${this.host.cString(`panicked at ${panicPlace}:\ngenerator resumed without a value\n`)})`;
     this.transfers().unwinding(line2);
     this.host.emit("unreachable");
     this.host.startBlock(ok);
-    return "%sent";
+    return sent;
   }
 
   // Whether the generator being emitted can be ended early by `return()`: a synchronous one.
@@ -598,13 +599,48 @@ export class Statements<H extends CodegenHost> {
   dropSent(this: Mut<this>) {
     const generator = this.host.cur().generator;
     const sends = generator === undefined ? undefined : this.host.tables.typing.rec(generator).sends;
-    if (sends === undefined || !this.host.needsDrop(sends)) return;
+    if (sends === undefined) return;
+    // An async generator's is taken out of its frame even when it needs no drop, so a later
+    // resume finds none.
+    const [sent, has] = this.sentValue();
+    if (!this.host.needsDrop(sends)) return;
+    this.droppedIf(has, sent, sends);
+  }
+
+  // Drops `v` when `has` holds.
+  private droppedIf(this: Mut<this>, has: string, v: string, type: Type) {
     const [drop, on] = [this.host.label(), this.host.label()];
-    this.host.emit(`br i1 %sent.has, label %${drop}, label %${on}`);
+    this.host.emit(`br i1 ${has}, label %${drop}, label %${on}`);
     this.host.startBlock(drop);
-    this.dispose("%sent", sends);
+    this.dispose(v, type);
     this.host.emit(`br label %${on}`);
     this.host.startBlock(on);
+  }
+
+  // What `next(x)` sent the generator being emitted, and whether it sent one: a synchronous
+  // one's resume is given them, and an async one's are moved out of its frame.
+  sentValue(this: Mut<this>): [string, string] {
+    const generator = this.host.cur().generator!;
+    const g = this.host.tables.typing.rec(generator);
+    if (g.async !== true) return ["%sent", "%sent.has"];
+    const has = this.taken("%given.sent.has", "boolean");
+    return [this.taken("%given.sent", g.sends!), has];
+  }
+
+  // An async generator's `next(x)`, or `next()`, leaves what it sends in the frame at `at` for
+  // the resume reaching its `yield`. One a cancelled `next` left there, the generator having gone
+  // on from an `await` rather than a `yield`, drops first.
+  sendInto(this: Mut<this>, generator: GeneratorType, at: string, sent?: string) {
+    const sends = this.host.tables.typing.rec(generator).sends!;
+    const [value, has] = [this.givenField(generator, at, GIVEN_SENT), this.givenField(generator, at, GIVEN_SENT_HAS)];
+    if (this.host.needsDrop(sends)) {
+      const [was, old] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${was} = load i1, ptr ${has}`);
+      this.host.emit(`${old} = load ${this.host.llvm(sends)}, ptr ${value}`);
+      this.droppedIf(was, old, sends);
+    }
+    this.host.emit(`store ${this.host.llvm(sends)} ${sent ?? "zeroinitializer"}, ptr ${value}`);
+    this.host.emit(`store i1 ${sent !== undefined}, ptr ${has}`);
   }
 
   // A variable's slot: an alloca, or in a generator, the frame's field, reached on entry.
@@ -1437,6 +1473,9 @@ export class Statements<H extends CodegenHost> {
         this.templateScan(text, info.quasis, no);
         return;
       }
+      case "regex":
+        this.regexTested(p, v, no);
+        return;
       case "array": {
         const [length, data, same] = [this.host.temp(), this.host.temp(), this.host.temp()];
         this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
@@ -1596,6 +1635,10 @@ export class Statements<H extends CodegenHost> {
       }
       return;
     }
+    if (info.kind === "regex") {
+      this.regexBound(p, v, again);
+      return;
+    }
     if (info.kind === "array") {
       const data = this.host.temp();
       this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
@@ -1656,6 +1699,105 @@ export class Statements<H extends CodegenHost> {
     const restAt = this.host.alloca(t);
     this.host.emit(`store ${t} ${value}, ptr ${restAt}`);
     this.bindAll(named, value, restAt, true, again);
+  }
+
+  // Tests a string, or a union holding one, against a regex pattern, going on when the regex
+  // finds a match and to `no` when it doesn't.
+  regexTested(this: Mut<this>, p: Ref<Pattern>, v: string, no: string): void {
+    const info = this.host.cur().patterns.get(p)!;
+    if (info.kind !== "regex" || p.kind !== "regex") return;
+    let text = v;
+    if (info.type !== "string") {
+      const strings: Type[] = ["string"];
+      const held = new Conversions(this.host).holds(v, info.type as UnionType, strings);
+      this.branch(held, no);
+      text = this.host.convert(v, info.type, "string");
+    }
+    const slots = this.regexSlots(info.regex);
+    const re = this.host.value(p.value, false);
+    const found = this.regexFound(re, text, slots);
+    this.branch(found, no);
+  }
+
+  // Binds a regex pattern's named groups. The regex is run again, its match known, for the
+  // groups' starts and ends; each group's text is a string of its own, which the binding takes.
+  regexBound(this: Mut<this>, p: Ref<Pattern>, v: string, again: boolean): void {
+    const info = this.host.cur().patterns.get(p)!;
+    if (info.kind !== "regex" || p.kind !== "regex") return;
+    const text = info.type !== "string" ? this.host.convert(v, info.type, "string") : v;
+    const slots = this.regexSlots(info.regex);
+    const re = this.host.value(p.value, false);
+    this.regexFound(re, text, slots);
+    const captures = this.host.tables.typing.rec(info.regex).captures.map((c) => c.name);
+    for (const hole of info.holes) {
+      if (hole.kind !== "ident") continue;
+      let indexes: usize[] = [];
+      for (let k: usize = 0; k < captures.length; k++) if (captures[k] === hole.name) indexes.push(k + 1);
+      const type = this.host.cur().patterns.get(hole)!.type;
+      const part = this.groupPart(text, slots, indexes, type);
+      const slot = this.host.alloca(this.host.llvm(type));
+      this.host.emit(`store ${this.host.llvm(type)} ${part}, ptr ${slot}`);
+      this.bindAll(hole, part, slot, true, again);
+    }
+  }
+
+  // Goes on when `condition` holds, and to `no` when it doesn't.
+  branch(this: Mut<this>, condition: string, no: string): void {
+    const ok = this.host.label();
+    this.host.emit(`br i1 ${condition}, label %${ok}, label %${no}`);
+    this.host.startBlock(ok);
+  }
+
+  // A named group's text from the starts and ends at `slots`: a string, or, where it may take no
+  // part, `string | null` from whichever of its `indexes` took part. Mirrors how a match's
+  // `groups` is built in `constants.fsh`, which this module can't import without disturbing the
+  // order stage 0 checks the back end's modules in.
+  groupPart(this: Mut<this>, text: string, slots: string, indexes: Ref<usize[]>, type: Type): string {
+    const at = (cg: Mut<H>, k: usize) => {
+      const [p, v] = [cg.temp(), cg.temp()];
+      cg.emit(`${p} = getelementptr i64, ptr ${slots}, i64 ${k}`);
+      cg.emit(`${v} = load i64, ptr ${p}`);
+      return v;
+    };
+    const piece = (cg: Mut<H>, i: usize, start: string) => {
+      const [end, v] = [at(cg, i * 2 + 1), cg.temp()];
+      cg.emit(`${v} = call ptr @fsh_rt_str_slice(ptr ${text}, i64 ${start}, i64 ${end}, i32 1)`);
+      return v;
+    };
+    if (type === "string") {
+      const first = at(this.host, indexes[0]! * 2);
+      return piece(this.host, indexes[0]!, first);
+    }
+    let result = this.host.convert("zeroinitializer", "null", type);
+    for (const i of indexes) {
+      const start = at(this.host, i * 2);
+      const [took, yes, next, from] = [this.host.temp(), this.host.label(), this.host.label(), this.host.block];
+      this.host.emit(`${took} = icmp sge i64 ${start}, 0`);
+      this.host.emit(`br i1 ${took}, label %${yes}, label %${next}`);
+      this.host.startBlock(yes);
+      const taken = piece(this.host, i, start);
+      const some = this.host.convert(taken, "string", type);
+      const filled = this.host.block;
+      this.host.emit(`br label %${next}`);
+      this.host.startBlock(next);
+      const merged = this.host.temp();
+      this.host.emit(`${merged} = phi ${this.host.llvm(type)} [ ${result}, %${from} ], [ ${some}, %${filled} ]`);
+      result = merged;
+    }
+    return result;
+  }
+
+  // Where the runtime writes each group's start and end when a regex runs.
+  regexSlots(this: Mut<this>, regex: RegexType): string {
+    return this.host.alloca(`[${(this.host.tables.typing.rec(regex).captures.length + 1) * 2} x i64]`);
+  }
+
+  // Runs the regex `re` on `text`, writing the groups to `slots`: whether it found a match.
+  regexFound(this: Mut<this>, re: string, text: string, slots: string): string {
+    const [found, yes] = [this.host.temp(), this.host.temp()];
+    this.host.emit(`${found} = call i32 @fsh_rt_regex_match(ptr ${re}, ptr ${text}, ptr ${slots})`);
+    this.host.emit(`${yes} = icmp ne i32 ${found}, 0`);
+    return yes;
   }
 
   // Where each hole of a template pattern starts and ends in `text`, as `templateBounds` finds

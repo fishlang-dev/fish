@@ -29,7 +29,10 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // `paths`: the import aliases `[paths]` lists, as tsconfig's `paths`.
 // `description`, `license` (an SPDX expression), `repository` and `authors` describe the package
 // to the registry; `fishc publish` needs the first two.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtWidth?: i64; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; dir: string };
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; dependencies: Dependency[]; devDependencies?: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; fmtWidth?: i64; fmtSortImports?: boolean; sqlSchema?: string; stylesheet?: string; i18nSource?: string; paths?: PathAlias[]; unstable?: string[]; description?: string; license?: string; repository?: string; authors?: string[]; distTargets?: string[]; scripts?: Script[]; links?: string[]; dir: string };
+
+// A `[scripts]` entry: a name `fishc run <name>` runs, and the shell command it stands for.
+export type Script = { name: string; command: string };
 // An import alias, as one of tsconfig's `paths`: `pattern` is a specifier as written, its one `*`
 // if it has one standing for any text, and `targets` the paths inside the package it stands for,
 // tried in order, each taking that text in place of its own `*`.
@@ -70,7 +73,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "width"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "description", "license", "repository", "authors", "links"]], ["dependencies", []], ["dev-dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude", "width", "sortImports"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["paths", []], ["workspace", ["members"]], ["dist", ["targets"]], ["scripts", []]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -82,7 +85,7 @@ export function readManifest(src: string, dir: string): Manifest {
     if (Array.isArray(found)) throw catalogued("E0905", "manifest.noTable", [name], found[0]!.start, found[0]!.end);
     if (keys === undefined) throw catalogued("E0905", "manifest.noTable", [name], found.start, found.end);
     for (const { key } of found.keys.values()) {
-      if (name !== "dependencies" && name !== "dev-dependencies" && name !== "rust-dependencies" && name !== "paths" && !keys.includes(key.value)) {
+      if (name !== "dependencies" && name !== "dev-dependencies" && name !== "rust-dependencies" && name !== "paths" && name !== "scripts" && !keys.includes(key.value)) {
         if (name === "") throw catalogued("E0905", "manifest.keyOutsideTable", [key.value], key.start, key.end);
         throw catalogued("E0905", "manifest.noKey", [name, key.value, keys.join(", ")], key.start, key.end);
       }
@@ -139,6 +142,7 @@ export function readManifest(src: string, dir: string): Manifest {
   const exclude = globList(pkg.keys, "exclude");
   const fmt = tables.get("fmt");
   const fmtExclude = fmt === undefined || Array.isArray(fmt) ? undefined : globList(fmt.keys, "exclude");
+  const sortImports = fmt === undefined || Array.isArray(fmt) ? undefined : flagIn(fmt.keys, "sortImports");
   const fmtWidth = fmt === undefined || Array.isArray(fmt) ? undefined : columnsIn(fmt.keys);
   let made: Manifest = { name: name.value, version: version.value, entry, lib, edition: chosen, capabilities, dependencies, rustDependencies, registry, dir };
   if (dev !== undefined) made.devDependencies = dev;
@@ -154,9 +158,17 @@ export function readManifest(src: string, dir: string): Manifest {
   if (include !== undefined) made.include = include;
   if (exclude !== undefined) made.exclude = exclude;
   if (fmtExclude !== undefined) made.fmtExclude = fmtExclude;
+  if (sortImports !== undefined) made.fmtSortImports = sortImports;
   if (fmtWidth !== undefined) made.fmtWidth = fmtWidth;
   const unstable = featureList(pkg.keys);
   if (unstable !== undefined) made.unstable = unstable;
+  const links = linkList(pkg.keys);
+  if (links !== undefined) made.links = links;
+  const dist = tables.get("dist");
+  const distTargets = dist === undefined || Array.isArray(dist) ? undefined : targetList(dist.keys);
+  if (distTargets !== undefined) made.distTargets = distTargets;
+  const scripts = scriptsIn(tables);
+  if (scripts.length > 0) made.scripts = scripts;
   const description = textIn(pkg.keys, "description", true);
   if (description !== undefined) {
     if (description.value.trim() === "") throw new CompileError("E0905", "the description is empty; say in a sentence what the package does", description.start, description.end);
@@ -175,6 +187,43 @@ export function readManifest(src: string, dir: string): Manifest {
   const authors = authorList(pkg.keys);
   if (authors !== undefined) made.authors = authors;
   return made;
+}
+
+// `[scripts]`, as in `test = "fishc test"`: each a shell command, as package.json's scripts are.
+/** @throws {CompileError} */
+export function scriptsIn(tables: Ref<Map<string, Table | Table[]>>): Script[] {
+  const table = tables.get("scripts");
+  if (table === undefined || Array.isArray(table)) return [];
+  let out: Script[] = [];
+  for (const e of table.keys.values()) {
+    const command: Ref<TomlValue> = e.value.value;
+    if (typeof command !== "string" || command.trim() === "") throw catalogued("E0905", "manifest.scriptForm", [], e.value.start, e.value.end);
+    out.push({ name: e.key.value, command: `${command}` });
+  }
+  return out;
+}
+
+// The targets `fishc dist` builds a self-contained binary for: macOS links only the system's own
+// libraries, having no static libc, and Linux links musl in statically.
+export const DIST_TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"];
+
+// `targets = ["aarch64-apple-darwin", ...]` under [dist].
+/** @throws {CompileError} */
+function targetList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("targets");
+  if (found === undefined) return undefined;
+  const list = found.value.value;
+  if (!Array.isArray(list)) throw catalogued("E0905", "manifest.distForm", [], found.value.start, found.value.end);
+  let out: string[] = [];
+  for (const t of list) {
+    const triple: Ref<TomlValue> = t.value;
+    if (typeof triple !== "string") throw catalogued("E0905", "manifest.distForm", [], t.start, t.end);
+    if (triple.endsWith("-unknown-linux-gnu")) throw catalogued("E0905", "manifest.distGlibc", [triple, triple.replace(/-gnu$/, "-musl")], t.start, t.end);
+    if (!DIST_TARGETS.some((d) => d === triple)) throw catalogued("E0905", "manifest.distTarget", [triple, DIST_TARGETS.join(", ")], t.start, t.end);
+    if (out.some((d) => d === triple)) throw catalogued("E0905", "manifest.distTwice", [triple], t.start, t.end);
+    out.push(triple);
+  }
+  return out;
 }
 
 // `authors = ["Ada <ada@example.com>", ...]` under [package].
@@ -239,6 +288,23 @@ function featureList(keys: Ref<Entries>): string[] | undefined {
     const feature: Ref<TomlValue> = f.value;
     if (typeof feature !== "string" || !/^[\w.-]+$/.test(feature)) throw catalogued("E0905", "manifest.unstableForm", [], f.start, f.end);
     out.push(feature);
+  }
+  return out;
+}
+
+// `links = ["sqlite3", ...]` under [package]: the C libraries every program built from the package
+// links, as `--link` names them. A dependency's manifest writes these, so none may be a flag or a path.
+/** @throws {CompileError} */
+function linkList(keys: Ref<Entries>): string[] | undefined {
+  const found = keys.get("links");
+  if (found === undefined) return undefined;
+  const list = found.value.value;
+  if (!Array.isArray(list)) throw catalogued("E0905", "manifest.linksForm", [], found.value.start, found.value.end);
+  let out: string[] = [];
+  for (const l of list) {
+    const name: Ref<TomlValue> = l.value;
+    if (typeof name !== "string" || !/^\w[\w.+-]*$/.test(name)) throw catalogued("E0905", "manifest.linksForm", [], l.start, l.end);
+    if (!out.includes(`${name}`)) out.push(`${name}`);
   }
   return out;
 }
@@ -394,6 +460,16 @@ function textIn(keys: Ref<Entries>, field: string, example: boolean): Spanned<st
   const written = found.value.value;
   if (typeof written !== "string") throw catalogued("E0905", example ? "manifest.stringExample" : "manifest.string", [field], found.value.start, found.value.end);
   return { value: written, start: found.value.start, end: found.value.end };
+}
+
+// The boolean at `field` in `keys`, if it is there; anything else there is refused.
+/** @throws {CompileError} */
+function flagIn(keys: Ref<Entries>, field: string): boolean | undefined {
+  const found = keys.get(field);
+  if (found === undefined) return undefined;
+  const written = found.value.value;
+  if (typeof written !== "boolean") throw catalogued("E0905", "manifest.boolean", [field], found.value.start, found.value.end);
+  return written;
 }
 
 /** @throws {CompileError} */
@@ -691,14 +767,15 @@ export function vacant(dir: string): boolean {
   return !existsSync(dir) || readdirSync(dir).length === 0;
 }
 
-// `fish.toml`'s text with `line` added to its [dependencies], after the last entry there or a new
-// table at the end, every other byte as it was.
-export function withDependency(src: string, line: string): string {
+// `fish.toml`'s text with `line` added to its `table`, [dependencies] or [rust-dependencies], after
+// the last entry there or a new table at the end, every other byte as it was.
+export function withDependency(src: string, line: string, table: string = "dependencies"): string {
   // A file written with CRLF line ends keeps them.
   const eol = src.includes("\r\n") ? "\r\n" : "\n";
   let lines = src.split("\n");
-  const header = lines.findIndex((l) => /^\s*\[\s*("dependencies"|'dependencies'|dependencies)\s*\]\s*(#.*)?\r?$/.test(l));
-  if (header < 0) return `${src}${src === "" || src.endsWith("\n") ? "" : eol}${eol}[dependencies]${eol}${line}${eol}`;
+  const headers = [`[${table}]`, `["${table}"]`, `['${table}']`];
+  const header = lines.findIndex((l) => headers.includes(l.replace(/#.*$/, "").replace(/\s+/g, "")));
+  if (header < 0) return `${src}${src === "" || src.endsWith("\n") ? "" : eol}${eol}[${table}]${eol}${line}${eol}`;
   let at = header as usize;
   for (let i = at + 1; i < lines.length && !/^\s*\[/.test(lines[i]!); i++) if (/^\s*[^\s#]/.test(lines[i]!)) at = i;
   // A line added after a last line that has no line end takes over that missing end: the old last

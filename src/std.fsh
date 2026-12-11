@@ -58,20 +58,23 @@ const URL_CORE = readText("src/std/url-core.fsh");
 // The URL Standard's parser and URL.
 const URL_LIB = readText("src/std/url-lib.fsh");
 
+// URLPattern, which parses its string inputs with the URL library.
+const URL_PATTERN = readText("src/std/urlpattern.fsh");
+
 const BYTE_METHODS = ["toBase64", "toHex", "setFromBase64", "setFromHex"];
 const BYTE_STATICS = ["fromBase64", "fromHex"];
 const URL_NAMES = ["URL", "URLSearchParams"];
 const STREAM_NAMES = ["ReadableStream", "WritableStream", "ReadableStreamDefaultReader", "WritableStreamDefaultWriter", "ReadableStreamDefaultController", "ReadableStreamReadResult", "UnderlyingSource", "UnderlyingSink"];
 // std's names a program may declare its own of, which std's own code then reaches under another.
-const HIDDEN_NAMES = [...URL_NAMES, "WebSocket", "EventSource", "MessageEvent", "TypeError", "Date", "RangeError", "Html", "File", "FormData", "lastError", "Session", "ClientError", "ident"];
+const HIDDEN_NAMES = [...URL_NAMES, "RawJSON", "WebSocket", "EventSource", "MessageEvent", "TypeError", "Date", "RangeError", "Html", "Blob", "File", "FormData", "lastError", "Session", "ClientError", "ident", "URIError", "SyntaxError", "ReferenceError", "EvalError", "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI"];
 // std's top-level names for its own code: a program can't use them as std means them, so no
 // suggestion offers them.
 export const STD_INTERNAL = new Set(["Http1", "HttpHead", "serveConnection", "Http2", "Http2Hpack", "Http2Stream"]);
-const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "HeadersInit", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "File", "FormDataEntryValue", "CookieJar", "Session"];
+const HTTP_NAMES = ["fetch", "serve", "HttpServer", "Router", "StateRouter", "RouteParams", "IntoResponse", "FromRequest", "ServerWebSocket", "ChannelSocket", "WebSocketSender", "WebSocketOptions", "WebSocket", "WebSocketInit", "WebSocketReconnect", "EventSource", "EventSourceInit", "MessageEvent", "Request", "Response", "Headers", "HeadersInit", "CookieMap", "CookieInit", "RequestCookies", "ServeOptions", "ServeInfo", "ServeHandler", "RequestInit", "ResponseInit", "FormData", "Blob", "File", "FormDataEntryValue", "CookieJar", "Session"];
 
 // The std functions whose bodies differ per program: they go with the program's own code.
 export function programMade(name: string): boolean {
-  return name === "__openapiDocument" || name === "__docsPage";
+  return name === "__openapiDocument" || name === "__docsPage" || name === "__panicTestsPlace";
 }
 
 // The std source sits past every program's files in offsets, so a position says which it is in.
@@ -177,6 +180,12 @@ const DATE = readText("src/std/date.fsh");
 const DATE_ZONES = readText("src/std/date-zones.fsh");
 const DATE_ZONES_NONE = readText("src/std/date-zones-none.fsh");
 const ATOB = readText("src/std/atob.fsh");
+// encodeURIComponent, decodeURIComponent, encodeURI and decodeURI.
+const URI = readText("src/std/uri.fsh");
+// RangeError, SyntaxError, ReferenceError, URIError and EvalError, in a program naming one, or
+// using Buffer or the URI functions, which throw them.
+const ERROR_CLASSES = readText("src/std/error-classes.fsh");
+const ERROR_CLASS_NAMES = ["RangeError", "SyntaxError", "ReferenceError", "URIError", "EvalError"];
 
 // Standard input, in a program that names readLine or the stdin module: each read runs on the
 // runtime's blocking pool, so other tasks keep running while it waits.
@@ -242,6 +251,8 @@ export const STD_MODULES: Record<string, string> = {
   compress: readText("src/std/modules/compress.fsh"),
   // CORS for a Router, imported as std:cors, as Hono's cors middleware.
   cors: readText("src/std/modules/cors.fsh"),
+  // Request logging for a Router, imported as std:logger, as Hono's logger middleware.
+  logger: readText("src/std/modules/logger.fsh"),
   // Rate limiting for a Router, imported as std:ratelimit: token buckets per key in process memory.
   ratelimit: readText("src/std/modules/ratelimit.fsh"),
   // An in-process cache, imported as std:cache: LRU eviction, TTLs and one load per missing key.
@@ -256,6 +267,10 @@ export const STD_MODULES: Record<string, string> = {
   // Idempotency keys for a Router, imported as std:idempotency: first responses stored in process
   // memory and replayed.
   idempotency: readText("src/std/modules/idempotency.fsh"),
+  // node:http's createServer, its requests answered by serve.
+  http: readText("src/std/modules/http.fsh"),
+  // node:timers/promises: setTimeout and setInterval as a promise and an async iterator over sleep.
+  "timers/promises": readText("src/std/modules/timers-promises.fsh"),
   // Request deadlines for a Router, imported as std:timeout: the request's signal aborted and 503 answered.
   timeout: readText("src/std/modules/timeout.fsh"),
   // Fault injection for a Router, imported as std:faults: latency, errors and dropped connections
@@ -338,6 +353,8 @@ export const STD_MODULES: Record<string, string> = {
   child_process: readText("src/std/modules/child_process.fsh"),
   // Node's AsyncLocalStorage, over the runtime's per-task contexts.
   async_hooks: readText("src/std/modules/async_hooks.fsh"),
+  // Fish code run in a child process with a typed channel to it, imported as std:worker.
+  worker: readText("src/std/modules/worker.fsh"),
   // TLS client streams as a global module: tls.connect gives a TcpStream whose bytes are
   // encrypted, once the handshake has verified the server's certificate.
   tls: readText("src/std/modules/tls.fsh"),
@@ -466,6 +483,8 @@ export const STD_MODULES: Record<string, string> = {
   // buffer so readers can be mixed.
   stdin: readText("src/std/modules/stdin.fsh"),
   process: readText("src/std/modules/process.fsh"),
+  // node:querystring's parse and stringify, with Node's escaping and its custom separators.
+  querystring: readText("src/std/modules/querystring.fsh"),
   // node:url's file URL functions, for POSIX paths. URL and URLSearchParams are globals.
   url: readText("src/std/modules/url.fsh"),
   // Bun's global, as the subset this module documents: file, stdin, write, env, argv, sleep,
@@ -492,7 +511,7 @@ export const STD_VALUES: Record<string, Record<string, "value" | "table">> = {
 export const ENGINE_HOOK = readText("src/std/engine-hook.fsh");
 
 // Std's modules that have no Node name: only `std:` reaches them, so npm keeps the bare ones.
-export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "zod", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n"]);
+export const STD_ONLY = new Set<string>(["tar", "zip", "trace", "inspect", "sim", "grpc", "redis", "auth", "build", "compress", "cors", "logger", "ratelimit", "cache", "pool", "io", "idempotency", "timeout", "etag", "problem", "zod", "webhook", "smtp", "session", "csrf", "security", "decimal", "random", "ulid", "date", "csv", "toml", "xml", "markdown", "sanitize", "query", "s3", "log", "env", "metrics", "durable", "mcu", "comptime", "mmap", "mem", "systemd", "test", "migrations", "testclient", "jobs", "collections", "jsonrpc", "oauth", "cli", "webauthn", "math", "secret", "pprof", "sentry", "health", "async", "encoding", "text", "kafka", "nats", "mqtt", "mongodb", "amqp", "mysql", "db", "services", "peg", "ffi", "email", "proxy", "graphql", "faults", "site", "kv", "cassette", "crdt", "load", "image", "search", "intl", "i18n", "worker"]);
 
 // The std module a specifier names, if any. `std:os` is the name; `node:os` and `os` name it too,
 // for code ported from Node, as `bun` names Bun's module and `bun:sqlite` its SQLite one.
@@ -545,10 +564,14 @@ const BROADCAST = readText("src/std/broadcast.fsh");
 const NOTIFY = readText("src/std/notify.fsh");
 // WaitGroup, in a program that names it: a count awaited until it reaches zero.
 const WAIT_GROUP = readText("src/std/wait-group.fsh");
+// The mailbox task an @actor class's lowering starts, in a program with one.
+const ACTOR = readText("src/std/actor.fsh");
 // skip, in a program that names it and doesn't declare it.
 const SKIP = readText("src/std/skip.fsh");
 // blackBox, in a program that names it and doesn't declare it.
 const BLACK_BOX = readText("src/std/black-box.fsh");
+// setPanicHook, in a program that names it and doesn't declare it.
+const PANIC_HOOK = readText("src/std/panic-hook.fsh");
 // range, in a program that names it and doesn't declare its own.
 const RANGE = readText("src/std/range.fsh");
 // performance's marks and measures, in a program that names performance other than to call now().
@@ -601,7 +624,7 @@ const PROXY_FORWARD = readText("src/std/proxy-forward.fsh");
 const PROXY = readText("src/std/proxy.fsh");
 const PROXY_NONE = readText("src/std/proxy-none.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + RANGE + PERFORMANCE + INTL;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + URL_PATTERN + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + URI + ERROR_CLASSES + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + ACTOR + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PANIC_HOOK + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + RANGE + PERFORMANCE + INTL;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -616,7 +639,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, RANGE, PERFORMANCE, INTL]) {
+  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, URL_PATTERN, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, URI, ERROR_CLASSES, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, ACTOR, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PANIC_HOOK, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, RANGE, PERFORMANCE, INTL]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
@@ -633,6 +656,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let served = sections.shift()!;
   let core = sections.shift()!;
   let url = sections.shift()!;
+  let urlPatterns = sections.shift()!;
   let json = sections.shift()!;
   let jsonName = sections.shift()!;
   let ast = sections.shift()!;
@@ -643,6 +667,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let buffer = sections.shift()!;
   let btoa = sections.shift()!;
   let atob = sections.shift()!;
+  let uri = sections.shift()!;
+  let errorClasses = sections.shift()!;
   let dates = sections.shift()!;
   let zones = sections.shift()!;
   let noZones = sections.shift()!;
@@ -658,6 +684,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let broadcasting = sections.shift()!;
   let notifying = sections.shift()!;
   let waitGroups = sections.shift()!;
+  let actors = sections.shift()!;
   let supervising = sections.shift()!;
   let scheduling = sections.shift()!;
   let sockets = sections.shift()!;
@@ -667,6 +694,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   let devHost = sections.shift()!;
   let skipping = sections.shift()!;
   let blackBoxes = sections.shift()!;
+  let panicHooks = sections.shift()!;
   let parallels = sections.shift()!;
   let trusting = sections.shift()!;
   let fuzzing = sections.shift()!;
@@ -719,7 +747,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Only a program that serves or imports std:trace can have a span open, so only it gets the
   // hooks that record spans; every other one gets their stubs.
   const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
-  const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
+  const urlPatternUsed = uses(compilation, seen, urlPatterns, ["URLPattern"]);
+  const urlWanted = fetchUsed || urlPatternUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package, and with
   // any JsValue, whose call throws one.
   // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
@@ -778,6 +807,7 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (httpUsed && !urlWanted) take(compilation, chosen, served);
   if (httpUsed || urlWanted) take(compilation, chosen, core);
   if (urlWanted) take(compilation, chosen, url);
+  if (urlPatternUsed) take(compilation, chosen, urlPatterns);
   if (jsonUsed) take(compilation, chosen, json);
   if (jsonNameUsed) take(compilation, chosen, jsonName);
   if (astUsed) take(compilation, chosen, ast);
@@ -786,6 +816,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (bufferUsed) take(compilation, chosen, buffer);
   if (btoaUsed) take(compilation, chosen, btoa);
   if (atobUsed) take(compilation, chosen, atob);
+  const uriUsed = uses(compilation, seen, uri, ["encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI"]);
+  if (uriUsed) take(compilation, chosen, uri);
+  if (bufferUsed || uriUsed || uses(compilation, seen, errorClasses, ERROR_CLASS_NAMES)) take(compilation, chosen, errorClasses);
   if (readingUsed) take(compilation, chosen, reading);
   if (encoding) take(compilation, chosen, bytes);
   if (typing) take(compilation, chosen, typed);
@@ -804,9 +837,11 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   if (uses(compilation, seen, broadcasting, ["Broadcast", "BroadcastReceiver", "LaggedError"])) take(compilation, chosen, broadcasting);
   if (uses(compilation, seen, notifying, ["Notify"])) take(compilation, chosen, notifying);
   if (uses(compilation, seen, waitGroups, ["WaitGroup"])) take(compilation, chosen, waitGroups);
+  if (uses(compilation, seen, actors, ["__actorStart"])) take(compilation, chosen, actors);
   if (uses(compilation, seen, supervising, ["supervise"])) take(compilation, chosen, supervising);
   if (uses(compilation, seen, skipping, ["skip"])) take(compilation, chosen, skipping);
   if (uses(compilation, seen, blackBoxes, ["blackBox"])) take(compilation, chosen, blackBoxes);
+  if (uses(compilation, seen, panicHooks, ["setPanicHook"])) take(compilation, chosen, panicHooks);
   if (uses(compilation, seen, parallels, ["parallel", "Parallel"])) take(compilation, chosen, parallels);
   if (uses(compilation, seen, trusting, ["trusted"])) take(compilation, chosen, trusting);
   if (uses(compilation, seen, ranges, ["range"])) take(compilation, chosen, ranges);
@@ -833,11 +868,16 @@ type Renaming = { kind: "helpers" } | { kind: "own"; names: Set<string> } | { ki
 
 // The name `renaming` gives a node of kind `kind` named `name`, if it renames it.
 function renameOf(renaming: Ref<Renaming>, kind: string, name: string): string | undefined {
-  if (renaming.kind === "json" && (kind === "function" || kind === "ident") && name.startsWith("__json")) return `json ${name.slice(6).toLowerCase()}`;
+  if (renaming.kind === "json" && (kind === "function" || kind === "ident") && name.startsWith("__json")) return spaced(name);
   if (renaming.kind === "json") return (kind === "ref" || kind === "typeAlias") && name === "JsonValue" ? JSON_VALUE_NAME : undefined;
   if (renaming.kind === "own") return (kind === "class" || kind === "function" || kind === "ident" || kind === "ref") && renaming.names.has(name) ? `std ${name}` : undefined;
   const helper = kind === "function" || kind === "ident" || kind === "typeAlias" || kind === "ref" || kind === "field" || kind === "method" || kind === "member";
-  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|cell|collection|json|regexp|dbg)/.test(name)) return undefined;
+  if (!helper || !/^__(array|iter|promise|timer|timeout|router|url|date|number|math|cell|collection|json|regexp|dbg)/.test(name)) return undefined;
+  return spaced(name);
+}
+
+// A helper's `__camelCase` name as the words it is renamed to, `camel case`.
+function spaced(name: string): string {
   let out = "";
   for (const c of name.slice(2)) out += c >= "A" && c <= "Z" ? ` ${c.toLowerCase()}` : c;
   return out;

@@ -7,6 +7,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import { binaryClass, binaryOptions, type BinaryOptions } from "./binary.fsh";
 import { componentMark, importPackage, importSource } from "./component.fsh";
 import { durableBody } from "./durable.fsh";
+import { actorClasses } from "./actors.fsh";
 import { CBOR, MESSAGE_PACK, packedClass } from "./packing.fsh";
 import { flatten, type Loaded, type Module } from "./modules.fsh";
 import { parse, type ClassMember, type Expr, type Func, type Param, type Pattern, type PropertyName, type Span, type Specifier, type Stmt, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
@@ -16,6 +17,7 @@ import type { Type } from "./typing.fsh";
 import { dup, nextId, nodeIdOf, NodeMap, renumberStmts, respanClassMember, respanStmt, Rewrites, walk, type AnyNode, type Ids } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneFunc, cloneStmt, cloneStmts, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
 import { unquoteStmt } from "./unquote.fsh";
+import { traceAt, traceEnter, traceExit, traceOn, traceResult } from "./comptrace.fsh";
 import { markGenerated } from "./warnings.fsh";
 
 // Macros on declarations: `@name` before a top-level declaration runs `macro function name` on
@@ -314,7 +316,7 @@ type Prepared = { linked: Expr; args: Argument[]; builtin: boolean };
 
 // The checked macro code, as the host comptime runs the macros in: every function in it is
 // checked already.
-class MacroHost implements ComptimeHost {
+export class MacroHost implements ComptimeHost {
   tables: Tables;
   instances: InstanceId[];
 
@@ -328,14 +330,14 @@ class MacroHost implements ComptimeHost {
   }
 }
 
-// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@binary`, `@component.export` or
-// `.import`, or one of `@json.rename`, `@json.skip` and `@json.default`, which the compiler gives
+// Whether a decorator is `@derive(...)`, `@c`, `@durable`, `@actor`, `@binary`, `@component.export`
+// or `.import`, or one of `@json.rename`, `@json.skip` and `@json.default`, which the compiler gives
 // unless the program has its own.
 function builtin(d: Ref<Expr>, macros: Ref<Map<string, Func>>): boolean {
   if (componentMark(d) !== undefined) return !macros.has("component");
   const callee: Ref<Expr> = d.kind === "call" ? d.callee : d;
   if (jsonAttribute(callee) !== undefined) return true;
-  return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident")) && !macros.has(callee.name);
+  return callee.kind === "ident" && (callee.name === "derive" || callee.name === "binary" || ((callee.name === "c" || callee.name === "durable") && d.kind === "ident") || callee.name === "actor") && !macros.has(callee.name);
 }
 
 // `@derive(Eq, Json)`: a mark on the class or enum that `===` and `JSON` read, and on a class
@@ -348,6 +350,8 @@ function derived(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   if (mark === "import") return componentImport(compilation, d, exported, pending, file);
   if (at.kind === "ident" && at.name === "c") return cStruct(compilation, d, exported, pending);
   if (at.kind === "ident" && at.name === "durable") return durable(compilation, d, exported, pending);
+  const named: Ref<Expr> = at.kind === "call" ? at.callee : at;
+  if (named.kind === "ident" && named.name === "actor") return actor(compilation, d, exported, pending);
   const callee: Ref<Expr> = at.kind === "call" ? at.callee : at;
   if (callee.kind === "ident" && callee.name === "binary") return binaryField(compilation, d, exported, pending);
   if (jsonAttribute(callee) !== undefined) return jsonField(compilation, d, exported, pending);
@@ -475,6 +479,21 @@ function durable(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean,
   const start = decl.start;
   const end = decl.end;
   return [{ id: nextId(compilation.ids), kind: "export", body: decl, start, end }];
+}
+
+// `@actor`: a class whose calls run one at a time on a task of its own, lowered in `src/actors.fsh`
+// into its state and the handle callers hold.
+/** @throws {CompileError | Error} */
+function actor(compilation: Mut<Compilation>, d: Ref<Stmt>, exported: boolean, pending: Ref<Pending>): Stmt[] {
+  const at: Ref<Expr> = pending.decorator;
+  if (pending.where !== "own") throw catalogued("E1104", "macros.actorTarget", [], at.start, at.end);
+  let out = actorClasses(compilation, d, at);
+  if (!exported) return out;
+  const handle = out.pop()!;
+  const start = handle.start;
+  const end = handle.end;
+  out.push({ id: nextId(compilation.ids), kind: "export", body: handle, start, end });
+  return out;
 }
 
 // `@binary(...)` on a field of a class deriving Binary: the field's byte order and length prefixes,
@@ -980,7 +999,7 @@ function leading(where: Where): usize {
   return where === "memberParam" ? 3 : 2;
 }
 
-function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
+export function macroFunctions(program: Ref<Stmt[]>): Map<string, Func> {
   let found = new Map<string, Func>();
   for (const s of program) {
     const d = declOf(s);
@@ -999,7 +1018,7 @@ function macroOf(d: Ref<Expr>, macros: Ref<Map<string, Func>>): Func {
   if (callee.kind !== "ident") throw catalogued("E1104", "macros.decoratorName", [], d.start, d.end);
   const macro = macros.get(callee.name);
   if (macro === undefined) {
-    const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "blocking", "noPanic", "probe"]));
+    const hint = didYouMean(written(callee.name), [...macros.keys()].map(written).concat(["derive", "durable", "actor", "blocking", "noPanic", "probe"]));
     throw hint !== "" ? catalogued("E1104", "macros.notMacroHint", [written(callee.name), hint], callee.start, callee.end) : catalogued("E1104", "macros.notMacro", [written(callee.name)], callee.start, callee.end);
   }
   return macro;
@@ -1236,7 +1255,7 @@ type Visit = { at: usize; via: string | undefined };
 // The std library, the macros, and every declaration they use, found by name, then the
 // arguments' constants.
 /** @throws {CompileError} */
-function macroProgram(program: Stmt[], macros: Ref<Map<string, Func>>, sites: Ref<Set<usize>>, constants: Stmt[]): Stmt[] {
+export function macroProgram(program: Stmt[], macros: Ref<Map<string, Func>>, sites: Ref<Set<usize>>, constants: Stmt[]): Stmt[] {
   let byName = new Map<string, usize>();
   for (let i: usize = 0; i < program.length; i++) if (program[i]!.start < STD_BASE) for (const n of namesOf(program[i]!)) byName.set(n, i);
   let kept = new Set<usize>();
@@ -1339,6 +1358,7 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   // it is called.
   if (id === undefined) throw catalogued("E1103", "macros.genericParams", [], macro.start, macro.end);
   const param: Ref<Param> = macro.params[0]!;
+  if (param.type?.kind === "array") throw catalogued("E1103", "macros.parameterType", [], param.start, param.end);
   const returns = host.tables.arenas.instanceOf(id).returns;
   if (typeof returns === "string" || host.tables.typing.kindOf(returns) === "literal") throw catalogued("E1103", "macros.givesType", [host.tables.typing.show(returns)], macro.start, macro.end);
   const input = localType(host, id, param);
@@ -1371,12 +1391,17 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   host.tables.hygienes.push(hygiene);
   let back: Hygiene | undefined = undefined;
   let result: Value = null;
+  const entry = traceOn() ? traceEnter("macro", [`@${macro.name}`, macro.name], traceAt(host.tables.files, nearest.start), [firstName(decl) ?? decl.kind]) : -1;
   try {
     let args: Value[] = [value];
     if (before >= 2) args.push(BigInt(pending.index));
     if (before === 3) args.push(BigInt(pending.param));
     for (let i: usize = 0; i < ready.args.length; i++) args.push(argumentValue(host, ready.args[i]!, pending.decorator, i, types[i]!));
     result = comptimeCall(host, id, args, { start: nearest.start, end: nearest.end });
+    traceExit(entry, "");
+  } catch (e) {
+    traceExit(entry, undefined);
+    throw e;
   } finally {
     const h = host.tables.hygienes.pop();
     // An error the expansion throws names them as written too.
@@ -1411,6 +1436,11 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
   if (pending.where !== "own" && !made.some((d) => declOf(d).kind === decl.kind)) {
     throw catalogued("E1103", pending.where === "member" ? "macros.memberGaveNone" : pending.where === "memberParam" ? "macros.methodParamGaveNone" : "macros.parameterGaveNone", [written(macro.name)], nearest.start, nearest.end);
   }
+  if (entry >= 0) {
+    let gave: string[] = [];
+    for (const d of made) for (const n of namesOf(d)) gave.push(n);
+    traceResult(entry, gave.join(", "));
+  }
   let rewrites = new Rewrites();
   restore(strip, decl, pending, made, rewrites);
   rebuiltStmts(made, rewrites);
@@ -1432,7 +1462,7 @@ function run(decl: Ref<Stmt>, module: usize, exported: boolean, pending: Ref<Pen
 }
 
 // The instance the checked macro code compiles a macro to, found by where it is written.
-function macroInstance(host: Ref<MacroHost>, macro: Ref<Func>): InstanceId | undefined {
+export function macroInstance(host: Ref<MacroHost>, macro: Ref<Func>): InstanceId | undefined {
   for (const id of host.instances) {
     const b = bodyOf(host.tables.arenas, host.tables.arenas.instanceOf(id));
     if (b.name === macro.name && b.start === macro.start) return id;
@@ -1720,7 +1750,7 @@ function givenChecked(v: Ref<Value>): void {
 }
 
 // What a macro gave, one value each: an array's elements, or the one value.
-function givenValues(v: Value): Value[] {
+export function givenValues(v: Value): Value[] {
   if (v !== null && typeof v === "object" && v.kind === "member") return givenValues(v.value);
   if (v !== null && typeof v === "object" && v.kind === "array") return v.items;
   return [v];

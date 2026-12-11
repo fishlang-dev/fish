@@ -422,6 +422,7 @@ function pattern(tables: Ref<Tables>, st: Mut<State>, p: Ref<Pattern>, t: Ref<Ta
       pattern(tables, st, p.pattern, t);
       return;
     case "template":
+    case "regex":
       for (const h of p.holes) pattern(tables, st, h, t);
       return;
     case "variant":

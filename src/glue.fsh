@@ -4,7 +4,7 @@ import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
 import { EMBEDDED, literalText, literalBase, type FixedType, type GeneratorType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
-import { Printer } from "./runtime.fsh";
+import { Printer, plain } from "./runtime.fsh";
 import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Numbers } from "./numbers.fsh";
@@ -555,7 +555,7 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "array" || r.kind === "fixed") {
-      const part2 = this.writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as ArrayType).element) ?? r.element;
+      const part2 = this.writtenPart(written, t, (cg, x) => { const held = cg.tables.typing.rec(x); return held.kind === "array" || held.kind === "fixed" ? held.element : undefined; }) ?? r.element;
       this.jsonElements(w, v, t as ArrayType | FixedType, part2);
       return;
     }
@@ -586,6 +586,12 @@ export class Glue<H extends CodegenHost> {
         this.jsonWrite(w, x, f.type);
       }
       this.jsonRaw(w, r.fields.length > 1 ? "]}" : "}");
+      return;
+    }
+    if (r.kind === "class" && r.raw === true) {
+      const text = this.host.temp();
+      this.host.emit(`${text} = extractvalue ${this.host.llvm(t)} ${v}, 0`);
+      this.host.emit(`call void @fsh_rt_json_write_raw(ptr ${w}, ptr ${text})`);
       return;
     }
     if (r.kind === "class") {
@@ -735,6 +741,14 @@ export class Glue<H extends CodegenHost> {
     if (!bare) this.jsonRaw(w, "]");
   }
 
+  // The string `console.table` prints for a value: its tree, laid out by the runtime as a table.
+  tabled(this: Mut<this>, v: string, type: Type): string {
+    const tree = this.host.inspectTree(v, type, "0");
+    const text = this.host.temp();
+    this.host.emit(`${text} = call ptr @fsh_rt_console_table(ptr ${tree})`);
+    return text;
+  }
+
   // The string `console.log` prints for a value: its tree, laid out by the runtime.
   inspected(this: Mut<this>, v: string, type: Type): string {
     const tree = this.host.inspectTree(v, type, "0");
@@ -809,6 +823,8 @@ export class Glue<H extends CodegenHost> {
     const from: usize = name === "assert" ? 1 : 0;
     const condition = from > 0 ? this.host.value(e.args[0]!, false) : "";
     let pieces: (string | [string, Type])[] = [];
+    // console.table's text, which the statement releases once printed.
+    let table = "";
     let spreads = new Set<string>();
     // With a spread among them, the arguments print one by one and no format is read.
     const spreading = e.args.some((a) => this.host.tables.spreadArgs.has(a));
@@ -826,7 +842,9 @@ export class Glue<H extends CodegenHost> {
           const piece: [string, Type] = [evaluated[i]!, this.host.valueType(a)];
           pieces.push(piece);
         } else {
-          const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
+          const type = this.host.cur().spelled?.get(a) ?? this.host.valueType(a);
+          if (name === "table" && !plain(this.host.tables.typing, type)) table = this.tabled(evaluated[i]!, type);
+          const piece: [string, Type] = table !== "" ? [table, "string"] : [evaluated[i]!, type];
           pieces.push(piece);
         }
       }
@@ -851,6 +869,7 @@ export class Glue<H extends CodegenHost> {
     // Node's group prints a line only when given something to print.
     const grouped = this.host.tables.consoleGroups.size > 0;
     if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix, spreads);
+    if (table !== "") this.host.emit(`call void @fsh_rt_str_release(ptr ${table})`);
     if (done !== "") {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);

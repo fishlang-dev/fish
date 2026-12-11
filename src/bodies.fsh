@@ -11,7 +11,7 @@ import { type RegistryHost } from "./registry.fsh";
 import { lowerDefaults } from "./defaults.fsh";
 import { TypeMap, type InterfaceType, type ObjectType, type FutureType, type GeneratorType, type ClosureType, type FunctionType, type Integer, type Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { hoistLocals, lowerClassExpressions, lowerObjectMethods } from "./locals.fsh";
+import { hoistLocals, lowerClassExpressions, lowerClassFactories, lowerObjectMethods } from "./locals.fsh";
 import { localKeys, lowerKeys, topKeys } from "./keys.fsh";
 import { lowerOverloads } from "./overloads.fsh";
 import { lowerRouterClients, routeTables } from "./routeclient.fsh";
@@ -86,7 +86,7 @@ export interface BodyHost<X extends CheckerHost> extends Context {
   // `for` head's go in a block around the loop, which scopes them as the head does.
   /** @throws {CompileError} */
   separate(this: Mut<this>, list: Mut<Stmt[]>): void;
-  awaitsApart(this: Mut<this>, list: Mut<Stmt[]>): void;
+  pausesApart(this: Mut<this>, list: Mut<Stmt[]>): void;
   // Checks a list of statements in order. What an `if` that leaves early proves holds for
   // the statements after it, and so does what an assignment sets. Gives the type each binding
   // the list writes has at its end.
@@ -667,6 +667,12 @@ export function arrowFunction(ids: Mut<Ids>, name: string, arrow: Extract<Expr, 
   return f;
 }
 
+// Whether an expression is a function JavaScript names after where it is written: a declarator's
+// value, a property's, a class field's or a plain name's assignment.
+function nameable(e: Ref<Expr>): boolean {
+  return e.kind === "arrow" || e.kind === "function";
+}
+
 // Function expressions, lowered before checking into the arrows they amount to, so they capture
 // and are typed as arrows are. A named one calling itself needs a const to hold it: its uses of
 // its name become the const's, and it calls itself as a nested function does.
@@ -680,6 +686,11 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
   for (const s of program) if (s.kind === "let") top.add(s.id);
   walk({ of: "stmts", node: program }, (n) => {
     if (failure !== undefined) return;
+    if (n.of === "stmt" && n.node.kind === "let") {
+      for (const d of n.node.declarations) if (d.target.kind === "ident" && d.init !== undefined && nameable(d.init)) tables.arrowNames.setId(d.init.id, d.target.name);
+    } else if (n.of === "objectProp" && n.node.kind === "property" && typeof n.node.key === "string" && nameable(n.node.value)) tables.arrowNames.setId(n.node.value.id, n.node.key);
+    else if (n.of === "classMember" && n.node.kind === "field" && typeof n.node.name === "string" && n.node.init !== undefined && nameable(n.node.init)) tables.arrowNames.setId(n.node.init.id, n.node.name);
+    else if (n.of === "expr" && n.node.kind === "assign" && n.node.op === "=" && n.node.target.kind === "ident" && nameable(n.node.value)) tables.arrowNames.setId(n.node.value.id, n.node.target.name);
     if (n.of === "stmt" && n.node.kind === "let" && n.node.keyword === "const") {
       for (const d of n.node.declarations) {
         if (d.target.kind !== "ident" || d.init === undefined) continue;
@@ -698,6 +709,7 @@ export function lowerFunctionExpressions(tables: Mut<Tables>, program: Mut<Stmt[
       // TypeScript's noImplicitThis refuses it too; as an arrow it would read the `this` around it.
       if (own !== undefined) throw catalogued("E0708", "bodies.functionExpressionThis", [], own.start, own.end);
       const name = e.name;
+      if (name !== undefined) tables.arrowNames.setId(e.id, name);
       const holder = held.get(e.id);
       const recursive = name !== undefined && freeNames(e.params, e.body).has(name);
       if (recursive && holder === undefined) throw unsupported("unsupported.namedFunctionExpressionsCallingThemselvesAnywhere", e);
@@ -787,6 +799,7 @@ export function sequenceParts(e: Ref<Expr>, out: Mut<Expr[]>): void {
 export function lowered(tables: Mut<Tables>, given: Stmt[], library: boolean): Stmt[] {
   let written = given;
   lowerClassExpressions(written);
+  written = lowerClassFactories(tables.ids, written);
   // A macro applies only to a top-level declaration; the top-level ones are expanded already.
   // The first decorator found where no macro reaches, with why.
   let misplaced: { start: usize; end: usize; key: string }[] = [];

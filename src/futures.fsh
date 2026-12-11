@@ -356,8 +356,8 @@ export class Futures<H extends CodegenHost> {
   // generator pending meanwhile; then it is finished and dropped, and gives its value, or its
   // error is raised at `e`.
   suspend(this: Mut<this>, inner: FutureType | HandleType | DynType, at: string, field: usize, e: Ref<Expr>): string | undefined {
-    // A boxed future polls as a future giving what its Promise does, and throws nothing.
-    const shape = this.host.tables.typing.kindOf(inner) === "dyn" ? this.host.tables.typing.handleType(this.host.tables.typing.promiseElement(this.host.tables.typing.rec(inner as DynType).of)!, undefined) : (inner as FutureType | HandleType);
+    // A boxed future polls as a future giving and throwing what its Promise does.
+    const shape = this.boxedShape(inner);
     const poll = this.host.label();
     this.host.resumeAt(poll);
     const resumed = this.host.resuming!.resumes.length;
@@ -459,8 +459,7 @@ export class Futures<H extends CodegenHost> {
       iAt++;
       const [futureAt, valueAt, doneAt] = [field(this.host, 1 + 3 * i), field(this.host, 2 + 3 * i), field(this.host, 3 + 3 * i)];
       const [d, over, skip, go] = [this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
-      const fr = this.host.tables.typing.rec(f);
-      const thrown = fr.kind === "dyn" ? undefined : fr.throws;
+      const thrown = this.host.tables.typing.thrownBy(f);
       const valueOf2 = valueOf(this.host, f);
       const outcome = this.host.tables.typing.settledParts(valueOf2, thrown);
       const keep = (cg: Mut<H>, v: string, from: Type) => {
@@ -1205,10 +1204,17 @@ export class Futures<H extends CodegenHost> {
     this.host.takeUp(saved);
   }
 
+  // What a future polls as: a boxed one as a handle giving and throwing what its Promise does.
+  boxedShape(this: Mut<this>, inner: FutureType | HandleType | DynType): FutureType | HandleType {
+    if (this.host.tables.typing.kindOf(inner) !== "dyn") return inner as FutureType | HandleType;
+    const of = this.host.tables.typing.rec(inner as DynType).of;
+    return this.host.tables.typing.handleType(this.host.tables.typing.promiseElement(of)!, this.host.tables.typing.promiseThrows(of));
+  }
+
   // One poll of the future in slot `at`: the blocks it goes on to, waiting, ready or failed,
   // and, called in those blocks, the value it gave and the error it threw. `e` places a panic.
   pollStep(this: Mut<this>, inner: FutureType | HandleType | DynType, at: string, e: Ref<Span>): { waiting: string; ready: string; failed: string; value: (cg: Mut<H>) => string | undefined; error: (cg: Mut<H>) => string } {
-    const shape = this.host.tables.typing.kindOf(inner) === "dyn" ? this.host.tables.typing.handleType(this.host.tables.typing.promiseElement(this.host.tables.typing.rec(inner as DynType).of)!, undefined) : (inner as FutureType | HandleType);
+    const shape = this.boxedShape(inner);
     const [result, tag, waiting, ready, failed] = [this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
     const leaf = this.host.tables.typing.kindOf(inner) === "future" ? this.host.tables.typing.leafOf.get(inner as FutureType) : undefined;
     let given: string | undefined = undefined;
@@ -1437,7 +1443,8 @@ export class Futures<H extends CodegenHost> {
       this.host.emit(`${fn} = load ptr, ptr ${slot}`);
       this.transfers().unwinding(`call ${this.host.pollType(shape)} ${fn}(ptr ${data}, ptr %cx)`, result);
       this.host.emit(`${tag} = extractvalue ${this.host.pollType(shape)} ${result}, 0`);
-      this.host.emit(`switch i8 ${tag}, label %${waiting} [ i8 1, label %${ready} ]`);
+      const fails = this.host.tables.typing.rec(shape).throws !== undefined ? ` i8 2, label %${failed}` : "";
+      this.host.emit(`switch i8 ${tag}, label %${waiting} [ i8 1, label %${ready}${fails} ]`);
     } else {
       const fn = this.host.tables.typing.combinedOf.has(inner as FutureType) ? this.combinePoll(inner as FutureType) : this.host.tables.typing.groupOf.has(inner as FutureType) ? this.groupPoll(inner as FutureType) : this.host.symbol(this.host.futureOf.get(inner as FutureType)!);
       this.transfers().unwinding(`call ${this.host.pollType(shape)} ${fn}(ptr ${at}, ptr %cx)`, result);

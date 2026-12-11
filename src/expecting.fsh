@@ -5,7 +5,7 @@ import type { BinaryOp, Expr, MatchArm, ObjectProp, Param, PropertyName, Pattern
 import { JSON_VALUE_NAME } from "./std.fsh";
 import { bindings, literalOf, made, missing, objectFields, uncovered, type PatternTest, type Shape } from "./match.fsh";
 import { fields, interior, tagStrings } from "./resolve.fsh";
-import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type Typing } from "./typing.fsh";
+import { EMBEDDED, LIVE, type FutureType, integerInfo, isFloat, isInteger, isNumeric, bare as bareOf, range, type DynType, type InterfaceType, type RegexType, type Typing } from "./typing.fsh";
 import type { Integer, Access, ArrayType, Field, FixedType, MapType, LiteralType, Numeric, ClassType, FunctionType, ObjectType, Type } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 import type { ClassId, LocalId, Local, Body, ClassInfo } from "./arenas.fsh";
@@ -326,7 +326,11 @@ export class Expecting<C extends Context> {
         for (const p of e.props) {
           if (p.kind !== "property") continue;
           const declared = this.typing().rec(shapes[0]!).fields.find((f) => f.name === keyText(p.key));
-          if (declared !== undefined) this.ctx.expect(p.value, declared.type);
+          if (declared === undefined) continue;
+          this.ctx.expect(p.value, declared.type);
+          // A future given for a Promise JS takes is boxed into the stored Promise there.
+          const stored = recOf(this.typing(), declared.type);
+          if (p.value.kind !== "arrow" && stored?.kind === "dyn" && this.typing().promiseElement(stored.of) !== undefined) this.ctx.exprsState.wanted.setId(p.value.id, declared.type);
         }
       }
     }
@@ -953,6 +957,14 @@ export class Expecting<C extends Context> {
     else this.ctx.borrowsFrom().setId(e.id, from);
   }
 
+  // Each named group of a regex, with the type its match gives it.
+  private groupTypes(this: Mut<this>, regex: RegexType): [string, Type][] {
+    const match = this.ctx.tables().typing.matchType(regex);
+    const groups = this.typing().field(match, "groups");
+    if (groups === undefined) return [];
+    return this.typing().fieldsOf(groups!.type as ObjectType).map((f): [string, Type] => [f.name, f.type]);
+  }
+
   private neverMatches(this: Mut<this>, p: Ref<Pattern>, type: Type): CompileError {
     return catalogued("E0607", "expr.patternNeverMatches", [this.typing().show(type)], p.start, p.end);
   }
@@ -1048,6 +1060,22 @@ export class Expecting<C extends Context> {
           holes.push(clonePattern(hole));
         }
         { this.recordPattern(p, type, { kind: "template", quasis: p.quasis.slice(), holes }); return; }
+      }
+      // A regex tests that it finds a match in a string, and each named group binds what it
+      // took, typed as the match's `groups` types it.
+      case "regex": {
+        if (!members.includes("string")) throw this.neverMatches(p, type);
+        const regex = this.ctx.value(p.value) as RegexType;
+        const named = this.groupTypes(regex);
+        if (named.length !== p.holes.length) throw catalogued("E0607", "expr.regexPatternGroups", [], p.start, p.end);
+        let holes: Pattern[] = [];
+        for (const hole of p.holes) {
+          const found = hole.kind === "ident" ? named.find(([name]) => name === hole.name) : undefined;
+          if (found === undefined) throw catalogued("E0607", "expr.regexPatternGroups", [], p.start, p.end);
+          this.pattern(hole, found![1], false, false);
+          holes.push(clonePattern(hole));
+        }
+        { this.recordPattern(p, type, { kind: "regex", regex, holes }); return; }
       }
       // `n: i64` tests for the members of the matched union that are the written type, and binds
       // the value as the union of them.
@@ -1334,7 +1362,7 @@ export class Expecting<C extends Context> {
   // infers the generic function's types from them.
   /** @throws {CompileError} */
   instanceArrow(this: Mut<this>, e: Ref<Expr>): Expr | undefined {
-    if (e.kind === "arrow" && instantiated(e)) {
+    if (e.kind === "arrow" && (instantiated(e) || this.ctx.takesInterface(e.params))) {
       const lifted = this.ctx.liftArrow(e);
       return this.identArrow(lifted) ?? lifted;
     }
@@ -1359,6 +1387,7 @@ export class Expecting<C extends Context> {
     const tables = this.ctx.tables();
     const arrow = tables.rewrites.replace(e, { id: 0, kind: "arrow", move: false, async: false, typeParams: [], params, returnType: undefined, body: call, ...at });
     this.ctx.tables().madeArrows.addId(arrow.id);
+    this.ctx.tables().arrowNames.setId(arrow.id, e.name);
     return arrow;
   }
 
@@ -1490,12 +1519,24 @@ export class Expecting<C extends Context> {
     const r = recOf(this.typing(), t);
     const promise = r !== undefined && r.kind === "param" ? r.bound : t;
     const described = promise !== undefined && kindOf(this.typing(), promise) === "interface" ? this.typing().promiseElement(promise) : undefined;
-    if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) return described;
+    if (described !== undefined && r !== undefined && (r.kind === "interface" || r.kind === "param")) {
+      const thrown = this.typing().promiseThrows(promise!);
+      if (thrown !== undefined) this.ctx.raise(e, thrown, "this Promise");
+      return described;
+    }
     if (r !== undefined && (r.kind === "param" || r.kind === "interface")) throw unsupported("unsupported.awaitsPromiseTParameters", e.operand);
-    if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) return this.typing().promiseElement(r.of)!;
+    if (r !== undefined && r.kind === "dyn" && this.typing().promiseElement(r.of) !== undefined) {
+      const thrown = this.typing().promiseThrows(t);
+      if (thrown !== undefined) this.ctx.raise(e, thrown, "this Promise");
+      return this.typing().promiseElement(r.of)!;
+    }
     if (r === undefined || (r.kind !== "future" && r.kind !== "handle")) throw catalogued("E0305", "expr.awaitPromise", [this.typing().show(t)], e.operand.start, e.operand.end);
     const gives = r.gives;
     const throws = r.throws;
+    // A catch around it takes what the type says, whatever the closure behind it throws; the
+    // closure's own error is raised last, so it is the one converted where it is raised.
+    const promised = this.ctx.exprsState.promisedThrows.get(e.operand);
+    if (promised !== undefined && promised !== throws) this.ctx.raise(e, promised, "this Promise");
     if (throws !== undefined) this.ctx.raise(e, throws, "this Promise");
     // It is that T when T stands for exactly what the future gives, so a type written over T, as
     // `T | null`, takes it as it takes T.
@@ -1519,7 +1560,7 @@ export class Expecting<C extends Context> {
     if (e.kind !== "member" || e.optional) return undefined;
     const name = identName(e.object);
     if (name === undefined || (this.ctx.lookup(name, undefined) !== undefined)) return undefined;
-    const c = this.ctx.classes().get(name);
+    const c = this.ctx.classes().get(name) ?? this.ctx.definedClass(name);
     return c === undefined ? undefined : this.staticOf(c, e.name);
   }
 
@@ -1604,7 +1645,9 @@ export class Expecting<C extends Context> {
     const declaring = this.ctx.view().arenas.classOf(found.declaring).type;
     if (found.field !== undefined) {
       this.visible(found.field, declaring, e.name, { start: e.start, end: e.end });
-      return { id: nextId(this.ctx.tables().ids), kind: "ident", name: `${this.typing().rec(declaring).name}.${e.name}`, start: e.start, end: e.end };
+      // A generic class's instances share its one const, named by the class.
+      const r = this.typing().rec(declaring);
+      return { id: nextId(this.ctx.tables().ids), kind: "ident", name: `${r.generic?.name ?? r.name}.${e.name}`, start: e.start, end: e.end };
     }
     if (found.getter === undefined) {
       const baseId = this.ctx.view().arenas.classOf(found.declaring).base;

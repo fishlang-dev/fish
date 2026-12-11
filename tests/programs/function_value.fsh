@@ -57,9 +57,18 @@ function main(): void {
   console.log(f(2), f("b"));
 }
 // case: function_value_throws
-// error: functions that throw used as values are not supported yet
+// expect: 0
+// expect: caught 3
 function t(n: i64): i64 throws i64 { if (n > 0) throw n; return 0; }
-function main(): void { const f = t; }
+function main(): void {
+  const f = t;
+  try {
+    console.log(f(0));
+    console.log(f(3));
+  } catch (e) {
+    console.log("caught", e);
+  }
+}
 // case: function_value_rest
 // error: functions with rest parameters used as values are not supported yet
 function s(...xs: i64[]): i64 { return 0; }

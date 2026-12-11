@@ -2,7 +2,7 @@ import { catalogued, CompileError } from "./diag.fsh";
 import type { ClassMember, Expr, Stmt, TypeMember } from "./parser.fsh";
 import { forEachChild, reborrowNode, Rewrites, walk, type AnyNode } from "./nodes.fsh";
 import { cloneClassMember, cloneExpr, cloneOneOf2, cloneTypeMember, rebuiltStmts } from "./rebuild.fsh";
-import { ASYNC_DISPOSE, DISPOSE, ITERATOR } from "./typing.fsh";
+import { ASYNC_DISPOSE, ASYNC_ITERATOR, DISPOSE, ITERATOR } from "./typing.fsh";
 import { unsupported } from "./unsupported.fsh";
 
 // Computed property names, `[key]`, whose key is known while compiling: an object or class has a
@@ -97,6 +97,9 @@ export function numberKey(e: Ref<Expr>): string | undefined {
 // Whether `key` is `Symbol.iterator`.
 export const isIteratorKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "iterator" && key.object.kind === "ident" && key.object.name === "Symbol";
 
+// Whether `key` is `Symbol.asyncIterator`.
+export const isAsyncIteratorKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "asyncIterator" && key.object.kind === "ident" && key.object.name === "Symbol";
+
 // Whether `key` is `Symbol.dispose`.
 export const isDisposeKey = (key: Ref<Expr>): boolean => key.kind === "member" && key.name === "dispose" && key.object.kind === "ident" && key.object.name === "Symbol";
 
@@ -185,14 +188,14 @@ function readLeaf(e: Ref<Expr>, consts: Ref<Map<string, Expr>>, enums: Ref<Map<s
 }
 
 // The names only a `Symbol` key gives a member, which a quoted or computed name can't take.
-const FIXED_NAMES = [ITERATOR, DISPOSE, ASYNC_DISPOSE];
+const FIXED_NAMES = [ITERATOR, ASYNC_ITERATOR, DISPOSE, ASYNC_DISPOSE];
 
 // Gives every class member and type member with a computed name the name its key gives. Their
 // layouts are settled before any body is checked, so a key there is a literal, a top-level const
 // holding one, a member of a top-level enum, or a template of those. A method keyed
-// `Symbol.iterator` is named `ITERATOR`, and a class's keyed `Symbol.dispose` or
-// `Symbol.asyncDispose` is named `DISPOSE` or `ASYNC_DISPOSE`; any other `Symbol` key is left for
-// the checker to refuse.
+// `Symbol.iterator` is named `ITERATOR`, one keyed `Symbol.asyncIterator` `ASYNC_ITERATOR`, and a
+// class's keyed `Symbol.dispose` or `Symbol.asyncDispose` is named `DISPOSE` or `ASYNC_DISPOSE`;
+// any other `Symbol` key is left for the checker to refuse.
 /** @throws {CompileError} */
 export function lowerKeys(program: Mut<Stmt[]>) {
   const leaf = topKeys(program);
@@ -209,7 +212,7 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
     if (n.of === "classMember") {
       const m = n.node;
       if (m.kind === "constructor" || m.kind === "staticBlock" || m.kind === "index") return;
-      const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
+      const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === ASYNC_ITERATOR ? ASYNC_ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
       if (quoted !== undefined) {
         failure = catalogued("E0120", "keys.quotedName", [quoted], m.start, m.end);
         return;
@@ -218,6 +221,10 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
       if (typeof key === "string") return;
       if (isIteratorKey(key) && m.kind === "method") {
         rewrites.replaceClassMember(m, { ...m, name: ITERATOR });
+        return;
+      }
+      if (isAsyncIteratorKey(key) && m.kind === "method") {
+        rewrites.replaceClassMember(m, { ...m, name: ASYNC_ITERATOR });
         return;
       }
       if (isDisposeKey(key) && m.kind === "method") {
@@ -248,7 +255,7 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
     if (n.of === "typeMember") {
       const m = n.node;
       if (m.kind === "property" || m.kind === "method" || m.kind === "get" || m.kind === "set") {
-        const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
+        const quoted = typeof m.name === "string" && m.name === ITERATOR ? ITERATOR : typeof m.name === "string" && m.name === ASYNC_ITERATOR ? ASYNC_ITERATOR : typeof m.name === "string" && m.name === DISPOSE ? DISPOSE : typeof m.name === "string" && m.name === ASYNC_DISPOSE ? ASYNC_DISPOSE : undefined;
         if (quoted !== undefined) {
           failure = catalogued("E0120", "keys.quotedName", [quoted], m.start, m.end);
           return;
@@ -257,6 +264,10 @@ export function lowerKeysWith(program: Mut<Stmt[]>, leaf: Ref<TopKeys>) {
         if (typeof key === "string") return;
         if (isIteratorKey(key) && m.kind === "method") {
           rewrites.replaceTypeMember({ id: m.id }, { ...m, name: ITERATOR });
+          return;
+        }
+        if (isAsyncIteratorKey(key) && m.kind === "method") {
+          rewrites.replaceTypeMember({ id: m.id }, { ...m, name: ASYNC_ITERATOR });
           return;
         }
         if (key.kind === "member" && key.object.kind === "ident" && key.object.name === "Symbol") return;

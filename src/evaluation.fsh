@@ -22,6 +22,7 @@ import { Invocation } from "./invocation.fsh";
 import { Glue } from "./glue.fsh";
 import { Constants } from "./constants.fsh";
 import { StdCalls } from "./stdcalls.fsh";
+import { STD_BASE } from "./std.fsh";
 
 // Expressions as values: the evaluator, object spreads and properties, stores and the
 // addresses of places.
@@ -285,7 +286,13 @@ export class Evaluation<H extends CodegenHost> {
         // A top-level const: a scalar or string baked where it is read, an aggregate read through
         // a pointer to its global.
         const read = this.host.callOf(e);
-        if (read !== undefined && this.host.bodyAt(read).name.startsWith("lazy ") && this.host.bodyAt(read).comptime === undefined) {
+        // A const comptime couldn't compute is read as a lazy one, its value lent as any name's is.
+        // Whether a const is made then or while building may change from one build to the next,
+        // so a function reading one is never taken from the last build; std's consts are fixed in
+        // the compiler, so how each is made can't change.
+        const constant = read !== undefined && this.host.bodyAt(read).comptime === "const";
+        if (constant && this.host.bodyAt(read!).start < STD_BASE) this.host.ranComptime.add(this.host.current);
+        if (read !== undefined && ((this.host.bodyAt(read).name.startsWith("lazy ") && this.host.bodyAt(read).comptime === undefined) || this.host.runtimeConsts.has(read))) {
           const at = this.host.lazyRead(read);
           const get18 = this.host.cur().types.get(e)!;
           if (this.host.isRef(get18)) return at;
@@ -293,11 +300,10 @@ export class Evaluation<H extends CodegenHost> {
           this.host.emit(`${v} = load ${this.host.llvm(get18)}, ptr ${at}`);
           return v;
         }
-        if (read !== undefined && this.host.bodyAt(read).comptime === "const") {
+        if (read !== undefined && constant) {
           const get17 = this.host.cur().types.get(e)!;
           if (this.host.isRef(get17)) return this.host.constantGlobal(read);
           try {
-            this.host.ranComptime.add(this.host.current);
             const baked = comptimeBody(this.host, read);
             const get7 = this.host.cur().types.get(e)!;
             return this.constants().bake(baked, get7);

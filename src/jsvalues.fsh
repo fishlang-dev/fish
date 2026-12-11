@@ -59,14 +59,34 @@ export class JsValues<H extends CodegenHost> {
     const map2 = this.host.bodyAt(target).params.map((p) => p.optional);
     const argv = this.jsArgv(e.args, map2, 0);
     const result = this.host.temp();
-    const line = `call ptr @fsh_rt_js_call(ptr ${fn}, ptr null, i64 ${e.args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
+    const thrown = this.jsThrows(e) ? this.host.alloca("ptr") : undefined;
+    const line = `call ptr @fsh_rt_js_${thrown !== undefined ? "try_" : ""}call(ptr ${fn}, ptr null, i64 ${e.args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: e.start, end: e.end })}${thrown !== undefined ? `, ptr ${thrown}` : ""})`;
     this.transfers().unwinding(line, result);
+    if (thrown !== undefined) this.jsRaised(e, result, thrown);
     const gives = this.host.cur().types.get(e) ?? (this.host.inst(target).returns === "void" ? undefined : this.host.inst(target).returns);
     if (gives === undefined) {
       this.host.emit(`call void @fsh_rt_js_release(ptr ${result})`);
       return undefined;
     }
     return this.fromJs(result, gives, `'${name.name}' from '${name.module}' gave`, { start: e.start, end: e.end });
+  }
+
+  // Whether a call into JS raises a JsError, as one given a callback that throws does.
+  jsThrows(at: Ref<Expr>): boolean {
+    const raise = this.host.cur().raises.get(at);
+    return raise !== undefined && raise.from === this.host.tables.typing.jsErrorType();
+  }
+
+  // A call given a callback that throws: what JS let out of it, given back at `thrown` when the
+  // call gave no result, is the JsError the call raises.
+  jsRaised(this: Mut<this>, at: Ref<Expr>, result: string, thrown: string): void {
+    const [failed, bad, ok] = [this.host.temp(), this.host.label(), this.host.label()];
+    this.host.emit(`${failed} = icmp eq ptr ${result}, null`);
+    this.host.emit(`br i1 ${failed}, label %${bad}, label %${ok}`);
+    this.host.startBlock(bad);
+    const error = this.host.jsError(thrown, this.host.cur().raises.get(at)!.from as ClassType);
+    this.host.raised(at, error);
+    this.host.startBlock(ok);
   }
 
   // `v.call(...)` or `v.invoke("m", ...)` on the JsValue box `handle`, which it only lends: each
@@ -110,24 +130,89 @@ export class JsValues<H extends CodegenHost> {
     return argv;
   }
 
+  // Whether a value holds a callback or a Promise, which JS keeps once it is given.
+  holdsKept(t: Type): boolean {
+    return this.host.tables.typing.holdsPart(t, (u) => this.host.isCallback(u) || this.host.isPromised(u));
+  }
+
+  // A value going to JS that holds a callback or a Promise, as a new JS value, or undefined for
+  // one holding neither. A callback is handed over to JS, which keeps it, as the stored callable
+  // it meets, and a future as the stored Promise, which a task awaits; the value is given owned,
+  // one read from a place moving out of it, and the rest of it is dropped once it is converted.
+  handedOver(this: Mut<this>, a: Ref<Expr>, empty: "undefined" | "null"): string | undefined {
+    const to = this.host.cur().coercions.get(a);
+    const type = this.host.cur().types.get(a)!;
+    if (to === undefined || this.holdsKept(to)) {
+      const held = to ?? type;
+      if (!this.holdsKept(held)) return undefined;
+      const v = this.transfers().owned(a);
+      const box = this.toJs(v, held, empty);
+      this.leftover(v, held);
+      return box;
+    }
+    // A Fish object meeting a JS object's shape is converted as its own type.
+    if (!this.holdsKept(type)) return undefined;
+    let v = this.host.known.get(a) ?? this.host.evaluate(a);
+    if (this.transfers().movesOut(a, a)) this.transfers().take(a);
+    else if (!this.host.fresh(a)) v = this.host.copied(v, type);
+    const box = this.toJs(v, type, empty, to);
+    this.leftover(v, type);
+    return box;
+  }
+
+  // Drops what a value given to JS owns but for its callbacks and Promises, which converting it
+  // handed over to JS.
+  leftover(this: Mut<this>, v: string, type: Type): void {
+    if (this.host.isCallback(type) || this.host.isPromised(type)) return;
+    if (!this.holdsKept(type)) {
+      this.host.dispose(v, type);
+      return;
+    }
+    const r = this.host.recOf(type)!;
+    if (r.kind === "param") this.leftover(v, r.concrete!);
+    else if (r.kind === "union") {
+      let b = new Conversions(this.host).branch(v, type as UnionType, "boolean");
+      for (let i: usize = 0; i < b.members.length; i++) {
+        const part = new Conversions(this.host).arm(b, i, v, type as UnionType);
+        this.leftover(part, b.members[i]!);
+        new Conversions(this.host).armDone(b, "boolean", "false");
+      }
+      new Conversions(this.host).joined(b, "boolean");
+    } else if (r.kind === "array") {
+      const [data, length] = [this.host.temp(), this.host.temp()];
+      this.host.emit(`${data} = extractvalue ${ARRAY} ${v}, 0`);
+      this.host.emit(`${length} = extractvalue ${ARRAY} ${v}, 1`);
+      this.arrays().elements(r.element, data, length, (cg, at, _i) => {
+        const part = cg.temp();
+        cg.emit(`${part} = load ${cg.llvm(r.element)}, ptr ${at}`);
+        new JsValues(cg).leftover(part, r.element);
+      });
+      this.host.emit(`call void @fsh_rt_free(ptr ${data})`);
+    } else if (r.kind === "fixed" || r.kind === "object") {
+      const parts = r.kind === "fixed" ? Array.from({ length: r.size }, () => r.element) : r.tuple === true ? this.host.tables.typing.elementsOf(type as ObjectType) : r.fields.map((f) => f.type);
+      let iAt: usize = 0;
+      for (const t of parts) {
+        const i = iAt;
+        iAt++;
+        const path = r.kind === "fixed" ? `${i}` : this.host.tables.typing.fieldPath(type as ObjectType, r.tuple === true ? String(i) : r.fields[i]!.name).join(", ");
+        const part = this.host.temp();
+        this.host.emit(`${part} = extractvalue ${this.host.llvm(type)} ${v}, ${path}`);
+        this.leftover(part, t);
+      }
+    } else this.host.dispose(v, type);
+  }
+
   // One argument going to JS as a new JS value; an empty one is undefined when it is `optional`.
   private jsArgBox(this: Mut<this>, a: Ref<Expr>, optional: boolean): string {
     this.host.jsSite = { start: a.start, end: a.end };
     const empty: "undefined" | "null" = optional ? "undefined" : "null";
-    const to = this.host.cur().coercions.get(a);
-    // A callback is handed over to JS, which keeps it, as the stored callable it meets, and a
-    // future as the stored Promise, which a task awaits; one read from a place moves out of it.
-    const held = to ?? this.host.cur().types.get(a)!;
-    if (this.host.isCallback(held) || this.host.isPromised(held)) {
-      const owned2 = this.transfers().owned(a);
-      return this.toJs(owned2, held, empty);
-    }
+    const handed = this.handedOver(a, empty);
+    if (handed !== undefined) return handed;
     const jsOperand2 = this.jsOperand(a);
     const get2 = this.host.cur().types.get(a)!;
     const get3 = this.host.cur().coercions.get(a);
     return this.toJs(jsOperand2, get2, empty, get3);
   }
-
   // A value going to JS, as its own type rather than one it meets, as JS takes any; one made
   // for the statement is dropped once it ends.
   jsOperand(this: Mut<this>, a: Ref<Expr>): string {
@@ -167,8 +252,10 @@ export class JsValues<H extends CodegenHost> {
     this.host.emit(`call void @fsh_rt_block_retain(ptr ${object})`);
     const argv = this.jsArgv(args, this.host.optionalAt(at), 0);
     const result = this.host.temp();
-    const line2 = `call ptr @fsh_rt_js_call(ptr ${fn}, ptr ${object}, i64 ${args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: at.start, end: at.end })})`;
+    const thrown = this.jsThrows(at) ? this.host.alloca("ptr") : undefined;
+    const line2 = `call ptr @fsh_rt_js_${thrown !== undefined ? "try_" : ""}call(ptr ${fn}, ptr ${object}, i64 ${args.length}, ptr ${argv}, ptr ${this.host.panicAt({ start: at.start, end: at.end })}${thrown !== undefined ? `, ptr ${thrown}` : ""})`;
     this.transfers().unwinding(line2, result);
+    if (thrown !== undefined) this.jsRaised(at, result, thrown);
     if (gives === undefined || gives === "void") {
       this.host.emit(`call void @fsh_rt_js_release(ptr ${result})`);
       return undefined;
@@ -296,6 +383,15 @@ export class JsValues<H extends CodegenHost> {
     this.transfers().unwinding(`call ${this.host.tables.typing.rec(fn).returns === "void" ? "void" : this.host.llvm(this.host.tables.typing.rec(fn).returns)} ${callee}(ptr %data${args.join("")})`, result);
     if (result === undefined) this.host.emit("ret ptr null");
     else {
+      // A callback that threw gave nothing to convert: JS throws its error instead.
+      const [raising, threw, gave] = [this.host.temp(), this.host.label(), this.host.label()];
+      this.host.emit(`${raising} = call i32 @fsh_rt_js_raising()`);
+      const raised = this.host.temp();
+      this.host.emit(`${raised} = icmp ne i32 ${raising}, 0`);
+      this.host.emit(`br i1 ${raised}, label %${threw}, label %${gave}`);
+      this.host.startBlock(threw);
+      this.host.emit("ret ptr null");
+      this.host.startBlock(gave);
       this.host.jsSite = { start: at.start, end: at.end };
       const box = this.toJs(result, this.host.tables.typing.rec(fn).returns, "null");
       this.host.dispose(result, this.host.tables.typing.rec(fn).returns);
@@ -310,6 +406,40 @@ export class JsValues<H extends CodegenHost> {
     this.host.takeUp(saved);
     this.host.jsSite = site;
     return name;
+  }
+
+  // A Fish callback's error as the JS value JS throws: an error class's instance as a JS Error of
+  // its name and message, a value with a JS form as that value, and anything else as an Error of
+  // its String(x). The error is left to its owner.
+  thrownToJs(this: Mut<this>, v: string, type: Type): string {
+    const r = this.host.recOf(type);
+    if (r?.kind === "param") return this.thrownToJs(v, r.concrete!);
+    if (r?.kind === "union" && !this.host.tables.typing.jsConverts(type)) {
+      const box = this.host.tables.typing.blockType("JsValue");
+      let b = new Conversions(this.host).branch(v, type as UnionType, box);
+      for (let i: usize = 0; i < b.members.length; i++) {
+        const part = new Conversions(this.host).arm(b, i, v, type as UnionType);
+        const made = this.thrownToJs(part, b.members[i]!);
+        new Conversions(this.host).armDone(b, box, made);
+      }
+      return new Conversions(this.host).joined(b, box);
+    }
+    const box = this.host.temp();
+    if (r?.kind === "class" && this.host.tables.typing.field(type as ClassType, "name")?.type === "string" && this.host.tables.typing.field(type as ClassType, "message")?.type === "string") {
+      const [name, message] = [this.host.temp(), this.host.temp()];
+      const namePath = this.host.tables.typing.fieldPath(type as ClassType, "name").join(", ");
+      const messagePath = this.host.tables.typing.fieldPath(type as ClassType, "message").join(", ");
+      this.host.emit(`${name} = extractvalue ${this.host.llvm(type)} ${v}, ${namePath}`);
+      this.host.emit(`${message} = extractvalue ${this.host.llvm(type)} ${v}, ${messagePath}`);
+      this.host.emit(`${box} = call ptr @fsh_rt_js_error(ptr ${name}, ptr ${message})`);
+      return box;
+    }
+    if (this.host.tables.typing.jsConverts(type)) return this.toJs(v, type, "null");
+    const text = this.host.jsText(v, type);
+    const named = this.host.text("Error");
+    this.host.emit(`${box} = call ptr @fsh_rt_js_error(ptr ${named}, ptr ${text})`);
+    this.host.dispose(text, "string");
+    return box;
   }
 
   // The shape an object is given as: a package's, or an object type, through an Option.

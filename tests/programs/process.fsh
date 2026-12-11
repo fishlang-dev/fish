@@ -335,6 +335,31 @@ function main() {
   const b = process.build;
   console.log(/^[0-9a-f]{64}$/.test(b.hash), /^([0-9a-f]{40})?$/.test(b.commit), b.time === null || b.time!.endsWith("Z"));
 }
+
+// case: process_hrtime
+// expect: true true
+// expect: true true
+// expect: true true
+function main() {
+  const start = process.hrtime();
+  console.log(start[0] >= 0, start[1] >= 0 && start[1] < 1000000000);
+  let total: i64 = 0;
+  for (let i = 0; i < 1000000; i++) total = total + i;
+  const [seconds, nanoseconds] = process.hrtime(start);
+  console.log(seconds >= 0 && total > 0, nanoseconds >= 0 && nanoseconds < 1000000000);
+  const a = process.hrtime.bigint();
+  const b = process.hrtime.bigint();
+  console.log(b >= a, a > 0n);
+}
+
+// case: process_hrtime_imported
+// expect: true
+import process from "node:process";
+function main() {
+  const before = process.hrtime.bigint();
+  const [s, ns] = process.hrtime();
+  console.log(BigInt(s) * 1000000000n + BigInt(ns) >= before);
+}
 // case: process_exit_code_set
 // Setting the code doesn't end the program; a normal end of main exits with it.
 // expect: unset

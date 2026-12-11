@@ -38,11 +38,18 @@ function main() {
   console.log(format("%s %j", 1, new Q()));
 }
 // case: util_format_function_refused
-// error: printing a function isn't supported yet
+// error: a function formatted with '%s' isn't printed as JavaScript prints it
 import { format } from "node:util";
 function main() {
   const f = (x: i64): i64 => x;
   console.log(format("%s", f));
+}
+// case: util_format_function
+// expect: f: [Function: f]
+import { format } from "node:util";
+function main() {
+  const f = (x: i64): i64 => x;
+  console.log(format("f: %O", f));
 }
 // case: util_format_not_a_value
 // error: rest parameter

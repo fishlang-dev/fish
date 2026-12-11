@@ -41,8 +41,11 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     const edited = this.host.cx.tables.rewrites.listIn(bodyId, owner, field);
     let list: Stmt[] = edited !== undefined ? edited.slice() : given.slice();
     this.host.separate(list);
-    this.host.awaitsApart(list);
+    this.host.pausesApart(list);
     this.host.hoist(list);
+    // Recorded now as well as at the end: a statement that fails leaves the pauses already moved
+    // out of it read by name, so a second check must find the list that declares those names.
+    if (list.length !== given.length || list.some((x, i) => x.id !== given[i as usize]!.id)) this.host.cx.tables.rewrites.replaceList(bodyId, owner, field, list.slice());
     const before = this.host.state.facts.length;
     const writes = this.host.state.written.length;
     const open = this.host.state.awaited.length;
@@ -332,7 +335,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         }
         if (s.expr.kind === "unary" && s.expr.op === "await") this.awaiting(s.expr);
         if (s.expr.kind === "match") this.host.st.pausable.addId(s.expr.id);
-        if (s.expr.kind === "assign" && s.expr.value.kind === "yield") {
+        if (s.expr.kind === "assign" && s.expr.value.kind === "yield" && this.host.cx.tables.rewrites.rewritten(s.expr.value) === undefined) {
           // The target is found after the generator resumes, so it must be one that can be.
           let root: Ref<Expr> = s.expr.target;
           while (root.kind === "member") root = objectOf(root);
@@ -384,7 +387,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         const peeked = this.host.cx.tables.rewrites.rewrittenDeclarator(first);
         const d: Ref<Declarator> = peeked !== undefined ? peeked : first;
         if (isUsing(s.keyword)) this.host.usingDeclared(s, d);
-        if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && instantiated(d.init)) {
+        if (d.init?.kind === "arrow" && d.target.kind === "ident" && s.keyword === "const" && (instantiated(d.init) || this.host.takesInterface(d.init.params))) {
           const fn = arrowFunction(this.host.cx.tables.ids, d.target.name, { ...d.init }, d);
           return this.host.lift(s, d.target.name, fn, false);
         }
@@ -423,6 +426,9 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         this.host.declare(d.target.name, annotated !== undefined && !describes ? annotated : widened, s.keyword === "let" || isUsing(s.keyword), false, { ...s }, s.keyword === "const" && s.declarations.length === 1 ? s.start : undefined, undefined);
         if (isUsing(s.keyword)) this.host.usingBound(s, d.target.name, d.init);
         const candidate = this.host.locals().get(s);
+        // `const` would keep a literal's or a regex's own type, and an integer a later use demands a
+        // narrower type of is retyped only in a `let`.
+        if (s.keyword === "let" && s.declarations.length === 1 && widened === type && annotated !== ANY_REGEX && !this.host.cx.demands.has(d)) this.host.cx.tables.constable.add(candidate!);
         if (s.keyword === "let" && annotated === undefined && type === "i64" && this.exprs().literalOnly(d.init, false)) this.host.cx.candidates.set(candidate!, cloneDeclarator(d));
         const number = s.keyword === "const" ? numberKey(d.init) : undefined;
         const numbered = this.host.locals().get(s);
@@ -450,9 +456,10 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         // is, so its calls choose among its signatures' functions as a top-level one's do.
         if (s.overloadNames !== undefined) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, true);
         if (s.signature === true) return this.host.liftSignature(s, { ...s, body: s.body.slice() });
-        // So is a generator, whose generator holds what it is lent for as long as it runs, and one
-        // taking a comptime parameter, made per value.
-        if ((instantiated(s) || s.generator) && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
+        // So is a generator, whose generator holds what it is lent for as long as it runs, one
+        // taking a comptime parameter, made per value, and one taking an interface, instantiated
+        // per concrete type.
+        if ((instantiated(s) || s.generator || this.host.takesInterface(s.params)) && !s.macro) return this.host.lift(s, s.name, { ...s, body: s.body.slice() }, false);
         if (s.typeParams.length > 0) throw unsupported("unsupported.genericNestedFunctions", s);
         if (s.macro) throw unsupported("unsupported.nestedMacros", s);
         const at = { start: s.start, end: s.end };
@@ -466,6 +473,7 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
         if (s.throws !== undefined) lowered.throws = cloneTypeNode(s.throws);
         const arrow: Expr = lowered;
         this.host.cx.tables.nestedFunctions.set(cloneExpr(arrow), s.name);
+        this.host.cx.tables.arrowNames.setId(arrowId, s.name);
         // The body is the arrow's now; the statement holds nothing else, or walks over it would find
         // the body twice, as an async function's frame did, taking the function's loops and awaits
         // for its own.
@@ -604,6 +612,16 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
           return this.host.statement(values);
         }
         if (s.await) {
+          if (referred === through && looped?.kind === "array" && this.promises(looped.element)) {
+            const lowered = this.awaitEach(s, clonePattern(d.target), left.keyword === "let");
+            return this.host.statement(lowered);
+          }
+          // A class with a `[Symbol.asyncIterator]` method is looped over through what it gives.
+          const asyncIterator = this.exprs().asyncIteratorCall(s.right, object);
+          if (asyncIterator !== undefined) {
+            const replaced = this.host.cx.tables.rewrites.replaceStmt(s, { ...s, right: asyncIterator });
+            return this.host.statement(replaced);
+          }
           this.host.awaitLoop(s, d.target.name, left.keyword === "let", through, object);
           return undefined;
         }
@@ -978,6 +996,46 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
     return undefined;
   }
 
+  // Whether an array's element is a stored `Promise<T>`, or the future one async function gives,
+  // as an array literal of its calls holds.
+  private promises(this: Mut<this>, element: Type): boolean {
+    const r = recOf(this.host.cx.tables.typing, element);
+    if (r?.kind === "future" || r?.kind === "handle") return true;
+    return r?.kind === "dyn" && this.host.cx.tables.typing.promiseElement(r.of) !== undefined;
+  }
+
+  // `for await (const x of promises)` over an owned array awaits each element in order, as
+  // `for (let % promises = promises; % promises.length > 0;) { const % promise = % promises.shift()!;
+  // const x = await % promise; ... }` does. Awaiting takes each promise, so the loop takes the array.
+  // ponytail: shift() makes the loop quadratic in the array's length; pop a reversed copy if long arrays matter.
+  private awaitEach(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, target: Pattern, mutable: boolean): Stmt {
+    const at = { start: s.right.start, end: s.right.end };
+    const length: Expr = { id: this.nodeId(), kind: "member", object: this.ident("% promises", at), name: "length", optional: false, ...at };
+    const test: Expr = { id: this.nodeId(), kind: "binary", op: ">", left: length, right: { id: this.nodeId(), kind: "int", value: 0n, ...at }, ...at };
+    const shift: Expr = { id: this.nodeId(), kind: "member", object: this.ident("% promises", at), name: "shift", optional: false, ...at };
+    const next: Expr = { id: this.nodeId(), kind: "nonNull", expr: { id: this.nodeId(), kind: "call", callee: shift, typeArgs: [], args: [], optional: false, ...at }, ...at };
+    const awaited: Expr = { id: this.nodeId(), kind: "unary", op: "await", operand: this.ident("% promise", at), ...at };
+    const each: Pattern = { id: this.nodeId(), kind: "ident", name: "% promise", ...at };
+    let body: Stmt[] = [this.binding("const", each, next, at), this.binding(mutable ? "let" : "const", target, awaited, at)];
+    for (const b of s.body) body.push(cloneStmt(b));
+    const all: Pattern = { id: this.nodeId(), kind: "ident", name: "% promises", ...at };
+    const init = this.binding("let", all, cloneExpr(s.right), at);
+    return this.host.cx.tables.rewrites.replaceStmt(s, { id: 0, kind: "for", init, test, update: undefined, body, start: s.start, end: s.end });
+  }
+
+  private nodeId(this: Mut<this>): usize {
+    return nextId(this.host.cx.tables.ids);
+  }
+
+  private ident(this: Mut<this>, name: string, at: Ref<Span>): Expr {
+    return { id: this.nodeId(), kind: "ident", name, start: at.start, end: at.end };
+  }
+
+  private binding(this: Mut<this>, keyword: "let" | "const", target: Pattern, init: Expr, at: Ref<Span>): Stmt {
+    const { start, end } = at;
+    return { id: this.nodeId(), kind: "let", keyword, declarations: [{ id: this.nodeId(), target, type: undefined, init, start, end }], start, end };
+  }
+
   // `for await`: an async generator gives each value it yields, as a generator's loop does, and
   // a Channel each value it receives until it is closed and drained.
   /** @throws {CompileError} */
@@ -1007,7 +1065,6 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
   /** @throws {CompileError} */
   yielding(this: Mut<this>, e: Ref<Extract<Expr, { kind: "yield" }>>): Type {
     if ((this.host.state.generatorType === undefined)) throw catalogued("E0606", "expr.yieldOutsideGenerator", [], e.start, e.end);
-    if (this.host.st.yieldable.has(e) && this.host.f().async === true) throw unsupported("unsupported.valuesSentIntoAsyncGeneratorNext", e);
     if (this.host.st.yieldable.has(e) && this.host.state.sends === undefined) {
       const sofar = this.host.state.yielded;
       throw catalogued("E0606", "control.yieldSentType", [(sofar !== undefined) ? this.host.cx.tables.typing.show(sofar) : "T"], e.start, e.end);

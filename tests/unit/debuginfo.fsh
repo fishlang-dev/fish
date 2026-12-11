@@ -3,6 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { LLDB_RULES } from "../../src/debuginfo.fsh";
 import { fishc, fishcPath, ran, removed, same, scratch, text, type Ran } from "./support.fsh";
 
 function program(): string {
@@ -283,5 +284,74 @@ test("a release -g build keeps its debug info in a file of its own", () => {
     assert(false, e.message);
   }
   same(text(spawnSync(join(dir, "prog"), []).stdout), "3\n", "the split build's output");
+  removed(root);
+}, { timeout: 120_000 });
+
+function valuesProgram(): string {
+  // A string constant without a type has its literal's type, whose value is known while compiling
+  // and so takes no storage; the annotation keeps each in a slot a debugger can read.
+  return `function main() {
+  const greeting: string = "hello, debugger";
+  const short: string = "hi";
+  const xs: i64[] = [1, 2, 3];
+  const some: i64 | null = 5;
+  const none: string | null = null;
+  console.log(greeting, short, xs.length, some, none);
+}
+`;
+}
+
+test("-g describes a string, an array and a union by the parts lldb's display rules recognize", () => {
+  const root = scratch("fish-debuginfo-");
+  const ir = emitted(place(root, "shapes", [["main.fsh", valuesProgram()]]), ["-g"]);
+  assert(/!DILocalVariable\(name: "greeting", [^\n]*name: "string", size: 64, [^\n]*name: "\(text\)"/.test(ir), "no (text) part for greeting");
+  assert(/!DILocalVariable\(name: "xs", [^\n]*name: "\(buffer\)", baseType: !DIDerivedType\(tag: DW_TAG_pointer_type, [^\n]*name: "\(length\)"[^\n]*name: "\(capacity\)"/.test(ir), "no array parts for xs");
+  assert(/!DILocalVariable\(name: "some", [^\n]*name: "\(tag\)"[^\n]*name: "\(payload\)", baseType: !DICompositeType\(tag: DW_TAG_union_type, /.test(ir), "no union parts for some");
+  removed(root);
+}, { timeout: 120_000 });
+
+test("lldb shows strings, arrays and Options as values through the display rules", () => {
+  if (Bun.which("lldb") === null) {
+    skip("no lldb on PATH");
+  }
+  const root = scratch("fish-debuginfo-");
+  const file = place(root, "rules", [["main.fsh", valuesProgram()]]);
+  const dir = join(root, "rules");
+  assert(fishc(dir, ["build", file, "-g", "-o", "prog"]).code === 0, "the build failed");
+  const rules = join(dir, "fish_lldb.py");
+  try {
+    writeFileSync(rules, LLDB_RULES);
+  } catch (e) {
+    assert(false, e.message);
+  }
+  const session = spawnSync("lldb", ["-b", "-o", `command script import ${rules}`, "-o", "b main.fsh:7", "-o", "run", "-o", "frame variable", "-o", "kill", "prog"], { cwd: dir });
+  const out = text(session.stdout);
+  assert(out.includes('(string) greeting = "hello, debugger"'), `lldb said:\n${out}`);
+  assert(out.includes('(string) short = "hi"'), `lldb said:\n${out}`);
+  assert(/\(i64\[\]\) xs = length=3 \{\s*\[0\] = 1\s*\[1\] = 2\s*\[2\] = 3\s*\}/.test(out), `lldb said:\n${out}`);
+  assert(/\) some = 5\b/.test(out), `lldb said:\n${out}`);
+  assert(/\) none = null\b/.test(out), `lldb said:\n${out}`);
+  removed(root);
+}, { timeout: 120_000 });
+
+test("fishc debug opens lldb on a -g build with the display rules loaded", () => {
+  if (Bun.which("lldb") === null) {
+    skip("no lldb on PATH");
+  }
+  const root = scratch("fish-debuginfo-");
+  const file = place(root, "debug", [["main.fsh", valuesProgram()]]);
+  // Reading commands from a pipe, lldb runs the program without waiting for it to stop, and the
+  // program takes the rest of the input; synchronous mode waits at the breakpoint, as a terminal does.
+  const run = fishc(join(root, "debug"), ["debug", file], "script lldb.debugger.SetAsync(False)\nb main.fsh:7\nrun\nframe variable greeting xs\nkill\nquit\n");
+  assert(run.out.includes('(string) greeting = "hello, debugger"'), `lldb said:\n${run.out}${run.err}`);
+  assert(run.out.includes("xs = length=3"), `lldb said:\n${run.out}${run.err}`);
+  removed(root);
+}, { timeout: 120_000 });
+
+test("fishc debug takes no output path", () => {
+  const root = scratch("fish-debuginfo-");
+  const file = place(root, "usage", [["main.fsh", valuesProgram()]]);
+  const run = fishc(join(root, "usage"), ["debug", file, "-o", "prog"]);
+  assert(run.code === 2 && run.err.startsWith("usage: fishc debug"), `fishc debug -o said: ${run.err}`);
   removed(root);
 }, { timeout: 120_000 });

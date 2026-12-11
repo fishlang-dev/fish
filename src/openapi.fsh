@@ -2,7 +2,7 @@
 // says its types has its body and what it answers with described as the JSON those types read
 // and write; one that doesn't is listed with a response nothing describes. The document is built
 // as compact JSON text, its members in a fixed order, so the same program gives the same text.
-import { basename, dirname, resolve } from "node:path";
+import { basename, dirname, relative, resolve } from "node:path";
 import type { LocalId } from "./arenas.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { findManifest } from "./manifest.fsh";
@@ -402,6 +402,17 @@ export function infoOf(file: string): { title: string; version: string } {
     } catch (_e) {}
   }
   return { title: basename(file), version: "0.0.0" };
+}
+
+// Where a dev build of the program at `file` writes a test for a request whose handler panicked
+// under serve: its package's root, then on a line of its own the entry's path from there, which
+// the test imports `app` from. Empty when the entry, `src`, exports no `app`.
+export function panicTestsPlace(file: string, src: string): string {
+  if (!/export\s+(async\s+)?(function\s+app\s*[(<]|const\s+app\b)/.test(src)) return "";
+  const entry = resolve(file);
+  const manifest = findManifest(dirname(entry));
+  const root = manifest !== undefined ? dirname(manifest!) : dirname(entry);
+  return root + "\n" + relative(root, entry).replaceAll("\\", "/");
 }
 
 // The document of the routes `tables` holds, as compact JSON, and the routes it leaves out: its

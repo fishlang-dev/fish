@@ -763,6 +763,13 @@ double fsh_rt_performance_now(void) {
   return (double)(t.tv_sec - fsh_started.tv_sec) * 1e3 + (double)(t.tv_nsec - fsh_started.tv_nsec) / 1e6;
 }
 
+// process.hrtime(): nanoseconds from the same clock, counted from an arbitrary point, as Node's are.
+int64_t fsh_rt_hrtime(void) {
+  fsh_sim_init();
+  if (FSH_VIRTUAL) return fsh_sim_now_ns;
+  return fsh_mono_ns();
+}
+
 #if !defined(_WIN32) && !defined(__wasi__)
 #include <sys/resource.h>
 #endif

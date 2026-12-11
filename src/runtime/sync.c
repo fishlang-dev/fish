@@ -761,6 +761,17 @@ fsh_channel *fsh_rt_channel_new(int64_t capacity, int64_t size, void (*drop)(voi
   return c;
 }
 
+// A channel's 'length' (0), 'capacity' (1) or 'isClosed' (2). The length is a snapshot: other
+// tasks may send or receive before the caller uses it. An unbounded channel's capacity is 0, as it
+// was made with; its ring's size is the runtime's business.
+int64_t fsh_rt_channel_inspect(fsh_channel *c, int32_t what) {
+  if (what == 1) return c->unbounded ? 0 : c->capacity;
+  pthread_mutex_lock(&c->lock);
+  int64_t got = what == 0 ? c->length : c->closed;
+  pthread_mutex_unlock(&c->lock);
+  return got;
+}
+
 // Whether the ring has room for one more value, doubling an unbounded channel's when it is full,
 // its values moved to the front in order. Called under the channel's lock.
 static int fsh_channel_room(fsh_channel *c) {
