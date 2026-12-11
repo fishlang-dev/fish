@@ -15,9 +15,9 @@ type __WeakEntry<V> = { id: u64; value: V };
 
 // A weak collection's entries, in a dense array with each one's place kept by its key's identity;
 // one removed takes the last one's place. Kept in an Rc, which the hooks of its keys reach
-// through a Weak, and named by that Rc's identity, `self`.
+// through a Weak, and named by that Rc's identity.
 class __WeakTable<V> {
-  self: u64 = 0;
+  identity: u64 = 0;
   places: Map<u64, usize> = new Map<u64, usize>();
   entries: __WeakEntry<V>[] = [];
 
@@ -47,7 +47,7 @@ class __WeakTable<V> {
 
   // A table let go stops watching its keys; its values are dropped after this.
   [Symbol.dispose]() {
-    for (const e of this.entries) __weakUnwatch(e.id, this.self);
+    for (const e of this.entries) __weakUnwatch(e.id, this.identity);
   }
 }
 
@@ -118,9 +118,9 @@ function __weakUnwatch(key: u64, table: u64): void {
 
 function __weakTable<V>(): Rc<__WeakTable<V>> {
   const table = new Rc(new __WeakTable<V>());
-  const self = __rcIdentity(table);
+  const identity = __rcIdentity(table);
   table.update((t) => {
-    t.self = self;
+    t.identity = identity;
   });
   return table;
 }
