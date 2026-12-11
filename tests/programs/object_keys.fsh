@@ -152,10 +152,10 @@ function main() {
   console.log(Object.values(e));
 }
 // case: object_keys_other_static
-// error: 'Object' has no 'assign' yet; it has 'keys', 'values', 'entries', 'is', 'hasOwn' and 'groupBy'
+// error: 'Object' has no 'seal' yet; it has 'keys', 'values', 'entries', 'assign', 'is', 'hasOwn' and 'groupBy'
 function main() {
   const o = { a: 1 };
-  console.log(Object.assign(o));
+  console.log(Object.seal(o));
 }
 // case: object_keys_optional_call
 // error: 'Object' is always there, so 'Object.keys' is called without '?.'

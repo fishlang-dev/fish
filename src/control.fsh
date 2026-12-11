@@ -2675,6 +2675,21 @@ export class Control<X extends CheckerHost, H extends BodyHost<X>> {
       });
   }
 
+  // The assignments `Object.assign(this, ...)` lowers to, put in the statement's place, or
+  // undefined for another statement.
+  /** @throws {CompileError} */
+  thisAssigns(this: Mut<this>, s: Ref<Stmt>): Stmt[] | undefined {
+    if (s.kind !== "expr" || s.expr.kind !== "call") return undefined;
+    if (s.expr.args.length === 0 || s.expr.args[0]!.kind !== "this")
+      return undefined;
+    if (!this.exprs().builtins().objectAssignCall(s.expr)) return undefined;
+    const lowered = this.exprs().builtins().objectAssign(s.expr);
+    const block = this.host.cx.tables.rewrites.replaceStmt(s, lowered);
+    return block.kind === "block"
+      ? block.body.map((x) => cloneStmt(x))
+      : undefined;
+  }
+
   /** @throws {CompileError} */
   fieldAssignment(
     this: Mut<this>,

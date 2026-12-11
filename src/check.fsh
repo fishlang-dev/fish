@@ -7800,6 +7800,15 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
   // call are tracked.
   /** @throws {CompileError} */
   topStatement(this: Mut<this>, s: Ref<Stmt>): Facts | undefined {
+    // `Object.assign(this, { ... })` sets fields as its assignments, one at a time, would.
+    if (this.state.unset.size > 0) {
+      const writes = this.control().thisAssigns(s);
+      if (writes !== undefined) {
+        let after: Facts | undefined = undefined;
+        for (const inner of writes!) after = this.topStatement(inner);
+        return after;
+      }
+    }
     const assigned =
       this.state.unset.size > 0 ? this.fieldAssignment(s) : undefined;
     this.state.exempt = assigned?.object.id;

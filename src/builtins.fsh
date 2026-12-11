@@ -713,6 +713,7 @@ export class Builtins<C extends Context> {
           ? this.assignLiteral(source)
           : cloneExpr(source);
       let props: PatternProp[] = [];
+      const plain = target.kind === "this" && source.kind === "object";
       const keys = this.assignedKeys(source);
       for (const key of keys.names) {
         const f = into.fields.find((x) => x.name === key);
@@ -743,6 +744,7 @@ export class Builtins<C extends Context> {
             source.start,
             source.end,
           );
+        if (plain) continue;
         const write: Expr = {
           id: nextId(this.ctx.tables().ids),
           kind: "member",
@@ -764,6 +766,40 @@ export class Builtins<C extends Context> {
           value: place,
           ...at,
         });
+      }
+      // A literal's parts are each read once, in order, so on `this` they are written as
+      // assignments, which a constructor counts as setting its fields.
+      if (plain && value.kind === "object") {
+        for (const part of value.props) {
+          if (part.kind !== "property" || typeof part.key !== "string")
+            continue;
+          const write: Expr = {
+            id: nextId(this.ctx.tables().ids),
+            kind: "member",
+            object: this.spannedCopy(target),
+            name: part.key,
+            optional: false,
+            start: target.start,
+            end: target.end,
+          };
+          const set: Expr = {
+            id: nextId(this.ctx.tables().ids),
+            kind: "assign",
+            op: "=",
+            target: write,
+            value: cloneExpr(part.value),
+            start: part.start,
+            end: part.end,
+          };
+          body.push({
+            id: nextId(this.ctx.tables().ids),
+            kind: "expr",
+            expr: set,
+            start: part.start,
+            end: part.end,
+          });
+        }
+        continue;
       }
       const pattern: Pattern = {
         id: nextId(this.ctx.tables().ids),
