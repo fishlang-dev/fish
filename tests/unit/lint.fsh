@@ -160,6 +160,20 @@ test("a broken manifest is reported once, and its package's files are skipped", 
   done(top);
 });
 
+test("[lint] turns a rule off in its package, and one at \"warn\" is reported without failing the lint", () => {
+  const top = fresh();
+  const src = 'function f() {\n  delete o.k;\n  return arguments[0];\n}\n';
+  const pkg = dir(top, "levels", [["fish.toml", `${compat()}[lint]\nR3 = "off"\nR5 = "warn"\n`], ["src/main.fsh", src]]);
+  const warned = [`src/main.fsh:3:10: reject R5 (warning): ${reject("R5")}`, " 3 |   return arguments[0];", "   |          ^^^^^^^^^", "1 to change in 1 file", ""].join("\n");
+  ran(lint(pkg, []), 0, warned, "", "lint with R3 off and R5 at warn");
+  const json = lint(pkg, ["--json"]);
+  assert(json.code === 0 && json.out.includes('"level": "warn"') && !json.out.includes('"rule": "R3"'), `--json: exit code ${json.code}, stdout ${json.out}`);
+  const raised = dir(top, "raised", [["fish.toml", `${compat()}[lint]\nR5 = "error"\n`], ["src/main.fsh", src]]);
+  const run = lint(raised, []);
+  assert(run.code === 1 && run.out.includes("reject R3: ") && run.out.includes("reject R5: "), `R5 at error: exit code ${run.code}, stdout ${run.out}`);
+  done(top);
+});
+
 function ported(): string {
   return `var total = 0;
 const name = "a";

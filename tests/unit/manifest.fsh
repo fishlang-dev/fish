@@ -140,9 +140,19 @@ test("a manifest missing what it needs, or holding what it doesn't have, is refu
   is(refused(`[package]\nnmae = "a"\n`), "fish.toml:2:1: error[E0905]: [package] has no key 'nmae'; it has name, version, entry, lib, edition, capabilities, include, exclude, unstable, toolchain", "a misspelled key");
   is(refused(`[package]\nname = "a"\nversion = "1.0.0"\nedition = "ts"\n`), `fish.toml:4:11: error[E0905]: 'ts' isn't an edition; it is "native", the default, "rc" for reference-counted objects, or "ts-compat" for TypeScript not yet migrated`, "an unknown edition");
   is(refused(`name = "a"\n`), "fish.toml:1:1: error[E0905]: 'name' belongs in a table, such as [package]", "a key outside a table");
-  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]", "an unknown table");
+  is(refused(`[package]\nname = "a"\nversion = "1.0.0"\n[dev]\n`), "fish.toml:4:1: error[E0905]: a manifest has no table [dev]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]", "an unknown table");
   is(refused(`[package]\nname = "a"\nname = "b"\n`), "fish.toml:3:1: error[E0904]: 'name' is given twice", "a key twice");
   is(refused(`[package]\nname = "a"\n[package]\n`), "fish.toml:3:1: error[E0904]: the table [package] is given twice", "a table twice");
+});
+
+test("[lint] gives each rule it names a level, and refuses a key that isn't a rule or a level that isn't one", () => {
+  const base = `[package]\nname = "a"\nversion = "1.0.0"\n`;
+  const m = manifest(`${base}[lint]\nR3 = "off"\nA1 = "warn"\nO1 = "error"\n`);
+  is((m.lint ?? []).map((l) => `${l.rule}=${l.level}`).join(" "), "R3=off A1=warn O1=error", "the levels");
+  assert(manifest(base).lint === undefined, "a manifest without [lint] gives no levels");
+  has(refused(`${base}[lint]\nZ9 = "off"\n`), "fish.toml:5:1: error[E0905]: 'Z9' isn't a lint rule; [lint] gives levels to the rules A1, ", "an unknown rule");
+  is(refused(`${base}[lint]\nR3 = "deny"\n`), `fish.toml:5:6: error[E0905]: a lint rule's level is "off", "warn" or "error"; write it as in 'R3 = "warn"'`, "an unknown level");
+  has(refused(`${base}[lint]\nR3 = false\n`), `a lint rule's level is "off"`, "a boolean level");
 });
 
 test("[profile.dev] and [profile.release] set a build's optimization level, debug info, overflow checks and panic strategy", () => {
@@ -196,7 +206,7 @@ test("TOML a manifest doesn't use is refused where it starts", () => {
   is(refused(`[package]\nname = { a.b = 1 }\n`), `fish.toml:2:8: error[E0905]: 'name' is a string, as in name = "..."`, "an inline table with a dotted key");
   is(refused(`[package]\nname = 01\n`), "fish.toml:2:8: error[E0904]: '01' isn't a TOML value; a string goes in quotes", "a leading zero");
   has(refused(`[package.x]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package.x]", "a dotted table other than a dependency's");
-  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [jsx], [i18n], [paths], [workspace] and [workspace.dependencies]", "an array of packages");
+  is(refused(`[[package]]\n`), "fish.toml:1:1: error[E0905]: a manifest has no table [package]; it has [package], [dependencies], [rust-dependencies], [registry], [comptime], [sql], [fmt], [lint], [jsx], [i18n], [frontend], [paths], [profile.dev], [profile.release], [workspace] and [workspace.dependencies]", "an array of packages");
   is(refused(`[package]\nname = "a\n`), "fish.toml:2:8: error[E0904]: this string isn't closed on its line", "an open string");
   is(refused(`[package]\nname = "a" b\n`), "fish.toml:2:12: error[E0904]: expected the end of the line here", "trailing text");
   is(refused(`[package]\nname "a"\n`), "fish.toml:2:6: error[E0904]: expected '=' after the key", "no '='");
