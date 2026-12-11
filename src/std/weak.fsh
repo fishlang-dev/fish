@@ -1,88 +1,201 @@
 // WeakMap and WeakSet, written over their keys' Rc as `WeakMap<Rc<K>, V>` and `WeakSet<Rc<K>>`
-// and declared over what the Rc holds, so a key can be downgraded. An entry is found by its key's
-// identity and holds a Weak to it, which keeps the block, and so the identity, from being reused.
-// Once the key's last Rc is gone nothing can reach its entry, and `set` and `add` sweep such
-// entries out, dropping their values, each time the collection has doubled since the last sweep.
+// and declared over what the Rc holds. An entry is found by its key's identity, and leaves, its
+// value dropped, the moment the key's last strong Rc goes: the runtime runs `__weakGone` from its
+// Rc release for every key a weak collection watches. The entry leaves before the key's block is
+// freed, so the identity it is kept by can't be reused while it is there.
+
+declare function fsh_rt_rc_watch(block: u64, gone: (block: u64) => void): void;
 
 // An Rc's identity: the address of the block its handle points at.
 function __rcIdentity<K>(r: Ref<Rc<K>>): u64 {
   return unsafe { (ptrOf(r) as Ptr<u64>).read() };
 }
 
-// The size a weak collection sweeps at next: twice what the last sweep kept, and at least 8.
-function __weakSweepAt(kept: usize): usize {
-  return kept * 2 > 8 ? kept * 2 : 8;
+type __WeakEntry<V> = { id: u64; value: V };
+
+// A weak collection's entries, in a dense array with each one's place kept by its key's identity;
+// one removed takes the last one's place. Kept in an Rc, which the hooks of its keys reach
+// through a Weak, and named by that Rc's identity, `self`.
+class __WeakTable<V> {
+  self: u64 = 0;
+  places: Map<u64, usize> = new Map<u64, usize>();
+  entries: __WeakEntry<V>[] = [];
+
+  // The key's entry taken out, for its caller to drop once the table is let go.
+  take(this: Mut<this>, id: u64): __WeakEntry<V> | undefined {
+    const at = this.places.get(id);
+    if (at === undefined) return undefined;
+    this.places.delete(id);
+    const last = this.entries.pop()!;
+    if (at === this.entries.length) return last;
+    this.places.set(last.id, at);
+    let out = this.entries.splice(at as i64, 1, last);
+    return out.pop();
+  }
+
+  // The value put under the key, giving back the entry it replaces, or undefined for a new key.
+  put(this: Mut<this>, id: u64, value: V): __WeakEntry<V> | undefined {
+    const at = this.places.get(id);
+    if (at !== undefined) {
+      let out = this.entries.splice(at as i64, 1, { id, value });
+      return out.pop();
+    }
+    this.places.set(id, this.entries.length);
+    this.entries.push({ id, value });
+    return undefined;
+  }
+
+  // A table let go stops watching its keys; its values are dropped after this.
+  [Symbol.dispose]() {
+    for (const e of this.entries) __weakUnwatch(e.id, this.self);
+  }
 }
 
-type __WeakEntry<K, V> = { id: u64; key: Weak<K>; value: V };
+// What a weak collection does as a key it holds loses its last strong Rc.
+interface __WeakHook {
+  gone(key: u64): void;
+}
 
-// Entries in a dense array, each one's place kept by its key's identity; one removed takes the
-// last one's place.
+// A Dyn of this holds a Weak, which the checker lets std's registry keep: a hook is made, run and
+// dropped only on the thread its table and keys belong to.
+class __WeakTableHook<V> {
+  table: Weak<__WeakTable<V>>;
+  constructor(table: Weak<__WeakTable<V>>) {
+    this.table = table;
+  }
+  gone(key: u64): void {
+    __weakTake(this.table, key);
+  }
+}
+
+// The key's entry taken out of the table inside its update and dropped after it, since dropping
+// its value can let another of the table's keys go.
+function __weakTake<V>(table: Ref<Weak<__WeakTable<V>>>, key: u64): void {
+  const t = table.upgrade();
+  if (t === null) return;
+  const _taken = t.update((held): __WeakEntry<V> | undefined => held.take(key));
+}
+
+type __WeakWatch = { table: u64; hook: Dyn<__WeakHook> };
+
+// The watchers of each watched key by its identity. An Rc stays on one thread, so a key's
+// watchers are added and run there; the lock only guards the map, and is never held while a hook
+// runs, as a value a hook drops can let another watched key go.
+const __weakWatchers = lazy(() => new Lock<Map<u64, __WeakWatch[]>>(new Map<u64, __WeakWatch[]>()));
+
+// Run by the runtime as a watched key's last strong Rc goes, before its value is dropped.
+function __weakGone(key: u64): void {
+  const watchers = __weakWatchers.update((m): __WeakWatch[] => {
+    const found = m.get(key);
+    m.delete(key);
+    if (found === undefined) return [];
+    return found;
+  });
+  for (const w of watchers) w.hook.gone(key);
+}
+
+function __weakWatch<V>(key: u64, table: Ref<Rc<__WeakTable<V>>>): void {
+  const watch: __WeakWatch = { table: __rcIdentity(table), hook: new __WeakTableHook<V>(table.downgrade()) };
+  __weakWatchers.update((m) => {
+    const found = m.get(key);
+    let all: __WeakWatch[] = [];
+    if (found !== undefined) all = found;
+    all.push(watch);
+    m.set(key, all);
+  });
+  unsafe { fsh_rt_rc_watch(key, __weakGone) };
+}
+
+function __weakUnwatch(key: u64, table: u64): void {
+  __weakWatchers.update((m) => {
+    const found = m.get(key);
+    if (found === undefined) return;
+    const kept = found.filter((w) => w.table !== table);
+    if (kept.length === 0) m.delete(key);
+    else m.set(key, kept);
+  });
+}
+
+function __weakTable<V>(): Rc<__WeakTable<V>> {
+  const table = new Rc(new __WeakTable<V>());
+  const self = __rcIdentity(table);
+  table.update((t) => {
+    t.self = self;
+  });
+  return table;
+}
+
+// A value put under a key: a new key starts being watched, and a value replaced is dropped after
+// the table's update.
+function __weakPut<V>(table: Ref<Rc<__WeakTable<V>>>, id: u64, value: V): void {
+  const replaced = table.update((t): __WeakEntry<V> | undefined => t.put(id, value));
+  if (replaced === undefined) __weakWatch(id, table);
+}
+
+function __weakDelete<V>(table: Ref<Rc<__WeakTable<V>>>, id: u64): boolean {
+  const taken = table.update((t): __WeakEntry<V> | undefined => t.take(id));
+  if (taken === undefined) return false;
+  __weakUnwatch(id, __rcIdentity(table));
+  return true;
+}
+
+// The entries of a table, copied into a new one watching the same keys.
+function __weakCopy<V>(table: Ref<Rc<__WeakTable<V>>>): Rc<__WeakTable<V>> {
+  const out = __weakTable<V>();
+  let entries = table.read((t): __WeakEntry<V>[] => t.entries.clone());
+  while (entries.length > 0) {
+    const e = entries.pop()!;
+    __weakPut(out, e.id, e.value);
+  }
+  return out;
+}
+
 class WeakMap<K, V> {
-  #places: Map<u64, usize> = new Map<u64, usize>();
-  #entries: __WeakEntry<K, V>[] = [];
-  #sweepAt: usize = 8;
+  #table: Rc<__WeakTable<V>> = __weakTable<V>();
 
-  get(key: Ref<Rc<K>>): Ref<V> | undefined {
-    const at = this.#places.get(__rcIdentity(key));
-    if (at === undefined) return undefined;
-    const entry: Ref<__WeakEntry<K, V>> = this.#entries[at];
-    return entry.value;
+  // A copy of the key's value, as Map's `get` gives.
+  get(key: Ref<Rc<K>>): V | undefined {
+    const id = __rcIdentity(key);
+    return this.#table.read((t): V | undefined => {
+      const at = t.places.get(id);
+      if (at === undefined) return undefined;
+      return t.entries[at].value.clone();
+    });
   }
   has(key: Ref<Rc<K>>): boolean {
-    return this.#places.has(__rcIdentity(key));
+    const id = __rcIdentity(key);
+    return this.#table.read((t) => t.places.has(id));
   }
   set(this: Mut<this>, key: Ref<Rc<K>>, value: V): void {
-    const id = __rcIdentity(key);
-    const at = this.#places.get(id);
-    if (at !== undefined) {
-      this.#entries[at].value = value;
-      return;
-    }
-    if (this.#entries.length >= this.#sweepAt) this.#sweep();
-    this.#places.set(id, this.#entries.length);
-    this.#entries.push({ id, key: key.downgrade(), value });
+    __weakPut(this.#table, __rcIdentity(key), value);
   }
   delete(this: Mut<this>, key: Ref<Rc<K>>): boolean {
-    const at = this.#places.get(__rcIdentity(key));
-    if (at === undefined) return false;
-    this.#remove(at);
-    return true;
+    return __weakDelete(this.#table, __rcIdentity(key));
   }
-  #remove(this: Mut<this>, at: usize): void {
-    this.#places.delete(this.#entries[at].id);
-    const last = this.#entries.pop()!;
-    if (at === this.#entries.length) return;
-    this.#places.set(last.id, at);
-    this.#entries[at] = last;
-  }
-  // From the end, so an entry moved into a removed one's place was looked at already.
-  #sweep(this: Mut<this>): void {
-    for (let i = this.#entries.length; i > 0; i--) if (this.#entries[i - 1].key.upgrade() === null) this.#remove(i - 1);
-    this.#sweepAt = __weakSweepAt(this.#entries.length);
+  // A copy holds entries of its own rather than sharing the table.
+  clone(): WeakMap<K, V> {
+    let out = new WeakMap<K, V>();
+    out.#table = __weakCopy(this.#table);
+    return out;
   }
 }
 
 class WeakSet<K> {
-  #keys: Map<u64, Weak<K>> = new Map<u64, Weak<K>>();
-  #sweepAt: usize = 8;
+  #table: Rc<__WeakTable<boolean>> = __weakTable<boolean>();
 
   has(key: Ref<Rc<K>>): boolean {
-    return this.#keys.has(__rcIdentity(key));
+    const id = __rcIdentity(key);
+    return this.#table.read((t) => t.places.has(id));
   }
   add(this: Mut<this>, key: Ref<Rc<K>>): void {
-    const id = __rcIdentity(key);
-    if (this.#keys.has(id)) return;
-    if (this.#keys.size >= this.#sweepAt) this.#sweep();
-    this.#keys.set(id, key.downgrade());
+    __weakPut(this.#table, __rcIdentity(key), true);
   }
   delete(this: Mut<this>, key: Ref<Rc<K>>): boolean {
-    return this.#keys.delete(__rcIdentity(key));
+    return __weakDelete(this.#table, __rcIdentity(key));
   }
-  #sweep(this: Mut<this>): void {
-    let gone: u64[] = [];
-    for (const [id, k] of this.#keys) if (k.upgrade() === null) gone.push(id);
-    for (const id of gone) this.#keys.delete(id);
-    this.#sweepAt = __weakSweepAt(this.#keys.size);
+  clone(): WeakSet<K> {
+    let out = new WeakSet<K>();
+    out.#table = __weakCopy(this.#table);
+    return out;
   }
 }

@@ -131,7 +131,7 @@ function named(t: Ref<ClassNode & { name: string }>): ClassNode & { name: string
 }
 
 // std's WeakMap and WeakSet, written over their key's Rc, `WeakMap<Rc<K>, V>`, and declared over
-// what that Rc holds, so their methods can downgrade a key.
+// what that Rc holds, so their methods take the key's Rc and find its entry by its identity.
 function weakKeyed(t: Ref<ClassNode & { name: string }>): boolean {
   return t.start >= STD_BASE && (t.name === "WeakMap" || t.name === "WeakSet");
 }
