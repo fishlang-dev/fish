@@ -1634,6 +1634,12 @@ test("a fish-expect-error comment expects an error on the line after it, which a
     expectedErrorsIn("// fish-expect-error E0101").length === 0,
     "a comment with no line after it expects nothing",
   );
+  assert(
+    expectedErrorsIn(
+      'const s = "// fish-expect-error E0101";\nx\n`${"}"} // fish-expect-error E0101`;\ny\n',
+    ).length === 0,
+    "a comment's text inside a string or template expects nothing",
+  );
 });
 
 test(

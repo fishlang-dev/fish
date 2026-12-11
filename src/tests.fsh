@@ -656,8 +656,10 @@ const EXPECT_ERROR = /\/\/[ \t]*fish-expect-error\b([^\n]*)/g;
 // nothing, as no line follows it.
 export function expectedErrorsIn(text: string): ExpectedError[] {
   let out: ExpectedError[] = [];
+  const comments = lineCommentsIn(text);
   for (const m of text.matchAll(EXPECT_ERROR)) {
     const at = m.index! as i64;
+    if (!comments.includes(at as usize)) continue;
     const lineEnd = text.indexOf("\n", at);
     if (lineEnd < 0) continue;
     const nextEnd = text.indexOf("\n", lineEnd + 1);
@@ -670,6 +672,60 @@ export function expectedErrorsIn(text: string): ExpectedError[] {
       end: (at as usize) + m[0]!.length,
       line: { start: (lineEnd as usize) + 1, end },
     });
+  }
+  return out;
+}
+
+// Where each `//` comment of `text` starts, passing over strings, templates and block comments,
+// so a `// fish-expect-error` written inside a string expects nothing.
+// ponytail: regex literals are read as code, so one holding a quote can hide a later comment.
+function lineCommentsIn(text: string): usize[] {
+  let out: usize[] = [];
+  let resumes: usize[] = [];
+  let depth: usize = 0;
+  let inTemplate = false;
+  let i: usize = 0;
+  const n = text.length;
+  while (i < n) {
+    const c = text.charCodeAt(i);
+    const next = i + 1 < n ? text.charCodeAt(i + 1) : 0;
+    if (inTemplate) {
+      if (c === 92) i += 2;
+      else if (c === 96) {
+        inTemplate = false;
+        i++;
+      } else if (c === 36 && next === 123) {
+        resumes.push(depth);
+        depth++;
+        inTemplate = false;
+        i += 2;
+      } else i++;
+    } else if (c === 47 && next === 47) {
+      out.push(i);
+      const end = text.indexOf("\n", i as i64);
+      i = end < 0 ? n : (end as usize);
+    } else if (c === 47 && next === 42) {
+      const end = text.indexOf("*/", (i + 2) as i64);
+      i = end < 0 ? n : (end as usize) + 2;
+    } else if (c === 39 || c === 34) {
+      i++;
+      while (i < n && text.charCodeAt(i) !== c && text.charCodeAt(i) !== 10)
+        i += text.charCodeAt(i) === 92 ? 2 : 1;
+      i++;
+    } else if (c === 96) {
+      inTemplate = true;
+      i++;
+    } else if (c === 123) {
+      depth++;
+      i++;
+    } else if (c === 125) {
+      if (depth > 0) depth--;
+      if (resumes.length > 0 && resumes[resumes.length - 1]! === depth) {
+        resumes.pop();
+        inTemplate = true;
+      }
+      i++;
+    } else i++;
   }
   return out;
 }
