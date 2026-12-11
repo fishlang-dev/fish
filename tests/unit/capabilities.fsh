@@ -116,6 +116,15 @@ test(
       "lib.fsh",
       `export function load(p: string): string { return p; }\n`,
     );
+    // With nothing left to throw, main declaring IoError would be warned about.
+    pkg(
+      root,
+      "app",
+      "",
+      `files = { path = "../files", capabilities = ["fs"] }\n`,
+      "main.fsh",
+      `import { load } from "files";\nfunction main(): void { console.log(load("x")); }\n`,
+    );
     passes(check(app), "no list stated, and nothing used");
     pkg(
       root,
@@ -124,6 +133,14 @@ test(
       "",
       "lib.fsh",
       `${READS}export function raw(): i64 { return unsafe { 1 }; }\n`,
+    );
+    pkg(
+      root,
+      "app",
+      "",
+      `files = { path = "../files", capabilities = ["fs"] }\n`,
+      "main.fsh",
+      MAIN,
     );
     passes(check(app), "an unsafe function the program never reaches");
     const calls = `import { load, raw } from "files";\nfunction main(): void throws IoError { console.log(load("x")); console.log(raw()); }\n`;
@@ -167,7 +184,7 @@ test(
       `capabilities = ["fs"]`,
       "",
       "lib.fsh",
-      `${READS}export async function get(): Promise<string> { return await (await fetch("http://x")).text(); }\n`,
+      `${READS}export async function get(): Promise<string> throws AbortError | IoError { const r = await fetch("http://x"); return await r.text(); }\n`,
     );
     passes(check(app), "a fetch in a function nothing calls");
     removed(root);

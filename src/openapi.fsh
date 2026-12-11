@@ -90,6 +90,74 @@ export function classFields(typing: Ref<Typing>, c: ClassType): Field[] {
   return out;
 }
 
+// What a form gives each field of a body of type `t`, one per line: its kind (s a string, n a
+// number, b a boolean, in upper case an array of them), then the key JSON reads the field from.
+// Undefined when `t` isn't an object of such fields, so no form can give one.
+export function formShape(typing: Ref<Typing>, t: Type): string | undefined {
+  if (typeof t === "string") return undefined;
+  const r = typing.rec(t);
+  let fields: Field[] = [];
+  if (r.kind === "class") fields = classFields(typing, t as ClassType);
+  else if (r.kind === "object" && r.tuple !== true)
+    for (const f of r.fields) fields.push(copyField(f));
+  else return undefined;
+  let out = "";
+  for (const f of fields) {
+    if (f.name.startsWith("#")) continue;
+    let kind = formScalar(typing, f.type);
+    if (kind === undefined && typeof f.type !== "string") {
+      const of = typing.rec(f.type);
+      if (of.kind === "array") {
+        const element = formScalar(typing, of.element);
+        if (element !== undefined) kind = element.toUpperCase();
+      }
+    }
+    if (kind === undefined) return undefined;
+    out += `${kind}${f.name}\n`;
+  }
+  return out;
+}
+
+// The kind `formShape` gives a field of type `t` holding one value.
+function formScalar(typing: Ref<Typing>, t: Type): string | undefined {
+  if (typeof t === "string") {
+    if (t === "string") return "s";
+    if (t === "boolean") return "b";
+    if (t === "void" || t === "null" || t === "never" || t === "bigint")
+      return undefined;
+    return "n";
+  }
+  const r = typing.rec(t);
+  switch (r.kind) {
+    case "brand":
+      return formScalar(typing, r.base);
+    case "ref":
+      return formScalar(typing, r.to);
+    case "pattern":
+      return "s";
+    case "literal":
+      return typeof r.value === "string"
+        ? "s"
+        : typeof r.value === "boolean"
+          ? "b"
+          : "n";
+    case "union": {
+      let kind: string | undefined = undefined;
+      // An optional field's type holds null; a form leaving the field out gives it.
+      for (const m of r.members) {
+        if (m === "null") continue;
+        const each = formScalar(typing, m);
+        if (each === undefined || (kind !== undefined && kind !== each))
+          return undefined;
+        kind = each;
+      }
+      return kind;
+    }
+    default:
+      return undefined;
+  }
+}
+
 // An object's schema, its properties by name. A field written `name?: T` is left out while it is
 // empty, so it isn't required and is never null.
 function objectSchema(
@@ -290,6 +358,21 @@ export function prefixesOf(
   return mounted ? out : [""];
 }
 
+// A route's request body: JSON, and a form too when the body's type is fields a form gives.
+function requestBody(
+  typing: Ref<Typing>,
+  body: Type,
+  components: Mut<Map<string, string>>,
+): string {
+  const schema = `{"schema":${schemaOf(typing, body, components)}}`;
+  let content = [member("application/json", schema)];
+  if (formShape(typing, body) !== undefined) {
+    content.push(member("application/x-www-form-urlencoded", schema));
+    content.push(member("multipart/form-data", schema));
+  }
+  return `{"required":true,"content":{${content.join(",")}}}`;
+}
+
 // One route's operation: its path parameters, the body it reads and what it answers with.
 function operationOf(
   typing: Ref<Typing>,
@@ -308,10 +391,7 @@ function operationOf(
   }
   if (route.body !== undefined)
     parts.push(
-      member(
-        "requestBody",
-        `{"required":true,"content":{"application/json":{"schema":${schemaOf(typing, route.body!, components)}}}}`,
-      ),
+      member("requestBody", requestBody(typing, route.body!, components)),
     );
   let responses: string[] = [];
   if (route.response === undefined)
@@ -332,6 +412,13 @@ function operationOf(
       member(
         "400",
         `{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}`,
+      ),
+    );
+  if (route.body !== undefined)
+    responses.push(
+      member(
+        "415",
+        `{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}`,
       ),
     );
   parts.push(member("responses", `{${responses.join(",")}}`));

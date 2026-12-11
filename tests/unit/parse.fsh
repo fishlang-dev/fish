@@ -1543,18 +1543,22 @@ test("static methods in interfaces", () => {
 test("parsing recovers at the next statement", () => {
   const src =
     'function f() {\n  let x = ;\n  g();\n}\nconst y = 1 "a";\nfunction h() {}\n';
-  const made = parseRecovering(src, { last: 0 });
-  let errors: string[] = [];
-  for (const e of made.errors)
-    errors.push(src.slice(e.start as i64, e.end as i64));
-  same(errors.join(" "), '; "a"', "the errors' spans");
-  let kept: string[] = [];
-  for (const s of made.program) {
-    if (s.kind === "function")
-      kept.push(`${s.name} ${s.body !== undefined ? s.body!.length : 0}`);
-    else kept.push(s.kind);
+  try {
+    const made = parseRecovering(src, { last: 0 });
+    let errors: string[] = [];
+    for (const e of made.errors)
+      errors.push(src.slice(e.start as i64, e.end as i64));
+    same(errors.join(" "), '; "a"', "the errors' spans");
+    let kept: string[] = [];
+    for (const s of made.program) {
+      if (s.kind === "function")
+        kept.push(`${s.name} ${s.body !== undefined ? s.body!.length : 0}`);
+      else kept.push(s.kind);
+    }
+    same(kept.join(", "), "f 1, h 0", "the statements kept");
+  } catch (e) {
+    assert(false, e.message);
   }
-  same(kept.join(", "), "f 1, h 0", "the statements kept");
   try {
     parse(src, { last: 0 });
     assert(false, "parse took a file with syntax errors");
@@ -1570,6 +1574,10 @@ test("parsing recovers at the next statement", () => {
 
 test("recovery stops at an unclosed bracket rather than reporting what follows from it", () => {
   const src = "function f() {\n  const x = (1 +\n  g();\n}\nfunction h() {}\n";
-  const made = parseRecovering(src, { last: 0 });
-  assert(made.errors.length === 1, `${made.errors.length} errors`);
+  try {
+    const made = parseRecovering(src, { last: 0 });
+    assert(made.errors.length === 1, `${made.errors.length} errors`);
+  } catch (e) {
+    assert(false, e.message);
+  }
 });

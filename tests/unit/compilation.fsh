@@ -22,7 +22,7 @@ import {
 import { editionAt, FILE_SPAN } from "../../src/program.fsh";
 import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
-import { removed, same, scratch } from "./support.fsh";
+import { removed, same, scratch, write } from "./support.fsh";
 
 function programA(): string {
   return `macro function withExtra(input: AstStmt): Ast[] {
@@ -213,13 +213,13 @@ test("each file is given its own bodies' time, the bodies their checks needed ta
 
 test("each file keeps the edition it is in, and a file naming none is in the current one", () => {
   const dir = scratch("fishc-editions-");
-  writeFileSync(
+  write(
     join(dir, "b.fsh"),
     "// @fish-edition rc\nexport function two(): i64 { return 2; }\n",
   );
   const src =
     'import { two } from "./b.fsh";\nfunction main() { print(two()); }\n';
-  writeFileSync(join(dir, "main.fsh"), src);
+  write(join(dir, "main.fsh"), src);
   try {
     let compilation = newCompilation(newSession());
     load(compilation, join(dir, "main.fsh"), src);

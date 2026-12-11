@@ -83,7 +83,7 @@ test("each server span without a parent in the file is a request, in the order t
   const found = replaysOf(recorded);
   assert(found.replays.length === 2, String(found.replays.length));
   assert(found.skipped === 1, String(found.skipped));
-  const first = found.replays[0];
+  const first = found.replays[0].clone();
   same(first.method, "GET");
   same(first.path, "/users/7?full=1");
   same(first.status, "200");
@@ -93,7 +93,7 @@ test("each server span without a parent in the file is a request, in the order t
     JSON.stringify(first.queries),
     '["select * from users where id = ?","insert into audit values (?)"]',
   );
-  const second = found.replays[1];
+  const second = found.replays[1].clone();
   same(second.method, "POST");
   same(second.path, "/items");
   same(second.status, "201");

@@ -818,7 +818,7 @@ test(
     );
     assert(
       handle.startsWith(
-        "main.fsh:3:21: error[E1005]: turning a Fish value into a JS value isn't supported yet",
+        "main.fsh:3:21: error[E1005]: a Fish value becomes a JS value only where a call or a write gives it to JS",
       ),
       `a Fish value as a handle: ${handle}`,
     );
@@ -826,9 +826,9 @@ test(
       refusal(
         root,
         "p1",
-        `import { id } from "esm";\nconst X = id("x");\nfunction main() {}\n`,
+        `import { id } from "esm";\nconst X = comptime id("x");\nfunction main() {}\n`,
       ),
-      "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values",
+      "main.fsh:2:11: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values",
       "a package while compiling",
     );
     removed(root);

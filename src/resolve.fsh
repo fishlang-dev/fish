@@ -2588,7 +2588,8 @@ export class Resolver<H extends ResolverHost> implements TypeFunctionsHost {
       let copied: Field[] = [];
       const record1 = this.host.tables.typing.rec(s as Exclude<Type, string>);
       for (const f of record1.fields) copied.push(copyField(f));
-      objects.push(this.host.tables.typing.objectType(copied));
+      const ordered = this.host.tables.typing.inDeclaredOrder(s, copied);
+      objects.push(this.host.tables.typing.objectType(ordered));
     }
     let fields = objects[0]!;
     for (let k: usize = 1; k < objects.length; k++)
@@ -4309,12 +4310,17 @@ function merged(
   from: Ref<Span>,
   to: Ref<Span>,
 ): ObjectType {
-  let fields: Field[] = [];
+  // Each side's fields in the order it declares them, so JSON writes the keys as written.
+  let mine: Field[] = [];
   const ours = typing.rec(a);
-  for (const f of ours.fields) fields.push(copyField(f));
-  const theirs = typing.rec(b).fields.length;
-  for (let k: usize = 0; k < theirs; k++) {
-    const f = copyField(typing.rec(b).fields[k]!);
+  for (const f of ours.fields) mine.push(copyField(f));
+  let fields = typing.inDeclaredOrder(a, mine);
+  let given: Field[] = [];
+  const theirs = typing.rec(b);
+  for (const f of theirs.fields) given.push(copyField(f));
+  const others = typing.inDeclaredOrder(b, given);
+  for (let k: usize = 0; k < others.length; k++) {
+    const f = copyField(others[k]!);
     let i: usize | undefined = undefined;
     for (let j: usize = 0; j < fields.length; j++)
       if (i === undefined && fields[j]!.name === f.name) i = j;

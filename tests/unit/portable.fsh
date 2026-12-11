@@ -1,9 +1,9 @@
 // `fishc check --portable`: the forms only Fish has, refused so a package runs under Bun as it
 // compiles natively. Nothing here runs Bun.
-import { mkdirSync, writeFileSync } from "std:fs";
+import { mkdirSync } from "std:fs";
 import { join } from "std:path";
 import { portableIn } from "../../src/portable.fsh";
-import { fishc, removed, same, scratch } from "./support.fsh";
+import { fishc, removed, same, scratch, write } from "./support.fsh";
 
 const NATIVE = "// @fish-edition native\n";
 
@@ -64,7 +64,7 @@ test("Fish's own syntax is refused", () => {
   same(keys(`${NATIVE}const a = 1 |> % + 1;\n`), "portable.pipe", "a pipe");
   same(
     keys(
-      `${NATIVE}function f(x: i64) { return match (x) { 1 => "one", _ => "many" }; }\n`,
+      `${NATIVE}function f(x: i64) { return match (x) { case 1 => "one", case _ => "many" }; }\n`,
     ),
     "portable.match",
     "a match",
@@ -196,7 +196,7 @@ test("the relative .ts imports are the program's files", () => {
     const found = portableIn(
       `${NATIVE}import { a } from "./a.ts";\nexport { b } from "../b.ts";\nimport { c } from "zod";\n`,
       true,
-      new Set(),
+      new Set<string>(),
     );
     same(found.imports.join(" "), "./a.ts ../b.ts", "the relative imports");
   } catch (e) {
@@ -206,18 +206,22 @@ test("the relative .ts imports are the program's files", () => {
 
 test("fishc check --portable refuses a Fish-only form in an imported file, and passes a portable package", () => {
   const dir = scratch("fish-portable-");
-  mkdirSync(join(dir, "src"));
-  writeFileSync(
+  try {
+    mkdirSync(join(dir, "src"));
+  } catch (e) {
+    assert(false, e.message);
+  }
+  write(
     join(dir, "src", "main.ts"),
     `${NATIVE}import { twice } from "./lib.ts";\n\nexport function main() {\n  console.log(twice(21));\n}\n`,
   );
-  writeFileSync(
+  write(
     join(dir, "src", "lib.ts"),
     `${NATIVE}export function twice(x: i64): i64 {\n  return x * 2;\n}\n`,
   );
   const clean = fishc(dir, ["check", "--portable", "src/main.ts"]);
   same(`${clean.code} ${clean.err}`, "0 ", "a portable package");
-  writeFileSync(
+  write(
     join(dir, "src", "lib.ts"),
     `${NATIVE}export function twice(x: i64): i64 {\n  return x |> % * 2;\n}\n`,
   );

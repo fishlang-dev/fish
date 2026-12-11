@@ -25,6 +25,7 @@ import {
   scratch,
   text,
   type Ran,
+  write,
 } from "./support.fsh";
 
 // Runs the native fishc with `args` in `cwd`, without the variables that decide whether output is
@@ -677,7 +678,7 @@ test(
       "0",
       "against the baseline",
     );
-    writeFileSync(
+    write(
       join(p, "src/lib.fsh"),
       `export function one(): i64 { return "one"; }\n`,
     );
@@ -687,11 +688,8 @@ test(
         worse.err.includes("baseline doesn't list as failing: src/lib.fsh"),
       `a regression: code ${worse.code}, stderr: ${worse.err}`,
     );
-    writeFileSync(
-      join(p, "src/lib.fsh"),
-      `export function one(): i64 { return 1; }\n`,
-    );
-    writeFileSync(
+    write(join(p, "src/lib.fsh"), `export function one(): i64 { return 1; }\n`);
+    write(
       join(p, "src/bad.fsh"),
       `export function two(): i64 {\n  return 2;\n}\n`,
     );

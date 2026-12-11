@@ -3932,10 +3932,105 @@ class StateRouter<S> {
 }
 
 // What the checker writes around a route's handler that says its types: a 400 saying why the
-// body isn't the JSON its type reads, a 204 for a handler giving nothing, what a handler gives as
-// JSON or as its own response, and the response for what it throws, chosen by the error's type.
+// body isn't the JSON or form its type reads, a 415 for a body of any other content type, a 204
+// for a handler giving nothing, what a handler gives as JSON or as its own response, and the
+// response for what it throws, chosen by the error's type.
 function __routerRefused(message: string): Response {
   return new Response(message, { status: 400 });
+}
+
+// How a typed route reads its body, by its Content-Type: 0 as JSON, when that is JSON or absent; 1
+// as a form, when `forms` says the body's type is fields a form gives; 415 when it can't.
+function __routerMedia(req: Ref<Request>, forms: boolean): i64 {
+  const essence = (req.headers.get("content-type") ?? "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  if (
+    essence === "" ||
+    essence === "application/json" ||
+    essence.endsWith("+json")
+  )
+    return 0;
+  if (
+    forms &&
+    (essence === "application/x-www-form-urlencoded" ||
+      essence === "multipart/form-data")
+  )
+    return 1;
+  return 415;
+}
+
+function __routerUnsupported(req: Ref<Request>, forms: boolean): Response {
+  const type = req.headers.get("content-type") ?? "";
+  return new Response(
+    "the body is read from " +
+      (forms
+        ? "application/json, application/x-www-form-urlencoded or multipart/form-data"
+        : "application/json") +
+      ", not '" +
+      type +
+      "'",
+    { status: 415 },
+  );
+}
+
+// A form's fields read as a T, through the JSON they make. `shape` has a line per field of T: its
+// kind (s a string, n a number, b a boolean, in upper case an array of them), then its key. A
+// string is taken as given, a number or boolean parsed, an array takes every value its key has, and
+// a field the form leaves out is left out. A file is left out too, as T has no field to hold one.
+async function __routerForm<T>(
+  req: Ref<Request>,
+  shape: string,
+): Promise<T> throws JsonError {
+  let form: FormData;
+  try {
+    form = await req.formData();
+  } catch (e) {
+    throw new JsonError(e.message);
+  }
+  let parts: string[] = [];
+  for (const line of shape.split("\n")) {
+    if (line.length === 0) continue;
+    const kind = line.slice(0, 1);
+    const name = line.slice(1);
+    const one = kind.toLowerCase();
+    let values: string[] = [];
+    for (const v of form.getAll(name))
+      if (typeof v === "string") values.push(__routerFormValue(one, name, v));
+    if (kind !== one)
+      parts.push(JSON.stringify(name) + ":[" + values.join(",") + "]");
+    else if (values.length > 0)
+      parts.push(JSON.stringify(name) + ":" + values[0]);
+  }
+  return JSON.parse<T>("{" + parts.join(",") + "}");
+}
+
+// One form value as JSON, by its field's kind. A checkbox's "on" is true; a whole number keeps its
+// digits, so an i64 past 2^53 isn't rounded through a double.
+function __routerFormValue(
+  kind: string,
+  name: string,
+  value: string,
+): string throws JsonError {
+  if (kind === "s") return JSON.stringify(value);
+  const v = value.trim();
+  if (kind === "b") {
+    if (v === "true" || v === "on" || v === "1") return "true";
+    if (v === "false" || v === "off" || v === "0") return "false";
+    throw new JsonError(
+      "field '" + name + "' isn't a boolean: " + JSON.stringify(value),
+    );
+  }
+  const n = Number(v);
+  if (v.length === 0 || n === null || !Number.isFinite(n))
+    throw new JsonError(
+      "field '" + name + "' isn't a number: " + JSON.stringify(value),
+    );
+  const digits = v.startsWith("-") ? v.slice(1) : v;
+  let whole = digits.length > 0 && (digits === "0" || !digits.startsWith("0"));
+  for (const c of digits) if (c < "0" || c > "9") whole = false;
+  return whole ? v : `${n}`;
 }
 
 function __routerEmpty(): Response {

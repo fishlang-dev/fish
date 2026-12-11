@@ -326,7 +326,7 @@ test("[profile.dev] and [profile.release] set a build's optimization level, debu
       release.panic === "abort",
     "the release profile",
   );
-  const dotted = manifest(`${base}profile.release.opt = 3\n`).releaseProfile;
+  const dotted = manifest(`profile.release.opt = 3\n${base}`).releaseProfile;
   assert(
     dotted !== undefined && dotted.opt === "3",
     "a profile by dotted keys",
@@ -571,7 +571,7 @@ test("dependencies come from a path or a git commit, and lib names what a packag
   is(m.lib, "src/api.fsh", "the lib");
   is(
     deps(m),
-    `[{"name":"util","path":"../util"},{"git":"https://example.com/http.git","name":"http","rev":"3f2a9c1"}]`,
+    `[{"name":"util","path":"../util"},{"name":"http","git":"https://example.com/http.git","rev":"3f2a9c1"}]`,
     "the dependencies",
   );
   const pkg = `[package]\nname = "app"\nversion = "0.1.0"\n[dependencies]\n`;

@@ -56,6 +56,7 @@ import { STD_BASE } from "./std.fsh";
 import { parseExpression } from "./parser.fsh";
 import type { BodyId, Body, ClassId } from "./arenas.fsh";
 import type { Route } from "./compilation.fsh";
+import { formShape } from "./openapi.fsh";
 import type { LocalId } from "./ids.fsh";
 import { nextId, respanExpr, Rewrites, walk, walkWhile } from "./nodes.fsh";
 import {
@@ -2140,8 +2141,8 @@ export class Interop<C extends Context> {
 
   // The arguments of a route added to std's Router or StateRouter whose handler says its body's
   // type or what it answers with, can throw, or is async: the handler becomes a plain one,
-  // `handler |> (async (req) => ...)`, whose arrow reads the body as JSON, answers 400 with why
-  // when it isn't that, calls the handler, answers with what it gives as JSON or as its own
+  // `handler |> (async (req) => ...)`, whose arrow reads the body as JSON or a form, answers 400
+  // with why when it isn't that, calls the handler, answers with what it gives as JSON or as its own
   // response, and answers what it throws by the error's type. As the pipe's value the handler
   // keeps what it captures, so the arrow captures nothing of its own. Its helpers are std's, under
   // names no program can write. A StateRouter's handler takes its state second, before the body.
@@ -2324,10 +2325,16 @@ export class Interop<C extends Context> {
       (r) => r.kind === "state" || r.kind === "field",
     );
     const head = `${usesReq ? "req" : "_req"}${state === undefined ? "" : usesState ? ", state" : ", _state"}`;
+    // The body is read as its Content-Type says: JSON when that is JSON or absent, a form's fields
+    // when the body's type is fields a form gives, and any other is answered 415.
+    const shape =
+      typed.reads === undefined
+        ? undefined
+        : formShape(this.typing(), typed.reads!);
     const read =
       typed.reads === undefined
         ? ""
-        : "let body: fsh_body; try { body = await req.json<fsh_body>(); } catch (e) { return fsh_refused(e.message); } ";
+        : `let body: fsh_body; const fsh_kind = fsh_media(req, ${shape !== undefined}); if (fsh_kind === 415) return fsh_unsupported(req, ${shape !== undefined}); try { if (fsh_kind === 0) body = await req.json<fsh_body>(); else body = await fsh_form<fsh_body>(req, ${JSON.stringify(shape ?? "")}); } catch (e) { return fsh_refused(e.message); } `;
     const answer =
       made +
       (typed.gives === undefined
