@@ -256,8 +256,11 @@ export function load(
         ? undefined
         : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
     const std = m.path.startsWith("std:");
+    // Only a file of the program has a package to take its edition from: a declaration file,
+    // a package's JS or a crate's module is keyed by a name, not a path.
+    const named = /^(?:std|dts|pkg|rust|build):/.test(m.path);
     const edition =
-      std || m.embedded === true
+      named || m.embedded === true
         ? CURRENT_EDITION
         : loader.editionAt(m.path, m.src);
     compilation.files.push({
