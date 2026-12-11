@@ -1,3 +1,4 @@
+import { CURRENT_EDITION, type Edition } from "./manifest.fsh";
 import type { Span } from "./parser.fsh";
 
 // What the checker shares with the loader and the build without importing either: where each of
@@ -9,13 +10,20 @@ export const FILE_SPAN = 2 ** 24;
 // A program's file as a compilation holds it: where its offsets start, its name as written
 // relative to the entry's directory, its text, and whether it is one of std's modules. `pkg` is
 // the directory of the Fish package holding it, none outside one, and `unstable` the features that
-// package's fish.toml enables.
-export type SourceFile = { base: usize; file: string; src: string; std: boolean; pkg?: string; unstable?: string[] };
+// package's fish.toml enables. `edition` is the file's, by its directive or its package, for one
+// outside the current edition.
+export type SourceFile = { base: usize; file: string; src: string; std: boolean; pkg?: string; unstable?: string[]; edition?: Edition };
 
 // The file a source offset is in, among a compilation's `files`, as written relative to the
 // entry's directory.
 export function fileAt(files: Ref<SourceFile[]>, offset: usize): string {
   return files.findLast((f) => offset >= f.base)?.file ?? "";
+}
+
+// The edition of the file a source offset is in, which a change made behind an edition reads
+// to decide which rule the code there follows; std and code no file holds are in the current one.
+export function editionAt(files: Ref<SourceFile[]>, offset: usize): Edition {
+  return files.findLast((f) => offset >= f.base)?.edition ?? CURRENT_EDITION;
 }
 
 // The name std's module holding a source offset is shown by, as "std:fs", or nothing when the

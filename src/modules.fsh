@@ -11,7 +11,7 @@ import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
 import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
 import { parse, parseExpression, parseRecovering, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
-import { aliasedSpecifier, i18nSourceOf, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
+import { aliasedSpecifier, CURRENT_EDITION, i18nSourceOf, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
 import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_NAME_ONLY, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
@@ -100,7 +100,9 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
   withoutUnusedOpenSsl(loader.modules);
   for (const m of loader.modules) {
     const enabled = m.pkg === undefined || loader.fish === undefined ? undefined : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
-    compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std: m.path.startsWith("std:"), pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!] });
+    const std = m.path.startsWith("std:");
+    const edition = std || m.embedded === true ? CURRENT_EDITION : loader.editionAt(m.path, m.src);
+    compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std, pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!], edition: edition === CURRENT_EDITION ? undefined : edition });
   }
   const reads = readsFor(loader.modules.map((m) => m.path));
   let at: ReadsAt = [];
