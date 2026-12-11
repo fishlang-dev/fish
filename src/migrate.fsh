@@ -1,6 +1,6 @@
 import { catalogued, type CompileError } from "./diag.fsh";
 import { isToken, type Comment, type Token } from "./lexer.fsh";
-import type { Edition } from "./manifest.fsh";
+import { CURRENT_EDITION, editionNamed, type Edition } from "./manifest.fsh";
 import { forEachChild, nodeIdOf, reborrowNode, type AnyNode, type Ids } from "./nodes.fsh";
 import { parseWithComments, type Expr, type Specifier, type Stmt, type TypeNode } from "./parser.fsh";
 import { message } from "./messages.fsh";
@@ -19,19 +19,16 @@ export function directive(src: string): { edition: Edition; start: usize; end: u
   const line = src.slice(start as i64, newline < 0 ? (src.length as i64) : newline).replace(/\r$/, "");
   if (!/^\/\/\s*@fish-edition(?=\s|$)/.test(line)) return undefined;
   const end = start + line.length;
-  let edition: Edition | undefined = undefined;
-  if (line === "// @fish-edition native") edition = "native";
-  else if (line === "// @fish-edition ts-compat") edition = "ts-compat";
-  else if (line === "// @fish-edition rc") edition = "rc";
+  const edition = line.startsWith("// @fish-edition ") ? editionNamed(line.slice(17)) : undefined;
   if (edition === undefined) throw catalogued("E0005", "migrate.directive", [], start, end);
   return { edition, start, end };
 }
 
-// The edition a file is in: its directive's, or else its package's, or native.
+// The edition a file is in: its directive's, or else its package's, or the current one.
 /** @throws {CompileError} */
 export function editionOf(src: string, packaged: Edition | undefined): Edition {
   const declared = directive(src);
-  return declared !== undefined ? declared.edition : packaged ?? "native";
+  return declared !== undefined ? declared.edition : packaged ?? CURRENT_EDITION;
 }
 
 // Refuses a file in the TS-compat edition, by its directive or else its package's, at the

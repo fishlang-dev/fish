@@ -44,6 +44,15 @@ export type RustDependency = {
   name: string; start: usize; end: usize; package?: string; version?: string; features?: string[]; defaultFeatures?: boolean; path?: string; git?: string; rev?: string; tag?: string; branch?: string;
 };
 export type Edition = "native" | "ts-compat" | "rc";
+// The edition a file is in when neither its directive nor its package names one. A breaking change
+// ships behind a new edition, which a file or package opts into, so code in this one keeps
+// compiling as it does.
+export const CURRENT_EDITION: Edition = "native";
+
+// The edition a name in `fish.toml` or a directive gives, or undefined for a name that isn't one.
+export function editionNamed(name: string): Edition | undefined {
+  return name === "native" ? "native" : name === "rc" ? "rc" : name === "ts-compat" ? "ts-compat" : undefined;
+}
 // What a dependency's code may reach beyond computing: the network, files, C and other native
 // code, `unsafe`, and other programs.
 export type Capability = "net" | "fs" | "ffi" | "unsafe" | "spawn";
@@ -110,8 +119,9 @@ export function readManifest(src: string, dir: string): Manifest {
   const entry = packageFile(pkg, "entry", "src/main.fsh");
   const lib = packageFile(pkg, "lib", "src/lib.fsh");
   const edition = textIn(pkg.keys, "edition", true);
-  if (edition !== undefined && edition.value !== "native" && edition.value !== "ts-compat" && edition.value !== "rc") throw catalogued("E0905", "manifest.edition", [edition.value], edition.start, edition.end);
-  const chosen: Edition = edition !== undefined && edition.value === "ts-compat" ? "ts-compat" : edition !== undefined && edition.value === "rc" ? "rc" : "native";
+  const named = edition !== undefined ? editionNamed(edition.value) : CURRENT_EDITION;
+  if (named === undefined) throw catalogued("E0905", "manifest.edition", [edition!.value], edition!.start, edition!.end);
+  const chosen: Edition = named;
   const dependencies = dependenciesIn(tables, "dependencies");
   const capabilities = capabilityList(pkg.keys.get("capabilities"));
   let rustDependencies: RustDependency[] | undefined = undefined;

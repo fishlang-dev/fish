@@ -6,8 +6,9 @@ import { writeFileSync } from "std:fs";
 import { join } from "std:path";
 import { CompileError, formatError } from "../../src/diag.fsh";
 import { compile } from "../../src/main.fsh";
-import { fileCosts, fileEnd, fileStart, newSession, newTimings, stageEnd, stageStart, timed, type Session, type Timings } from "../../src/compilation.fsh";
-import { FILE_SPAN } from "../../src/program.fsh";
+import { fileCosts, fileEnd, fileStart, newCompilation, newSession, newTimings, stageEnd, stageStart, timed, type Session, type Timings } from "../../src/compilation.fsh";
+import { editionAt, FILE_SPAN } from "../../src/program.fsh";
+import { load } from "../../src/modules.fsh";
 import { cachedSession } from "../../src/mathlib.fsh";
 import { removed, same, scratch } from "./support.fsh";
 
@@ -177,4 +178,24 @@ test("each file is given its own bodies' time, the bodies their checks needed ta
   fileEnd(session, 7, "codegen", emitting, true);
   const costs = fileCosts(session.timings!);
   same(JSON.stringify(costs), JSON.stringify([{ file: "lib.fsh", parse: 2, check: 30, codegen: 0, instances: 0 }, { file: "main.fsh", parse: 0, check: 15, codegen: 4, instances: 1 }]), "the files' costs");
+});
+
+test("each file keeps the edition it is in, and a file naming none is in the current one", () => {
+  const dir = scratch("fishc-editions-");
+  writeFileSync(join(dir, "b.fsh"), "// @fish-edition rc\nexport function two(): i64 { return 2; }\n");
+  const src = 'import { two } from "./b.fsh";\nfunction main() { print(two()); }\n';
+  writeFileSync(join(dir, "main.fsh"), src);
+  try {
+    let compilation = newCompilation(newSession());
+    load(compilation, join(dir, "main.fsh"), src);
+    const b = compilation.files.find((f) => f.file.endsWith("b.fsh"));
+    assert(b !== undefined, "b.fsh wasn't loaded");
+    same(editionAt(compilation.files, 0), "native", "the entry, naming none");
+    same(editionAt(compilation.files, b!.base), "rc", "the file whose directive names rc");
+    const std = compilation.files.find((f) => f.std);
+    if (std !== undefined) same(editionAt(compilation.files, std!.base), "native", "a std module");
+  } catch (e) {
+    assert(false, `loading: ${e.message}`);
+  }
+  removed(dir);
 });
