@@ -371,8 +371,6 @@ export class Futures<H extends CodegenHost> {
       const line = `call void @fsh_rt_panic_assert(ptr ${this.host.panicAt(place)}, ptr ${said})`;
       this.transfers().unwinding(line);
       this.host.emit("unreachable");
-      const after = this.host.label();
-      this.host.startBlock(after);
       return;
     }
     if (this.host.cur().future !== undefined) {
