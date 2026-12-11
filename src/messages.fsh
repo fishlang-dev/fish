@@ -2126,6 +2126,8 @@ export const ENGLISH: Record<string, string> = {
   "capabilities.ungrantedUnsafeBlockThrough": "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by an unsafe block; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedUnsafeExpression": "this program doesn't grant the dependency '{0}' {1}, which it uses here, by an unsafe expression; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
   "capabilities.ungrantedUnsafeExpressionThrough": "this program doesn't grant the dependency '{0}' {1}, which it uses here, through its dependency '{4}', by an unsafe expression; grant it in fish.toml with capabilities = [{3}] under [dependencies.{0}], or depend on something that doesn't need it",
+  "capabilities.unlisted": "the package '{0}' uses {1} here, by {2}, and its fish.toml states no capabilities list; add one under [package] naming what it uses, as in capabilities = [{3}]",
+  "capabilities.unlistedThrough": "the package '{0}' uses {1} here, through its dependency '{4}', by {2}, and its fish.toml states no capabilities list; add one under [package] naming what it uses, as in capabilities = [{3}]",
   "parseargs.camelCase": "'parseArgs<T>()' reads fields named in camelCase, which it gives as --kebab-case options; '{0}' isn't",
   "parseargs.defaultArray": "the option '{0}' gives a {1} array, so its default is a {1}[] too",
   "parseargs.defaultType": "the option '{0}' gives a {1}, so its default is a {1} too",
