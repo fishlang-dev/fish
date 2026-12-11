@@ -1011,3 +1011,23 @@ async function main(): Promise<void> throws SqliteError | RowError {
   console.log("kind " + String(root.kind) + ", url.path " + (root.attributes.get("url.path") ?? "") + ", status " + (root.attributes.get("http.response.status_code") ?? ""));
   console.log(String(takeSpans().length) + " left");
 }
+// case: trace_left_out_untraced
+// A program that serves but imports none of std:trace, std:log and std:metrics carries no tracing
+// code: serve's span and request-log hooks are stubs.
+// mode: llvm
+// ir-not: @"fsh.__traceFinish"
+// ir-not: @"fsh.__logWrite"
+// ir: @"fsh.__logBegin"
+async function main(): Promise<void> throws IoError | AbortError {
+  await serve({ port: 0 }, async (_req) => new Response("ok"));
+}
+// case: trace_kept_with_log
+// Importing std:log brings tracing back, so serve's requests are traced and logged.
+// mode: llvm
+// ir: @"fsh.__traceFinish"
+// ir: @"fsh.__logWrite"
+import { info } from "std:log";
+async function main(): Promise<void> throws IoError | AbortError {
+  info("starting");
+  await serve({ port: 0 }, async (_req) => new Response("ok"));
+}

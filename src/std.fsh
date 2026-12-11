@@ -17,11 +17,18 @@ const PRELUDE = readText("src/std/prelude.fsh");
 const HTTP2 = readText("src/std/http2.fsh");
 const HTTP = HTTP2 + readText("src/std/http.fsh");
 
-// Tracing, which comes with the HTTP library: serve opens a span for each request, and spans
-// are sent to their collector over HTTP.
+// Request IDs and the helpers tracing shares with fetch and error reports, in every program that
+// serves.
+const TRACE_IDS = readText("src/std/trace-ids.fsh");
+
+// Tracing, in a program that imports std:trace, std:log or std:metrics: serve opens a span for each
+// request, and spans, log entries and metrics are sent to their collector over HTTP.
 const TRACE = readText("src/std/trace.fsh");
 
-// The spans fetch and std:postgres, std:mysql and std:sqlite's queries open, in a program that traces: one that serves or imports std:trace. Each
+// What serve calls from TRACE, as stubs, in a program that serves without tracing.
+const TRACE_OFF = readText("src/std/trace-off.fsh");
+
+// The spans fetch and std:postgres, std:mysql and std:sqlite's queries open, in a program that traces. Each
 // hook has a stub of the same name in TRACE_NONE, which every other program gets instead.
 const TRACE_SPANS = readText("src/std/trace-spans.fsh");
 
@@ -607,7 +614,7 @@ const PROXY_NONE = readText("src/std/proxy-none.fsh");
 // WeakMap and WeakSet over Rc keys, in a program that names one and doesn't declare it.
 const WEAK = readText("src/std/weak.fsh");
 
-export const STD_SOURCE = PRELUDE + HTTP + TRACE + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK + TRANSFORMS + ZLIB_RUN + WS_DEFLATE + WS_DEFLATE_NONE;
+export const STD_SOURCE = PRELUDE + HTTP + TRACE_IDS + TRACE + TRACE_OFF + TRACE_SPANS + TRACE_NONE + METRICS + METRICS_NONE + ERRORS + ERRORS_NONE + FETCH + SERVED + URL_CORE + URL_LIB + JSON_VALUE + JSON_NAME + AST + AST_HELPERS + JS_ERROR + BYTES + TYPED + DATA_VIEW + BUFFER + BTOA + ATOB + DATE + DATE_ZONES + DATE_ZONES_NONE + STDIN + TLS + STREAMS + ARENA + BINARY + HTML + PATTERN + SIMD + CONCURRENT + BROADCAST + NOTIFY + WAIT_GROUP + SUPERVISE + SCHEDULE + PLATFORM_SOCKET + PLATFORM_LAMBDA + PLATFORM_EDGE + PLATFORM_DEV + DEV_HOST + SKIP + BLACK_BOX + PARALLEL + TRUSTED + FUZZ_ROUTES + PLATFORM_FUZZ + PROXY_FORWARD + PROXY + PROXY_NONE + WEAK + TRANSFORMS + ZLIB_RUN + WS_DEFLATE + WS_DEFLATE_NONE;
 export const STD_FILE = "<fish std>";
 // std's text as a program's last source, for rendering an error or a panic inside it.
 export const STD: Source = { base: STD_BASE, src: STD_SOURCE, file: STD_FILE };
@@ -622,13 +629,15 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   // Each of std's sections, in the order STD_SOURCE joins them, parsed only when needed.
   let sections: Part[] = [];
   let from: usize = 0;
-  for (const text of [PRELUDE, HTTP, TRACE, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK, TRANSFORMS, ZLIB_RUN, WS_DEFLATE, WS_DEFLATE_NONE]) {
+  for (const text of [PRELUDE, HTTP, TRACE_IDS, TRACE, TRACE_OFF, TRACE_SPANS, TRACE_NONE, METRICS, METRICS_NONE, ERRORS, ERRORS_NONE, FETCH, SERVED, URL_CORE, URL_LIB, JSON_VALUE, JSON_NAME, AST + AST_HELPERS, JS_ERROR, BYTES, TYPED, DATA_VIEW, BUFFER, BTOA, ATOB, DATE, DATE_ZONES, DATE_ZONES_NONE, STDIN, TLS, STREAMS, ARENA, BINARY, HTML, PATTERN, SIMD, CONCURRENT, BROADCAST, NOTIFY, WAIT_GROUP, SUPERVISE, SCHEDULE, PLATFORM_SOCKET, PLATFORM_LAMBDA, PLATFORM_EDGE, PLATFORM_DEV, DEV_HOST, SKIP, BLACK_BOX, PARALLEL, TRUSTED, FUZZ_ROUTES, PLATFORM_FUZZ, PROXY_FORWARD, PROXY, PROXY_NONE, WEAK, TRANSFORMS, ZLIB_RUN, WS_DEFLATE, WS_DEFLATE_NONE]) {
     sections.push({ index: sections.length, start: from, end: from + text.length, loaded: false, statements: [] });
     from += text.length;
   }
   let prelude = sections.shift()!;
   let http = sections.shift()!;
+  let traceIds = sections.shift()!;
   let tracing = sections.shift()!;
+  let traceOff = sections.shift()!;
   let spans = sections.shift()!;
   let noSpans = sections.shift()!;
   let metering = sections.shift()!;
@@ -724,9 +733,9 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   }
   // A typed router or service client's methods call std's through its send helpers.
   const fetchUsed = httpUsed && (lambdaBuild || reported || forwarded || uses(compilation, seen, fetching, ["fetch", "WebSocket", "EventSource", "router client send", "router service send", "__fetchTapeStart"]));
-  // Only a program that serves or imports std:trace can have a span open, so only it gets the
-  // hooks that record spans; every other one gets their stubs.
-  const traced = httpUsed && (devHostUsed || uses(compilation, seen, http, ["serve", "__traceOn"]));
+  // Only a program that imports std:trace, std:log or std:metrics traces, and only it gets tracing's
+  // code; every other one gets its stubs. These names are the trace and log modules' own.
+  const traced = httpUsed && (metered || wants(seen, ["__traceBegin", "__traceConfigure", "__traceEnd", "__traceTake", "__logOn", "__logWrite"]));
   const urlWanted = fetchUsed || wants(seen, URL_NAMES) || seen.names.has("__idnToAscii") || seen.names.has("__idnToUnicode") || (httpUsed && (seen.names.has("Request") || seen.names.has("CookieJar")));
   // The libraries a program gets by naming them; JsError also comes with any package.
   // The fuzzer reads the OpenAPI document as a JSON value, under the name the json section gives it.
@@ -764,7 +773,8 @@ export function stdFor(compilation: Mut<Compilation>, written: Ref<Stmt[]>): Stm
   }
   if (httpUsed) {
     take(compilation, chosen, http);
-    take(compilation, chosen, tracing);
+    take(compilation, chosen, traceIds);
+    take(compilation, chosen, traced ? tracing : traceOff);
     if (lambdaBuild) take(compilation, chosen, lambda);
     else if (edgeBuild) take(compilation, chosen, edge);
     else if (devBuild) take(compilation, chosen, dev);
