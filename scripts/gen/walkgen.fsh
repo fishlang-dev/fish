@@ -118,7 +118,7 @@ class Walkgen {
       case "collect":
         return [`collectIdsNode({ of: ${JSON.stringify(of)}, node: ${val} }, seen, order, shared);`];
       default:
-        return [`kids.push({ of: ${JSON.stringify(of)}, node: ${val} });`];
+        return [`if (i === k) return visitAt({ of: ${JSON.stringify(of)}, node: ${val} }, steps, d + 1, each);`, `i += 1;`];
     }
   }
 
@@ -135,6 +135,29 @@ class Walkgen {
       }
       case "array": {
         if (ref(f.element, "Stmt")) return this.leaf(mode, "stmts", value, field);
+        const ef = this.nt.formOf(f.element);
+        if (ef.kind === "node" && mode === "step") {
+          const of = JSON.stringify(method(ef.name));
+          return [
+            `if (k >= i && k < i + ${value}.length) return visitAt({ of: ${of}, node: ${value}[k - i]! }, steps, d + 1, each);`,
+            `i += ${value}.length;`,
+          ];
+        }
+        // A hole takes a step of its own, so a step finds its element by index rather than by
+        // counting the defined elements before it.
+        if (ef.kind === "option" && mode === "step") {
+          const inner = this.nt.formOf(ef.inner);
+          if (inner.kind === "node") {
+            const of = JSON.stringify(method(inner.name));
+            return [
+              `if (k >= i && k < i + ${value}.length) {`,
+              `  if (${value}[k - i] === undefined) return 0;`,
+              `  return visitAt({ of: ${of}, node: ${value}[k - i]! }, steps, d + 1, each);`,
+              `}`,
+              `i += ${value}.length;`,
+            ];
+          }
+        }
         this.walkDepth += 1;
         const x = `x${this.walkDepth}`;
         const inner = this.visits(mode, f.element, x, field);
@@ -565,6 +588,12 @@ class Walkgen {
     for (let idx: usize = 0; idx < tags.length; idx++) {
       const type = types[idx]!;
       out.push(`    case ${JSON.stringify(tags[idx]!)}:`);
+      if (mode === "step") {
+        let body = type === "Stmt[]" ? stmts.clone() : this.children(mode, type, "n.node");
+        if (type !== "Stmt[]") body.push(`break;`);
+        append(out, indented(body, "      "));
+        continue;
+      }
       const body = type === "Stmt[]" ? stmts.clone() : this.children(mode, type, "n.node");
       append(out, indented(body, "      "));
       out.push(`      break;`);
@@ -588,13 +617,21 @@ class Walkgen {
     const eachCases = this.walkCases("each", tags, types, [`for (const x of n.node) {`, `  v({ of: "stmt", node: x });`, `}`]);
     const namedCases = this.walkCases("named", tags, types, [`for (const x of n.node) {`, `  v("", { of: "stmt", node: x });`, `}`]);
     const collectCases = this.walkCases("collect", tags, types, [`for (const x of n.node) {`, `  collectIdsNode({ of: "stmt", node: x }, seen, order, shared);`, `}`]);
-    // The walk binds each tag's node to a reference of its own before reading its fields, so what
-    // it gathers borrows the tree rather than the popped entry of its stack.
-    let pushCases: string[] = [];
-    for (let idx: usize = 0; idx < tags.length - 1; idx++) {
-      const body = this.children("push", types[idx]!, "node");
-      if (body.length === 0) continue;
-      append(pushCases, [`        case ${JSON.stringify(tags[idx]!)}: {`, `          const node: Ref<${types[idx]!}> = n.node;`, ...indented(body, "          "), `        }`, `          break;`]);
+    // Each tag steps down in a function of its own, so a level of a deep tree takes the frame of
+    // its own tag's cases rather than every tag's.
+    let dispatch: string[] = [];
+    let listed = ``;
+    let steppers: string[] = [];
+    for (let idx: usize = 0; idx < tags.length; idx++) {
+      const tag = tags[idx]!;
+      const name = `step${tag.slice(0, 1).toUpperCase()}${tag.slice(1)}`;
+      const body = types[idx]! === "Stmt[]" ? [`if (k < node.length) return visitAt({ of: "stmt", node: node[k]! }, steps, d + 1, each);`] : this.children("step", types[idx]!, "node");
+      if (tag === "stmts") listed = `  if (n.of === "stmts") return ${name}(n.node, steps, d, k, each);`;
+      else append(dispatch, [`    case ${JSON.stringify(tag)}:`, `      return ${name}(n.node, steps, d, k, each);`]);
+      steppers.push(`function ${name}(node: Ref<${types[idx]!}>, steps: Mut<usize[]>, d: usize, k: usize, each: (n: AnyNode) => boolean): i32 {`);
+      if (body.length > 0 && tag !== "stmts") steppers.push(`  let i: usize = 0;`);
+      append(steppers, indented(body, "  "));
+      append(steppers, [`  return stepped(steps, d, k);`, `}`, ``]);
     }
     const nodeIdCases = this.idCases(tags, types, "n.node.id as i64", "-1");
     const spanKeyCases = this.idCases(tags, types, "n.node.start * 1048576 + n.node.end", "0");
@@ -641,28 +678,29 @@ class Walkgen {
       `  return { of: "stmts", node: n.node };`,
       `}`,
       ``,
-      `// Calls \`each\` on \`root\` and every node under it, each node before those it holds; \`each\``,
-      `// returning false skips those. Lists of statements are walked through, not given. The nodes`,
-      `// still to visit wait on a stack; a node's children are gathered in \`kids\` and moved onto it`,
-      `// last first, so the first is visited next.`,
-      `export function walkWhile(root: AnyNode, each: (n: AnyNode) => boolean): void {`,
-      `  let stack: AnyNode[] = [root];`,
-      `  let kids: AnyNode[] = [];`,
-      `  while (stack.length > 0) {`,
-      `    const n = stack.pop()!;`,
-      `    if (n.of === "stmts") {`,
-      `      const node: Ref<Stmt[]> = n.node;`,
-      `      for (const x of node) {`,
-      `        kids.push({ of: "stmt", node: x });`,
-      `      }`,
-      `    } else {`,
-      `      if (!each(reborrowAnyNode(n))) continue;`,
-      `      switch (n.of) {`,
-      ...pushCases,
-      `      }`,
-      `    }`,
-      `    while (kids.length > 0) stack.push(kids.pop()!);`,
+      `// Walks down \`steps\` from \`n\`, calling \`each\` on every first child along the way until a leaf`,
+      `// or a node \`each\` skips is reached, or gives -1 when \`steps[d]\` is past the last child at \`d\`.`,
+      `export function visitAt(n: AnyNode, steps: Mut<usize[]>, d: usize, each: (n: AnyNode) => boolean): i32 {`,
+      `  if (d === steps.length) {`,
+      `    if (n.of !== "stmts" && !each(reborrowAnyNode(n))) return 0;`,
+      `    steps.push(0);`,
       `  }`,
+      `  const k = steps[d]!;`,
+      listed,
+      `  switch (n.of) {`,
+      ...dispatch,
+      `  }`,
+      `  return -1;`,
+      `}`,
+      ``,
+      ...steppers,
+      `// What \`visitAt\` gives at a node with no child at \`steps[d]\`.`,
+      `function stepped(steps: Mut<usize[]>, d: usize, k: usize): i32 {`,
+      `  if (d + 1 === steps.length && k === 0) {`,
+      `    steps.pop();`,
+      `    return 0;`,
+      `  }`,
+      `  return -1;`,
       `}`,
       ``,
       `// The id of \`n\`, or -1 when \`n\` has no id.`,

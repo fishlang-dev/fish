@@ -6217,7 +6217,8 @@ async function main(): Promise<void> {
     }
     process.exit(0);
   }
-  const panicName = Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")) || profiled?.panic === undefined ? values.panic : profiled?.panic === "abort" ? "abort" : "unwind";
+  const profiledPanic = profiled?.panic;
+  const panicName = Bun.argv.some((a) => a === "--panic" || a.startsWith("--panic=")) || profiledPanic === undefined ? values.panic : profiledPanic === "abort" ? "abort" : "unwind";
   const panic: Panic = panicName === "abort" ? "abort" : "unwind";
   const libName = values.lib;
   const lib: Library | undefined = libName === undefined ? undefined : libName === "shared" ? "shared" : "static";
