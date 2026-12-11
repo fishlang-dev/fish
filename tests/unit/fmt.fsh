@@ -653,7 +653,7 @@ test("a reader that goes away ends - quietly, and a file with a very long name s
 });
 
 // Whether the compiler's sources have had their one-time format, which turns the test below on.
-const SOURCES_FORMATTED = false;
+const SOURCES_FORMATTED = true;
 
 // Generated files, rewritten by their generators, so left as written.
 const GENERATED = [
@@ -668,22 +668,26 @@ const GENERATED = [
   "src/std/modules/plurals.fsh",
 ];
 
-test("the compiler's sources, scripts and unit tests are kept formatted", () => {
-  if (!SOURCES_FORMATTED)
-    skip(
-      "src, scripts and tests/unit haven't had their one-time 'fishc fmt' yet",
+test(
+  "the compiler's sources, scripts and unit tests are kept formatted",
+  () => {
+    if (!SOURCES_FORMATTED)
+      skip(
+        "src, scripts and tests/unit haven't had their one-time 'fishc fmt' yet",
+      );
+    let args = ["--check"];
+    for (const g of GENERATED) {
+      args.push("--exclude");
+      args.push(g);
+    }
+    for (const dir of ["src", "scripts", "tests/unit"]) args.push(dir);
+    ran(
+      fmt(root(), args),
+      0,
+      "",
+      "",
+      "fishc fmt --check src scripts tests/unit (run 'fishc fmt src scripts tests/unit' to fix)",
     );
-  let args = ["--check"];
-  for (const g of GENERATED) {
-    args.push("--exclude");
-    args.push(g);
-  }
-  for (const dir of ["src", "scripts", "tests/unit"]) args.push(dir);
-  ran(
-    fmt(root(), args),
-    0,
-    "",
-    "",
-    "fishc fmt --check src scripts tests/unit (run 'fishc fmt src scripts tests/unit' to fix)",
-  );
-});
+  },
+  { timeout: 300_000 },
+);
