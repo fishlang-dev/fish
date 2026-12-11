@@ -181,9 +181,10 @@ class WeakMap<K, V> {
   delete(this: Mut<this>, key: Ref<Rc<K>>): boolean {
     return __weakDelete(this.#table, __rcIdentity(key));
   }
-  // A copy holds entries of its own rather than sharing the table.
-  clone(): WeakMap<K, V> {
-    let out = new WeakMap<K, V>();
+  // A copy holds entries of its own rather than sharing the table. Its type is written over the
+  // key's Rc, as every use of WeakMap is.
+  clone(): WeakMap<Rc<K>, V> {
+    let out = new WeakMap<Rc<K>, V>();
     out.#table = __weakCopy(this.#table);
     return out;
   }
@@ -202,8 +203,8 @@ class WeakSet<K> {
   delete(this: Mut<this>, key: Ref<Rc<K>>): boolean {
     return __weakDelete(this.#table, __rcIdentity(key));
   }
-  clone(): WeakSet<K> {
-    let out = new WeakSet<K>();
+  clone(): WeakSet<Rc<K>> {
+    let out = new WeakSet<Rc<K>>();
     out.#table = __weakCopy(this.#table);
     return out;
   }
