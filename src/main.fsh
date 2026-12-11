@@ -23,7 +23,7 @@ import { openIndex, registryUrl, sparseBase, useRegistry } from "./registry_inde
 import { formatVersion, parseRange, parseVersion, maxSatisfying, type Version } from "./semver.fsh";
 import { dependencies as npmDependencies, dependencyNotes, packageIdentity } from "./deps.fsh";
 import { TEMPLATES, templateFor } from "./templates.fsh";
-import { createPackage, type Edition, fieldError, findManifest, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, versionForm, withDependency } from "./manifest.fsh";
+import { createPackage, type Edition, fieldError, findManifest, type LintLevel, MANIFEST, NAME_RULE, type BuildProfile, type PathAlias, pinnedToolchain, readManifest, type RustDependency, vacant, validName, versionForm, withDependency } from "./manifest.fsh";
 import { parse, parseWithComments, type Span, type Stmt } from "./parser.fsh";
 import type { Ids } from "./nodes.fsh";
 import { addonOf } from "./addon.fsh";
@@ -2457,8 +2457,10 @@ function rangeOf(range: string, paths: Ref<string[]>): [i64, i64] {
 // ownership rules over native ones, which must check. Each rule's hit is printed as an error is,
 // then the count. A file named itself that is rc is said to have nothing to lint.
 // With `fixing`, each file's auto fixes are written first, a `.ts` file moving to its `.fsh` name,
-// and what is left is reported. Gives the exit code: 1 when anything is to change or couldn't be
-// read or written, else 0. `rules`, when given, are the only rules reported and fixed, and a `.ts`
+// and what is left is reported. Gives the exit code: 1 when anything is to change at a rule's
+// "error" level or couldn't be read or written, else 0. A package's `[lint]` sets a rule "off",
+// neither reported nor fixed in its files, or "warn", reported without failing; every other rule
+// is at "error". `rules`, when given, are the only rules reported and fixed, and a `.ts`
 // file moves only when A10, whose fix that is, is among them. With `json`, the hits are printed as
 // one JSON object and every other line goes to stderr.
 /** @throws {IoError} */
@@ -2469,7 +2471,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
     else console.log(line);
   };
   const renaming = rules === undefined || rules.includes("A10");
-  let reported: { file: string; rule: string; action: string; message: string; start: usize; end: usize; line: usize; column: usize; endLine: usize; endColumn: usize }[] = [];
+  let reported: { file: string; rule: string; action: string; level: string; message: string; start: usize; end: usize; line: usize; column: usize; endLine: usize; endColumn: usize }[] = [];
   const problem = (message: string) => {
     console.error(message.replace(/^fishc fmt/, "fishc lint"));
     code = 1;
@@ -2485,21 +2487,29 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
     }
     else files.push({ path, named: true });
   }
-  // A manifest that can't be read is reported once, as "broken", and its files are skipped.
-  let editions = new Map<string, Edition | "broken">();
-  const packaged = (file: string): Edition | "broken" | undefined => {
+  // Each package's edition and `[lint]` levels, by its manifest. A manifest that can't be read is
+  // reported once, as "broken", and its files are skipped; read `quiet`, for the levels alone over a
+  // file whose edition is decided elsewhere, its error is left for a file whose edition it decides.
+  let packages = new Map<string, { edition: Edition | "broken"; lint: LintLevel[] }>();
+  const packaged = (file: string, quiet: boolean): { edition: Edition | "broken"; lint: LintLevel[] } | undefined => {
     const manifest = findManifest(dirname(file));
     if (manifest === undefined) return undefined;
-    if (!editions.has(manifest)) {
+    if (!packages.has(manifest)) {
       try {
-        const edition = loadManifest(manifest).edition;
-        editions.set(manifest, edition);
+        const pkg = loadManifest(manifest);
+        let lint: LintLevel[] = [];
+        if (pkg.lint !== undefined) lint = pkg.lint!.clone();
+        const edition: Edition | "broken" = pkg.edition;
+        packages.set(manifest, { edition, lint });
       } catch (e) {
-        editions.set(manifest, "broken");
+        if (quiet) return undefined;
+        packages.set(manifest, { edition: "broken", lint: [] });
         throw e;
       }
     }
-    return editions.get(manifest);
+    const found = packages.get(manifest);
+    if (found === undefined) return undefined;
+    return found.clone();
   };
   // The `.ts` files named that move to their `.fsh` names under `--fix`, settled before any file is
   // written: each parses, its fixes apply, and no file has its `.fsh` name. Imports are renamed
@@ -2510,6 +2520,8 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
   const noFiles: string[] = [];
   let hits = 0;
   let changed = 0;
+  // Hits at a rule's "error" level, which fail the lint.
+  let failing = 0;
   // A file a fix left unparsable, which fixedText has reported.
   let unfixable = false;
   for (const { path, named } of files) {
@@ -2528,17 +2540,23 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
       if (typescript) edition = "ts-compat";
       else if (written !== undefined) edition = written;
       else {
-        const inPackage = packaged(path);
-        if (inPackage !== undefined) edition = inPackage;
+        const inPackage = packaged(path, false);
+        if (inPackage !== undefined) edition = inPackage.edition;
       }
       if (edition === "broken") continue;
       if (edition === "rc") {
         if (named) say(`fishc lint: '${shown}' is in the rc edition, so there's nothing to lint`);
         continue;
       }
+      let given: LintLevel[] = [];
+      const pkg = packaged(path, true);
+      if (pkg !== undefined) given = pkg.lint.clone();
+      const levelOf = (rule: string): string => given.find((l) => l.rule === rule)?.level ?? "error";
+      let wanted = rules === undefined ? undefined : [...rules!];
+      if (given.some((l) => l.level === "off")) wanted = (rules === undefined ? [...RULES] : [...rules!]).filter((r) => levelOf(r) !== "off");
       let found: Hit[] = [];
       if (edition === "native") {
-        found = unsuppressedHits(src, needless(path, findManifest(dirname(path)), src, rules));
+        found = unsuppressedHits(src, needless(path, findManifest(dirname(path)), src, wanted));
         // A guided hit, as C1's, has no edit and stays reported.
         const fixable = found.filter((h) => h.edits !== undefined).length;
         if (fixing && fixable > 0) {
@@ -2560,7 +2578,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
             problem(`fishc lint: '${shown}' isn't fixed, since '${fromHere(to)}', its Fish name, already exists`);
             continue;
           }
-          const { text, fixed } = fixedText(src, shown, importsOf(path, settled), rules, ts);
+          const { text, fixed } = fixedText(src, shown, importsOf(path, settled), wanted, ts);
           if (text === undefined) {
             unfixable = true;
             continue;
@@ -2586,23 +2604,25 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
           src = text;
         }
         let numbering: Ids = { last: 0 };
-        found = unsuppressedHits(src, migrations(parseWithComments(src, numbering), src, importsOf(path, settled), ts).filter((h) => rules === undefined || rules.includes(h.rule)));
+        found = unsuppressedHits(src, migrations(parseWithComments(src, numbering), src, importsOf(path, settled), ts).filter((h) => wanted === undefined || wanted.includes(h.rule)));
       }
       found.sort((a, b) => (a.start !== b.start ? (a.start as i64) - (b.start as i64) : (a.end as i64) - (b.end as i64)));
-      if (at.endsWith(".ts") && renaming) found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, key: "migrate.fileRenamed", args: [basename(at, ".ts")] });
+      if (at.endsWith(".ts") && renaming && levelOf("A10") !== "off") found.unshift({ rule: "A10", action: "auto", start: 0, end: 0, key: "migrate.fileRenamed", args: [basename(at, ".ts")] });
       for (const hit of found) {
         // A reject rule's hit says what its rule asks for instead.
         let args: string[] = [];
         if (hit.args !== undefined) args = [...hit.args!];
         const raised = catalogued("E0802", hit.key ?? `migrate.reject${hit.rule}`, args, hit.start, hit.end);
         const message = raised.message;
+        const level = levelOf(hit.rule) === "warn" ? "warn" : "error";
+        if (level === "error") failing++;
         if (!json) {
-          console.log(formatError(raised, shown, src, `${hit.action} ${hit.rule}`));
+          console.log(formatError(raised, shown, src, level === "warn" ? `${hit.action} ${hit.rule} (warning)` : `${hit.action} ${hit.rule}`));
           continue;
         }
         const from = locate(src, hit.start);
         const until = locate(src, hit.end);
-        reported.push({ file: shown, rule: hit.rule, action: hit.action, message, start: hit.start, end: hit.end, line: from.line, column: from.col, endLine: until.line, endColumn: until.col });
+        reported.push({ file: shown, rule: hit.rule, action: hit.action, level, message, start: hit.start, end: hit.end, line: from.line, column: from.col, endLine: until.line, endColumn: until.col });
       }
       hits += found.length;
       if (found.length > 0) changed++;
@@ -2614,7 +2634,7 @@ function lintPaths(paths: string[], fixing: boolean, rules: string[] | undefined
   }
   if (json) console.log(indented(JSON.stringify({ hits: reported, files: changed })));
   else console.log(`${hits} to change in ${changed} file${changed === 1 ? "" : "s"}`);
-  return hits > 0 || unfixable ? 1 : code;
+  return failing > 0 || unfixable ? 1 : code;
 }
 
 // What the tsconfig.json over the TS-compat file at `path` decides for the lint, its path shown

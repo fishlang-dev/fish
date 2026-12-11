@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFi
 import { dirname, isAbsolute, join, normalize, relative, resolve, sep } from "std:path";
 import { catalogued, CompileError } from "./diag.fsh";
 import { listedFiles, type Reads } from "./reads.fsh";
+import { RULES } from "./rules.fsh";
 import { parseRange, parseVersion } from "./semver.fsh";
 import { validCrate } from "./rust.fsh";
 import { tomlTables, type Entries, type Spanned, type SpannedValue, type Table, type TomlValue } from "./toml.fsh";
@@ -30,7 +31,11 @@ export type Dependency = { name: string; start: usize; end: usize; capabilities?
 // entry `[frontend] entry` names, relative to the package, which `router.frontend` bundles and serves.
 // `devProfile` and `releaseProfile`: what `[profile.dev]` and `[profile.release]` set for a build
 // without and with `--release`, each flag given on the command line overriding its key.
-export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; capabilitiesStated?: true; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; frontend?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; devProfile?: BuildProfile; releaseProfile?: BuildProfile; dir: string };
+// `lint`: the level `[lint]` gives each `fishc lint` rule it names, by rule id.
+export type Manifest = { name: string; version: string; entry: string; lib: string; edition: Edition; capabilities: Capability[]; capabilitiesStated?: true; dependencies: Dependency[]; rustDependencies?: RustDependency[]; registry?: string; reads?: string[]; include?: string[]; exclude?: string[]; fmtExclude?: string[]; sqlSchema?: string; stylesheet?: string; i18nSource?: string; frontend?: string; paths?: PathAlias[]; unstable?: string[]; toolchain?: string; devProfile?: BuildProfile; releaseProfile?: BuildProfile; lint?: LintLevel[]; dir: string };
+// A `fishc lint` rule's level in `[lint]`: `off` neither reports nor fixes it, `warn` reports it
+// without failing the lint, and `error`, every rule's level unless `[lint]` names it, fails it.
+export type LintLevel = { rule: string; level: "off" | "warn" | "error" };
 // A build profile's keys, named as the flags they stand for: `opt` as `--opt`, `debug` as `-g`,
 // `overflow-checks` as `--overflow-checks` (false wraps a dev build's arithmetic) and `panic` as `--panic`.
 export type BuildProfile = { opt?: string; debug?: boolean; overflowChecks?: boolean; panic?: "unwind" | "abort" };
@@ -88,7 +93,7 @@ export function parseToml(src: string): Map<string, Table | Table[]> {
 /** @throws {CompileError} */
 export function readManifest(src: string, dir: string): Manifest {
   const tables = parseToml(src);
-  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "toolchain"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["frontend", ["entry"]], ["paths", []], ["workspace", ["members"]], ["profile", []], ["profile.dev", PROFILE_KEYS.clone()], ["profile.release", PROFILE_KEYS.clone()]]);
+  const known = new Map<string, string[]>([["", []], ["package", ["name", "version", "entry", "lib", "edition", "capabilities", "include", "exclude", "unstable", "toolchain"]], ["dependencies", []], ["rust-dependencies", []], ["registry", ["url"]], ["comptime", ["reads"]], ["sql", ["schema"]], ["fmt", ["exclude"]], ["lint", []], ["jsx", ["stylesheet"]], ["i18n", ["source"]], ["frontend", ["entry"]], ["paths", []], ["workspace", ["members"]], ["profile", []], ["profile.dev", PROFILE_KEYS.clone()], ["profile.release", PROFILE_KEYS.clone()]]);
   for (const [name, found] of tables) {
     // A workspace's dependencies are read with the workspace, which a package needn't be.
     if (name === "workspace.dependencies" || name.startsWith("workspace.dependencies.")) continue;
@@ -100,7 +105,7 @@ export function readManifest(src: string, dir: string): Manifest {
     if (Array.isArray(found)) throw catalogued("E0905", "manifest.noTable", [name], found[0]!.start, found[0]!.end);
     if (keys === undefined) throw catalogued("E0905", "manifest.noTable", [name], found.start, found.end);
     for (const { key } of found.keys.values()) {
-      if (name !== "dependencies" && name !== "rust-dependencies" && name !== "paths" && !keys.includes(key.value)) {
+      if (name !== "dependencies" && name !== "rust-dependencies" && name !== "paths" && name !== "lint" && !keys.includes(key.value)) {
         if (name === "profile") throw catalogued("E0905", "manifest.profileTables", [key.value], key.start, key.end);
         if (name === "") throw catalogued("E0905", "manifest.keyOutsideTable", [key.value], key.start, key.end);
         throw catalogued("E0905", "manifest.noKey", [name, key.value, keys.join(", ")], key.start, key.end);
@@ -185,7 +190,26 @@ export function readManifest(src: string, dir: string): Manifest {
   if (dev !== undefined) made.devProfile = dev;
   const release = profileIn(tables.get("profile.release"));
   if (release !== undefined) made.releaseProfile = release;
+  const lint = lintLevels(tables.get("lint"));
+  if (lint !== undefined) made.lint = lint;
   return made;
+}
+
+// `[lint]`, as in `R3 = "off"` or `A1 = "error"`: each key a `fishc lint` rule's id, each value its level.
+/** @throws {CompileError} */
+function lintLevels(table: Ref<Table | Table[] | undefined>): LintLevel[] | undefined {
+  if (table === undefined || Array.isArray(table)) return undefined;
+  let out: LintLevel[] = [];
+  for (const e of table.keys.values()) {
+    if (!RULES.includes(e.key.value)) throw catalogued("E0905", "manifest.lintRule", [e.key.value, RULES.join(", ")], e.key.start, e.key.end);
+    const written: Ref<TomlValue> = e.value.value;
+    if (written !== "off" && written !== "warn" && written !== "error") throw catalogued("E0905", "manifest.lintLevel", [e.key.value], e.value.start, e.value.end);
+    let level: "off" | "warn" | "error" = "error";
+    if (written === "off") level = "off";
+    else if (written === "warn") level = "warn";
+    out.push({ rule: e.key.value, level });
+  }
+  return out;
 }
 
 const PROFILE_KEYS = ["opt", "debug", "overflow-checks", "panic"];
