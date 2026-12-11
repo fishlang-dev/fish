@@ -826,7 +826,7 @@ test(
       refusal(
         root,
         "p1",
-        `import { id } from "esm";\nconst X = id("x");\nfunction main() {}\n`,
+        `import { id } from "esm";\nconst X = comptime id("x");\nfunction main() {}\n`,
       ),
       "main.fsh:2:7: error[E1101]: 'id' from the package 'esm' can't run while compiling: comptime code only computes values",
       "a package while compiling",

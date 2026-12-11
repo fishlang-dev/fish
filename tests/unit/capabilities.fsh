@@ -116,6 +116,15 @@ test(
       "lib.fsh",
       `export function load(p: string): string { return p; }\n`,
     );
+    // With nothing left to throw, main declaring IoError would be warned about.
+    pkg(
+      root,
+      "app",
+      "",
+      `files = { path = "../files", capabilities = ["fs"] }\n`,
+      "main.fsh",
+      `import { load } from "files";\nfunction main(): void { console.log(load("x")); }\n`,
+    );
     passes(check(app), "no list stated, and nothing used");
     pkg(
       root,
