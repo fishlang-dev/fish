@@ -143,7 +143,7 @@ function main() {
   console.log(add.call(c, 1, 2));
 }
 // case: bind_outlives_receiver
-// error: can't return a reference to 'b'
+// error: this closure borrows 'b', but a stored callable owns what it captures
 class Box {
   constructor(public n: i64) {}
 }
