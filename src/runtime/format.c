@@ -314,7 +314,7 @@ typedef struct {
   int flat;
 } fsh_ictx;
 
-static const fsh_ictx fsh_insp_defaults = {0, 0, 0, 3, 0, 80};
+static const fsh_ictx fsh_insp_defaults = {0, 0, 0, 3, 0, 80, 0};
 
 static char *fsh_insp_value(fsh_ictx *c, fsh_insp *v, int64_t recurse);
 
@@ -1080,7 +1080,7 @@ fsh_str *fsh_rt_inspect_with(fsh_farg *a, int64_t start, double compact, int32_t
   fsh_sb b = {0};
   if (a->kind != FSH_FARG_STRING && a->kind != FSH_FARG_PARTS) fsh_farg_plain(&b, a);
   else {
-    fsh_ictx c = {0, 0, 0, compact, whole, width};
+    fsh_ictx c = {0, 0, 0, compact, whole, width, 0};
     fsh_insp *quoted = a->kind == FSH_FARG_STRING ? fsh_rt_insp_string(a->text) : NULL;
     char *text = fsh_insp_value(&c, quoted ? quoted : a->tree, start);
     fsh_sb_str(&b, text);
