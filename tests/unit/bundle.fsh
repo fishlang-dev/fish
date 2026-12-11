@@ -14,7 +14,7 @@ import {
 import { eraseTypes } from "../../src/erase.fsh";
 import { scanJs } from "../../src/jsimports.fsh";
 import { resolveJs } from "../../src/noderesolve.fsh";
-import { removed, same, scratch } from "./support.fsh";
+import { removed, same, scratch, write } from "./support.fsh";
 
 // A project directory holding these files.
 function project(files: Ref<[string, string][]>): string {
@@ -483,19 +483,13 @@ test("a bundle names the npm packages it kept, with what imports what, and not t
     "the kept packages",
   );
   const before = keptHashes(dir, "app-lib");
-  writeFileSync(
-    join(dir, "node_modules/app-lib/unused.js"),
-    "exports.never = 2;\n",
-  );
+  write(join(dir, "node_modules/app-lib/unused.js"), "exports.never = 2;\n");
   same(
     keptHashes(dir, "app-lib").join(","),
     before.join(","),
     "a file the bundle left out doesn't change the hash",
   );
-  writeFileSync(
-    join(dir, "node_modules/@scope/dep/main.js"),
-    "exports.y = 2;\n",
-  );
+  write(join(dir, "node_modules/@scope/dep/main.js"), "exports.y = 2;\n");
   assert(
     keptHashes(dir, "app-lib")[0] !== before[0],
     "a kept file's change changes its package's hash",

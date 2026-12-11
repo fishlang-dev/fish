@@ -167,7 +167,7 @@ test("a record holds the version, the pins and the ranking as fishc printed it",
   }
   assert(bad.includes("can't read a version"), "output that isn't a version");
   const c = corpus();
-  const grades = [
+  const grades: Graded[] = [
     {
       name: "hono",
       grade: "B" as string | null,

@@ -167,13 +167,14 @@ test("a document's syntax errors are each reported, with what checking the rest 
   const path = file(dir, "editing.fsh", src);
   let found: string[] = [];
   try {
-    for (const d of diagnose(
+    const diagnosed = diagnose(
       cachedSession(),
       path,
       src,
       new Map<string, string>(),
       undefined,
-    ).diagnostics)
+    );
+    for (const d of diagnosed.diagnostics)
       found.push(`${d.range.start.line + 1}: ${d.message}`);
   } catch (e) {
     assert(false, e.message);

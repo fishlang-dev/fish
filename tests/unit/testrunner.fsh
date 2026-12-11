@@ -1607,13 +1607,13 @@ test("a fish-expect-error comment expects an error on the line after it, which a
   assert(found.length === 2, `${found.length} comments`);
   same(found[0]!.code, "E0101", "the first code");
   same(
-    text.slice(found[0]!.line.start, found[0]!.line.end),
+    text.slice(found[0]!.line.start as i64, found[0]!.line.end as i64),
     'const n: i64 = "no";',
     "the first line",
   );
   same(found[1]!.code, "E0105", "the second code");
   same(
-    text.slice(found[1]!.line.start, found[1]!.line.end),
+    text.slice(found[1]!.line.start as i64, found[1]!.line.end as i64),
     "c",
     "the second line",
   );

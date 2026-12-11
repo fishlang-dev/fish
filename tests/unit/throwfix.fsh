@@ -1,8 +1,8 @@
 // Quick fixes for an unhandled throw: the throws clause added after a return type or parameters,
 // the callers it makes fail, the call wrapped in try/catch, and the wrap refused when it wouldn't check.
 import { join } from "std:path";
-import { throwFixes } from "../../src/throwfix.fsh";
-import { removed, scratch, write } from "./support.fsh";
+import { throwFixes, type Edit } from "../../src/throwfix.fsh";
+import { removed, same, scratch, write } from "./support.fsh";
 
 const PARSE = `function parsePrice(s: string): i64 throws Error {
   const n = parseInt(s) ?? 0;
@@ -20,16 +20,17 @@ function fixes(src: string, call: string): string[] {
   assert(at >= 0, `'${call}' isn't in the source`);
   let out: string[] = [];
   try {
-    for (const fix of throwFixes(
+    const found = throwFixes(
       file,
       src,
       new Map<string, string>(),
       at as usize,
       at as usize,
-    )) {
+    );
+    for (const fix of found) {
       let made = src;
       for (let i = fix.edits.length; i > 0; i--) {
-        const d = fix.edits[i - 1]!;
+        const d: Ref<Edit> = fix.edits[i - 1]!;
         made =
           made.slice(0, d.start as i64) + d.text + made.slice(d.end as i64);
       }
@@ -60,7 +61,7 @@ function main() throws Error {
 `,
     `parsePrice("3")`,
   );
-  same(got.length, 2, "two fixes");
+  same(String(got.length), "2", "two fixes");
   has(got[0]!, "Add 'throws Error' to 'total'\n");
   has(got[0]!, "function total(): i64 throws Error {");
   has(got[1]!, "Wrap the call in try/catch\n");
@@ -80,7 +81,7 @@ function main() {
 `,
     `parsePrice(s)`,
   );
-  same(got.length, 2, "two fixes");
+  same(String(got.length), "2", "two fixes");
   has(
     got[0]!,
     "Add 'throws Error' to 'report', though 'main' then fails to handle it\n",
@@ -111,15 +112,17 @@ function main() {
 
 test("a call whose error is handled has no fixes", () => {
   same(
-    fixes(
-      `${PARSE}
+    String(
+      fixes(
+        `${PARSE}
 function main() throws Error {
   console.log(parsePrice("3"));
 }
 `,
-      `parsePrice("3")`,
-    ).length,
-    0,
+        `parsePrice("3")`,
+      ).length,
+    ),
+    "0",
     "no fixes",
   );
 });

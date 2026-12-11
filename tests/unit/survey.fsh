@@ -2996,12 +2996,16 @@ test("each file is sorted by role, and the grade and the ranking leave out what 
     !readiness(dir).some((f) => f.file.startsWith("client/")),
     "--files lists a frontend file",
   );
-  const ranked = rank([dir]);
-  same(
-    `${ranked.repos[0]!.files} ${ranked.repos[0]!.apart.files} ${ranked.repos[0]!.apart.lines}`,
-    "4 3 4",
-    "the ranking's files and those apart",
-  );
+  try {
+    const ranked = rank([dir]);
+    same(
+      `${ranked.repos[0]!.files} ${ranked.repos[0]!.apart.files} ${ranked.repos[0]!.apart.lines}`,
+      "4 3 4",
+      "the ranking's files and those apart",
+    );
+  } catch (e) {
+    assert(false, e.message);
+  }
   done(dir);
   const browser = project([
     ["tsconfig.json", `{ "compilerOptions": { "lib": ["ES2022", "DOM"] } }`],
