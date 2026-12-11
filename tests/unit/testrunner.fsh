@@ -1358,7 +1358,7 @@ test("--shard slices files by stored time where known and by file otherwise, eac
       parseShard("2"),
       parseShard("a/b"),
     ]),
-    '[{"count":4,"index":2},null,null,null,null]',
+    '[{"index":2,"count":4},null,null,null,null]',
     "parsed",
   );
 });

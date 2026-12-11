@@ -64,7 +64,7 @@ test("Fish's own syntax is refused", () => {
   same(keys(`${NATIVE}const a = 1 |> % + 1;\n`), "portable.pipe", "a pipe");
   same(
     keys(
-      `${NATIVE}function f(x: i64) { return match (x) { 1 => "one", _ => "many" }; }\n`,
+      `${NATIVE}function f(x: i64) { return match (x) { case 1 => "one", case _ => "many" }; }\n`,
     ),
     "portable.match",
     "a match",

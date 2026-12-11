@@ -58,7 +58,7 @@ test("a file exports its exported declarations and the names it lists, renamed",
   );
   same(
     names.map((n) => `${n.name}:${n.kind}`).join(","),
-    "f:3,C:7,h:6",
+    "f:3,h:6,C:7",
     "the exports and their kinds",
   );
 });

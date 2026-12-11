@@ -136,6 +136,11 @@ test(
       join(dir, "fish.toml"),
       `[package]\nname = "app"\nversion = "0.1.0"\n\n[rust-dependencies]\ndemo = { path = "demo" }\n`,
     );
+    try {
+      mkdirSync(join(dir, "src"));
+    } catch (e) {
+      assert(false, e.message);
+    }
     const bound = fishc(dir, ["bind", "rust", "demo", "-o", "src/rust.fsh"]);
     same(String(bound.code), "0", `binding:\n${bound.err}`);
     same(

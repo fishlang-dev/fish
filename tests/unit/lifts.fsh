@@ -47,7 +47,9 @@ function refusals(): Refusals {
       if (n.node.kind === "new") {
         const callee: Ref<Expr> = n.node.callee;
         const first: Ref<Expr> | undefined =
-          n.node.args !== undefined ? n.node.args[0] : undefined;
+          n.node.args !== undefined && n.node.args!.length > 0
+            ? n.node.args[0]
+            : undefined;
         if (
           callee.kind === "ident" &&
           callee.name === "CompileError" &&
@@ -60,7 +62,8 @@ function refusals(): Refusals {
       }
       if (n.node.kind !== "call") return;
       const called: Ref<Expr> = n.node.callee;
-      const code: Ref<Expr> | undefined = n.node.args[0];
+      const code: Ref<Expr> | undefined =
+        n.node.args.length > 0 ? n.node.args[0] : undefined;
       if (
         called.kind !== "ident" ||
         called.name !== "catalogued" ||
@@ -69,7 +72,7 @@ function refusals(): Refusals {
         code.value !== "E0801"
       )
         return;
-      const given = keysIn(n.node.args[1]);
+      const given = keysIn(n.node.args.length > 1 ? n.node.args[1] : undefined);
       if (given === undefined) wrong.push(`${site}: a key made elsewhere`);
       else for (const k of given!) keys.add(k);
     });

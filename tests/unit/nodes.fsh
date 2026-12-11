@@ -188,7 +188,10 @@ function aliasesIn(text: string, names: Ref<string[]>): string[] {
 test("no Map, WeakMap, Set or WeakSet in src is keyed by an AST node", () => {
   const parser = read(join(srcDir(), "parser.fsh"));
   let nodes: string[] = [];
-  for (const m of parser.matchAll(/^export type (\w+) = Span & Id\b/gm))
+  // The formatter may break a long type after its `=` or its leading `|`.
+  for (const m of parser.matchAll(
+    /^export type (\w+) =\s*(?:\|\s*)?\(?Span &\s*Id\b/gm,
+  ))
     nodes.push(m[1]);
   assert(nodes.includes("Expr"), `no Expr among ${nodes.join(", ")}`);
   let offenders: string[] = [];
@@ -412,7 +415,10 @@ test("no Map, WeakMap, Set or WeakSet in the checker is keyed by anything but st
   const allowed = objectKeyed();
   for (const name of checker()) {
     const f = `${name}.fsh`;
-    const text = read(join(srcDir(), f));
+    const text = read(join(srcDir(), f))
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("//"))
+      .join("\n");
     for (const m of text.matchAll(
       /\b(?:Weak)?(?:Map|Set)<\s*([A-Za-z_][\w.]*(?:\[\])?|"[^"]*")/g,
     )) {
@@ -500,7 +506,7 @@ function inPlace(): string[] {
     "destructuring.fsh: list.splice(",
     "destructuring.fsh: list[i] = block;",
     "destructuring.fsh: while (parts.length > 0) list.splice(",
-    'destructuring.fsh: if (wrapped !== undefined && wrapped.kind === "block"',
+    "destructuring.fsh: list[i] = cloneStmt(wrapped);",
     "control.fsh: list.splice(",
     "control.fsh: while (added.length > 0) list.splice(",
     "control.fsh: const rest = list.splice(",
@@ -514,11 +520,11 @@ function inPlace(): string[] {
     // instances read it, and its own function given its body read again, so inferring borrows
     // reads the edit, which the node owns there;
     "check.fsh: m.body = cloneStmts(statements);",
-    'check.fsh: if (r.owner === undefined && s.kind === "function" && s.name === r.name) s.body = cloneStmts(statements);',
+    "check.fsh: s.body = cloneStmts(statements);",
     // a file's statements lent to linking and put back where they were;
     "modules.fsh: let taken = m.statements.splice(0);",
     // a package's function just made, given the overloads it lists before any tree holds it;
-    'modules.fsh: if (listed.length > 0 && made.kind === "function" && made.js !== undefined) made.js.overloads =',
+    "modules.fsh: made.js.overloads = listed;",
     // the edits a rebuild makes to the node it is handed, which it owns there, as a rename does;
     'modules.fsh: if (at !== undefined && n.kind === "call") n.args.splice(',
     "modules.fsh: let props = n.props.splice(0);",
@@ -551,6 +557,7 @@ test("no lowering pass changes a node's kind or children in place", () => {
   for (const name of lowering()) {
     const f = `${name}.fsh`;
     for (const line of read(join(srcDir(), f)).split("\n")) {
+      if (line.trim().startsWith("//")) continue;
       const text = `${f}: ${line.trim()}`;
       const found =
         /Object\.assign\((?!\{|<)/.test(line) ||

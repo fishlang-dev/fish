@@ -94,7 +94,8 @@ function main() {
   );
 });
 
-test("a closure's clause goes after its parameters", () => {
+// A closure held in a const infers what it throws, so the clause goes on the function calling it.
+test("a call of a closure that throws gets its caller's clause", () => {
   const got = fixes(
     `${PARSE}
 function main() {
@@ -104,10 +105,10 @@ function main() {
   f("1");
 }
 `,
-    `parsePrice(s)`,
+    `f("1")`,
   );
-  has(got[0]!, "Add 'throws Error' to this closure");
-  has(got[0]!, "const f = (s: string) throws Error => {");
+  has(got[0]!, "Add 'throws Error' to 'main'\n");
+  has(got[0]!, "function main() throws Error {");
 });
 
 test("a call whose error is handled has no fixes", () => {

@@ -417,7 +417,10 @@ test("a frontend bundles as native ES modules, each import rewritten to its modu
 
 test("a frontend importing one of Node's own modules is refused", () => {
   const dir = project([
-    ["web/main.ts", `import { readFileSync } from "node:fs";\n`],
+    [
+      "web/main.ts",
+      `import { readFileSync } from "node:fs";\nreadFileSync("x");\n`,
+    ],
   ]);
   same(
     browserFiles(dir),

@@ -818,7 +818,7 @@ test(
     );
     assert(
       handle.startsWith(
-        "main.fsh:3:21: error[E1005]: turning a Fish value into a JS value isn't supported yet",
+        "main.fsh:3:21: error[E1005]: a Fish value becomes a JS value only where a call or a write gives it to JS",
       ),
       `a Fish value as a handle: ${handle}`,
     );

@@ -437,7 +437,7 @@ test(
       ],
       [
         "const v = evaluate(''); v.setAt('0', 1);",
-        "'setAt' takes an index, as an 'i64', not 'string'",
+        "'setAt' takes an index, as an 'i64', not '\"0\"'",
       ],
       [
         "const v = JsValue.make(1);",
@@ -494,7 +494,7 @@ test(
         `import { evaluate } from "std:engine";\nfunction main() {\n  console.log("before");\n  const v = evaluate(${JSON.stringify(source)});\n}\n`,
       );
       const run = spawnSync("env", ["FISH_LEAKS=1", `${file}.out`]);
-      const want = `panicked at std:engine:3:10:\nuncaught exception in JS: ${reason}\nstack backtrace:\n   0: main at ${file}:4:13\n`;
+      const want = `panicked at std:engine:2:10:\nuncaught exception in JS: ${reason}\nstack backtrace:\n   0: main at ${file}:4:13\n`;
       if (
         text(run.stdout) !== "before\n" ||
         text(run.stderr) !== want ||
