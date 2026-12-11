@@ -1079,7 +1079,7 @@ export class Coercion<C extends Context> {
     }
     const reason = this.typing().callableOf.has(this.typing().rec(to).of) ? undefined : unsatisfied(type, this.typing().rec(to).of, this.ctx.members(), { start: e.start, end: e.end });
     if (reason !== undefined) throw catalogued("E0101", "expr.because", [message, reason], e.start, e.end);
-    const blocker = this.interop().unsent(held);
+    const blocker = weakHook(this.typing(), held, e) ? undefined : this.interop().unsent(held);
     if (blocker !== undefined) {
       const key = typeof blocker !== "string" && this.typing().kindOf(blocker) === "interior" ? "expr.crossesUnlocked" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "pointer" ? "expr.crossesPointer" : typeof blocker !== "string" && this.typing().kindOf(blocker) === "shared" ? "expr.crossesCounted" : "expr.crossesBorrow";
       throw catalogued("E0303", key, [this.typing().show(to), this.typing().show(blocker)], e.start, e.end);
@@ -1771,4 +1771,12 @@ export class Coercion<C extends Context> {
     this.ctx.coercions().set(e, base);
     return base;
   }
+}
+
+// std's weak collections keep a Dyn of a hook holding a Weak to their table in a process-wide
+// registry; a hook is made, run and dropped only on the thread its table and keys belong to.
+function weakHook(typing: Ref<Typing>, held: Type, e: Ref<Expr>): boolean {
+  if (e.start < STD_BASE || typeof held === "string") return false;
+  const r = typing.rec(held);
+  return r.kind === "class" && (r.generic?.name ?? r.name) === "__WeakTableHook";
 }

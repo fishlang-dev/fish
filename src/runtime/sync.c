@@ -470,16 +470,33 @@ void fsh_rt_rc_retain(int64_t *block) {
   block[0]++;
 }
 
+// Set on the weak count of an Rc a WeakMap or WeakSet holds as a key, so its last strong count
+// runs the weak collections' hook. It is cleared then, before the weak count can reach 0.
+#define FSH_RC_WATCHED ((int64_t)1 << 62)
+static void (*fsh_rc_gone)(uint64_t);
+
+// Marks the block watched, with the hook to run as its last strong count goes. Every weak
+// collection gives the same hook.
+void fsh_rt_rc_watch(uint64_t block, void (*gone)(uint64_t)) {
+  __atomic_store_n(&fsh_rc_gone, gone, __ATOMIC_RELAXED);
+  ((int64_t *)(uintptr_t)block)[1] |= FSH_RC_WATCHED;
+}
+
 // Whether that was the last strong count, so the caller drops the value, then the weak count. A
 // block whose value was dropped lives on for its Weaks, so a strong count already 0 is a drop too
-// many.
+// many. A watched block's entries in weak collections go first, while the value is still there.
 int32_t fsh_rt_rc_release(int64_t *block) {
   if (!block) return 0;
   FSH_OWNED(block, "an Rc was dropped twice");
 #ifdef FSH_CHECK_OWNERSHIP
   if (block[0] <= 0) fsh_ownership_bug("an Rc was dropped after its last strong count", "");
 #endif
-  return --block[0] == 0;
+  if (--block[0] != 0) return 0;
+  if (block[1] & FSH_RC_WATCHED) {
+    block[1] &= ~FSH_RC_WATCHED;
+    __atomic_load_n(&fsh_rc_gone, __ATOMIC_RELAXED)((uint64_t)(uintptr_t)block);
+  }
+  return 1;
 }
 
 void fsh_rt_weak_retain(int64_t *block) {
