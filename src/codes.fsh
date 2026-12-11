@@ -788,17 +788,21 @@ function main() {
 TypeScript checks no such thing: a link to a route that was renamed is found by clicking it.
 
 To fix it, link to a path a route serves, with the method it answers, and name the form's fields as the handler's body type does. A path written as a variable is not checked.`,
-      example: `async function main(): Promise<void> {
+      example: `function link(): Html {
+  return <a href="/user/1">me</a>;
+}
+async function main(): Promise<void> {
   let app = new Router();
-  app.get("/users/:id", (req) => new Response("user " + req.param("id")));
-  const page: Html = <a href="/user/1">me</a>;
-  console.log(page.toString());
+  app.get("/users/:id", async (req) => new Response("user " + req.param("id")));
+  console.log(link().toString());
 }`,
-      fixed: `async function main(): Promise<void> {
+      fixed: `function link(): Html {
+  return <a href="/users/1">me</a>;
+}
+async function main(): Promise<void> {
   let app = new Router();
-  app.get("/users/:id", (req) => new Response("user " + req.param("id")));
-  const page: Html = <a href="/users/1">me</a>;
-  console.log(page.toString());
+  app.get("/users/:id", async (req) => new Response("user " + req.param("id")));
+  console.log(link().toString());
 }`,
     },
   },
