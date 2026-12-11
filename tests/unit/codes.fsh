@@ -165,6 +165,7 @@ const CAPITALIZED = [
   "Rust",
   "SIMD",
   "Symbol",
+  "TOML",
 ];
 
 // The catalog's messages that refuse a form without saying why or what to write instead.

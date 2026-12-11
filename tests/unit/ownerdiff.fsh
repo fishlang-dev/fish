@@ -1,6 +1,5 @@
 // `fishc ownership-diff`: which changes between two revisions' ownership are reported, how they
 // read, and the command run on a scratch git repository as the native fishc.
-import { writeFileSync } from "std:fs";
 import { join } from "std:path";
 import {
   changesJson,
@@ -8,7 +7,7 @@ import {
   ownershipChanges,
   type Owned,
 } from "../../src/ownerdiff.fsh";
-import { fishc, ranFor, removed, same, scratch } from "./support.fsh";
+import { fishc, ranFor, removed, same, scratch, write } from "./support.fsh";
 
 function owned(
   name: string,
@@ -31,7 +30,7 @@ function owned(
 
 function keyed(fns: Owned[]): Map<string, Owned> {
   let out = new Map<string, Owned>();
-  for (const f of fns) out.set(`${f.file}:${f.name}`, f);
+  for (const f of fns) out.set(`${f.file}:${f.name}`, f.clone());
   return out;
 }
 
@@ -85,7 +84,7 @@ test("ownership-diff stays quiet on functions added or removed, clones taken out
 });
 
 function committed(dir: string, src: string, message: string): void {
-  writeFileSync(join(dir, "main.fsh"), src);
+  write(join(dir, "main.fsh"), src);
   ranFor("git", ["add", "main.fsh"], dir);
   const made = ranFor(
     "git",

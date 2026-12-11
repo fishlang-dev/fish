@@ -162,7 +162,7 @@ test(
       `the exit code, with stdout:\n${out}${text(run.stderr)}`,
     );
     assert(
-      /^\{"bun":"9\.9\.9","differListed":0,"notCompared":0,"notTypeScript":0,"same":2,"seconds":\d+,"stale":\[\],"unexpected":\[\]\}\n$/.test(
+      /^\{"bun":"9\.9\.9","same":2,"differListed":0,"unexpected":\[\],"stale":\[\],"notTypeScript":0,"notCompared":0,"seconds":\d+\}\n$/.test(
         out,
       ),
       out,

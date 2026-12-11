@@ -1358,7 +1358,7 @@ test("--shard slices files by stored time where known and by file otherwise, eac
       parseShard("2"),
       parseShard("a/b"),
     ]),
-    '[{"count":4,"index":2},null,null,null,null]',
+    '[{"index":2,"count":4},null,null,null,null]',
     "parsed",
   );
 });
@@ -1607,13 +1607,13 @@ test("a fish-expect-error comment expects an error on the line after it, which a
   assert(found.length === 2, `${found.length} comments`);
   same(found[0]!.code, "E0101", "the first code");
   same(
-    text.slice(found[0]!.line.start, found[0]!.line.end),
+    text.slice(found[0]!.line.start as i64, found[0]!.line.end as i64),
     'const n: i64 = "no";',
     "the first line",
   );
   same(found[1]!.code, "E0105", "the second code");
   same(
-    text.slice(found[1]!.line.start, found[1]!.line.end),
+    text.slice(found[1]!.line.start as i64, found[1]!.line.end as i64),
     "c",
     "the second line",
   );
@@ -1633,6 +1633,12 @@ test("a fish-expect-error comment expects an error on the line after it, which a
   assert(
     expectedErrorsIn("// fish-expect-error E0101").length === 0,
     "a comment with no line after it expects nothing",
+  );
+  assert(
+    expectedErrorsIn(
+      'const s = "// fish-expect-error E0101";\nx\n`${"}"} // fish-expect-error E0101`;\ny\n',
+    ).length === 0,
+    "a comment's text inside a string or template expects nothing",
   );
 });
 

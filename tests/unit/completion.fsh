@@ -1,6 +1,5 @@
 // Name completion's pure parts: the names in scope at a word, a file's exports, and the edit
 // importing a name.
-import { writeFileSync } from "std:fs";
 import { join } from "std:path";
 import {
   exportsIn,
@@ -10,11 +9,16 @@ import {
 } from "../../src/completion.fsh";
 import type { Ids } from "../../src/ids.fsh";
 import { parse, type Stmt } from "../../src/parser.fsh";
-import { removed, same, scratch } from "./support.fsh";
+import { removed, same, scratch, write } from "./support.fsh";
 
 function parsed(src: string): Stmt[] {
   let ids: Ids = { last: 0 };
-  return parse(src, ids);
+  try {
+    return parse(src, ids);
+  } catch (e) {
+    assert(false, e.message);
+    return [];
+  }
 }
 
 test("a name is added to an import of the same module", () => {
@@ -54,7 +58,7 @@ test("a file exports its exported declarations and the names it lists, renamed",
   );
   same(
     names.map((n) => `${n.name}:${n.kind}`).join(","),
-    "f:3,C:7,h:6",
+    "f:3,h:6,C:7",
     "the exports and their kinds",
   );
 });
@@ -64,9 +68,9 @@ test("the names in scope at a word are the enclosing function's and the file's, 
   const src =
     "function f(a: i64): i64 {\n  const b = 1;\n  {\n    const hidden = 2;\n  }\n  return qz;\n}\nconst top = 3;\n";
   const path = join(dir, "main.fsh");
-  writeFileSync(path, src);
+  write(path, src);
   let cache = new Importable();
-  const at = src.indexOf("qz;");
+  const at = src.indexOf("qz;") as usize;
   const found = offered(
     path,
     src,
@@ -75,7 +79,7 @@ test("the names in scope at a word are the enclosing function's and the file's, 
     new Map<string, string>(),
     cache,
   );
-  const local =
+  const local: string[] =
     found === undefined
       ? []
       : found!.filter((n) => n.from === undefined).map((n) => n.name);
@@ -85,15 +89,15 @@ test("the names in scope at a word are the enclosing function's and the file's, 
 
 test("another file's exports are offered with their import, and std's by their first letter", () => {
   const dir = scratch("fishc-completion-");
-  writeFileSync(
+  write(
     join(dir, "lib.fsh"),
     "export function scale(x: i64): i64 {\n  return x * 2;\n}\n",
   );
   const src = "function main() {\n  print(sc);\n}\n";
   const path = join(dir, "main.fsh");
-  writeFileSync(path, src);
+  write(path, src);
   let cache = new Importable();
-  const at = src.indexOf("sc)");
+  const at = src.indexOf("sc)") as usize;
   const found =
     offered(path, src, at, at + 2, new Map<string, string>(), cache) ?? [];
   const scale = found.filter((n) => n.name === "scale");

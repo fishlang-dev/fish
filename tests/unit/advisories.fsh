@@ -322,14 +322,14 @@ test(
 test("npm's advisories read as the registry's, the GHSA id from the link and info graded low", () => {
   const got = fromNpm([
     {
-      id: 1106913,
+      id: 1106913.0,
       url: "https://github.com/advisories/GHSA-35jh-r3h4-6jhm",
       title: "Command Injection in lodash",
       severity: "high",
       vulnerable_versions: "<4.17.21",
     },
     {
-      id: 7,
+      id: 7.0,
       title: "a note",
       severity: "info",
       vulnerable_versions: ">=1.0.0",

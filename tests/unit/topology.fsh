@@ -14,17 +14,21 @@ function refused(text: string): string {
 }
 
 test("a topology gives each service its URL, or '' when it is linked into the binary", () => {
-  const places = placesIn(
-    `[services.users]\nurl = "http://users:8080"\n\n[services.billing]\nlinked = true\n`,
-  );
-  same(
-    places.get("users") ?? "-",
-    "http://users:8080",
-    "a service deployed apart",
-  );
-  same(places.get("billing") ?? "-", "", "a linked service");
-  same(String(places.size), "2", "the services named");
-  same(String(placesIn("").size), "0", "an empty file");
+  try {
+    const places = placesIn(
+      `[services.users]\nurl = "http://users:8080"\n\n[services.billing]\nlinked = true\n`,
+    );
+    same(
+      places.get("users") ?? "-",
+      "http://users:8080",
+      "a service deployed apart",
+    );
+    same(places.get("billing") ?? "-", "", "a linked service");
+    same(String(places.size), "2", "the services named");
+    same(String(placesIn("").size), "0", "an empty file");
+  } catch (e) {
+    assert(false, e.message);
+  }
 });
 
 test("a topology refuses tables, keys and values it doesn't have", () => {
@@ -92,6 +96,8 @@ test("the topology file is the nearest one up to the package's directory, or whe
       `[services.users]\nurl = "http://users"\n`,
       "the package's own",
     );
+  } catch (e) {
+    assert(false, e.message);
   } finally {
     removed(dir);
   }

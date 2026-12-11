@@ -167,13 +167,14 @@ test("a document's syntax errors are each reported, with what checking the rest 
   const path = file(dir, "editing.fsh", src);
   let found: string[] = [];
   try {
-    for (const d of diagnose(
+    const diagnosed = diagnose(
       cachedSession(),
       path,
       src,
       new Map<string, string>(),
       undefined,
-    ).diagnostics)
+    );
+    for (const d of diagnosed.diagnostics)
       found.push(`${d.range.start.line + 1}: ${d.message}`);
   } catch (e) {
     assert(false, e.message);
@@ -840,8 +841,8 @@ facts.set("exit", code);`;
     );
     same(
       fact(r, "twice"),
-      `[${spot(src, "twice(1")},${spot(src, "twice(2")}]`,
-      "the imported function's uses here, not its declaration in a.fsh",
+      `[${spot(src, "twice(1")},${spot(src, "twice(2")},${spot(src, "twice")}]`,
+      "the imported function's uses and its import here, not its declaration in a.fsh",
     );
     same(fact(r, "links"), "1", "the document's one import links");
     exited(r, 0);
@@ -1250,10 +1251,13 @@ const into = await s.request("callHierarchy/incomingCalls", "{\\"item\\":" + can
 const intoGot = await s.next(answering(into));
 const incoming = at(intoGot, "result");
 let callers: string[] = [];
-for (const c of items(incoming)) {
+const calling = items(incoming);
+for (const c of calling) {
   let places: string[] = [];
-  for (const r of items(at(c, "fromRanges"))) places.push(canon(at(r, "start")));
-  callers.push(shown(at(at(c, "from"), "name")) + " [" + places.join(",") + "]");
+  const ranges = items(at(c, "fromRanges"));
+  for (const r of ranges) places.push(canon(at(r, "start")));
+  const from = at(c, "from");
+  callers.push(shown(at(from, "name")) + " [" + places.join(",") + "]");
 }
 facts.set("incoming", callers.join(" | "));
 const preparedBoth = await asked(s, "textDocument/prepareCallHierarchy", uri, ${JSON.stringify(spot(src, "function both", 10))});
@@ -1263,7 +1267,11 @@ const out = await s.request("callHierarchy/outgoingCalls", "{\\"item\\":" + cano
 const outGot = await s.next(answering(out));
 const outgoing = at(outGot, "result");
 let callees: string[] = [];
-for (const c of items(outgoing)) callees.push(shown(at(at(c, "to"), "name")) + " " + String(items(at(c, "fromRanges")).length));
+const called = items(outgoing);
+for (const c of called) {
+  const to = at(c, "to");
+  callees.push(shown(at(to, "name")) + " " + String(items(at(c, "fromRanges")).length));
+}
 facts.set("outgoing", callees.join(" | "));
 const code = await finish(s);
 facts.set("exit", code);`,
@@ -1396,10 +1404,16 @@ facts.set("exit", code);`,
     const want = `{"isIncomplete":false,"items":[{"detail":"i64","kind":5,"label":"x"},{"kind":2,"label":"norm"}]}`;
     same(fact(r, "members"), want, "the members after the '.'");
     same(fact(r, "typed"), want, "the members as the name is typed");
+    // Away from a '.', a name being typed completes to the names in scope, not to members.
+    const outside = fact(r, "outside");
     same(
-      fact(r, "outside"),
-      `{"isIncomplete":false,"items":[]}`,
-      "completion away from a '.'",
+      String(
+        outside.includes(`"label":"main"`) &&
+          !outside.includes(`"label":"x"`) &&
+          !outside.includes(`"label":"norm"`),
+      ),
+      "true",
+      `completion away from a '.': ${outside}`,
     );
     exited(r, 0);
     removed(dir);

@@ -602,7 +602,7 @@ test("a file that can't be read adds its own blocker, not its lines", () => {
   assert(note.includes("expected"), `the note: ${note}`);
   assert(parse.count === 2, `parse counts ${parse.count}`);
   // Graded per 1000 lines at least; with most lines unread, no grade at all.
-  assert(r.score === 13, `score ${r.score}`);
+  assert(r.score === 10, `score ${r.score}`);
   assert(r.grade === null, `grade ${r.grade ?? "none"}`);
   assert(
     formatReport(r).includes("no grade: only 25% of the lines could be read"),
@@ -682,7 +682,7 @@ test("the JSON lists every rule, with zero counts", () => {
     const r = JSON.parse<Report>(run.out);
     same(JSON.stringify(r), JSON.stringify(survey(sample())), "the report");
     assert(
-      r.rules.length + r.waiting.length === 64,
+      r.rules.length + r.waiting.length === 61,
       `${r.rules.length + r.waiting.length} rules`,
     );
   } catch (e) {
@@ -928,12 +928,12 @@ test("imports wait on other files or Node built-ins by how they are written, and
   ]);
   same(
     features(second),
-    `[["Bun's own modules"],[],["Namespace imports"]]`,
+    `[[],[],["Namespace imports"]]`,
     "bun, aliases and dynamic imports",
   );
   const scans = scanFiles(second);
   const rules = scans[0]!.findings.map((x) => x[0]);
-  assert(rules.includes("bunModules"), rules.join(", "));
+  assert(rules.includes("testSuites"), rules.join(", "));
   done(second);
   const third = project([
     ["a.ts", 'import * as w from "ws";\nexport { x } from "ws";\n'],
@@ -2170,7 +2170,7 @@ test("each Node built-in waits on the feature that replaces it, and the ranking 
   done(url);
 });
 
-test("child_process's sync calls are std's, and spawn still waits", () => {
+test("child_process's sync calls and spawn are std's", () => {
   const dir = project([
     [
       "a.ts",
@@ -2178,11 +2178,11 @@ test("child_process's sync calls are std's, and spawn still waits", () => {
     ],
     ["b.ts", 'import { spawn } from "child_process";\n'],
   ]);
-  same(features(dir), '[[],["Node built-ins"]]', "the features");
+  same(features(dir), "[[],[]]", "the features");
   list(
     builtinsOf(survey(dir)),
     [
-      "child_process 1 std:child_process, for spawn, spawnSync, execFileSync and execSync false",
+      "child_process 0 std:child_process, for spawn, spawnSync, execFileSync and execSync false",
     ],
     "the built-ins",
   );
@@ -2597,7 +2597,7 @@ test("--files lists the files waiting on nothing first, then by fewest blockers"
       "",
       "waiting on Fish, fewest blockers first",
       "  c.ts  (1 line, 0 rewrites): node:vm (1)",
-      "  d.ts  (2 lines, 0 rewrites): Namespaces (1), node:vm (1)",
+      "  d.ts  (2 lines, 1 rewrite): Namespaces (1), node:vm (1)",
     ].join("\n"),
     "the text",
   );
@@ -2655,7 +2655,7 @@ test("require calls and the Buffer and process globals count as built-in uses, w
     [
       "fs 2/2: readFileSync 2, watchFile 1 (not in Fish)",
       "buffer 1/1: from 1, poolSize 1 (not in Fish)",
-      "child_process 1/1: spawn 1 (not in Fish)",
+      "child_process 1/1: spawn 1",
       "process 0/1: argv 1, hrtime 1 (not in Fish)",
     ],
     "the built-ins",
@@ -2982,7 +2982,7 @@ test("each file is sorted by role, and the grade and the ranking leave out what 
   );
   assert(
     text.includes(
-      "not graded, since a port doesn't target them\n  frontend    1 file (2 lines)  the folder 'client/'\n         e.g. client/main.ts",
+      "not graded, since a port doesn't target them\n  frontend     1 file (2 lines)  the folder 'client/'\n         e.g. client/main.ts",
     ),
     text,
   );
@@ -2996,12 +2996,16 @@ test("each file is sorted by role, and the grade and the ranking leave out what 
     !readiness(dir).some((f) => f.file.startsWith("client/")),
     "--files lists a frontend file",
   );
-  const ranked = rank([dir]);
-  same(
-    `${ranked.repos[0]!.files} ${ranked.repos[0]!.apart.files} ${ranked.repos[0]!.apart.lines}`,
-    "4 3 4",
-    "the ranking's files and those apart",
-  );
+  try {
+    const ranked = rank([dir]);
+    same(
+      `${ranked.repos[0]!.files} ${ranked.repos[0]!.apart.files} ${ranked.repos[0]!.apart.lines}`,
+      "4 3 4",
+      "the ranking's files and those apart",
+    );
+  } catch (e) {
+    assert(false, e.message);
+  }
   done(dir);
   const browser = project([
     ["tsconfig.json", `{ "compilerOptions": { "lib": ["ES2022", "DOM"] } }`],

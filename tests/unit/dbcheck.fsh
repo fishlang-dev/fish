@@ -13,7 +13,7 @@ test("a plan's whole-table scans, with their filters, and whether each is the wh
   ]);
   same(
     JSON.stringify(scans),
-    `[{"filter":"(email = $1)","table":"users","top":true}]`,
+    `[{"table":"users","filter":"(email = $1)","top":true}]`,
     "a filtered scan",
   );
   const joined = fullScans([
@@ -26,7 +26,7 @@ test("a plan's whole-table scans, with their filters, and whether each is the wh
   ]);
   same(
     JSON.stringify(joined),
-    `[{"filter":"(total > $1)","table":"orders","top":false},{"filter":"","table":"users","top":false}]`,
+    `[{"table":"orders","filter":"(total > $1)","top":false},{"table":"users","filter":"","top":false}]`,
     "a join's scans",
   );
   same(

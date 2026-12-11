@@ -19,7 +19,7 @@ test("a soak's uptime, percentiles and memory are summed from its samples", () =
   s.errors = 1;
   for (let i = 100; i >= 0; i--) s.latencies.push(i as f64);
   s.rss = [8000, 9500, 9000];
-  const soak = summarize(s, RUN);
+  const soak = summarize(s, RUN.clone());
   assert(soak.uptime === 0.995, `uptime ${soak.uptime}`);
   assert(
     soak.p50 === 50.0 && soak.p90 === 90.0 && soak.p99 === 99.0,
@@ -38,7 +38,7 @@ test("a soak's uptime, percentiles and memory are summed from its samples", () =
 });
 
 test("a soak with no samples is all zeros, not a division by zero", () => {
-  const soak = summarize(samples(), RUN);
+  const soak = summarize(samples(), RUN.clone());
   assert(
     soak.uptime === 0.0 &&
       soak.p99 === 0.0 &&

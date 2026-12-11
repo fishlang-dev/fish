@@ -1,4 +1,5 @@
 // The order files' start-up code runs in, and which top-level statements it holds.
+import type { Ids } from "../../src/ids.fsh";
 import { parse, type Stmt } from "../../src/parser.fsh";
 import {
   callsMain,
@@ -43,7 +44,7 @@ test("statements that run are told from declarations, and a call of main() is fo
 });
 
 test("a top-level const gets a making at start-up when comptime may refuse it, in its own place", () => {
-  let ids = { last: 0 };
+  let ids: Ids = { last: 0 };
   let program: Stmt[] = [];
   try {
     program = parse(

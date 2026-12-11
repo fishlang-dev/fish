@@ -628,7 +628,7 @@ async function answered(port: i64, fields: string, name: string): Promise<string
 );
 
 test(
-  "the handshake's accept key is RFC 6455's, and no extension or subprotocol is agreed",
+  "the handshake's accept key is RFC 6455's, permessage-deflate is agreed with no context takeover, and no subprotocol",
   () => {
     const r = run(
       String.raw`let c = await rawClient(port, "/echo", "Sec-WebSocket-Extensions: permessage-deflate\r\nSec-WebSocket-Protocol: chat\r\n");
@@ -651,8 +651,10 @@ await stop();`,
       `no accept key in: ${head}`,
     );
     assert(
-      !head.toLowerCase().includes("sec-websocket-extensions"),
-      `an extension agreed in: ${head}`,
+      head.includes(
+        "\r\nsec-websocket-extensions: permessage-deflate; server_no_context_takeover; client_no_context_takeover\r\n",
+      ),
+      `no permessage-deflate agreed in: ${head}`,
     );
     assert(
       !head.toLowerCase().includes("sec-websocket-protocol"),

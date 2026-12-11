@@ -1544,7 +1544,7 @@ test("a check's warnings are kept as they read, notes and made-up names included
   let madeUp = new Map<string, string>();
   madeUp.set("test", 'test "adds"');
   noted.names = { local: new Set<string>(), madeUp: new Map([...madeUp]) };
-  const text = writtenWarnings([plain, noted]);
+  const text = writtenWarnings([plain.clone(), noted]);
   const back = readWarnings(text);
   assert(back !== undefined, "warnings written weren't read back");
   const got: Ref<CompileError[]> = back!;
