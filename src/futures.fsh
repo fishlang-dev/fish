@@ -368,11 +368,11 @@ export class Futures<H extends CodegenHost> {
       const prefix = this.host.text("uncaught error at start-up: ");
       const shown = this.host.inspect(error, to);
       const said = this.host.concat(prefix, shown);
+      this.host.dispose(shown, "string");
+      this.host.dispose(error, to);
       const line = `call void @fsh_rt_panic_assert(ptr ${this.host.panicAt(place)}, ptr ${said})`;
       this.transfers().unwinding(line);
       this.host.emit("unreachable");
-      const after = this.host.label();
-      this.host.startBlock(after);
       return;
     }
     if (this.host.cur().future !== undefined) {
