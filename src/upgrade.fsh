@@ -5,20 +5,41 @@
 // can be tried against local files.
 import { spawnSync } from "std:child_process";
 import { createHash } from "std:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync } from "std:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from "std:fs";
 import { tmpdir } from "std:os";
 import { dirname, join } from "std:path";
 import { compare, parseVersion } from "./semver.fsh";
 
 export const RELEASES = "https://github.com/fishlang-dev/fish/releases";
 
-const isHttp = (base: string): boolean => base.startsWith("http://") || base.startsWith("https://");
+const isHttp = (base: string): boolean =>
+  base.startsWith("http://") || base.startsWith("https://");
 
 // The release name install.sh gives this machine's build, as in `arm64-darwin`, or undefined for a
 // machine there is none for.
-export function releaseTarget(arch: string, platform: string): string | undefined {
-  const a = arch === "x64" || arch === "amd64" ? "x64" : arch === "arm64" || arch === "aarch64" ? "arm64" : "";
-  if (a === "" || (platform !== "darwin" && platform !== "linux")) return undefined;
+export function releaseTarget(
+  arch: string,
+  platform: string,
+): string | undefined {
+  const a =
+    arch === "x64" || arch === "amd64"
+      ? "x64"
+      : arch === "arm64" || arch === "aarch64"
+        ? "arm64"
+        : "";
+  if (a === "" || (platform !== "darwin" && platform !== "linux"))
+    return undefined;
   return `${a}-${platform}`;
 }
 
@@ -28,16 +49,27 @@ export function newestTag(tags: Ref<string[]>): string | undefined {
   for (const t of tags) {
     const v = t.startsWith("v") ? parseVersion(t.slice(1)) : undefined;
     if (v === undefined) continue;
-    if (best === undefined || compare(v!, parseVersion(best!.slice(1))!) > 0) best = t;
+    if (best === undefined || compare(v!, parseVersion(best!.slice(1))!) > 0)
+      best = t;
   }
   return best;
 }
 
 /** @throws {Error} */
 function curl(args: string[]): void {
-  if (Bun.which("curl") === null) throw new Error("fetching a release needs curl, which isn't on PATH; install curl");
-  const done = spawnSync("curl", ["-q", "-fsSL", "--proto", "=https,http", ...args]);
-  if (done.status !== 0) throw new Error(new TextDecoder().decode(done.stderr).trim());
+  if (Bun.which("curl") === null)
+    throw new Error(
+      "fetching a release needs curl, which isn't on PATH; install curl",
+    );
+  const done = spawnSync("curl", [
+    "-q",
+    "-fsSL",
+    "--proto",
+    "=https,http",
+    ...args,
+  ]);
+  if (done.status !== 0)
+    throw new Error(new TextDecoder().decode(done.stderr).trim());
 }
 
 // Whether `execPath` is a fishc Homebrew installed, kept under its Cellar, which `brew upgrade`
@@ -56,8 +88,21 @@ function latestTag(base: string): string {
     if (tag === undefined) throw new Error(`${base} has no release yet`);
     return tag!;
   }
-  if (Bun.which("curl") === null) throw new Error("finding the latest release needs curl, which isn't on PATH; install curl");
-  const done = spawnSync("curl", ["-q", "-fsSLI", "--proto", "=https,http", "-o", "/dev/null", "-w", "%{url_effective}", `${base}/latest`]);
+  if (Bun.which("curl") === null)
+    throw new Error(
+      "finding the latest release needs curl, which isn't on PATH; install curl",
+    );
+  const done = spawnSync("curl", [
+    "-q",
+    "-fsSLI",
+    "--proto",
+    "=https,http",
+    "-o",
+    "/dev/null",
+    "-w",
+    "%{url_effective}",
+    `${base}/latest`,
+  ]);
   if (done.status !== 0) throw new Error(`couldn't reach ${base}`);
   const url = new TextDecoder().decode(done.stdout).trim();
   const tag = url.slice(url.lastIndexOf("/") + 1);
@@ -67,7 +112,13 @@ function latestTag(base: string): string {
 
 // `<base>/download/<tag>/<file>` copied to `to`, saying `missing` when it isn't there.
 /** @throws {Error | IoError} */
-function fetched(base: string, tag: string, file: string, to: string, missing: string): void {
+function fetched(
+  base: string,
+  tag: string,
+  file: string,
+  to: string,
+  missing: string,
+): void {
   if (isHttp(base)) {
     try {
       curl(["-o", to, `${base}/download/${tag}/${file}`]);
@@ -113,36 +164,70 @@ function relink(link: string, target: string): void {
 // FISHC_HOME, where releases are unpacked, else ~/.fishc.
 function fishcHome(): string {
   const set = process.env.FISHC_HOME;
-  return set !== undefined && set !== "" ? set! : join(process.env.HOME ?? "", ".fishc");
+  return set !== undefined && set !== ""
+    ? set!
+    : join(process.env.HOME ?? "", ".fishc");
 }
 
 // FISHC_RELEASES, else the project's GitHub releases.
 function releasesBase(): string {
   const set = process.env.FISHC_RELEASES;
-  return (set !== undefined && set !== "" ? set! : RELEASES).replace(/\/+$/, "");
+  return (set !== undefined && set !== "" ? set! : RELEASES).replace(
+    /\/+$/,
+    "",
+  );
 }
 
 // Release `tag`'s archive `name` for `target` fetched from `base`, checked against its sha256 and
 // unpacked as `<home>/<name>`.
 /** @throws {Error | IoError} */
-function unpack(base: string, tag: string, name: string, target: string, home: string): void {
+function unpack(
+  base: string,
+  tag: string,
+  name: string,
+  target: string,
+  home: string,
+): void {
   const dest = join(home, name);
   const work = mkdtempSync(join(tmpdir(), "fishc-upgrade-"));
   try {
     const archive = join(work, `${name}.tar.gz`);
-    fetched(base, tag, `${name}.tar.gz`, archive, `there is no ${tag} build for ${target}; the releases are at ${base}`);
-    fetched(base, tag, `${name}.tar.gz.sha256`, `${archive}.sha256`, `${tag} has no sha256 for ${name}.tar.gz`);
-    const want = readFileSync(`${archive}.sha256`, "utf8").trim().split(" ")[0]!;
-    const got = createHash("sha256").update(readFileSync(archive)).digest("hex");
-    if (got !== want) throw new Error(`${name}.tar.gz has sha256 ${got}, and the release says ${want}`);
-    if (Bun.which("tar") === null) throw new Error("unpacking a release needs tar, which isn't on PATH");
+    fetched(
+      base,
+      tag,
+      `${name}.tar.gz`,
+      archive,
+      `there is no ${tag} build for ${target}; the releases are at ${base}`,
+    );
+    fetched(
+      base,
+      tag,
+      `${name}.tar.gz.sha256`,
+      `${archive}.sha256`,
+      `${tag} has no sha256 for ${name}.tar.gz`,
+    );
+    const want = readFileSync(`${archive}.sha256`, "utf8")
+      .trim()
+      .split(" ")[0]!;
+    const got = createHash("sha256")
+      .update(readFileSync(archive))
+      .digest("hex");
+    if (got !== want)
+      throw new Error(
+        `${name}.tar.gz has sha256 ${got}, and the release says ${want}`,
+      );
+    if (Bun.which("tar") === null)
+      throw new Error("unpacking a release needs tar, which isn't on PATH");
     // Unpacked beside the others and renamed into place, so a failed unpack leaves nothing half done.
     mkdirSync(home, { recursive: true });
     const unpacked = join(home, `.${name}.${process.pid}`);
     rmSync(unpacked, { recursive: true, force: true });
     mkdirSync(unpacked);
     const done = spawnSync("tar", ["-xzf", archive, "-C", unpacked]);
-    if (done.status !== 0) throw new Error(`can't unpack ${name}.tar.gz: ${new TextDecoder().decode(done.stderr).trim()}`);
+    if (done.status !== 0)
+      throw new Error(
+        `can't unpack ${name}.tar.gz: ${new TextDecoder().decode(done.stderr).trim()}`,
+      );
     if (!existsSync(join(unpacked, name, "bin", "fishc"))) {
       rmSync(unpacked, { recursive: true, force: true });
       throw new Error(`${name}.tar.gz holds no ${name}/bin/fishc`);
@@ -161,19 +246,35 @@ export function upgrade(version: string | undefined): string[] {
   const user = process.env.HOME ?? "";
   const home = fishcHome();
   const base = releasesBase();
-  if (homebrewed(process.execPath)) throw new Error("this fishc was installed by Homebrew; upgrade it with: brew upgrade fishc");
+  if (homebrewed(process.execPath))
+    throw new Error(
+      "this fishc was installed by Homebrew; upgrade it with: brew upgrade fishc",
+    );
   const target = releaseTarget(process.arch, process.platform);
-  if (target === undefined) throw new Error(`fishc has no release for ${process.arch}-${process.platform}`);
-  if (version !== undefined && parseVersion(version!.replace(/^v/, "")) === undefined) throw new Error(`'${version!}' isn't a version; name one as in fishc upgrade 0.1.5`);
-  const tag = version !== undefined ? `v${version!.replace(/^v/, "")}` : latestTag(base);
+  if (target === undefined)
+    throw new Error(
+      `fishc has no release for ${process.arch}-${process.platform}`,
+    );
+  if (
+    version !== undefined &&
+    parseVersion(version!.replace(/^v/, "")) === undefined
+  )
+    throw new Error(
+      `'${version!}' isn't a version; name one as in fishc upgrade 0.1.5`,
+    );
+  const tag =
+    version !== undefined ? `v${version!.replace(/^v/, "")}` : latestTag(base);
   const name = `fishc-${tag.slice(1)}-${target!}`;
   const dest = join(home, name);
   const binary = join(dest, "bin", "fishc");
   const link = linkPath(user);
   if (existsSync(binary)) {
-    if (linkedTo(link) === binary) return [`fishc ${tag.slice(1)} is already installed, linked as ${link}`];
+    if (linkedTo(link) === binary)
+      return [`fishc ${tag.slice(1)} is already installed, linked as ${link}`];
     relink(link, binary);
-    return [`fishc ${tag.slice(1)} was already unpacked in ${dest}; linked it as ${link}`];
+    return [
+      `fishc ${tag.slice(1)} was already unpacked in ${dest}; linked it as ${link}`,
+    ];
   }
   let lines = [`downloading fishc ${tag.slice(1)} for ${target!}`];
   unpack(base, tag, name, target!, home);
@@ -188,12 +289,17 @@ export function upgrade(version: string | undefined): string[] {
 /** @throws {Error | IoError} */
 export function toolchainBinary(version: string): string {
   const target = releaseTarget(process.arch, process.platform);
-  if (target === undefined) throw new Error(`fishc has no release for ${process.arch}-${process.platform}`);
+  if (target === undefined)
+    throw new Error(
+      `fishc has no release for ${process.arch}-${process.platform}`,
+    );
   const tag = `v${version.replace(/^v/, "")}`;
   const name = `fishc-${tag.slice(1)}-${target!}`;
   const binary = join(fishcHome(), name, "bin", "fishc");
   if (existsSync(binary)) return binary;
-  console.error(`fish.toml pins fishc ${tag.slice(1)}; downloading it for ${target!}`);
+  console.error(
+    `fish.toml pins fishc ${tag.slice(1)}; downloading it for ${target!}`,
+  );
   unpack(releasesBase(), tag, name, target!, fishcHome());
   return binary;
 }

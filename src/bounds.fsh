@@ -10,7 +10,12 @@ type Locals = Hir;
 
 // A counting loop's variable `i`, the array `xs` its condition compares it with, and the integer
 // literal `i` starts at, if it starts at one.
-export type Counting = { i: LocalId; xs: LocalId; name: string; from: bigint | undefined };
+export type Counting = {
+  i: LocalId;
+  xs: LocalId;
+  name: string;
+  from: bigint | undefined;
+};
 
 type Proof = { i: LocalId; xs: LocalId; ok: boolean; found: usize[] };
 
@@ -19,22 +24,57 @@ function isLocal(e: Ref<Expr>, locals: Ref<Locals>, id: LocalId): boolean {
 }
 
 // The shape `for (let i = ...; i < xs.length; i++)` or `i += 1`, or undefined for any other loop.
-export function counting(s: Ref<Stmt>, locals: Ref<Locals>): Counting | undefined {
-  if (s.kind !== "for" || s.init === undefined || s.test === undefined || s.update === undefined) return undefined;
+export function counting(
+  s: Ref<Stmt>,
+  locals: Ref<Locals>,
+): Counting | undefined {
+  if (
+    s.kind !== "for" ||
+    s.init === undefined ||
+    s.test === undefined ||
+    s.update === undefined
+  )
+    return undefined;
   const init: Ref<Stmt> = s.init!;
-  if (init.kind !== "let" || init.keyword !== "let" || init.declarations.length !== 1 || init.declarations[0]!.target.kind !== "ident") return undefined;
+  if (
+    init.kind !== "let" ||
+    init.keyword !== "let" ||
+    init.declarations.length !== 1 ||
+    init.declarations[0]!.target.kind !== "ident"
+  )
+    return undefined;
   const i = locals.localOf(init.id);
   const test: Ref<Expr> = s.test!;
-  if (i === undefined || test.kind !== "binary" || test.op !== "<" || !isLocal(test.left, locals, i)) return undefined;
+  if (
+    i === undefined ||
+    test.kind !== "binary" ||
+    test.op !== "<" ||
+    !isLocal(test.left, locals, i)
+  )
+    return undefined;
   const right: Ref<Expr> = test.right;
-  if (right.kind !== "member" || right.name !== "length" || right.optional || right.object.kind !== "ident") return undefined;
+  if (
+    right.kind !== "member" ||
+    right.name !== "length" ||
+    right.optional ||
+    right.object.kind !== "ident"
+  )
+    return undefined;
   const xs = locals.localOf(right.object.id);
   const update: Ref<Expr> = s.update!;
-  const counts = (update.kind === "update" && update.op === "++" && isLocal(update.operand, locals, i))
-    || (update.kind === "assign" && update.op === "+=" && isLocal(update.target, locals, i) && update.value.kind === "int" && update.value.value === 1n);
+  const counts =
+    (update.kind === "update" &&
+      update.op === "++" &&
+      isLocal(update.operand, locals, i)) ||
+    (update.kind === "assign" &&
+      update.op === "+=" &&
+      isLocal(update.target, locals, i) &&
+      update.value.kind === "int" &&
+      update.value.value === 1n);
   if (xs === undefined || xs === i || !counts) return undefined;
   const start: Ref<Expr | undefined> = init.declarations[0]!.init;
-  const from = start !== undefined && start.kind === "int" ? start.value : undefined;
+  const from =
+    start !== undefined && start.kind === "int" ? start.value : undefined;
   return { i, xs, name: right.object.name, from };
 }
 
@@ -50,7 +90,11 @@ export function captured(whole: Ref<Stmt[]>, name: string): boolean {
 // negative and no closure can change `xs`, which the caller has seen to, and nothing in the body
 // assigns `i` or lends it, nor reaches `xs` but to index it or read its length. A body with a
 // closure proves nothing, as the closure may run once the loop has ended.
-export function proven(s: Ref<Stmt>, locals: Ref<Locals>, loop: Ref<Counting>): usize[] {
+export function proven(
+  s: Ref<Stmt>,
+  locals: Ref<Locals>,
+  loop: Ref<Counting>,
+): usize[] {
   const none: usize[] = [];
   if (s.kind !== "for") return none;
   let proof: Proof = { i: loop.i, xs: loop.xs, ok: true, found: [] };
@@ -59,12 +103,17 @@ export function proven(s: Ref<Stmt>, locals: Ref<Locals>, loop: Ref<Counting>): 
 }
 
 // Whether a closure under `n` names `named.name`, `inside` saying whether `n` is in one.
-function captures(n: AnyNode, inside: boolean, named: Mut<{ name: string; found: boolean }>): void {
+function captures(
+  n: AnyNode,
+  inside: boolean,
+  named: Mut<{ name: string; found: boolean }>,
+): void {
   if (named.found) return;
   let within = inside;
   if (n.of === "expr") {
     const e = n.node;
-    if (e.kind === "function" || e.kind === "arrow" || e.kind === "class") within = true;
+    if (e.kind === "function" || e.kind === "arrow" || e.kind === "class")
+      within = true;
     if (within && e.kind === "ident" && e.name === named.name) {
       named.found = true;
       return;
@@ -74,7 +123,11 @@ function captures(n: AnyNode, inside: boolean, named: Mut<{ name: string; found:
 }
 
 // `i` read as an operand or an index, which can't lend it.
-function readsCounter(e: Ref<Expr>, locals: Ref<Locals>, proof: Ref<Proof>): boolean {
+function readsCounter(
+  e: Ref<Expr>,
+  locals: Ref<Locals>,
+  proof: Ref<Proof>,
+): boolean {
   return isLocal(e, locals, proof.i);
 }
 
@@ -87,13 +140,20 @@ function visit(n: AnyNode, locals: Ref<Locals>, proof: Mut<Proof>): void {
       return;
     }
     if (e.kind === "ident") {
-      if (isLocal(e, locals, proof.xs) || isLocal(e, locals, proof.i)) proof.ok = false;
+      if (isLocal(e, locals, proof.xs) || isLocal(e, locals, proof.i))
+        proof.ok = false;
       return;
     }
-    if (e.kind === "member" && e.name === "length" && isLocal(e.object, locals, proof.xs)) return;
+    if (
+      e.kind === "member" &&
+      e.name === "length" &&
+      isLocal(e.object, locals, proof.xs)
+    )
+      return;
     if (e.kind === "index") {
       if (readsCounter(e.index, locals, proof)) {
-        if (isLocal(e.object, locals, proof.xs) && !e.optional) proof.found.push(e.id);
+        if (isLocal(e.object, locals, proof.xs) && !e.optional)
+          proof.found.push(e.id);
         else visit({ of: "expr", node: e.object }, locals, proof);
         return;
       }
@@ -103,8 +163,10 @@ function visit(n: AnyNode, locals: Ref<Locals>, proof: Mut<Proof>): void {
       }
     }
     if (e.kind === "binary") {
-      if (!readsCounter(e.left, locals, proof)) visit({ of: "expr", node: e.left }, locals, proof);
-      if (!readsCounter(e.right, locals, proof)) visit({ of: "expr", node: e.right }, locals, proof);
+      if (!readsCounter(e.left, locals, proof))
+        visit({ of: "expr", node: e.left }, locals, proof);
+      if (!readsCounter(e.right, locals, proof))
+        visit({ of: "expr", node: e.right }, locals, proof);
       return;
     }
   }

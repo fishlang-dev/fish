@@ -8,7 +8,7 @@ function len16(s: string): i64 {
 }
 
 function unit(s: string, i: i64): i64 {
-  return i >= 0 && i < len16(s) ? s.charCodeAt(i as usize) as i64 : -1;
+  return i >= 0 && i < len16(s) ? (s.charCodeAt(i as usize) as i64) : -1;
 }
 
 function isSep(code: i64): boolean {
@@ -24,7 +24,36 @@ function hasDrive(path: string): boolean {
   return isDriveLetter(unit(path, 0)) && unit(path, 1) === 58;
 }
 
-const RESERVED = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9", "COM\u00b9", "COM\u00b2", "COM\u00b3", "LPT\u00b9", "LPT\u00b2", "LPT\u00b3"];
+const RESERVED = [
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+  "COM\u00b9",
+  "COM\u00b2",
+  "COM\u00b3",
+  "LPT\u00b9",
+  "LPT\u00b2",
+  "LPT\u00b3",
+];
 
 // Whether the part before a colon is a device name Windows reserves, as `COM1:` or `nul:`.
 function isReserved(path: string, colonIndex: i64): boolean {
@@ -46,7 +75,12 @@ function normalizeTail(path: string, allowAboveRoot: boolean): string {
     if (isSep(code)) {
       if (lastSlash === i - 1 || dots === 1) {
       } else if (dots === 2) {
-        if (len16(res) < 2 || lastSegmentLength !== 2 || unit(res, len16(res) - 1) !== 46 || unit(res, len16(res) - 2) !== 46) {
+        if (
+          len16(res) < 2 ||
+          lastSegmentLength !== 2 ||
+          unit(res, len16(res) - 1) !== 46 ||
+          unit(res, len16(res) - 2) !== 46
+        ) {
           if (len16(res) > 2) {
             const lastSlashIndex = len16(res) - lastSegmentLength - 1;
             if (lastSlashIndex === -1) {
@@ -54,7 +88,8 @@ function normalizeTail(path: string, allowAboveRoot: boolean): string {
               lastSegmentLength = 0;
             } else {
               res = res.slice(0, lastSlashIndex);
-              lastSegmentLength = len16(res) - 1 - (res.lastIndexOf("\\") as i64);
+              lastSegmentLength =
+                len16(res) - 1 - (res.lastIndexOf("\\") as i64);
             }
             lastSlash = i;
             dots = 0;
@@ -116,7 +151,8 @@ function relativeByParts(fromOrig: string, toOrig: string): string {
   const toLen = toSplit.length;
   const length = fromLen < toLen ? fromLen : toLen;
   let i: usize = 0;
-  while (i < length && fromSplit[i].toLowerCase() === toSplit[i].toLowerCase()) i++;
+  while (i < length && fromSplit[i].toLowerCase() === toSplit[i].toLowerCase())
+    i++;
   if (i === 0) return toOrig;
   if (i === length) {
     if (toLen > length) return toSplit.slice(i as i64).join("\\");
@@ -142,11 +178,21 @@ class PathWin32 {
         if (len16(path) === 0) continue;
       } else if (len16(resolvedDevice) === 0) {
         path = cwd();
-        if (args.length === 0 || (args.length === 1 && (args[0] === "" || args[0] === ".") && isSep(unit(path, 0)))) return path.replaceAll("/", "\\");
+        if (
+          args.length === 0 ||
+          (args.length === 1 &&
+            (args[0] === "" || args[0] === ".") &&
+            isSep(unit(path, 0)))
+        )
+          return path.replaceAll("/", "\\");
       } else {
         // A drive's own working directory, or its root when the process's is on another drive.
         path = cwd();
-        if (path.slice(0, 2).toLowerCase() !== resolvedDevice.toLowerCase() && unit(path, 2) === 92) path = resolvedDevice + "\\";
+        if (
+          path.slice(0, 2).toLowerCase() !== resolvedDevice.toLowerCase() &&
+          unit(path, 2) === 92
+        )
+          path = resolvedDevice + "\\";
       }
       const len = len16(path);
       let rootEnd: i64 = 0;
@@ -164,7 +210,8 @@ class PathWin32 {
           const unc = uncRoot(path);
           if (unc.share !== -1) {
             if (unc.server !== "." && unc.server !== "?") {
-              device = "\\\\" + unc.server + "\\" + path.slice(unc.share, unc.end);
+              device =
+                "\\\\" + unc.server + "\\" + path.slice(unc.share, unc.end);
               rootEnd = unc.end;
             } else {
               device = "\\\\" + unc.server;
@@ -229,7 +276,8 @@ class PathWin32 {
           } else if (unc.end === len) {
             return "\\\\" + unc.server + "\\" + path.slice(unc.share) + "\\";
           } else {
-            device = "\\\\" + unc.server + "\\" + path.slice(unc.share, unc.end);
+            device =
+              "\\\\" + unc.server + "\\" + path.slice(unc.share, unc.end);
             rootEnd = unc.end;
           }
         }
@@ -252,7 +300,8 @@ class PathWin32 {
         }
       }
     }
-    let tail = rootEnd < len ? normalizeTail(path.slice(rootEnd), !isAbsolute) : "";
+    let tail =
+      rootEnd < len ? normalizeTail(path.slice(rootEnd), !isAbsolute) : "";
     if (len16(tail) === 0 && !isAbsolute) tail = ".";
     if (len16(tail) > 0 && isSep(unit(path, len - 1))) tail = tail + "\\";
     // A relative path whose tail now reads as a drive or a device stays relative: CVE-2024-36139.
@@ -260,11 +309,13 @@ class PathWin32 {
       if (hasDrive(tail)) return ".\\" + tail;
       let index = path.indexOf(":") as i64;
       while (index !== -1) {
-        if (index === len - 1 || isSep(unit(path, index + 1))) return ".\\" + tail;
+        if (index === len - 1 || isSep(unit(path, index + 1)))
+          return ".\\" + tail;
         index = path.indexOf(":", index + 1) as i64;
       }
     }
-    if (isReserved(path, path.indexOf(":") as i64)) return ".\\" + (device ?? "") + tail;
+    if (isReserved(path, path.indexOf(":") as i64))
+      return ".\\" + (device ?? "") + tail;
     if (device === undefined) return isAbsolute ? "\\" + tail : tail;
     return isAbsolute ? device + "\\" + tail : device + tail;
   }
@@ -272,7 +323,10 @@ class PathWin32 {
   isAbsolute(path: string): boolean {
     const len = len16(path);
     if (len === 0) return false;
-    return isSep(unit(path, 0)) || (len > 2 && hasDrive(path) && isSep(unit(path, 2)));
+    return (
+      isSep(unit(path, 0)) ||
+      (len > 2 && hasDrive(path) && isSep(unit(path, 2)))
+    );
   }
 
   join(...args: string[]): string {
@@ -296,13 +350,15 @@ class PathWin32 {
       }
     }
     if (needsReplace) {
-      while (slashCount < len16(joined) && isSep(unit(joined, slashCount))) slashCount++;
+      while (slashCount < len16(joined) && isSep(unit(joined, slashCount)))
+        slashCount++;
       if (slashCount >= 2) joined = "\\" + joined.slice(slashCount);
     }
     // A part naming a reserved device skips normalizing, its '/' only turned to '\'.
     for (const part of joined.split("\\")) {
       const colonIndex = part.indexOf(":") as i64;
-      if (colonIndex !== -1 && isReserved(part, colonIndex)) return joined.replaceAll("/", "\\");
+      if (colonIndex !== -1 && isReserved(part, colonIndex))
+        return joined.replaceAll("/", "\\");
     }
     return this.normalize(joined);
   }
@@ -315,7 +371,8 @@ class PathWin32 {
     const a = fromOrig.toLowerCase();
     const b = toOrig.toLowerCase();
     if (a === b) return "";
-    if (len16(fromOrig) !== len16(a) || len16(toOrig) !== len16(b)) return relativeByParts(fromOrig, toOrig);
+    if (len16(fromOrig) !== len16(a) || len16(toOrig) !== len16(b))
+      return relativeByParts(fromOrig, toOrig);
     let fromStart: i64 = 0;
     while (fromStart < len16(a) && unit(a, fromStart) === 92) fromStart++;
     let fromEnd = len16(a);
@@ -349,7 +406,8 @@ class PathWin32 {
     }
     let out = "";
     for (i = fromStart + lastCommonSep + 1; i <= fromEnd; ++i) {
-      if (i === fromEnd || unit(a, i) === 92) out = out + (len16(out) === 0 ? ".." : "\\..");
+      if (i === fromEnd || unit(a, i) === 92)
+        out = out + (len16(out) === 0 ? ".." : "\\..");
     }
     toStart += lastCommonSep;
     if (len16(out) > 0) return out + toOrig.slice(toStart, toEnd);
@@ -366,7 +424,8 @@ class PathWin32 {
     if (unit(resolvedPath, 0) === 92) {
       if (unit(resolvedPath, 1) === 92) {
         const code = unit(resolvedPath, 2);
-        if (code !== 63 && code !== 46) return "\\\\?\\UNC\\" + resolvedPath.slice(2);
+        if (code !== 63 && code !== 46)
+          return "\\\\?\\UNC\\" + resolvedPath.slice(2);
       }
     } else if (hasDrive(resolvedPath) && unit(resolvedPath, 2) === 92) {
       return "\\\\?\\" + resolvedPath;
@@ -498,7 +557,13 @@ class PathWin32 {
         preDotState = -1;
       }
     }
-    if (startDot === -1 || end === -1 || preDotState === 0 || (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)) return "";
+    if (
+      startDot === -1 ||
+      end === -1 ||
+      preDotState === 0 ||
+      (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
+    )
+      return "";
     return path.slice(startDot, end);
   }
 
@@ -561,14 +626,23 @@ class PathWin32 {
     }
     if (end !== -1) {
       base = path.slice(startPart, end);
-      if (startDot === -1 || preDotState === 0 || (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)) {
+      if (
+        startDot === -1 ||
+        preDotState === 0 ||
+        (preDotState === 1 &&
+          startDot === end - 1 &&
+          startDot === startPart + 1)
+      ) {
         name = base;
       } else {
         name = path.slice(startPart, startDot);
         ext = path.slice(startDot, end);
       }
     }
-    dir = startPart > 0 && startPart !== rootEnd ? path.slice(0, startPart - 1) : root;
+    dir =
+      startPart > 0 && startPart !== rootEnd
+        ? path.slice(0, startPart - 1)
+        : root;
     return { root, dir, base, ext, name };
   }
 
@@ -580,7 +654,9 @@ class PathWin32 {
     let base = pathObject.base ?? "";
     if (len16(base) === 0) {
       const ext = pathObject.ext ?? "";
-      base = (pathObject.name ?? "") + (len16(ext) === 0 || unit(ext, 0) === 46 ? ext : "." + ext);
+      base =
+        (pathObject.name ?? "") +
+        (len16(ext) === 0 || unit(ext, 0) === 46 ? ext : "." + ext);
     }
     if (len16(dir) === 0) return base;
     return dir === root ? dir + base : dir + "\\" + base;

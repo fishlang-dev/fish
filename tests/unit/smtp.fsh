@@ -57,10 +57,18 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError {
 }
 `;
 
-test("std:smtp's secure transport speaks TLS from the start", () => {
-  const dir = scratch("fish-smtp-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "server: EHLO\nserver: MAIL\nserver: RCPT\nserver: DATA\nserver: QUIT\nsent: 250 queued\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:smtp's secure transport speaks TLS from the start",
+  () => {
+    const dir = scratch("fish-smtp-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(
+      text(ran.stdout),
+      "server: EHLO\nserver: MAIL\nserver: RCPT\nserver: DATA\nserver: QUIT\nsent: 250 queued\n",
+      "stdout",
+    );
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

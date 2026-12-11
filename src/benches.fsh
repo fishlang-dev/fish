@@ -10,25 +10,46 @@ import { parse, type Expr, type Stmt } from "./parser.fsh";
 // of their own file for `fishc bench` and the language server, and timed by a generated harness
 // built with optimizations.
 
-export type Bench = { name: string; module: { file: string; path: string }; index: usize };
+export type Bench = {
+  name: string;
+  module: { file: string; path: string };
+  index: usize;
+};
 
 type Found = { name: string; start: usize; end: usize };
 
 // The benchmark a top-level statement is, or undefined when it isn't a `bench(...)` call.
 /** @throws {CompileError} */
 export function benchOf(s: Ref<Stmt>): Found | undefined {
-  if (s.kind !== "expr" || s.expr.kind !== "call" || s.expr.callee.kind !== "ident" || s.expr.callee.name !== "bench") return undefined;
+  if (
+    s.kind !== "expr" ||
+    s.expr.kind !== "call" ||
+    s.expr.callee.kind !== "ident" ||
+    s.expr.callee.name !== "bench"
+  )
+    return undefined;
   const args: Ref<Expr[]> = s.expr.args;
-  if (args.length !== 2 || s.expr.typeArgs.length > 0 || s.expr.optional || args[0]!.kind !== "string") throw catalogued("E1106", "benches.shape", [], s.expr.start, s.expr.end);
+  if (
+    args.length !== 2 ||
+    s.expr.typeArgs.length > 0 ||
+    s.expr.optional ||
+    args[0]!.kind !== "string"
+  )
+    throw catalogued("E1106", "benches.shape", [], s.expr.start, s.expr.end);
   const name: Ref<Expr> = args[0]!;
   const body: Ref<Expr> = args[1]!;
   if (name.kind !== "string") return undefined;
-  if (body.kind !== "arrow" && body.kind !== "function") throw catalogued("E1106", "benches.shape", [], s.expr.start, s.expr.end);
-  if (body.kind === "function" && body.generator) throw catalogued("E1106", "benches.shape", [], body.start, body.end);
-  if (body.typeParams.length > 0 || body.params.length > 0) throw catalogued("E1106", "benches.shape", [], body.start, body.end);
+  if (body.kind !== "arrow" && body.kind !== "function")
+    throw catalogued("E1106", "benches.shape", [], s.expr.start, s.expr.end);
+  if (body.kind === "function" && body.generator)
+    throw catalogued("E1106", "benches.shape", [], body.start, body.end);
+  if (body.typeParams.length > 0 || body.params.length > 0)
+    throw catalogued("E1106", "benches.shape", [], body.start, body.end);
   // An await's time is mostly the executor's, which a loop of calls wouldn't measure fairly.
-  if (body.async) throw catalogued("E1106", "benches.async", [], body.start, body.end);
-  if (/[\n\r]/.test(name.value)) throw catalogued("E1106", "benches.nameLine", [], name.start, name.end);
+  if (body.async)
+    throw catalogued("E1106", "benches.async", [], body.start, body.end);
+  if (/[\n\r]/.test(name.value))
+    throw catalogued("E1106", "benches.nameLine", [], name.start, name.end);
   return { name: name.value, start: name.start, end: name.end };
 }
 
@@ -61,7 +82,11 @@ function benchSymbol(name: string): string {
 // `bench "name"`, which no program can write and which throws Error, so a body may throw. Names
 // are unique across the files; a second use of one is refused.
 /** @throws {CompileError | Error} */
-export function liftBenches(compilation: Mut<Compilation>, modules: Mut<Module[]>, paths: Ref<string[]>): Bench[] {
+export function liftBenches(
+  compilation: Mut<Compilation>,
+  modules: Mut<Module[]>,
+  paths: Ref<string[]>,
+): Bench[] {
   let benches: Bench[] = [];
   for (const path of paths) {
     const at = modules.findIndex((m) => m.path === path);
@@ -76,8 +101,19 @@ export function liftBenches(compilation: Mut<Compilation>, modules: Mut<Module[]
       }
       const name = found.name;
       const twin = benches.find((b) => b.name === name);
-      if (twin !== undefined) throw catalogued("E1106", "benches.sameName", [name, twin.module.file], found.start, found.end);
-      benches.push({ name, module: { file: module.file, path: module.path }, index: benches.length });
+      if (twin !== undefined)
+        throw catalogued(
+          "E1106",
+          "benches.sameName",
+          [name, twin.module.file],
+          found.start,
+          found.end,
+        );
+      benches.push({
+        name,
+        module: { file: module.file, path: module.path },
+        index: benches.length,
+      });
       const symbol = benchSymbol(name);
       compilation.names.madeUp.set(symbol, `the benchmark '${name}'`);
       symbols.push(symbol);
@@ -136,7 +172,11 @@ function __benchReport(name: string, samples: f64[], iterations: i64): void {
 // benchmark's function is reached as `name-fsh<n>`, the name file n declares, which no program
 // can write.
 /** @throws {CompileError} */
-export function benchHarnessMain(ids: Mut<Ids>, benches: Ref<Bench[]>, modules: Ref<Module[]>): Stmt[] {
+export function benchHarnessMain(
+  ids: Mut<Ids>,
+  benches: Ref<Bench[]>,
+  modules: Ref<Module[]>,
+): Stmt[] {
   const call = (b: Ref<Bench>) => `__bench${b.index}`;
   const runs = benches.map(
     (b) => `function __benchRun${b.index}(): void throws Error {
@@ -158,7 +198,10 @@ export function benchHarnessMain(ids: Mut<Ids>, benches: Ref<Bench[]>, modules: 
 }
 `,
   );
-  const dispatch = benches.map((b, i) => `    ${i > 0 ? "else " : ""}if (which === "${b.index}") __benchRun${b.index}();\n`);
+  const dispatch = benches.map(
+    (b, i) =>
+      `    ${i > 0 ? "else " : ""}if (which === "${b.index}") __benchRun${b.index}();\n`,
+  );
   const text = `${REPORT}
 ${runs.join("\n")}
 function main(): void throws Error {
@@ -175,7 +218,11 @@ ${dispatch.join("")}    else {
 `;
   let made = parse(text, ids);
   let named = new Map<string, string>();
-  for (const b of benches) named.set(call(b), `${benchSymbol(b.name)}-fsh${modules.findIndex((m) => m.path === b.module.path)}`);
+  for (const b of benches)
+    named.set(
+      call(b),
+      `${benchSymbol(b.name)}-fsh${modules.findIndex((m) => m.path === b.module.path)}`,
+    );
   renameIn(ids, made, (name) => named.get(name));
   return made;
 }

@@ -15,7 +15,8 @@ export function awaitsBefore(s: Ref<Stmt>): Expr[] {
   let found: Found = { awaits: [], effects: false };
   if (s.kind === "expr") statementExpr(found, s.expr);
   else if (s.kind === "let") {
-    for (const d of s.declarations) if (d.init !== undefined) root(found, d.init!, settled(d.init!));
+    for (const d of s.declarations)
+      if (d.init !== undefined) root(found, d.init!, settled(d.init!));
   } else if (s.kind === "return") {
     if (s.value !== undefined) root(found, s.value!, settled(s.value!));
   } else if (s.kind === "throw") root(found, s.value, false);
@@ -27,7 +28,12 @@ export function awaitsBefore(s: Ref<Stmt>): Expr[] {
 
 // An expression statement: `x = await e` stops where it is, as a bare `await e` does.
 function statementExpr(found: Mut<Found>, e: Ref<Expr>): void {
-  if (e.kind === "assign" && e.op === "=" && settled(e.value) && rooted(e.target)) {
+  if (
+    e.kind === "assign" &&
+    e.op === "=" &&
+    settled(e.value) &&
+    rooted(e.target)
+  ) {
     root(found, e.target, false);
     root(found, e.value, true);
   } else root(found, e, settled(e));
@@ -112,12 +118,15 @@ function visit(found: Mut<Found>, n: AnyNode, stays: usize | undefined): void {
       return;
     case "call":
       visit(found, { of: "expr", node: e.callee }, undefined);
-      if (!chained(e)) for (const a of e.args) visit(found, { of: "expr", node: a }, undefined);
+      if (!chained(e))
+        for (const a of e.args)
+          visit(found, { of: "expr", node: a }, undefined);
       found.effects = true;
       return;
     case "assign":
       visit(found, { of: "expr", node: e.target }, undefined);
-      if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=") visit(found, { of: "expr", node: e.value }, undefined);
+      if (e.op !== "&&=" && e.op !== "||=" && e.op !== "??=")
+        visit(found, { of: "expr", node: e.value }, undefined);
       found.effects = true;
       return;
     case "new":

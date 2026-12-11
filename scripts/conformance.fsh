@@ -13,21 +13,40 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync } from "std:fs";
 import { tmpdir } from "std:os";
 import { basename, join, resolve } from "std:path";
 import { environment, ran } from "../tests/harness.fsh";
-import { fishCodes, fishLines, matched, tscLines, verdict } from "./verdicts.fsh";
+import {
+  fishCodes,
+  fishLines,
+  matched,
+  tscLines,
+  verdict,
+} from "./verdicts.fsh";
 
 const LIMIT = 30000;
-const VERDICTS = ["both accept", "both refuse", "fish refuses valid", "fish misses errors", "fishc fails"];
+const VERDICTS = [
+  "both accept",
+  "both refuse",
+  "fish refuses valid",
+  "fish misses errors",
+  "fishc fails",
+];
 
-type Scored = { name: string; verdict: string; tsc: i64[]; fish: i64[]; first: string };
+type Scored = {
+  name: string;
+  verdict: string;
+  tsc: i64[];
+  fish: i64[];
+  first: string;
+};
 type Code = { code: string; count: i64; example: string };
 
 function percent(n: i64, of: i64): string {
-  return of === 0 ? "-" : `${((n * 100) as f64 / (of as f64)).toFixed(1)}%`;
+  return of === 0 ? "-" : `${(((n * 100) as f64) / (of as f64)).toFixed(1)}%`;
 }
 
 // The first error reported holding `marker`, from its `error`, or else the output's last line.
 function firstError(output: string, marker: string): string {
-  for (const line of output.split("\n")) if (line.includes(marker)) return line.slice(line.indexOf(": error") + 2);
+  for (const line of output.split("\n"))
+    if (line.includes(marker)) return line.slice(line.indexOf(": error") + 2);
   const lines = output.trim().split("\n");
   return lines.length > 0 ? lines[lines.length - 1]! : "";
 }
@@ -47,7 +66,9 @@ async function main(): Promise<void> throws IoError {
     else pattern = a;
   }
   if (!existsSync(fishc)) {
-    console.error(`conformance: no fishc at ${fishc}; build one with scripts/build.fsh or name one with --fishc`);
+    console.error(
+      `conformance: no fishc at ${fishc}; build one with scripts/build.fsh or name one with --fishc`,
+    );
     process.exit(2);
   }
   const env = environment("NO_COLOR");
@@ -65,22 +86,57 @@ async function main(): Promise<void> throws IoError {
     if (!name.includes(pattern)) continue;
     const src = readFileSync(join(dir, "cases", file), "utf8");
     const baseline = join(dir, "baselines", name + ".errors.txt");
-    const tsc: i64[] = existsSync(baseline) ? tscLines(readFileSync(baseline, "utf8"), file) : [];
+    const tsc: i64[] = existsSync(baseline)
+      ? tscLines(readFileSync(baseline, "utf8"), file)
+      : [];
     const copy = join(tmp, file);
-    writeFileSync(copy, /^(export )?(async )?function main\(/m.test(src) ? src : src + "\nfunction main(): void {}\n");
-    const run = await ran([fishc, "check", file], tmp, env.clone(), null, LIMIT);
+    writeFileSync(
+      copy,
+      /^(export )?(async )?function main\(/m.test(src)
+        ? src
+        : src + "\nfunction main(): void {}\n",
+    );
+    const run = await ran(
+      [fishc, "check", file],
+      tmp,
+      env.clone(),
+      null,
+      LIMIT,
+    );
     const output = run.stdout + run.stderr;
     const fish = fishLines(output);
-    const failed = run.timedOut || run.signal !== "" || (run.exitCode !== 0 && fish.length === 0);
+    const failed =
+      run.timedOut ||
+      run.signal !== "" ||
+      (run.exitCode !== 0 && fish.length === 0);
     const v = failed ? "fishc fails" : verdict(tsc, fish);
     if (v === "fish refuses valid") {
       for (const code of fishCodes(output)) {
         const had = codes.get(code);
-        if (had === undefined) codes.set(code, { code, count: 1, example: firstError(output, code === "E????" ? ": error: " : `error[${code}]`) });
-        else codes.set(code, { code, count: had!.count + 1, example: had!.example });
+        if (had === undefined)
+          codes.set(code, {
+            code,
+            count: 1,
+            example: firstError(
+              output,
+              code === "E????" ? ": error: " : `error[${code}]`,
+            ),
+          });
+        else
+          codes.set(code, {
+            code,
+            count: had!.count + 1,
+            example: had!.example,
+          });
       }
     }
-    scored.push({ name, verdict: v, tsc, fish, first: run.timedOut ? "timed out" : firstError(output, ": error") });
+    scored.push({
+      name,
+      verdict: v,
+      tsc,
+      fish,
+      first: run.timedOut ? "timed out" : firstError(output, ": error"),
+    });
   }
   let counts = new Map<string, i64>();
   for (const v of VERDICTS) counts.set(v, 0);
@@ -94,26 +150,57 @@ async function main(): Promise<void> throws IoError {
     fishTotal += s.fish.length as i64;
     hits += matched(s.tsc, s.fish);
   }
-  const agreed = (counts.get("both accept") ?? 0) + (counts.get("both refuse") ?? 0);
+  const agreed =
+    (counts.get("both accept") ?? 0) + (counts.get("both refuse") ?? 0);
   let common: Code[] = [];
-  for (const c of codes.values()) common.push({ code: c.code, count: c.count, example: c.example });
-  common.sort((a, b) => (b.count !== a.count ? b.count - a.count : a.code < b.code ? -1 : 1));
+  for (const c of codes.values())
+    common.push({ code: c.code, count: c.count, example: c.example });
+  common.sort((a, b) =>
+    b.count !== a.count ? b.count - a.count : a.code < b.code ? -1 : 1,
+  );
   if (json) {
-    console.log(JSON.stringify({ fishc: version, cases: scored.length, bothAccept: counts.get("both accept") ?? 0, bothRefuse: counts.get("both refuse") ?? 0, fishRefusesValid: counts.get("fish refuses valid") ?? 0, fishMissesErrors: counts.get("fish misses errors") ?? 0, fishcFails: counts.get("fishc fails") ?? 0, tscErrorLines: tscTotal, fishErrorLines: fishTotal, matchedLines: hits }));
+    console.log(
+      JSON.stringify({
+        fishc: version,
+        cases: scored.length,
+        bothAccept: counts.get("both accept") ?? 0,
+        bothRefuse: counts.get("both refuse") ?? 0,
+        fishRefusesValid: counts.get("fish refuses valid") ?? 0,
+        fishMissesErrors: counts.get("fish misses errors") ?? 0,
+        fishcFails: counts.get("fishc fails") ?? 0,
+        tscErrorLines: tscTotal,
+        fishErrorLines: fishTotal,
+        matchedLines: hits,
+      }),
+    );
     return;
   }
   if (verbose) {
     for (const s of scored) {
       if (s.verdict === "both accept") continue;
-      console.log(`${s.name}: ${s.verdict}\n  tsc lines: ${s.tsc.join(", ")}\n  fish lines: ${s.fish.join(", ")}\n  ${s.first}\n`);
+      console.log(
+        `${s.name}: ${s.verdict}\n  tsc lines: ${s.tsc.join(", ")}\n  fish lines: ${s.fish.join(", ")}\n  ${s.first}\n`,
+      );
     }
   }
-  console.log(`${version} against ${scored.length} cases of TypeScript's conformance suite`);
-  for (const v of VERDICTS) console.log(`  ${v.padEnd(20)}${(counts.get(v) ?? 0).toString().padStart(5)}`);
-  console.log(`agrees with tsc on ${agreed} of ${scored.length} cases (${percent(agreed, scored.length as i64)})`);
-  console.log(`error lines: ${hits} of tsc's ${tscTotal} found (${percent(hits, tscTotal)}), ${hits} of fishc's ${fishTotal} also tsc's (${percent(hits, fishTotal)})`);
+  console.log(
+    `${version} against ${scored.length} cases of TypeScript's conformance suite`,
+  );
+  for (const v of VERDICTS)
+    console.log(
+      `  ${v.padEnd(20)}${(counts.get(v) ?? 0).toString().padStart(5)}`,
+    );
+  console.log(
+    `agrees with tsc on ${agreed} of ${scored.length} cases (${percent(agreed, scored.length as i64)})`,
+  );
+  console.log(
+    `error lines: ${hits} of tsc's ${tscTotal} found (${percent(hits, tscTotal)}), ${hits} of fishc's ${fishTotal} also tsc's (${percent(hits, fishTotal)})`,
+  );
   if (common.length > 0) {
     console.log("refusing what tsc accepts, fishc's commonest errors:");
-    for (const c of common.slice(0, 10)) console.log(`  ${c.code} ${c.count.toString().padStart(4)}  ${c.example}`);
+    for (const c of common.slice(0, 10))
+      console.log(
+        `  ${c.code} ${c.count.toString().padStart(4)}  ${c.example}`,
+      );
   }
 }

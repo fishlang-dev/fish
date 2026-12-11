@@ -45,23 +45,23 @@ export class CsvReader {
       if (this.pendingQuote) {
         // A quote ended the last piece: this one says whether it closed the field or was doubled.
         this.pendingQuote = false;
-        if (c === "\"") {
-          this.field += "\"";
+        if (c === '"') {
+          this.field += '"';
           this.open = true;
           i += 1;
           continue;
         }
       }
       if (this.open) {
-        const q = text.indexOf("\"", i);
+        const q = text.indexOf('"', i);
         const run = text.slice(i, q < 0 ? n : q);
         this.take(run);
         this.lineNo += (run.split("\n").length as i64) - 1;
         if (q < 0) break;
         this.open = false;
         if (q + 1 >= n) this.pendingQuote = true;
-        else if (text.charAt(q + 1) === "\"") {
-          this.field += "\"";
+        else if (text.charAt(q + 1) === '"') {
+          this.field += '"';
           this.open = true;
           i = q + 2;
           continue;
@@ -76,9 +76,14 @@ export class CsvReader {
         this.lineNo += 1;
         this.afterCr = c === "\r";
       } else if (this.quoted) {
-        throw new CsvError(`line ${this.lineNo}: a quoted field is followed by ${JSON.stringify(c)} rather than a comma or a line break`);
-      } else if (c === "\"") {
-        if (this.field !== "") throw new CsvError(`line ${this.lineNo}: a quote inside an unquoted field; quote the whole field and double the quote`);
+        throw new CsvError(
+          `line ${this.lineNo}: a quoted field is followed by ${JSON.stringify(c)} rather than a comma or a line break`,
+        );
+      } else if (c === '"') {
+        if (this.field !== "")
+          throw new CsvError(
+            `line ${this.lineNo}: a quote inside an unquoted field; quote the whole field and double the quote`,
+          );
         this.quoted = true;
         this.open = true;
         this.quoteLine = this.lineNo;
@@ -108,7 +113,10 @@ export class CsvReader {
 
   // The last record, when the text ended without a line break; an open quote is an error.
   end(this: Mut<this>): string[] | null throws CsvError {
-    if (this.open) throw new CsvError(`line ${this.quoteLine}: a quoted field is never closed`);
+    if (this.open)
+      throw new CsvError(
+        `line ${this.quoteLine}: a quoted field is never closed`,
+      );
     this.afterCr = false;
     this.pendingQuote = false;
     return this.started ? this.endRecord() : null;
@@ -143,7 +151,7 @@ function runEnd(text: string, i: i64): i64 {
   let j = i;
   while (j < n) {
     const c = text.charAt(j);
-    if (c === "," || c === "\r" || c === "\n" || c === "\"") break;
+    if (c === "," || c === "\r" || c === "\n" || c === '"') break;
     j += 1;
   }
   return j;
@@ -161,7 +169,7 @@ export function parseRecords(text: string): string[][] throws CsvError {
 // A field as RFC 4180 writes it: quoted, quotes doubled, when it holds a comma, a quote or a line break.
 export function formatField(field: string): string {
   if (!/[",\r\n]/.test(field)) return field;
-  return "\"" + field.replaceAll("\"", "\"\"") + "\"";
+  return '"' + field.replaceAll('"', '""') + '"';
 }
 
 // One record as a line, without its line break.
@@ -178,7 +186,13 @@ export function formatRecords(records: Ref<string[][]>): string {
 
 // A field of parseCsv<Row>()'s type as the checker gives it: its column, what it reads as
 // ("string", "boolean", "integer" or "float"), whether it may be empty, and an integer's range.
-type CsvSpec = { name: string; kind: string; optional: boolean; min: i64; max: i64 };
+type CsvSpec = {
+  name: string;
+  kind: string;
+  optional: boolean;
+  min: i64;
+  max: i64;
+};
 
 // One row's cells, read by the index of the spec naming their column.
 export class CsvCells {
@@ -215,8 +229,10 @@ export class CsvCells {
 
   flag(i: usize): boolean | null {
     const lower = this.cell(i).trim().toLowerCase();
-    if (lower === "true" || lower === "1" || lower === "yes" || lower === "on") return true;
-    if (lower === "false" || lower === "0" || lower === "no" || lower === "off") return false;
+    if (lower === "true" || lower === "1" || lower === "yes" || lower === "on")
+      return true;
+    if (lower === "false" || lower === "0" || lower === "no" || lower === "off")
+      return false;
     return null;
   }
 }
@@ -232,11 +248,14 @@ function cellProblem(specs: Ref<CsvSpec[]>, v: Ref<CsvCells>): string | null {
       return `column '${s.name}' is empty`;
     }
     const shown = JSON.stringify(given);
-    if (s.kind === "boolean" && v.flag(i) === null) return `column '${s.name}': expected true or false, got ${shown}`;
-    if (s.kind === "float" && v.float(i) === null) return `column '${s.name}': expected a number, got ${shown}`;
+    if (s.kind === "boolean" && v.flag(i) === null)
+      return `column '${s.name}': expected true or false, got ${shown}`;
+    if (s.kind === "float" && v.float(i) === null)
+      return `column '${s.name}': expected a number, got ${shown}`;
     if (s.kind === "integer") {
       const n = v.integer(i);
-      if (n === null || n! < s.min || n! > s.max) return `column '${s.name}': expected an integer from ${s.min} to ${s.max}, got ${shown}`;
+      if (n === null || n! < s.min || n! > s.max)
+        return `column '${s.name}': expected an integer from ${s.min} to ${s.max}, got ${shown}`;
     }
   }
   return null;
@@ -244,14 +263,20 @@ function cellProblem(specs: Ref<CsvSpec[]>, v: Ref<CsvCells>): string | null {
 
 // What parseCsv<Row>(text) is rewritten to: the header's columns matched to the specs by name,
 // then each row checked and built. Blank lines are skipped.
-function __parseCsv<R>(text: string, specs: CsvSpec[], build: (v: Ref<CsvCells>) => R): R[] throws CsvError {
+function __parseCsv<R>(
+  text: string,
+  specs: CsvSpec[],
+  build: (v: Ref<CsvCells>) => R,
+): R[] throws CsvError {
   const records = parseRecords(text);
-  if (records.length === 0) throw new CsvError("the text has no header line naming its columns");
+  if (records.length === 0)
+    throw new CsvError("the text has no header line naming its columns");
   const header = records[0]!.clone();
   let columns: i64[] = [];
   for (const s of specs) {
     const c = header.indexOf(s.name);
-    if (c < 0 && !s.optional) throw new CsvError(`the header has no column '${s.name}'`);
+    if (c < 0 && !s.optional)
+      throw new CsvError(`the header has no column '${s.name}'`);
     columns.push(c);
   }
   let out: R[] = [];
@@ -260,7 +285,10 @@ function __parseCsv<R>(text: string, specs: CsvSpec[], build: (v: Ref<CsvCells>)
     const row = r++;
     if (row === 0) continue;
     if (cells.length === 1 && cells[0]! === "") continue;
-    if (cells.length !== header.length) throw new CsvError(`row ${row}: ${cells.length} fields, where the header has ${header.length}`);
+    if (cells.length !== header.length)
+      throw new CsvError(
+        `row ${row}: ${cells.length} fields, where the header has ${header.length}`,
+      );
     const v = new CsvCells(cells.clone(), columns.clone());
     const problem = cellProblem(specs, v);
     if (problem !== null) throw new CsvError(`row ${row}: ${problem}`);
@@ -278,7 +306,11 @@ export function parseCsv<Row>(text: string): Row[] throws CsvError {
 }
 
 // What toCsv(rows) is rewritten to for objects: the header, then each row's cells.
-function __toCsv<R>(header: string[], rows: Ref<R[]>, cells: (r: Ref<R>) => string[]): string {
+function __toCsv<R>(
+  header: string[],
+  rows: Ref<R[]>,
+  cells: (r: Ref<R>) => string[],
+): string {
   let out = formatRecord(header) + "\r\n";
   for (const r of rows) out += formatRecord(cells(r)) + "\r\n";
   return out;

@@ -6,7 +6,12 @@
 export type Row = { bytes: usize; count: usize; site: string; name: string };
 
 // A report: what the process wrote to stderr before it, then its own totals and its rows.
-export type Report = { before: string; count: usize; bytes: usize; rows: Row[] };
+export type Report = {
+  before: string;
+  count: usize;
+  bytes: usize;
+  rows: Row[];
+};
 
 function int(digits: string): usize {
   return Number(digits)! as usize;
@@ -14,11 +19,19 @@ function int(digits: string): usize {
 
 // Where a row's blocks were made, from what follows its counts.
 function placed(where: string, count: usize, bytes: usize): Row throws Error {
-  if (where === "at <runtime>") return { bytes, count, site: "", name: "<runtime>" };
-  if (where.startsWith("in ")) return { bytes, count, site: "", name: where.slice(3) };
+  if (where === "at <runtime>")
+    return { bytes, count, site: "", name: "<runtime>" };
+  if (where.startsWith("in "))
+    return { bytes, count, site: "", name: where.slice(3) };
   const split = where.indexOf(" in ");
-  if (!where.startsWith("at ") || split < 0) throw new Error(`can't read where a row's blocks were made: '${where}'`);
-  return { bytes, count, site: where.slice(3, split), name: where.slice(split + 4) };
+  if (!where.startsWith("at ") || split < 0)
+    throw new Error(`can't read where a row's blocks were made: '${where}'`);
+  return {
+    bytes,
+    count,
+    site: where.slice(3, split),
+    name: where.slice(split + 4),
+  };
 }
 
 // The report in `text`, a process's whole stderr. An error when there is none or a row can't be
@@ -31,7 +44,9 @@ export function sites(text: string): Report throws Error {
   let found = false;
   for (const line of text.split("\n")) {
     if (!found) {
-      const head = /^fish: leaked (\d+) allocations? \((\d+) bytes?\)$/.exec(line);
+      const head = /^fish: leaked (\d+) allocations? \((\d+) bytes?\)$/.exec(
+        line,
+      );
       if (head === null) before.push(line);
       else {
         found = true;
@@ -45,7 +60,10 @@ export function sites(text: string): Report throws Error {
     if (row === null) throw new Error(`can't read the report's row '${line}'`);
     rows.push(placed(row[3]!, int(row[1]!), int(row[2]!)));
   }
-  if (!found) throw new Error("no report of live allocations: a '--leaks' build prints one at exit");
+  if (!found)
+    throw new Error(
+      "no report of live allocations: a '--leaks' build prints one at exit",
+    );
   return { before: before.join("\n"), count, bytes, rows };
 }
 
@@ -88,14 +106,33 @@ export function total(rows: Ref<Row[]>): usize {
 }
 
 // A report as `memsites --json` writes it: every row, by function and by site, largest first.
-export type Snapshot = { stage: string; count: usize; bytes: usize; functions: Row[]; sites: Row[] };
+export type Snapshot = {
+  stage: string;
+  count: usize;
+  bytes: usize;
+  functions: Row[];
+  sites: Row[];
+};
 
 // One function's or site's change between two snapshots, `bytes` and `count` being after minus before.
-export type Change = { site: string; name: string; before: usize; after: usize; bytes: i64; count: i64 };
+export type Change = {
+  site: string;
+  name: string;
+  before: usize;
+  after: usize;
+  bytes: i64;
+  count: i64;
+};
 
 export function snapshot(stage: string, report: Report): Snapshot {
   const functions = largest(byFunction(report.rows));
-  return { stage, count: report.count, bytes: report.bytes, functions, sites: largest(report.rows) };
+  return {
+    stage,
+    count: report.count,
+    bytes: report.bytes,
+    functions,
+    sites: largest(report.rows),
+  };
 }
 
 function rowsJson(rows: Ref<Row[]>): string {
@@ -117,7 +154,8 @@ export function readSnapshot(text: string): Snapshot throws Error {
     throw new Error(`it isn't a memsites snapshot: ${e.message}`);
   }
   const s = parsed!;
-  if (total(s.functions) !== s.bytes || total(s.sites) !== s.bytes) throw new Error(`its rows don't add up to its total of ${s.bytes} bytes`);
+  if (total(s.functions) !== s.bytes || total(s.sites) !== s.bytes)
+    throw new Error(`its rows don't add up to its total of ${s.bytes} bytes`);
   return s;
 }
 
@@ -137,12 +175,27 @@ export function changes(before: Ref<Row[]>, after: Ref<Row[]>): Change[] {
   for (let i: usize = 0; i < before.length; i++) {
     const r: Ref<Row> = before[i]!;
     at.set(key(r), out.length);
-    out.push({ site: r.site, name: r.name, before: r.bytes, after: 0, bytes: -(r.bytes as i64), count: -(r.count as i64) });
+    out.push({
+      site: r.site,
+      name: r.name,
+      before: r.bytes,
+      after: 0,
+      bytes: -(r.bytes as i64),
+      count: -(r.count as i64),
+    });
   }
   for (let i: usize = 0; i < after.length; i++) {
     const r: Ref<Row> = after[i]!;
     const known = at.get(key(r));
-    if (known === undefined) out.push({ site: r.site, name: r.name, before: 0, after: r.bytes, bytes: r.bytes as i64, count: r.count as i64 });
+    if (known === undefined)
+      out.push({
+        site: r.site,
+        name: r.name,
+        before: 0,
+        after: r.bytes,
+        bytes: r.bytes as i64,
+        count: r.count as i64,
+      });
     else {
       out[known!]!.after = r.bytes;
       out[known!]!.bytes += r.bytes as i64;
@@ -151,8 +204,10 @@ export function changes(before: Ref<Row[]>, after: Ref<Row[]>): Change[] {
   }
   let changed = out.filter((c) => c.bytes !== 0 || c.count !== 0);
   changed.sort((a, b) => {
-    if (size(a.bytes) !== size(b.bytes)) return size(a.bytes) > size(b.bytes) ? -1 : 1;
-    if (size(a.count) !== size(b.count)) return size(a.count) > size(b.count) ? -1 : 1;
+    if (size(a.bytes) !== size(b.bytes))
+      return size(a.bytes) > size(b.bytes) ? -1 : 1;
+    if (size(a.count) !== size(b.count))
+      return size(a.count) > size(b.count) ? -1 : 1;
     const x = `${a.name} ${a.site}`;
     const y = `${b.name} ${b.site}`;
     return x < y ? -1 : x > y ? 1 : 0;

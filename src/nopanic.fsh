@@ -1,11 +1,22 @@
-import { bodyOf, type Instance, type InstanceId, type LocalId } from "./arenas.fsh";
+import {
+  bodyOf,
+  type Instance,
+  type InstanceId,
+  type LocalId,
+} from "./arenas.fsh";
 import type { Tables } from "./compilation.fsh";
 import { integerMethod } from "./context.fsh";
 import { catalogued, type CompileError } from "./diag.fsh";
 import { walk } from "./nodes.fsh";
 import type { AnyNode } from "./walk.fsh";
 import type { Expr, Pattern, Span, Stmt, TypeNode } from "./parser.fsh";
-import { integerInfo, isInteger, range, type Integer, type Type } from "./typing.fsh";
+import {
+  integerInfo,
+  isInteger,
+  range,
+  type Integer,
+  type Type,
+} from "./typing.fsh";
 
 // `@noPanic` functions, proven unable to panic by reasoning about the ranges of their integers.
 // Each integer local carries the least and greatest values it can hold, values a check ruled out,
@@ -33,51 +44,98 @@ type Jump = { target: usize; state: State };
 // `continue` carry to the statements they jump to. While `quiet`, nothing is refused: a
 // condition's operands are read again only to narrow.
 // `labels` are the labeled statements around the next loop, whose jumps it takes as its own.
-type Prover = { name: string; refusal: CompileError | undefined; quiet: boolean; breaks: Jump[]; continues: Jump[]; labels: usize[] };
+type Prover = {
+  name: string;
+  refusal: CompileError | undefined;
+  quiet: boolean;
+  breaks: Jump[];
+  continues: Jump[];
+  labels: usize[];
+};
 
 // Proves every compiled `@noPanic` instance unable to panic, throwing at the first place one may.
 /** @throws {CompileError} */
-export function checkNoPanic(tables: Ref<Tables>, compiled: Ref<InstanceId[]>): void {
+export function checkNoPanic(
+  tables: Ref<Tables>,
+  compiled: Ref<InstanceId[]>,
+): void {
   let first: CompileError | undefined = undefined;
   for (const id of compiled) {
     const i = tables.arenas.instanceOf(id);
     const b = bodyOf(tables.arenas, i);
     if (b.noPanic !== true) continue;
-    let p: Prover = { name: b.name, refusal: undefined, quiet: false, breaks: [], continues: [], labels: [] };
+    let p: Prover = {
+      name: b.name,
+      refusal: undefined,
+      quiet: false,
+      breaks: [],
+      continues: [],
+      labels: [],
+    };
     const start: State = { facts: [], lengths: [] };
     run(p, tables, i, start, b.body);
-    if (p.refusal !== undefined && (first === undefined || p.refusal!.start < first!.start)) first = p.refusal;
+    if (
+      p.refusal !== undefined &&
+      (first === undefined || p.refusal!.start < first!.start)
+    )
+      first = p.refusal;
   }
   if (first !== undefined) throw first!;
 }
 
 // Refuses with the message `key`, which names the function first and then `args`.
-function refuse(p: Mut<Prover>, at: Ref<Span>, key: string, args: string[] = []): void {
+function refuse(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  key: string,
+  args: string[] = [],
+): void {
   if (p.quiet || p.refusal !== undefined) return;
   p.refusal = catalogued("E0609", key, [p.name, ...args], at.start, at.end);
 }
 
 // Refuses with the message `key` saying `k`'s one value after `args`, or `key` with `Range` saying
 // its least and greatest.
-function refuseRanged(p: Mut<Prover>, at: Ref<Span>, key: string, args: string[], k: Ref<Known>): void {
+function refuseRanged(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  key: string,
+  args: string[],
+  k: Ref<Known>,
+): void {
   if (k.lo === k.hi) refuse(p, at, key, [...args, shown(k.lo)]);
   else refuse(p, at, `${key}Range`, [...args, shown(k.lo), shown(k.hi)]);
 }
 
-const plain = (lo: bigint, hi: bigint): Known => ({ lo, hi, not: [], below: [] });
+const plain = (lo: bigint, hi: bigint): Known => ({
+  lo,
+  hi,
+  not: [],
+  below: [],
+});
 const noBelow = (): Below[] => [];
 const least = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 const most = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 const abs = (a: bigint): bigint => (a < 0n ? -a : a);
-const lowest = (xs: Ref<bigint[]>): bigint => xs.reduce((a, b) => least(a, b), xs[0]!);
-const highest = (xs: Ref<bigint[]>): bigint => xs.reduce((a, b) => most(a, b), xs[0]!);
+const lowest = (xs: Ref<bigint[]>): bigint =>
+  xs.reduce((a, b) => least(a, b), xs[0]!);
+const highest = (xs: Ref<bigint[]>): bigint =>
+  xs.reduce((a, b) => most(a, b), xs[0]!);
 
 function copyKnown(k: Ref<Known>): Known {
-  return { lo: k.lo, hi: k.hi, not: [...k.not], below: k.below.map((b) => ({ key: b.key, by: b.by })) };
+  return {
+    lo: k.lo,
+    hi: k.hi,
+    not: [...k.not],
+    below: k.below.map((b) => ({ key: b.key, by: b.by })),
+  };
 }
 
 function copyState(s: Ref<State>): State {
-  return { facts: s.facts.map((f) => ({ local: f.local, known: copyKnown(f.known) })), lengths: s.lengths.map((l) => ({ key: l.key, least: l.least })) };
+  return {
+    facts: s.facts.map((f) => ({ local: f.local, known: copyKnown(f.known) })),
+    lengths: s.lengths.map((l) => ({ key: l.key, least: l.least })),
+  };
 }
 
 // A known value with the values outside `lo..hi` and at its ends that it can't be taken off; an
@@ -100,7 +158,12 @@ function meet(a: Ref<Known>, b: Ref<Known>): Known | undefined {
     if (at < 0) below.push({ key: x.key, by: x.by });
     else below[at as usize]!.by = least(below[at as usize]!.by, x.by);
   }
-  return tidy({ lo: most(a.lo, b.lo), hi: least(a.hi, b.hi), not: [...a.not, ...b.not], below });
+  return tidy({
+    lo: most(a.lo, b.lo),
+    hi: least(a.hi, b.hi),
+    not: [...a.not, ...b.not],
+    below,
+  });
 }
 
 // What either of two known values allows.
@@ -108,9 +171,15 @@ function hull(a: Ref<Known>, b: Ref<Known>): Known {
   let below: Below[] = [];
   for (const x of a.below) {
     const other = b.below.find((y) => y.key === x.key);
-    if (other !== undefined) below.push({ key: x.key, by: most(x.by, other!.by) });
+    if (other !== undefined)
+      below.push({ key: x.key, by: most(x.by, other!.by) });
   }
-  return { lo: least(a.lo, b.lo), hi: most(a.hi, b.hi), not: a.not.filter((v) => b.not.includes(v)), below };
+  return {
+    lo: least(a.lo, b.lo),
+    hi: most(a.hi, b.hi),
+    not: a.not.filter((v) => b.not.includes(v)),
+    below,
+  };
 }
 
 function join(a: State | undefined, b: State | undefined): State | undefined {
@@ -119,12 +188,14 @@ function join(a: State | undefined, b: State | undefined): State | undefined {
   let facts: Fact[] = [];
   for (const f of a!.facts) {
     const other = b!.facts.find((g) => g.local === f.local);
-    if (other !== undefined) facts.push({ local: f.local, known: hull(f.known, other!.known) });
+    if (other !== undefined)
+      facts.push({ local: f.local, known: hull(f.known, other!.known) });
   }
   let lengths: Length[] = [];
   for (const l of a!.lengths) {
     const other = b!.lengths.find((m) => m.key === l.key);
-    if (other !== undefined) lengths.push({ key: l.key, least: least(l.least, other!.least) });
+    if (other !== undefined)
+      lengths.push({ key: l.key, least: least(l.least, other!.least) });
   }
   return { facts, lengths };
 }
@@ -135,7 +206,8 @@ function within(a: Ref<State> | undefined, b: Ref<State> | undefined): boolean {
   if (b === undefined) return false;
   for (const g of b!.facts) {
     const f = a!.facts.find((x) => x.local === g.local);
-    if (f === undefined || f!.known.lo < g.known.lo || f!.known.hi > g.known.hi) return false;
+    if (f === undefined || f!.known.lo < g.known.lo || f!.known.hi > g.known.hi)
+      return false;
     if (!g.known.not.every((v) => f!.known.not.includes(v))) return false;
     for (const x of g.known.below) {
       const y = f!.known.below.find((z) => z.key === x.key);
@@ -159,10 +231,14 @@ function widen(head: Ref<State>, next: Ref<State>): State {
     let k = copyKnown(out.facts[at]!.known);
     if (k.hi > h!.known.hi) k.hi = HUGE;
     if (k.lo < h!.known.lo) k.lo = -HUGE;
-    k.below = k.below.filter((x) => h!.known.below.some((y) => y.key === x.key && y.by === x.by));
+    k.below = k.below.filter((x) =>
+      h!.known.below.some((y) => y.key === x.key && y.by === x.by),
+    );
     out.facts[at]!.known = k;
   }
-  out.lengths = out.lengths.filter((l) => head.lengths.some((m) => m.key === l.key && m.least === l.least));
+  out.lengths = out.lengths.filter((l) =>
+    head.lengths.some((m) => m.key === l.key && m.least === l.least),
+  );
   return out;
 }
 
@@ -191,7 +267,10 @@ function setLength(s: Mut<State>, key: string, n: bigint): void {
 function forgetArray(s: Mut<State>, key: string): void {
   const under = (k: string) => k === key || k.startsWith(`${key}.`);
   s.lengths = s.lengths.filter((l) => !under(l.key));
-  for (let at: usize = 0; at < s.facts.length; at++) s.facts[at]!.known.below = s.facts[at]!.known.below.filter((b) => !under(b.key));
+  for (let at: usize = 0; at < s.facts.length; at++)
+    s.facts[at]!.known.below = s.facts[at]!.known.below.filter(
+      (b) => !under(b.key),
+    );
 }
 
 // A local given a new value: what it held is gone, and so is any array it named.
@@ -210,12 +289,23 @@ function typeRange(tables: Ref<Tables>, t: Type): Known | undefined {
   }
   if (typeof t === "string") return undefined;
   const r = tables.typing.recRef(t as Exclude<Type, string>);
-  if (r.kind === "literal") return typeof r.value === "bigint" ? plain(r.value as bigint, r.value as bigint) : undefined;
+  if (r.kind === "literal")
+    return typeof r.value === "bigint"
+      ? plain(r.value as bigint, r.value as bigint)
+      : undefined;
   if (r.kind === "ref") return typeRange(tables, r.to);
   if (r.kind === "brand") {
     const base = typeRange(tables, r.base);
-    if (base === undefined || r.refine === undefined || r.refine!.range === undefined) return base;
-    return plain(most(base!.lo, r.refine!.range!.min), least(base!.hi, r.refine!.range!.max));
+    if (
+      base === undefined ||
+      r.refine === undefined ||
+      r.refine!.range === undefined
+    )
+      return base;
+    return plain(
+      most(base!.lo, r.refine!.range!.min),
+      least(base!.hi, r.refine!.range!.max),
+    );
   }
   if (r.kind === "union") {
     let out: Known | undefined = undefined;
@@ -236,7 +326,8 @@ function integerOf(tables: Ref<Tables>, t: Type): Num | undefined {
   if (isInteger(t)) return t;
   if (typeof t === "string") return undefined;
   const r = tables.typing.recRef(t as Exclude<Type, string>);
-  if (r.kind === "literal") return typeof r.value === "bigint" ? "i64" : undefined;
+  if (r.kind === "literal")
+    return typeof r.value === "bigint" ? "i64" : undefined;
   if (r.kind === "ref") return integerOf(tables, r.to);
   if (r.kind === "brand") return integerOf(tables, r.base);
   return undefined;
@@ -261,11 +352,29 @@ function shown(v: bigint): string {
 
 // The result of an operation in `name`'s type, refused when it may fall outside that type.
 // `what` names the operation, as the end of its message's key.
-function fits(p: Mut<Prover>, at: Ref<Span>, name: Num, k: Known, what: string): Known {
-  if (name === "bigint") return { lo: most(k.lo, -HUGE), hi: least(k.hi, HUGE), not: [], below: k.below };
+function fits(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  name: Num,
+  k: Known,
+  what: string,
+): Known {
+  if (name === "bigint")
+    return {
+      lo: most(k.lo, -HUGE),
+      hi: least(k.hi, HUGE),
+      not: [],
+      below: k.below,
+    };
   const limits = limitsOf(name);
-  if (k.lo < limits.lo || k.hi > limits.hi) refuseRanged(p, at, `nopanic.overflow${what}`, [name], k);
-  return { lo: most(k.lo, limits.lo), hi: least(k.hi, limits.hi), not: [], below: k.below };
+  if (k.lo < limits.lo || k.hi > limits.hi)
+    refuseRanged(p, at, `nopanic.overflow${what}`, [name], k);
+  return {
+    lo: most(k.lo, limits.lo),
+    hi: least(k.hi, limits.hi),
+    not: [],
+    below: k.below,
+  };
 }
 
 function shifted(k: Ref<Known>, by: bigint): Below[] {
@@ -288,7 +397,10 @@ function keyOf(i: Ref<Instance>, e: Ref<Expr>): string | undefined {
 }
 
 // What is held below what a type of array or string is reached through.
-function heldBy(tables: Ref<Tables>, t: Type | undefined): { kind: "array" | "string" | "fixed" | "static" | "other"; size: bigint } {
+function heldBy(
+  tables: Ref<Tables>,
+  t: Type | undefined,
+): { kind: "array" | "string" | "fixed" | "static" | "other"; size: bigint } {
   if (t === undefined) return { kind: "other", size: 0n };
   if (t === "string") return { kind: "string", size: 0n };
   if (typeof t === "string") return { kind: "other", size: 0n };
@@ -297,25 +409,35 @@ function heldBy(tables: Ref<Tables>, t: Type | undefined): { kind: "array" | "st
   if (r.kind === "recursive") return heldBy(tables, r.of);
   if (r.kind === "array") return { kind: "array", size: 0n };
   if (r.kind === "fixed") return { kind: "fixed", size: BigInt(r.size) };
-  if (r.kind === "object" || r.kind === "class") return { kind: "static", size: 0n };
+  if (r.kind === "object" || r.kind === "class")
+    return { kind: "static", size: 0n };
   return { kind: "other", size: 0n };
 }
 
 // The value of an integer expression, refusing each place inside it that may panic, with the
 // state changed by what it assigns. Undefined for a value that isn't an integer.
-function value(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Expr>): Known | undefined {
+function value(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Expr>,
+): Known | undefined {
   switch (e.kind) {
     case "int":
       return plain(e.value, e.value);
     case "ident": {
       const local = i.locals.get(e);
       // A parameter's refinement is kept apart, since the checker lowers it out of the types.
-      const kept = local !== undefined && i.branded !== undefined ? i.branded!.params.get(local!) : undefined;
+      const kept =
+        local !== undefined && i.branded !== undefined
+          ? i.branded!.params.get(local!)
+          : undefined;
       const t = kept ?? typeOf(i, e);
       const typed = t === undefined ? undefined : typeRange(tables, t!);
       const known = local === undefined ? undefined : factOf(s, local!);
       if (typed === undefined) return undefined;
-      return known === undefined ? typed : meet(typed!, known!) ?? typed;
+      return known === undefined ? typed : (meet(typed!, known!) ?? typed);
     }
     case "member":
       return member(p, tables, i, s, e);
@@ -346,7 +468,8 @@ function value(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
     case "call":
       return call(p, tables, i, s, e);
     case "new": {
-      if (e.args !== undefined) for (const a of e.args!) value(p, tables, i, s, a);
+      if (e.args !== undefined)
+        for (const a of e.args!) value(p, tables, i, s, a);
       const target = i.calls.get(e);
       if (target === undefined) refuse(p, e, "nopanic.callUnknown");
       else callee(p, tables, target!, e);
@@ -358,15 +481,19 @@ function value(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
     case "nonNull": {
       value(p, tables, i, s, e.expr);
       const t = typeOf(i, e.expr);
-      if (e.redundant !== true && (t === undefined || mayBeEmpty(tables, t!))) refuse(p, e, "nopanic.nonNull");
+      if (e.redundant !== true && (t === undefined || mayBeEmpty(tables, t!)))
+        refuse(p, e, "nopanic.nonNull");
       const out = typeOf(i, e);
       return out === undefined ? undefined : typeRange(tables, out!);
     }
     case "array":
-      for (const x of e.elements) if (x !== undefined) value(p, tables, i, s, x!);
+      for (const x of e.elements)
+        if (x !== undefined) value(p, tables, i, s, x!);
       return undefined;
     case "object":
-      for (const prop of e.props) if (prop.kind === "property" && typeof prop.key !== "string") value(p, tables, i, s, prop.key as Expr);
+      for (const prop of e.props)
+        if (prop.kind === "property" && typeof prop.key !== "string")
+          value(p, tables, i, s, prop.key as Expr);
       for (const prop of e.props) {
         if (prop.kind === "property") value(p, tables, i, s, prop.value);
         else if (prop.kind === "spread") value(p, tables, i, s, prop.value);
@@ -436,7 +563,13 @@ function mayBeEmpty(tables: Ref<Tables>, t: Type): boolean {
   return r.kind === "union" && r.members.includes("null");
 }
 
-function member(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "member" }>>): Known | undefined {
+function member(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "member" }>>,
+): Known | undefined {
   value(p, tables, i, s, e.object);
   if (i.calls.has(e)) {
     callee(p, tables, i.calls.get(e)!, e);
@@ -450,12 +583,23 @@ function member(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
   if (held.kind !== "array" && held.kind !== "string") return typed;
   const key = keyOf(i, e.object);
   const lo = key === undefined ? 0n : leastLength(s, key!);
-  return { lo, hi: least(typed!.hi, MAX_LENGTH), not: [], below: key === undefined ? noBelow() : [{ key: key!, by: 0n }] };
+  return {
+    lo,
+    hi: least(typed!.hi, MAX_LENGTH),
+    not: [],
+    below: key === undefined ? noBelow() : [{ key: key!, by: 0n }],
+  };
 }
 
 // An index proven inside what it reads: at least 0, and below the least length or a length it
 // is known to stay under.
-function inBounds(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "index" }>>): void {
+function inBounds(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "index" }>>,
+): void {
   const held = heldBy(tables, typeOf(i, e.object));
   const at = value(p, tables, i, s, e.index);
   if (held.kind === "static") return;
@@ -465,22 +609,42 @@ function inBounds(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<
   }
   const key = keyOf(i, e.object);
   const name = key === undefined ? "" : key!;
-  const length = held.kind === "fixed" ? held.size : key === undefined ? 0n : leastLength(s, name);
-  const under = at!.hi < length || (key !== undefined && at!.below.some((b) => b.key === name && b.by <= -1n));
+  const length =
+    held.kind === "fixed"
+      ? held.size
+      : key === undefined
+        ? 0n
+        : leastLength(s, name);
+  const under =
+    at!.hi < length ||
+    (key !== undefined && at!.below.some((b) => b.key === name && b.by <= -1n));
   if (at!.lo < 0n || !under) {
-    if (held.kind === "fixed") refuseRanged(p, e, "nopanic.indexFixed", [`${held.size}`], at!);
+    if (held.kind === "fixed")
+      refuseRanged(p, e, "nopanic.indexFixed", [`${held.size}`], at!);
     else refuseRanged(p, e, "nopanic.indexAtLeast", [`${length}`], at!);
   }
 }
 
-function index(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "index" }>>): Known | undefined {
+function index(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "index" }>>,
+): Known | undefined {
   value(p, tables, i, s, e.object);
   inBounds(p, tables, i, s, e);
   const t = typeOf(i, e);
   return t === undefined ? undefined : typeRange(tables, t!);
 }
 
-function unary(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "unary" }>>): Known | undefined {
+function unary(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "unary" }>>,
+): Known | undefined {
   const a = value(p, tables, i, s, e.operand);
   const t = typeOf(i, e);
   const name = t === undefined ? undefined : integerOf(tables, t!);
@@ -498,33 +662,63 @@ function unary(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Sta
 }
 
 // `x++` and `x--`, on a local, a field or an element.
-function update(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "update" }>>): Known | undefined {
+function update(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "update" }>>,
+): Known | undefined {
   const before = target(p, tables, i, s, e.operand);
   const t = typeOf(i, e.operand);
   const name = t === undefined ? undefined : integerOf(tables, t!);
   if (before === undefined || name === undefined) return undefined;
   const step = e.op === "++" ? 1n : -1n;
-  let after = fits(p, e, name!, { lo: before!.lo + step, hi: before!.hi + step, not: [], below: shifted(before!, step) }, e.op === "++" ? "Increment" : "Decrement");
+  let after = fits(
+    p,
+    e,
+    name!,
+    {
+      lo: before!.lo + step,
+      hi: before!.hi + step,
+      not: [],
+      below: shifted(before!, step),
+    },
+    e.op === "++" ? "Increment" : "Decrement",
+  );
   store(tables, i, s, e.operand, copyKnown(after));
   return e.prefix ? after : before;
 }
 
 // What an assignment's target holds before it is written, its index proven in bounds.
-function target(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Expr>): Known | undefined {
+function target(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Expr>,
+): Known | undefined {
   if (e.kind === "index") return index(p, tables, i, s, e);
   if (e.kind === "member" && i.setters.has(e)) refuse(p, e, "nopanic.setter");
   return value(p, tables, i, s, e);
 }
 
 // Records what a target now holds: a local's value, or that an array it named changed.
-function store(tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Expr>, k: Known | undefined): void {
+function store(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Expr>,
+  k: Known | undefined,
+): void {
   if (e.kind === "ident") {
     const local = i.locals.get(e);
     if (local === undefined) return;
     forgetLocal(s, local!);
     const t = tables.arenas.localOf(local!).type;
     const typed = typeRange(tables, t);
-    if (k !== undefined && typed !== undefined) setFact(s, local!, meet(typed!, k!));
+    if (k !== undefined && typed !== undefined)
+      setFact(s, local!, meet(typed!, k!));
     return;
   }
   if (e.kind === "member") {
@@ -535,7 +729,13 @@ function store(tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Expr
   }
 }
 
-function assign(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "assign" }>>): Known | undefined {
+function assign(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "assign" }>>,
+): Known | undefined {
   if (e.op === "=") {
     if (e.target.kind === "index") inBounds(p, tables, i, s, e.target);
     else if (e.target.kind === "member") {
@@ -559,17 +759,38 @@ function assign(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
   const t = typeOf(i, e.target);
   const name = t === undefined ? undefined : integerOf(tables, t!);
   const op = e.op.slice(0, (e.op.length as i64) - 1);
-  const result = before === undefined || v === undefined || name === undefined ? undefined : operate(p, e, op, name!, before!, v!);
-  store(tables, i, s, e.target, result === undefined ? undefined : copyKnown(result!));
+  const result =
+    before === undefined || v === undefined || name === undefined
+      ? undefined
+      : operate(p, e, op, name!, before!, v!);
+  store(
+    tables,
+    i,
+    s,
+    e.target,
+    result === undefined ? undefined : copyKnown(result!),
+  );
   return result;
 }
 
-function binary(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "binary" }>>): Known | undefined {
+function binary(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "binary" }>>,
+): Known | undefined {
   if (e.op === "&&" || e.op === "||" || e.op === "??") {
     value(p, tables, i, s, e.left);
-    let other = e.op === "??" ? copyState(s) : assume(p, tables, i, copyState(s), e.left, e.op === "&&");
+    let other =
+      e.op === "??"
+        ? copyState(s)
+        : assume(p, tables, i, copyState(s), e.left, e.op === "&&");
     if (other !== undefined) value(p, tables, i, other, e.right);
-    const skipped = e.op === "??" ? undefined : assume(p, tables, i, copyState(s), e.left, e.op !== "&&");
+    const skipped =
+      e.op === "??"
+        ? undefined
+        : assume(p, tables, i, copyState(s), e.left, e.op !== "&&");
     const alternative = e.op === "??" ? copyState(s) : skipped;
     replace(s, join(other, alternative));
     return undefined;
@@ -578,20 +799,61 @@ function binary(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<St
   const b = value(p, tables, i, s, e.right);
   const t = typeOf(i, e);
   const name = t === undefined ? undefined : integerOf(tables, t!);
-  if (a === undefined || b === undefined || name === undefined) return undefined;
+  if (a === undefined || b === undefined || name === undefined)
+    return undefined;
   return operate(p, e, e.op, name!, a!, b!);
 }
 
 // An integer operator's result in `name`'s type, refusing what may panic.
-function operate(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Known>, b: Ref<Known>): Known | undefined {
+function operate(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  op: string,
+  name: Num,
+  a: Ref<Known>,
+  b: Ref<Known>,
+): Known | undefined {
   switch (op) {
     case "+":
-      return fits(p, at, name, { lo: a.lo + b.lo, hi: a.hi + b.hi, not: [], below: b.lo === b.hi ? shifted(a, b.lo) : a.lo === a.hi ? shifted(b, a.lo) : noBelow() }, "Adding");
+      return fits(
+        p,
+        at,
+        name,
+        {
+          lo: a.lo + b.lo,
+          hi: a.hi + b.hi,
+          not: [],
+          below:
+            b.lo === b.hi
+              ? shifted(a, b.lo)
+              : a.lo === a.hi
+                ? shifted(b, a.lo)
+                : noBelow(),
+        },
+        "Adding",
+      );
     case "-":
-      return fits(p, at, name, { lo: a.lo - b.hi, hi: a.hi - b.lo, not: [], below: b.lo === b.hi ? shifted(a, -b.lo) : noBelow() }, "Subtracting");
+      return fits(
+        p,
+        at,
+        name,
+        {
+          lo: a.lo - b.hi,
+          hi: a.hi - b.lo,
+          not: [],
+          below: b.lo === b.hi ? shifted(a, -b.lo) : noBelow(),
+        },
+        "Subtracting",
+      );
     case "*": {
       const corners = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi];
-      return fits(p, at, name, plain(lowest(corners), highest(corners)), "Multiplying");
+      return fits(
+        p,
+        at,
+        name,
+        plain(lowest(corners), highest(corners)),
+        "Multiplying",
+      );
     }
     case "/":
     case "%":
@@ -603,7 +865,16 @@ function operate(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Kn
     case ">>>":
       return shift(p, at, op, name, a, b);
     case "&":
-      return a.lo >= 0n || b.lo >= 0n ? plain(0n, a.lo >= 0n && b.lo >= 0n ? least(a.hi, b.hi) : a.lo >= 0n ? a.hi : b.hi) : limitsOf(name);
+      return a.lo >= 0n || b.lo >= 0n
+        ? plain(
+            0n,
+            a.lo >= 0n && b.lo >= 0n
+              ? least(a.hi, b.hi)
+              : a.lo >= 0n
+                ? a.hi
+                : b.hi,
+          )
+        : limitsOf(name);
     case "|":
     case "^": {
       if (a.lo < 0n || b.lo < 0n) return limitsOf(name);
@@ -620,17 +891,31 @@ function mayBe(k: Ref<Known>, v: bigint): boolean {
   return k.lo <= v && v <= k.hi && !k.not.includes(v);
 }
 
-function divide(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Known>, b: Ref<Known>): Known {
+function divide(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  op: string,
+  name: Num,
+  a: Ref<Known>,
+  b: Ref<Known>,
+): Known {
   const verb = op === "/" ? "Dividing" : "Remainder";
   if (mayBe(b, 0n)) refuseRanged(p, at, `nopanic.byZero${verb}`, [], b);
   const signed = name === "bigint" ? true : integerInfo(name).signed;
-  if (signed && name !== "bigint" && a.lo <= limitsOf(name).lo && mayBe(b, -1n)) refuse(p, at, `nopanic.byMinusOne${verb}`, [name]);
+  if (signed && name !== "bigint" && a.lo <= limitsOf(name).lo && mayBe(b, -1n))
+    refuse(p, at, `nopanic.byMinusOne${verb}`, [name]);
   if (op === "%") {
     const m = most(abs(b.lo), abs(b.hi)) - 1n;
-    return plain(a.lo >= 0n ? 0n : most(a.lo, -m), a.hi <= 0n ? 0n : least(a.hi, m));
+    return plain(
+      a.lo >= 0n ? 0n : most(a.lo, -m),
+      a.hi <= 0n ? 0n : least(a.hi, m),
+    );
   }
   let corners: bigint[] = [];
-  const parts: [bigint, bigint][] = [[b.lo, least(b.hi, -1n)], [most(b.lo, 1n), b.hi]];
+  const parts: [bigint, bigint][] = [
+    [b.lo, least(b.hi, -1n)],
+    [most(b.lo, 1n), b.hi],
+  ];
   for (const [lo, hi] of parts) {
     if (lo > hi) continue;
     for (const x of [a.lo, a.hi]) {
@@ -640,7 +925,10 @@ function divide(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Kno
   }
   if (corners.length === 0) return plain(0n, 0n);
   const limits = limitsOf(name);
-  return plain(most(lowest(corners), limits.lo), least(highest(corners), limits.hi));
+  return plain(
+    most(lowest(corners), limits.lo),
+    least(highest(corners), limits.hi),
+  );
 }
 
 function raised(base: bigint, exponent: bigint): bigint {
@@ -652,31 +940,52 @@ function raised(base: bigint, exponent: bigint): bigint {
   return out;
 }
 
-function power(p: Mut<Prover>, at: Ref<Span>, name: Num, a: Ref<Known>, b: Ref<Known>): Known {
+function power(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  name: Num,
+  a: Ref<Known>,
+  b: Ref<Known>,
+): Known {
   if (name === "bigint" || b.lo < 0n || b.hi > 256n) {
     refuseRanged(p, at, "nopanic.exponent", [], b);
     return limitsOf(name);
   }
   if (a.lo >= 0n) {
-    const corners = [raised(a.lo, b.lo), raised(a.lo, b.hi), raised(a.hi, b.lo), raised(a.hi, b.hi)];
+    const corners = [
+      raised(a.lo, b.lo),
+      raised(a.lo, b.hi),
+      raised(a.hi, b.lo),
+      raised(a.hi, b.hi),
+    ];
     return fits(p, at, name, plain(lowest(corners), highest(corners)), "Power");
   }
   const m = raised(most(abs(a.lo), abs(a.hi)), b.hi);
   return fits(p, at, name, plain(-m, m), "Power");
 }
 
-function shift(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Known>, b: Ref<Known>): Known {
+function shift(
+  p: Mut<Prover>,
+  at: Ref<Span>,
+  op: string,
+  name: Num,
+  a: Ref<Known>,
+  b: Ref<Known>,
+): Known {
   if (name === "bigint") {
     refuse(p, at, "nopanic.bigintShift");
     return limitsOf(name);
   }
   const bits = BigInt(integerInfo(name).bits);
-  if (b.lo < 0n || b.hi > bits - 1n) refuseRanged(p, at, "nopanic.shift", [name, `${bits - 1n}`], b);
+  if (b.lo < 0n || b.hi > bits - 1n)
+    refuseRanged(p, at, "nopanic.shift", [name, `${bits - 1n}`], b);
   const lo = most(b.lo, 0n);
   const hi = least(most(b.hi, 0n), bits - 1n);
   if (op === "<<") {
     const limits = limitsOf(name);
-    return a.lo >= 0n && a.hi << hi <= limits.hi ? plain(a.lo << lo, a.hi << hi) : limits;
+    return a.lo >= 0n && a.hi << hi <= limits.hi
+      ? plain(a.lo << lo, a.hi << hi)
+      : limits;
   }
   if (op === ">>>" && a.lo < 0n) return limitsOf(name);
   const corners = [a.lo >> lo, a.lo >> hi, a.hi >> lo, a.hi >> hi];
@@ -684,7 +993,13 @@ function shift(p: Mut<Prover>, at: Ref<Span>, op: string, name: Num, a: Ref<Know
 }
 
 // A call: of a `@noPanic` function, or of one of std's operations that can't panic.
-function call(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "call" }>>): Known | undefined {
+function call(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "call" }>>,
+): Known | undefined {
   const c: Ref<Expr> = e.callee;
   if (c.kind === "member") value(p, tables, i, s, c.object);
   let args: (Known | undefined)[] = [];
@@ -693,7 +1008,10 @@ function call(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Stat
   if (target !== undefined) {
     callee(p, tables, target!, e);
     // What the callee is lent, it may change.
-    const params = bodyOf(tables.arenas, tables.arenas.instanceOf(target!)).params;
+    const params = bodyOf(
+      tables.arenas,
+      tables.arenas.instanceOf(target!),
+    ).params;
     for (let at: usize = 0; at < e.args.length; at++) {
       const a: Ref<Expr> = e.args[at]!;
       const key = keyOf(i, a);
@@ -714,17 +1032,46 @@ function call(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Stat
   }
   const t = typeOf(i, e);
   const typed = t === undefined ? undefined : typeRange(tables, t!);
-  if (c.kind === "member" && c.object.kind === "ident" && c.object.name === "Math" && (c.name === "min" || c.name === "max") && i.locals.get(c.object) === undefined) {
-    if (typed === undefined || args.length === 0 || args.some((a) => a === undefined)) return typed;
+  if (
+    c.kind === "member" &&
+    c.object.kind === "ident" &&
+    c.object.name === "Math" &&
+    (c.name === "min" || c.name === "max") &&
+    i.locals.get(c.object) === undefined
+  ) {
+    if (
+      typed === undefined ||
+      args.length === 0 ||
+      args.some((a) => a === undefined)
+    )
+      return typed;
     let out = copyKnown(args[0]!);
-    for (const a of args) out = c.name === "min" ? plain(least(out.lo, a!.lo), least(out.hi, a!.hi)) : plain(most(out.lo, a!.lo), most(out.hi, a!.hi));
+    for (const a of args)
+      out =
+        c.name === "min"
+          ? plain(least(out.lo, a!.lo), least(out.hi, a!.hi))
+          : plain(most(out.lo, a!.lo), most(out.hi, a!.hi));
     return meet(typed!, out) ?? typed;
   }
   const receiver = c.kind === "member" ? typeOf(i, c.object) : undefined;
-  const method = c.kind === "member" && receiver !== undefined && integerOf(tables, receiver!) !== undefined ? integerMethod(c.name) : undefined;
+  const method =
+    c.kind === "member" &&
+    receiver !== undefined &&
+    integerOf(tables, receiver!) !== undefined
+      ? integerMethod(c.name)
+      : undefined;
   if (method !== undefined) {
     const [family, operation] = method!;
-    if (family !== "checked" && (operation === "Div" || operation === "Rem") && args.length > 0 && (args[0] === undefined || mayBe(args[0]!, 0n))) refuse(p, e, "nopanic.methodByZero", [c.kind === "member" ? c.name : "", operation]);
+    if (
+      family !== "checked" &&
+      (operation === "Div" || operation === "Rem") &&
+      args.length > 0 &&
+      (args[0] === undefined || mayBe(args[0]!, 0n))
+    )
+      refuse(p, e, "nopanic.methodByZero", [
+        c.kind === "member" ? c.name : "",
+        operation,
+      ]);
     return typed;
   }
   refuse(p, e, "nopanic.callStd");
@@ -736,19 +1083,36 @@ function lentMutably(t: Ref<TypeNode | undefined>): boolean {
 }
 
 // A user function called, read through or written through: it must be proven too.
-function callee(p: Mut<Prover>, tables: Ref<Tables>, target: InstanceId, at: Ref<Span>): void {
+function callee(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  target: InstanceId,
+  at: Ref<Span>,
+): void {
   const b = bodyOf(tables.arenas, tables.arenas.instanceOf(target));
   if (b.noPanic !== true) refuse(p, at, "nopanic.callee", [b.name]);
 }
 
-function cast(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): Known | undefined {
+function cast(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+): Known | undefined {
   const v = value(p, tables, i, s, e.expr);
   const to = i.types.get(e);
   if (e.kind === "satisfies" || to === undefined) return v;
   if (tables.refinedAs.has(e)) {
     const refined = i.spelled?.get(e);
-    const wants = refined === undefined ? undefined : typeRange(tables, refined!);
-    if (wants === undefined || v === undefined || v!.lo < wants!.lo || v!.hi > wants!.hi) {
+    const wants =
+      refined === undefined ? undefined : typeRange(tables, refined!);
+    if (
+      wants === undefined ||
+      v === undefined ||
+      v!.lo < wants!.lo ||
+      v!.hi > wants!.hi
+    ) {
       if (v === undefined) refuse(p, e, "nopanic.refinementAny");
       else refuseRanged(p, e, "nopanic.refinement", [], v!);
       return wants;
@@ -756,11 +1120,18 @@ function cast(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<Stat
     return meet(wants!, v!);
   }
   const from = typeOf(i, e.expr);
-  if (from !== undefined && !tables.numericAs.has(e) && narrowsUnion(tables, from!, to!)) refuse(p, e, "nopanic.unionAs");
+  if (
+    from !== undefined &&
+    !tables.numericAs.has(e) &&
+    narrowsUnion(tables, from!, to!)
+  )
+    refuse(p, e, "nopanic.unionAs");
   const typed = typeRange(tables, to!);
   if (typed === undefined) return undefined;
   // An integer 'as' truncates, keeping the value when it fits.
-  return v !== undefined && v!.lo >= typed!.lo && v!.hi <= typed!.hi ? v : typed;
+  return v !== undefined && v!.lo >= typed!.lo && v!.hi <= typed!.hi
+    ? v
+    : typed;
 }
 
 // Whether an `as` from a union picks out members, which panics when the value is another.
@@ -774,20 +1145,30 @@ function narrowsUnion(tables: Ref<Tables>, from: Type, to: Type): boolean {
     const r = tables.typing.recRef(to as Exclude<Type, string>);
     if (r.kind === "union") kept = [...r.members];
   }
-  return f.members.some((m) => !kept.includes(m) && !kept.includes(tables.typing.unfold(m)));
+  return f.members.some(
+    (m) => !kept.includes(m) && !kept.includes(tables.typing.unfold(m)),
+  );
 }
 
-function matched(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Mut<State>, e: Ref<Extract<Expr, { kind: "match" }>>): Known | undefined {
+function matched(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Mut<State>,
+  e: Ref<Extract<Expr, { kind: "match" }>>,
+): Known | undefined {
   value(p, tables, i, s, e.subject);
   let after: State | undefined = undefined;
   for (const arm of e.arms) {
     let st = copyState(s);
     if (arm.guard !== undefined) value(p, tables, i, st, arm.guard!);
-    const reached = arm.guard !== undefined ? assume(p, tables, i, st, arm.guard!, true) : st;
+    const reached =
+      arm.guard !== undefined ? assume(p, tables, i, st, arm.guard!, true) : st;
     if (reached === undefined) continue;
     let r = reached!;
     const body: Ref<Expr | Extract<Stmt, { kind: "block" }>> = arm.body;
-    if (body.kind === "block") after = join(after, run(p, tables, i, r, body.body));
+    if (body.kind === "block")
+      after = join(after, run(p, tables, i, r, body.body));
     else {
       value(p, tables, i, r, body);
       after = join(after, r);
@@ -818,62 +1199,119 @@ function pure(e: Ref<Expr>): boolean {
 }
 
 // A local and the constant added to it, if `e` is one read with a constant added or taken away.
-function offsetLocal(i: Ref<Instance>, e: Ref<Expr>): { local: LocalId; by: bigint } | undefined {
+function offsetLocal(
+  i: Ref<Instance>,
+  e: Ref<Expr>,
+): { local: LocalId; by: bigint } | undefined {
   if (e.kind === "ident") {
     const local = i.locals.get(e);
     return local === undefined ? undefined : { local: local!, by: 0n };
   }
   if (e.kind === "as") return offsetLocal(i, e.expr);
-  if (e.kind === "binary" && (e.op === "+" || e.op === "-") && e.right.kind === "int") {
+  if (
+    e.kind === "binary" &&
+    (e.op === "+" || e.op === "-") &&
+    e.right.kind === "int"
+  ) {
     const inner = offsetLocal(i, e.left);
     const by = e.op === "+" ? e.right.value : -e.right.value;
-    return inner === undefined ? undefined : { local: inner!.local, by: inner!.by + by };
+    return inner === undefined
+      ? undefined
+      : { local: inner!.local, by: inner!.by + by };
   }
   if (e.kind === "binary" && e.op === "+" && e.left.kind === "int") {
     const inner = offsetLocal(i, e.right);
-    return inner === undefined ? undefined : { local: inner!.local, by: inner!.by + e.left.value };
+    return inner === undefined
+      ? undefined
+      : { local: inner!.local, by: inner!.by + e.left.value };
   }
   return undefined;
 }
 
 // An array's length and the constant added to it, if `e` is one.
-function offsetLength(i: Ref<Instance>, e: Ref<Expr>): { key: string; by: bigint } | undefined {
+function offsetLength(
+  i: Ref<Instance>,
+  e: Ref<Expr>,
+): { key: string; by: bigint } | undefined {
   if (e.kind === "member" && e.name === "length") {
     const key = keyOf(i, e.object);
     return key === undefined ? undefined : { key: key!, by: 0n };
   }
   if (e.kind === "as") return offsetLength(i, e.expr);
-  if (e.kind === "binary" && (e.op === "+" || e.op === "-") && e.right.kind === "int") {
+  if (
+    e.kind === "binary" &&
+    (e.op === "+" || e.op === "-") &&
+    e.right.kind === "int"
+  ) {
     const inner = offsetLength(i, e.left);
     const by = e.op === "+" ? e.right.value : -e.right.value;
-    return inner === undefined ? undefined : { key: inner!.key, by: inner!.by + by };
+    return inner === undefined
+      ? undefined
+      : { key: inner!.key, by: inner!.by + by };
   }
   return undefined;
 }
 
-const FLIPPED: Record<string, string> = { "<": ">", "<=": ">=", ">": "<", ">=": "<=", "===": "===", "!==": "!==", "==": "==", "!=": "!=" };
-const NEGATED: Record<string, string> = { "<": ">=", "<=": ">", ">": "<=", ">=": "<", "===": "!==", "!==": "===", "==": "!=", "!=": "==" };
+const FLIPPED: Record<string, string> = {
+  "<": ">",
+  "<=": ">=",
+  ">": "<",
+  ">=": "<=",
+  "===": "===",
+  "!==": "!==",
+  "==": "==",
+  "!=": "!=",
+};
+const NEGATED: Record<string, string> = {
+  "<": ">=",
+  "<=": ">",
+  ">": "<=",
+  ">=": "<",
+  "===": "!==",
+  "!==": "===",
+  "==": "!=",
+  "!=": "==",
+};
 
 // The state where a condition came out as `truth`, or undefined when it can't. Reads nothing
 // for panics: the condition was read for those already.
-function assume(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State, c: Ref<Expr>, truth: boolean): State | undefined {
+function assume(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: State,
+  c: Ref<Expr>,
+  truth: boolean,
+): State | undefined {
   if (c.kind === "bool") {
     if (c.value !== truth) return undefined;
     return s;
   }
-  if (c.kind === "unary" && c.op === "!") return assume(p, tables, i, s, c.operand, !truth);
+  if (c.kind === "unary" && c.op === "!")
+    return assume(p, tables, i, s, c.operand, !truth);
   if (c.kind === "binary" && (c.op === "&&" || c.op === "||")) {
     const both = (c.op === "&&") === truth;
     if (both) {
       const first = assume(p, tables, i, s, c.left, truth);
-      return first === undefined ? undefined : assume(p, tables, i, first!, c.right, truth);
+      return first === undefined
+        ? undefined
+        : assume(p, tables, i, first!, c.right, truth);
     }
     const left = assume(p, tables, i, copyState(s), c.left, truth);
     const passed = assume(p, tables, i, s, c.left, !truth);
-    const right = passed === undefined ? undefined : assume(p, tables, i, passed!, c.right, truth);
+    const right =
+      passed === undefined
+        ? undefined
+        : assume(p, tables, i, passed!, c.right, truth);
     return join(left, right);
   }
-  if (c.kind !== "binary" || FLIPPED[c.op] === undefined || !pure(c.left) || !pure(c.right)) return s;
+  if (
+    c.kind !== "binary" ||
+    FLIPPED[c.op] === undefined ||
+    !pure(c.left) ||
+    !pure(c.right)
+  )
+    return s;
   const op = truth ? c.op : NEGATED[c.op]!;
   const was = p.quiet;
   p.quiet = true;
@@ -883,13 +1321,22 @@ function assume(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State,
   p.quiet = was;
   if (a === undefined || b === undefined) return st;
   let out: State | undefined = compared(i, st, c.left, op, a!, b!, c.right);
-  if (out !== undefined) out = compared(i, out!, c.right, FLIPPED[op]!, b!, a!, c.left);
+  if (out !== undefined)
+    out = compared(i, out!, c.right, FLIPPED[op]!, b!, a!, c.left);
   return out;
 }
 
 // The state narrowed by `left op right`, for what `left` is: a local plus a constant, or a length
 // plus a constant. `a` and `b` are both sides' values.
-function compared(i: Ref<Instance>, s: State, left: Ref<Expr>, op: string, a: Ref<Known>, b: Ref<Known>, right: Ref<Expr>): State | undefined {
+function compared(
+  i: Ref<Instance>,
+  s: State,
+  left: Ref<Expr>,
+  op: string,
+  a: Ref<Known>,
+  b: Ref<Known>,
+  right: Ref<Expr>,
+): State | undefined {
   let st = s;
   const local = offsetLocal(i, left);
   if (local !== undefined) {
@@ -899,18 +1346,27 @@ function compared(i: Ref<Instance>, s: State, left: Ref<Expr>, op: string, a: Re
     else if (op === "<=") bound.hi = b.hi - by;
     else if (op === ">") bound.lo = b.lo + 1n - by;
     else if (op === ">=") bound.lo = b.lo - by;
-    else if ((op === "===" || op === "==")) bound = plain(b.lo - by, b.hi - by);
+    else if (op === "===" || op === "==") bound = plain(b.lo - by, b.hi - by);
     else if (b.lo === b.hi) bound.not = [b.lo - by];
     // How the right side stands to arrays' lengths carries over.
     if (op === "<" || op === "<=") {
       const less = op === "<" ? 1n : 0n;
       bound.below = b.below.map((x) => ({ key: x.key, by: x.by - less - by }));
       const length = offsetLength(i, right);
-      if (length !== undefined && !bound.below.some((x) => x.key === length!.key)) bound.below.push({ key: length!.key, by: length!.by - less - by });
+      if (
+        length !== undefined &&
+        !bound.below.some((x) => x.key === length!.key)
+      )
+        bound.below.push({ key: length!.key, by: length!.by - less - by });
     }
     const was = factOf(st, local!.local);
-    const k = { lo: a.lo - by, hi: a.hi - by, not: a.not.map((v) => v - by), below: shifted(a, -by) };
-    const merged = meet(was !== undefined ? meet(was!, k) ?? k : k, bound);
+    const k = {
+      lo: a.lo - by,
+      hi: a.hi - by,
+      not: a.not.map((v) => v - by),
+      below: shifted(a, -by),
+    };
+    const merged = meet(was !== undefined ? (meet(was!, k) ?? k) : k, bound);
     if (merged === undefined) return undefined;
     setFact(st, local!.local, merged);
     return st;
@@ -919,17 +1375,29 @@ function compared(i: Ref<Instance>, s: State, left: Ref<Expr>, op: string, a: Re
   if (length !== undefined) {
     let floor = -HUGE;
     if (op === ">") floor = b.lo + 1n - length!.by;
-    else if (op === ">=" || op === "===" || op === "==") floor = b.lo - length!.by;
-    else if ((op === "!==" || op === "!=") && b.lo === b.hi && b.lo - length!.by === leastLength(st, length!.key)) floor = b.lo - length!.by + 1n;
-    if (op === "<" && b.hi - 1n - length!.by < leastLength(st, length!.key)) return undefined;
-    if (op === "<=" && b.hi - length!.by < leastLength(st, length!.key)) return undefined;
+    else if (op === ">=" || op === "===" || op === "==")
+      floor = b.lo - length!.by;
+    else if (
+      (op === "!==" || op === "!=") &&
+      b.lo === b.hi &&
+      b.lo - length!.by === leastLength(st, length!.key)
+    )
+      floor = b.lo - length!.by + 1n;
+    if (op === "<" && b.hi - 1n - length!.by < leastLength(st, length!.key))
+      return undefined;
+    if (op === "<=" && b.hi - length!.by < leastLength(st, length!.key))
+      return undefined;
     setLength(st, length!.key, floor);
   }
   return st;
 }
 
 // Forgets what is known of the locals a pattern names, which it gives new values.
-function forgetNamed(tables: Ref<Tables>, s: Mut<State>, pattern: Ref<Pattern>): void {
+function forgetNamed(
+  tables: Ref<Tables>,
+  s: Mut<State>,
+  pattern: Ref<Pattern>,
+): void {
   let names: string[] = [];
   walk({ of: "pattern", node: pattern }, (n) => {
     if (n.of === "pattern") {
@@ -940,7 +1408,9 @@ function forgetNamed(tables: Ref<Tables>, s: Mut<State>, pattern: Ref<Pattern>):
       if (node.kind === "ident") names.push(node.name);
     }
   });
-  const gone = s.facts.filter((f) => names.includes(tables.arenas.localOf(f.local).name)).map((f) => f.local);
+  const gone = s.facts
+    .filter((f) => names.includes(tables.arenas.localOf(f.local).name))
+    .map((f) => f.local);
   for (const local of gone) forgetLocal(s, local);
 }
 
@@ -951,14 +1421,21 @@ function assigned(i: Ref<Instance>, stmts: Ref<Stmt[]>): LocalId[] {
     if (n.of !== "expr") return;
     const e = n.node;
     let local: LocalId | undefined = undefined;
-    if (e.kind === "assign" && e.target.kind === "ident") local = i.locals.get(e.target);
-    if (e.kind === "update" && e.operand.kind === "ident") local = i.locals.get(e.operand);
+    if (e.kind === "assign" && e.target.kind === "ident")
+      local = i.locals.get(e.target);
+    if (e.kind === "update" && e.operand.kind === "ident")
+      local = i.locals.get(e.operand);
     if (local !== undefined) out.push(local!);
   });
   return out;
 }
 
-function forgetAll(tables: Ref<Tables>, i: Ref<Instance>, s: State, stmts: Ref<Stmt[]>): State {
+function forgetAll(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: State,
+  stmts: Ref<Stmt[]>,
+): State {
   let st = s;
   for (const local of assigned(i, stmts)) forgetLocal(st, local);
   // Names a destructuring or a nested pattern gives values to are forgotten by name.
@@ -971,7 +1448,13 @@ function forgetAll(tables: Ref<Tables>, i: Ref<Instance>, s: State, stmts: Ref<S
 }
 
 // The state after a list of statements, or undefined when control never comes out the end.
-function run(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State | undefined, stmts: Ref<Stmt[]>): State | undefined {
+function run(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: State | undefined,
+  stmts: Ref<Stmt[]>,
+): State | undefined {
   let st = s;
   for (const stmt of stmts) {
     if (st === undefined) return undefined;
@@ -981,7 +1464,13 @@ function run(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State | u
   return st;
 }
 
-function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State, stmt: Ref<Stmt>): State | undefined {
+function statement(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: State,
+  stmt: Ref<Stmt>,
+): State | undefined {
   let st = s;
   switch (stmt.kind) {
     case "expr":
@@ -993,13 +1482,17 @@ function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Sta
         return st;
       }
       for (const d of stmt.declarations) {
-        const v = d.init === undefined ? undefined : value(p, tables, i, st, d.init!);
-        const local = stmt.declarations.length === 1 ? i.locals.get(stmt) : undefined;
+        const v =
+          d.init === undefined ? undefined : value(p, tables, i, st, d.init!);
+        const local =
+          stmt.declarations.length === 1 ? i.locals.get(stmt) : undefined;
         if (local !== undefined && d.target.kind === "ident") {
           forgetLocal(st, local!);
           const typed = typeRange(tables, tables.arenas.localOf(local!).type);
-          if (v !== undefined && typed !== undefined) setFact(st, local!, meet(typed!, v!));
-          const written = d.init === undefined ? undefined : literalLength(d.init!);
+          if (v !== undefined && typed !== undefined)
+            setFact(st, local!, meet(typed!, v!));
+          const written =
+            d.init === undefined ? undefined : literalLength(d.init!);
           if (written !== undefined) setLength(st, String(local!), written!);
         } else forgetNamed(tables, st, d.target);
       }
@@ -1016,38 +1509,102 @@ function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Sta
       const yes = assume(p, tables, i, copyState(st), stmt.cond, true);
       const no = assume(p, tables, i, st, stmt.cond, false);
       const a = run(p, tables, i, yes, stmt.then);
-      const b = stmt.else === undefined ? no : run(p, tables, i, no, stmt.else!);
+      const b =
+        stmt.else === undefined ? no : run(p, tables, i, no, stmt.else!);
       return join(a, b);
     }
     case "block":
     case "unsafe":
       return run(p, tables, i, st, stmt.body);
     case "while":
-      return loop(p, tables, i, st, stmt, stmt.cond, true, stmt.body, undefined, undefined, undefined);
+      return loop(
+        p,
+        tables,
+        i,
+        st,
+        stmt,
+        stmt.cond,
+        true,
+        stmt.body,
+        undefined,
+        undefined,
+        undefined,
+      );
     case "doWhile":
-      return loop(p, tables, i, st, stmt, stmt.cond, false, stmt.body, undefined, undefined, undefined);
+      return loop(
+        p,
+        tables,
+        i,
+        st,
+        stmt,
+        stmt.cond,
+        false,
+        stmt.body,
+        undefined,
+        undefined,
+        undefined,
+      );
     case "for": {
       let started: State | undefined = undefined;
       if (stmt.init === undefined) started = st;
       else started = statement(p, tables, i, st, stmt.init!);
       if (started === undefined) return undefined;
       const passes = counted(i, started!, stmt);
-      return loop(p, tables, i, started!, stmt, stmt.test, true, stmt.body, stmt.update, passes, undefined);
+      return loop(
+        p,
+        tables,
+        i,
+        started!,
+        stmt,
+        stmt.test,
+        true,
+        stmt.body,
+        stmt.update,
+        passes,
+        undefined,
+      );
     }
     case "forOf":
     case "forIn": {
       value(p, tables, i, st, stmt.right);
       const held = heldBy(tables, typeOf(i, stmt.right));
-      if (stmt.kind === "forOf" && held.kind !== "array" && held.kind !== "fixed" && held.kind !== "string" && !isCollection(tables, typeOf(i, stmt.right))) {
-        refuse(p, { start: stmt.right.start, end: stmt.right.end }, "nopanic.forOf");
+      if (
+        stmt.kind === "forOf" &&
+        held.kind !== "array" &&
+        held.kind !== "fixed" &&
+        held.kind !== "string" &&
+        !isCollection(tables, typeOf(i, stmt.right))
+      ) {
+        refuse(
+          p,
+          { start: stmt.right.start, end: stmt.right.end },
+          "nopanic.forOf",
+        );
         return st;
       }
-      return loop(p, tables, i, st, stmt, undefined, true, stmt.body, undefined, MAX_LENGTH, stmt.left.id);
+      return loop(
+        p,
+        tables,
+        i,
+        st,
+        stmt,
+        undefined,
+        true,
+        stmt.body,
+        undefined,
+        MAX_LENGTH,
+        stmt.left.id,
+      );
     }
     case "labeled": {
       const inner: Ref<Stmt> = stmt.body;
       // A loop it labels takes the jumps to the label as its own.
-      const looping = inner.kind === "while" || inner.kind === "doWhile" || inner.kind === "for" || inner.kind === "forOf" || inner.kind === "forIn";
+      const looping =
+        inner.kind === "while" ||
+        inner.kind === "doWhile" ||
+        inner.kind === "for" ||
+        inner.kind === "forOf" ||
+        inner.kind === "forIn";
       if (looping) p.labels.push(stmt.id);
       const after = statement(p, tables, i, st, inner);
       return join(after, taken(p, "breaks", [stmt.id]));
@@ -1078,7 +1635,10 @@ function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Sta
       const before = copyState(st);
       const after = run(p, tables, i, st, stmt.block);
       const thrown = forgetAll(tables, i, copyState(before), stmt.block);
-      const handled = stmt.handler === undefined ? undefined : run(p, tables, i, copyState(thrown), stmt.handler!);
+      const handled =
+        stmt.handler === undefined
+          ? undefined
+          : run(p, tables, i, copyState(thrown), stmt.handler!);
       const out = stmt.handler === undefined ? after : join(after, handled);
       if (stmt.finalizer === undefined) return out;
       const reached = out !== undefined;
@@ -1093,7 +1653,11 @@ function statement(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: Sta
 
 // How many elements an array literal holds, when it spreads nothing.
 function literalLength(e: Ref<Expr>): bigint | undefined {
-  if (e.kind !== "array" || !e.elements.every((x) => x !== undefined && x!.kind !== "spread")) return undefined;
+  if (
+    e.kind !== "array" ||
+    !e.elements.every((x) => x !== undefined && x!.kind !== "spread")
+  )
+    return undefined;
   return BigInt(e.elements.length);
 }
 
@@ -1106,17 +1670,39 @@ function isCollection(tables: Ref<Tables>, t: Type | undefined): boolean {
 
 // The most passes a `for` loop makes, when it counts a local up by a constant to a bound no
 // larger than any array's length and nothing else in it gives that local a value.
-function counted(i: Ref<Instance>, s: Ref<State>, stmt: Ref<Extract<Stmt, { kind: "for" }>>): bigint | undefined {
+function counted(
+  i: Ref<Instance>,
+  s: Ref<State>,
+  stmt: Ref<Extract<Stmt, { kind: "for" }>>,
+): bigint | undefined {
   if (stmt.test === undefined || stmt.update === undefined) return undefined;
   const test: Ref<Expr> = stmt.test!;
   const step: Ref<Expr> = stmt.update!;
-  if (test.kind !== "binary" || (test.op !== "<" && test.op !== "<=")) return undefined;
+  if (test.kind !== "binary" || (test.op !== "<" && test.op !== "<="))
+    return undefined;
   const counter = offsetLocal(i, test.left);
-  if (counter === undefined || (offsetLength(i, test.right) === undefined && test.right.kind !== "int")) return undefined;
-  if (test.right.kind === "int" && test.right.value > MAX_LENGTH) return undefined;
+  if (
+    counter === undefined ||
+    (offsetLength(i, test.right) === undefined && test.right.kind !== "int")
+  )
+    return undefined;
+  if (test.right.kind === "int" && test.right.value > MAX_LENGTH)
+    return undefined;
   let stepped: LocalId | undefined = undefined;
-  if (step.kind === "update" && step.op === "++" && step.operand.kind === "ident") stepped = i.locals.get(step.operand);
-  if (step.kind === "assign" && step.op === "+=" && step.target.kind === "ident" && step.value.kind === "int" && step.value.value >= 1n) stepped = i.locals.get(step.target);
+  if (
+    step.kind === "update" &&
+    step.op === "++" &&
+    step.operand.kind === "ident"
+  )
+    stepped = i.locals.get(step.operand);
+  if (
+    step.kind === "assign" &&
+    step.op === "+=" &&
+    step.target.kind === "ident" &&
+    step.value.kind === "int" &&
+    step.value.value >= 1n
+  )
+    stepped = i.locals.get(step.target);
   if (stepped === undefined || stepped !== counter!.local) return undefined;
   if (assigned(i, stmt.body).includes(counter!.local)) return undefined;
   // Counting from below 0 could take more passes than a length allows.
@@ -1126,7 +1712,11 @@ function counted(i: Ref<Instance>, s: Ref<State>, stmt: Ref<Extract<Stmt, { kind
 }
 
 // Takes out the jumps of one kind to any of `targets`, joined.
-function taken(p: Mut<Prover>, which: "breaks" | "continues", targets: Ref<usize[]>): State | undefined {
+function taken(
+  p: Mut<Prover>,
+  which: "breaks" | "continues",
+  targets: Ref<usize[]>,
+): State | undefined {
   let out: State | undefined = undefined;
   let kept: Jump[] = [];
   let list = which === "breaks" ? p.breaks.splice(0) : p.continues.splice(0);
@@ -1144,10 +1734,23 @@ function taken(p: Mut<Prover>, which: "breaks" | "continues", targets: Ref<usize
 // that grows pushed past every type's range, except a counter's, held by `counters`. Refusals made
 // on the way hold for the fixpoint too, whose states are larger.
 // `left` is a `for...of`'s variable, given a new value on each pass.
-function loop(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State, at: Ref<Span & { id: usize }>, cond: Ref<Expr | undefined>, condFirst: boolean, body: Ref<Stmt[]>, step: Ref<Expr | undefined>, passes: bigint | undefined, left: usize | undefined): State | undefined {
+function loop(
+  p: Mut<Prover>,
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: State,
+  at: Ref<Span & { id: usize }>,
+  cond: Ref<Expr | undefined>,
+  condFirst: boolean,
+  body: Ref<Stmt[]>,
+  step: Ref<Expr | undefined>,
+  passes: bigint | undefined,
+  left: usize | undefined,
+): State | undefined {
   let targets = [at.id];
   for (const l of p.labels.splice(0)) targets.push(l);
-  const caps: Cap[] = passes === undefined ? [] : counters(tables, i, s, body, step, passes!);
+  const caps: Cap[] =
+    passes === undefined ? [] : counters(tables, i, s, body, step, passes!);
   let head = capped(tables, copyState(s), caps);
   for (let round = 0; round < 8; round++) {
     taken(p, "breaks", targets);
@@ -1163,8 +1766,12 @@ function loop(p: Mut<Prover>, tables: Ref<Tables>, i: Ref<Instance>, s: State, a
     if (cond !== undefined && condFirst) value(p, tables, i, entry, cond!);
     // A `for...of` may end before any pass.
     if (cond === undefined) exit = copyState(entry);
-    else if (condFirst) exit = assume(p, tables, i, copyState(entry), cond!, false);
-    const passing = cond !== undefined && condFirst ? assume(p, tables, i, entry, cond!, true) : entry;
+    else if (condFirst)
+      exit = assume(p, tables, i, copyState(entry), cond!, false);
+    const passing =
+      cond !== undefined && condFirst
+        ? assume(p, tables, i, entry, cond!, true)
+        : entry;
     const ran = run(p, tables, i, passing, body);
     let end = join(ran, taken(p, "continues", targets));
     if (end !== undefined && cond !== undefined && !condFirst) {
@@ -1193,10 +1800,18 @@ type Cap = { local: LocalId; lo: bigint; hi: bigint };
 // The locals a loop making at most `passes` passes only counts with: each write `n++` or
 // `n += c` for a constant c, or each `n--` or `n -= c`, none in a loop inside it. One rises by at
 // most the sum of its steps on each pass, so stays within its start plus that many times `passes`.
-function counters(tables: Ref<Tables>, i: Ref<Instance>, s: Ref<State>, body: Ref<Stmt[]>, step: Ref<Expr | undefined>, passes: bigint): Cap[] {
+function counters(
+  tables: Ref<Tables>,
+  i: Ref<Instance>,
+  s: Ref<State>,
+  body: Ref<Stmt[]>,
+  step: Ref<Expr | undefined>,
+  passes: bigint,
+): Cap[] {
   let seen: Seen = { nested: new Set<usize>(), blocked: [], steps: [] };
   walk({ of: "stmts", node: body }, (n) => noteStep(i, seen, n));
-  if (step !== undefined) walk({ of: "expr", node: step! }, (n) => noteStep(i, seen, n));
+  if (step !== undefined)
+    walk({ of: "expr", node: step! }, (n) => noteStep(i, seen, n));
   const { nested, blocked, steps } = seen;
   let caps: Cap[] = [];
   let done: LocalId[] = [];
@@ -1211,21 +1826,37 @@ function counters(tables: Ref<Tables>, i: Ref<Instance>, s: Ref<State>, body: Re
     if (!up && !down) continue;
     let total = 0n;
     for (const y of mine) total = total + abs(y.by!);
-    const start = factOf(s, x.local) ?? typeRange(tables, tables.arenas.localOf(x.local).type);
+    const start =
+      factOf(s, x.local) ??
+      typeRange(tables, tables.arenas.localOf(x.local).type);
     if (start === undefined) continue;
-    caps.push(up ? { local: x.local, lo: -HUGE, hi: start!.hi + total * passes } : { local: x.local, lo: start!.lo - total * passes, hi: HUGE });
+    caps.push(
+      up
+        ? { local: x.local, lo: -HUGE, hi: start!.hi + total * passes }
+        : { local: x.local, lo: start!.lo - total * passes, hi: HUGE },
+    );
   }
   return caps;
 }
 
 // What a loop's body writes, as `counters` reads it: the expressions inside loops nested in it, the
 // names a destructuring or a call may change, and each step taken.
-type Seen = { nested: Set<usize>; blocked: string[]; steps: { local: LocalId; by: bigint | undefined; id: usize }[] };
+type Seen = {
+  nested: Set<usize>;
+  blocked: string[];
+  steps: { local: LocalId; by: bigint | undefined; id: usize }[];
+};
 
 function noteStep(i: Ref<Instance>, seen: Mut<Seen>, n: AnyNode): void {
   if (n.of === "stmt") {
     const st = n.node;
-    if (st.kind === "while" || st.kind === "doWhile" || st.kind === "for" || st.kind === "forOf" || st.kind === "forIn") {
+    if (
+      st.kind === "while" ||
+      st.kind === "doWhile" ||
+      st.kind === "for" ||
+      st.kind === "forOf" ||
+      st.kind === "forIn"
+    ) {
       walk({ of: "stmt", node: st }, (m) => {
         if (m.of === "expr") seen.nested.add(m.node.id);
       });
@@ -1251,13 +1882,20 @@ function noteStep(i: Ref<Instance>, seen: Mut<Seen>, n: AnyNode): void {
   }
   if (e.kind === "update" && e.operand.kind === "ident") {
     const local = i.locals.get(e.operand);
-    if (local !== undefined) seen.steps.push({ local: local!, by: e.op === "++" ? 1n : -1n, id: e.id });
+    if (local !== undefined)
+      seen.steps.push({
+        local: local!,
+        by: e.op === "++" ? 1n : -1n,
+        id: e.id,
+      });
   }
   if (e.kind === "assign" && e.target.kind === "ident") {
     const local = i.locals.get(e.target);
     let by: bigint | undefined = undefined;
-    if (e.value.kind === "int" && e.value.value > 0n && e.op === "+=") by = e.value.value;
-    if (e.value.kind === "int" && e.value.value > 0n && e.op === "-=") by = -e.value.value;
+    if (e.value.kind === "int" && e.value.value > 0n && e.op === "+=")
+      by = e.value.value;
+    if (e.value.kind === "int" && e.value.value > 0n && e.op === "-=")
+      by = -e.value.value;
     if (local !== undefined) seen.steps.push({ local: local!, by, id: e.id });
   }
 }
@@ -1265,7 +1903,9 @@ function noteStep(i: Ref<Instance>, seen: Mut<Seen>, n: AnyNode): void {
 function capped(tables: Ref<Tables>, s: State, caps: Ref<Cap[]>): State {
   let st = s;
   for (const c of caps) {
-    const k = factOf(st, c.local) ?? typeRange(tables, tables.arenas.localOf(c.local).type);
+    const k =
+      factOf(st, c.local) ??
+      typeRange(tables, tables.arenas.localOf(c.local).type);
     if (k === undefined) continue;
     let held = k!;
     held.lo = most(held.lo, c.lo);

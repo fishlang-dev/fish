@@ -20,43 +20,118 @@ const CLONE = /^\s*\??\.\s*clone\s*\(\s*\)$/;
 // when it has one: only `rules`' when given. Each carries the edit that fixes it, checked to leave
 // a program that still checks. Throws the check's error when the file doesn't check as it is.
 /** @throws {CompileError | Error | IoError} */
-export function needless(path: string, manifest: string | undefined, src: string, rules: Ref<string[] | undefined>): Hit[] {
+export function needless(
+  path: string,
+  manifest: string | undefined,
+  src: string,
+  rules: Ref<string[] | undefined>,
+): Hit[] {
   const entry = resolve(path);
   let session = cachedSession();
   session.checkCache = false;
-  session.ownership = { clones: new Map<usize, CloneSite>(), loops: new Map<usize, CloneSite>(), params: new Map<usize, usize>(), needed: new Set<usize>(), changed: new Set() };
+  session.ownership = {
+    clones: new Map<usize, CloneSite>(),
+    loops: new Map<usize, CloneSite>(),
+    params: new Map<usize, usize>(),
+    needed: new Set<usize>(),
+    changed: new Set(),
+  };
   let looked: string[] = [];
-  const kept = new Queries(entry, manifest, new Map<string, string>(), true).checked(session, looked, undefined);
-  const lint: Ref<OwnershipLint | undefined> = kept.checked.tables.session.ownership;
+  const kept = new Queries(
+    entry,
+    manifest,
+    new Map<string, string>(),
+    true,
+  ).checked(session, looked, undefined);
+  const lint: Ref<OwnershipLint | undefined> =
+    kept.checked.tables.session.ownership;
   let found: Hit[] = [];
   if (lint === undefined) return found;
-  const wanted = (rule: string): boolean => rules === undefined || rules.includes(rule);
+  const wanted = (rule: string): boolean =>
+    rules === undefined || rules.includes(rule);
   // Only this file's sites: the program's other files, and std, start past its text.
   for (const [start, site] of lint.clones) {
-    if (lint.needed.has(start) || site.end > src.length || !CLONE.test(src.slice(site.cut as i64, site.end as i64)) || !wanted("O1")) continue;
-    found.push({ rule: "O1", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: message("needless.clone", [site.name]), key: "needless.clone", args: [site.name] });
+    if (
+      lint.needed.has(start) ||
+      site.end > src.length ||
+      !CLONE.test(src.slice(site.cut as i64, site.end as i64)) ||
+      !wanted("O1")
+    )
+      continue;
+    found.push({
+      rule: "O1",
+      action: "auto",
+      start,
+      end: site.end,
+      edits: [{ start: site.cut, end: site.end, text: "" }],
+      message: message("needless.clone", [site.name]),
+      key: "needless.clone",
+      args: [site.name],
+    });
   }
   for (const [start, end] of lint.params) {
-    if (lint.needed.has(start) || end > src.length || src.slice(start as i64, (start + 3) as i64) !== "Mut" || !wanted("O2")) continue;
-    found.push({ rule: "O2", action: "auto", start, end, edits: [{ start, end: start + 3, text: "Ref" }], message: message("needless.mutParameter", []), key: "needless.mutParameter", args: [] });
+    if (
+      lint.needed.has(start) ||
+      end > src.length ||
+      src.slice(start as i64, (start + 3) as i64) !== "Mut" ||
+      !wanted("O2")
+    )
+      continue;
+    found.push({
+      rule: "O2",
+      action: "auto",
+      start,
+      end,
+      edits: [{ start, end: start + 3, text: "Ref" }],
+      message: message("needless.mutParameter", []),
+      key: "needless.mutParameter",
+      args: [],
+    });
   }
   for (const [start, site] of lint.loops) {
-    if (site.end > src.length || !CLONE.test(src.slice(site.cut as i64, site.end as i64)) || !wanted("O3")) continue;
-    found.push({ rule: "O3", action: "auto", start, end: site.end, edits: [{ start: site.cut, end: site.end, text: "" }], message: message("needless.loopClone", [site.name]), key: "needless.loopClone", args: [site.name] });
+    if (
+      site.end > src.length ||
+      !CLONE.test(src.slice(site.cut as i64, site.end as i64)) ||
+      !wanted("O3")
+    )
+      continue;
+    found.push({
+      rule: "O3",
+      action: "auto",
+      start,
+      end: site.end,
+      edits: [{ start: site.cut, end: site.end, text: "" }],
+      message: message("needless.loopClone", [site.name]),
+      key: "needless.loopClone",
+      args: [site.name],
+    });
   }
   const hits = confirmed(entry, manifest, src, found);
-  return wanted("C1") ? hits.concat(concurrentAwaits(entry, manifest, src)) : hits;
+  return wanted("C1")
+    ? hits.concat(concurrentAwaits(entry, manifest, src))
+    : hits;
 }
 
 // One `const` or `let` binding a single name to an awaited call, with the names the call reads.
-type Awaited = { keyword: string; name: string; call: string; reads: string[]; start: usize; end: usize };
+type Awaited = {
+  keyword: string;
+  name: string;
+  call: string;
+  reads: string[];
+  start: usize;
+  end: usize;
+};
 
 // A C1 hit, guided, for each run of two or more awaited declarations in a row where no call reads
 // a name an earlier one binds, and the program still checks with the run as one `Promise.all`; the
 // trial is how a borrow two lazy futures can't hold at once rules a run out. `--fix` leaves them, as
 // running the calls together changes their order.
 /** @throws {CompileError | Error | IoError} */
-function concurrentAwaits(entry: string, manifest: string | undefined, src: string): Hit[] {
+function concurrentAwaits(
+  entry: string,
+  manifest: string | undefined,
+  src: string,
+): Hit[] {
   if (!src.includes("await")) return [];
   let ids: Ids = { last: 0 };
   const program = parse(src, ids);
@@ -69,9 +144,29 @@ function concurrentAwaits(entry: string, manifest: string | undefined, src: stri
     const names = run.map((a) => a.name).join(", ");
     const together = `${first.keyword} [${names}] = await Promise.all([${run.map((a) => a.call).join(", ")}]);`;
     // ponytail: a run that doesn't check together is dropped whole; try its prefixes if that hides real hits.
-    if (!checks(entry, manifest, src.slice(0, first.start as i64) + together + src.slice(last.end as i64))) continue;
-    const args = [`${run.length}`, `${first.keyword} [${names}] = await Promise.all([...])`];
-    found.push({ rule: "C1", action: "guided", start: first.start, end: first.end, message: message("needless.concurrentAwaits", args), key: "needless.concurrentAwaits", args });
+    if (
+      !checks(
+        entry,
+        manifest,
+        src.slice(0, first.start as i64) +
+          together +
+          src.slice(last.end as i64),
+      )
+    )
+      continue;
+    const args = [
+      `${run.length}`,
+      `${first.keyword} [${names}] = await Promise.all([...])`,
+    ];
+    found.push({
+      rule: "C1",
+      action: "guided",
+      start: first.start,
+      end: first.end,
+      message: message("needless.concurrentAwaits", args),
+      key: "needless.concurrentAwaits",
+      args,
+    });
   }
   return found;
 }
@@ -82,7 +177,11 @@ function runsIn(n: AnyNode, src: string, out: Mut<Awaited[][]>): void {
     let run: Awaited[] = [];
     for (const s of n.node) {
       const a = awaitedOf(s, src);
-      const joins = a !== undefined && run.length > 0 && a.keyword === run[0]!.keyword && !a.reads.some((r) => run.some((b) => b.name === r));
+      const joins =
+        a !== undefined &&
+        run.length > 0 &&
+        a.keyword === run[0]!.keyword &&
+        !a.reads.some((r) => run.some((b) => b.name === r));
       if (!joins) {
         if (run.length > 1) out.push(run);
         run = [];
@@ -97,50 +196,94 @@ function runsIn(n: AnyNode, src: string, out: Mut<Awaited[][]>): void {
 // `s` as an awaited declaration, when it is one: a `const` or `let` of one name, with no type
 // written, set to `await` of a call.
 function awaitedOf(s: Ref<Stmt>, src: string): Awaited | undefined {
-  if (s.kind !== "let" || (s.keyword !== "const" && s.keyword !== "let") || s.declarations.length !== 1) return undefined;
+  if (
+    s.kind !== "let" ||
+    (s.keyword !== "const" && s.keyword !== "let") ||
+    s.declarations.length !== 1
+  )
+    return undefined;
   const d: Ref<Declarator> = s.declarations[0]!;
-  if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined) return undefined;
+  if (d.target.kind !== "ident" || d.type !== undefined || d.init === undefined)
+    return undefined;
   const init: Ref<Expr> = d.init!;
-  if (init.kind !== "unary" || init.op !== "await" || init.operand.kind !== "call") return undefined;
+  if (
+    init.kind !== "unary" ||
+    init.op !== "await" ||
+    init.operand.kind !== "call"
+  )
+    return undefined;
   let reads: string[] = [];
   walk({ of: "expr", node: init.operand }, (n) => {
     if (n.of === "expr" && n.node.kind === "ident") reads.push(n.node.name);
   });
-  return { keyword: s.keyword, name: d.target.name, call: src.slice(init.operand.start as i64, init.operand.end as i64), reads, start: s.start, end: s.end };
+  return {
+    keyword: s.keyword,
+    name: d.target.name,
+    call: src.slice(init.operand.start as i64, init.operand.end as i64),
+    reads,
+    start: s.start,
+    end: s.end,
+  };
 }
 
 // `src` with every hit's edits made.
 export function withEdits(src: string, hits: Ref<Hit[]>): string {
   let edits: Edit[] = [];
-  for (const h of hits) if (h.edits !== undefined) for (const e of h.edits) edits.push({ start: e.start, end: e.end, text: e.text });
+  for (const h of hits)
+    if (h.edits !== undefined)
+      for (const e of h.edits)
+        edits.push({ start: e.start, end: e.end, text: e.text });
   edits.sort((a, b) => (a.start > b.start ? -1 : a.start < b.start ? 1 : 0));
   let text = src;
-  for (const e of edits) text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
+  for (const e of edits)
+    text = text.slice(0, e.start as i64) + e.text + text.slice(e.end as i64);
   return text;
 }
 
 // The hits whose edits leave a program that checks: all of them when they do together, else each
 // that does alone.
 /** @throws {Error | IoError} */
-function confirmed(entry: string, manifest: string | undefined, src: string, hits: Hit[]): Hit[] {
-  if (hits.length === 0 || checks(entry, manifest, withEdits(src, hits))) return hits;
+function confirmed(
+  entry: string,
+  manifest: string | undefined,
+  src: string,
+  hits: Hit[],
+): Hit[] {
+  if (hits.length === 0 || checks(entry, manifest, withEdits(src, hits)))
+    return hits;
   // ponytail: one more check per hit once any fails; split the hits in halves if files with many
   // false candidates make this slow.
   let passing = new Set<usize>();
-  for (let i: usize = 0; i < hits.length; i++) if (checks(entry, manifest, withEdits(src, hits.slice(i as i64, (i + 1) as i64)))) passing.add(i);
+  for (let i: usize = 0; i < hits.length; i++)
+    if (
+      checks(
+        entry,
+        manifest,
+        withEdits(src, hits.slice(i as i64, (i + 1) as i64)),
+      )
+    )
+      passing.add(i);
   return hits.filter((_h, i) => passing.has(i as usize));
 }
 
 // Whether the program at `entry` checks with `text` in place of that file's.
 /** @throws {Error | IoError} */
-function checks(entry: string, manifest: string | undefined, text: string): boolean {
+function checks(
+  entry: string,
+  manifest: string | undefined,
+  text: string,
+): boolean {
   let open = new Map<string, string>();
   open.set(entry, text);
   let session = cachedSession();
   session.checkCache = false;
   let looked: string[] = [];
   try {
-    new Queries(entry, manifest, open, true).checked(session, looked, undefined);
+    new Queries(entry, manifest, open, true).checked(
+      session,
+      looked,
+      undefined,
+    );
     return true;
   } catch (e) {
     if (e instanceof CompileError) return false;

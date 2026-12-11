@@ -11,7 +11,7 @@ import { ranFor, reference, removed, same, scratch, text } from "./support.fsh";
 // the file it is given: numbers, strings, arrays, plain objects, Maps and Sets, and `Point` objects
 // built as an instance of that name, each string as octal escapes of its UTF-8 bytes.
 function generator(): string {
-  return "const { readFileSync } = require(\"node:fs\");\nconst source = readFileSync(process.argv[2], \"utf8\");\nclass Point { constructor(x, y) { this.x = x; this.y = y; } }\nconst bytes = (s) => `\"${[...Buffer.from(s)].map((b) => `\\\\${b.toString(8).padStart(3, \"0\")}`).join(\"\")}\"`;\nfunction tree(v) {\n  if (typeof v === \"number\") return Number.isSafeInteger(v) && !Object.is(v, -0) ? `fsh_rt_insp_i64(${v}LL)` : `fsh_rt_insp_f64(${Object.is(v, -0) ? \"-0.0\" : v}, 0)`;\n  if (typeof v === \"string\") return `text(${bytes(v)}, ${Buffer.byteLength(v)})`;\n  if (typeof v === \"boolean\" || v === null) return `fsh_rt_insp_text(\"${v}\")`;\n  const list = (kind, size, items) => `({ fsh_insp *l = fsh_rt_insp_list(${kind}, ${size}); ${items.map((i) => `fsh_rt_insp_push(l, ${i});`).join(\" \")} l; })`;\n  if (Array.isArray(v)) return list(\"FSH_INSP_ARRAY\", v.length, v.map(tree));\n  if (v instanceof Map) return list(\"FSH_INSP_MAP\", v.size, [...v].flatMap(([k, x]) => [tree(k), tree(x)]));\n  if (v instanceof Set) return list(\"FSH_INSP_SET\", v.size, [...v].map(tree));\n  const name = v.constructor === Object ? \"\" : v.constructor.name;\n  const fields = Object.entries(v).map(([k, x]) => `fsh_rt_insp_field(o, ${bytes(k)}, ${tree(x)});`).join(\" \");\n  return `({ fsh_insp *o = fsh_rt_insp_object(\"${name}\"); ${fields} o; })`;\n}\nconst values = new Function(\"Point\", `return ${source}`)(Point);\nprocess.stdout.write(values.map((v) => `{ fsh_str *s = fsh_rt_insp_done(${tree(v)}); fwrite(s->bytes, 1, s->length, stdout); fputc(10, stdout); fsh_rt_str_release(s); }`).join(\"\\n\"));\n";
+  return 'const { readFileSync } = require("node:fs");\nconst source = readFileSync(process.argv[2], "utf8");\nclass Point { constructor(x, y) { this.x = x; this.y = y; } }\nconst bytes = (s) => `"${[...Buffer.from(s)].map((b) => `\\\\${b.toString(8).padStart(3, "0")}`).join("")}"`;\nfunction tree(v) {\n  if (typeof v === "number") return Number.isSafeInteger(v) && !Object.is(v, -0) ? `fsh_rt_insp_i64(${v}LL)` : `fsh_rt_insp_f64(${Object.is(v, -0) ? "-0.0" : v}, 0)`;\n  if (typeof v === "string") return `text(${bytes(v)}, ${Buffer.byteLength(v)})`;\n  if (typeof v === "boolean" || v === null) return `fsh_rt_insp_text("${v}")`;\n  const list = (kind, size, items) => `({ fsh_insp *l = fsh_rt_insp_list(${kind}, ${size}); ${items.map((i) => `fsh_rt_insp_push(l, ${i});`).join(" ")} l; })`;\n  if (Array.isArray(v)) return list("FSH_INSP_ARRAY", v.length, v.map(tree));\n  if (v instanceof Map) return list("FSH_INSP_MAP", v.size, [...v].flatMap(([k, x]) => [tree(k), tree(x)]));\n  if (v instanceof Set) return list("FSH_INSP_SET", v.size, [...v].map(tree));\n  const name = v.constructor === Object ? "" : v.constructor.name;\n  const fields = Object.entries(v).map(([k, x]) => `fsh_rt_insp_field(o, ${bytes(k)}, ${tree(x)});`).join(" ");\n  return `({ fsh_insp *o = fsh_rt_insp_object("${name}"); ${fields} o; })`;\n}\nconst values = new Function("Point", `return ${source}`)(Point);\nprocess.stdout.write(values.map((v) => `{ fsh_str *s = fsh_rt_insp_done(${tree(v)}); fwrite(s->bytes, 1, s->length, stdout); fputc(10, stdout); fsh_rt_str_release(s); }`).join("\\n"));\n';
 }
 
 function write(path: string, contents: string): void {
@@ -29,20 +29,33 @@ function compare(name: string, source: string): void {
   const script = join(tmp, "tree.js");
   write(values, source);
   write(script, generator());
-  const gen = reference(`inspect-${name}-trees`, `${generator()}\n${source}`, () => ranFor("bun", [script, values]));
+  const gen = reference(
+    `inspect-${name}-trees`,
+    `${generator()}\n${source}`,
+    () => ranFor("bun", [script, values]),
+  );
   same(gen.stderr, "", "building the trees");
-  const helper = "static fsh_insp *text(const char *p, int64_t n) { fsh_str *s = fsh_str_of(p, n); fsh_insp *v = fsh_rt_insp_string(s); fsh_rt_str_release(s); return v; }\nstatic void shown(fsh_str *s) { FSH_OPEN(s); fwrite(s->bytes, 1, s->length, stdout); }";
+  const helper =
+    "static fsh_insp *text(const char *p, int64_t n) { fsh_str *s = fsh_str_of(p, n); fsh_insp *v = fsh_rt_insp_string(s); fsh_rt_str_release(s); return v; }\nstatic void shown(fsh_str *s) { FSH_OPEN(s); fwrite(s->bytes, 1, s->length, stdout); }";
   // The recorded statements read the string's fields directly, which a string short enough to be
   // held in its pointer word has none of, so each is printed through a view.
-  const statements = gen.stdout.replaceAll("fwrite(s->bytes, 1, s->length, stdout);", "shown(s);");
+  const statements = gen.stdout.replaceAll(
+    "fwrite(s->bytes, 1, s->length, stdout);",
+    "shown(s);",
+  );
   const file = join(tmp, "test.c");
-  write(file, `${NATIVE}\n${helper}\nint main(void) {\n${statements}\nreturn 0;\n}\n`);
+  write(
+    file,
+    `${NATIVE}\n${helper}\nint main(void) {\n${statements}\nreturn 0;\n}\n`,
+  );
   const out = join(tmp, "test");
   const clang = spawnSync("clang", [file, "-o", out, "-lm"]);
   assert(clang.status === 0, `clang failed: ${text(clang.stderr)}`);
   const run = spawnSync("env", ["FISH_LEAKS=1", out]);
   const printing = `class Point { constructor(x, y) { this.x = x; this.y = y; } }\nfor (const v of ${source}) console.log(v);`;
-  const node = reference(`inspect-${name}-layout`, printing, () => ranFor("node", ["-e", printing]));
+  const node = reference(`inspect-${name}-layout`, printing, () =>
+    ranFor("node", ["-e", printing]),
+  );
   same(text(run.stdout) + text(run.stderr), node.stdout, "the layout");
   removed(tmp);
 }

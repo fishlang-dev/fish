@@ -3,7 +3,15 @@ import { inheritedId, isLifetime } from "./classes.fsh";
 import type { CompileError } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import type { Span } from "./parser.fsh";
-import { TypeMap, TypeSet, type ClassType, type FunctionType, type InterfaceType, type Type, type Typing } from "./typing.fsh";
+import {
+  TypeMap,
+  TypeSet,
+  type ClassType,
+  type FunctionType,
+  type InterfaceType,
+  type Type,
+  type Typing,
+} from "./typing.fsh";
 
 // Each class whose `implements` claim was refused and the interface, as shown, with why, which an
 // error at a use of it as that interface repeats.
@@ -40,29 +48,58 @@ export type Members = {
 // undefined when it can: as many type parameters, bounded alike, and the same signature with
 // them standing for the type's.
 /** @throws {CompileError} */
-export function familyMismatch(f: BodyId, family: FunctionType, members: Mut<Members>, at: Span): string | undefined {
+export function familyMismatch(
+  f: BodyId,
+  family: FunctionType,
+  members: Mut<Members>,
+  at: Span,
+): string | undefined {
   const g = members.typingView().rec(family).generic!;
   const own = ownTypeParams(members.arenas().bodyOf(f));
-  if (own.length !== g.names.length) return `it has ${own.length} type parameter${own.length === 1 ? "" : "s"}, where '${members.typingView().show(family)}' has ${g.names.length}`;
-  const written = members.paramTypesOf(f).map((p) => implicitBound(members.typing(), p));
-  if (written.length !== members.typingView().rec(family).params.length) return `it takes ${written.length} parameter${written.length === 1 ? "" : "s"}, where '${members.typingView().show(family)}' takes ${members.typingView().rec(family).params.length}`;
-  if (members.arenas().bodyOf(f).throws !== undefined) return `it can throw, which '${members.typingView().show(family)}' doesn't say`;
+  if (own.length !== g.names.length)
+    return `it has ${own.length} type parameter${own.length === 1 ? "" : "s"}, where '${members.typingView().show(family)}' has ${g.names.length}`;
+  const written = members
+    .paramTypesOf(f)
+    .map((p) => implicitBound(members.typing(), p));
+  if (written.length !== members.typingView().rec(family).params.length)
+    return `it takes ${written.length} parameter${written.length === 1 ? "" : "s"}, where '${members.typingView().show(family)}' takes ${members.typingView().rec(family).params.length}`;
+  if (members.arenas().bodyOf(f).throws !== undefined)
+    return `it can throw, which '${members.typingView().show(family)}' doesn't say`;
   const given = members.returnOf(f, { start: at.start, end: at.end });
   const placeholders = members.typeParamsOf(f);
-  const swap = byName(members.typing(), [...written, given, ...placeholders], own, g.own);
-  if (boundsDiffer(members, placeholders, g.own, swap)) return "its type parameters' bounds differ";
+  const swap = byName(
+    members.typing(),
+    [...written, given, ...placeholders],
+    own,
+    g.own,
+  );
+  if (boundsDiffer(members, placeholders, g.own, swap))
+    return "its type parameters' bounds differ";
   const params = written.map((p) => members.replaced(p, swap));
   const expected = members.typingView().rec(family).params;
-  const wrong = params.findIndex((p, i) => !same(members.typing(), p, expected[i as usize]!));
-  if (wrong >= 0) return `its parameter ${wrong + 1} is '${members.typingView().show(params[wrong as usize]!)}', where '${members.typingView().show(family)}' passes '${members.typingView().show(members.typingView().rec(family).params[wrong as usize]!)}'`;
+  const wrong = params.findIndex(
+    (p, i) => !same(members.typing(), p, expected[i as usize]!),
+  );
+  if (wrong >= 0)
+    return `its parameter ${wrong + 1} is '${members.typingView().show(params[wrong as usize]!)}', where '${members.typingView().show(family)}' passes '${members.typingView().show(members.typingView().rec(family).params[wrong as usize]!)}'`;
   const givenReplaced = members.replaced(given, swap);
-  if (!members.typing().fits(givenReplaced, members.typingView().rec(family).returns)) return `it returns '${members.typingView().show(givenReplaced)}', where '${members.typingView().show(family)}' returns '${members.typingView().show(members.typingView().rec(family).returns)}'`;
+  if (
+    !members
+      .typing()
+      .fits(givenReplaced, members.typingView().rec(family).returns)
+  )
+    return `it returns '${members.typingView().show(givenReplaced)}', where '${members.typingView().show(family)}' returns '${members.typingView().show(members.typingView().rec(family).returns)}'`;
   return undefined;
 }
 
 // The type parameters named `names` found in `types`, each mapped to the one at its place in `to`:
 // a method's own placeholders may be met as more than one type, so they are found by name.
-function byName(typing: Mut<Typing>, types: Ref<Type[]>, names: Ref<string[]>, to: Ref<Type[]>): TypeMap<Type, Type> {
+function byName(
+  typing: Mut<Typing>,
+  types: Ref<Type[]>,
+  names: Ref<string[]>,
+  to: Ref<Type[]>,
+): TypeMap<Type, Type> {
   let swap = new TypeMap<Type, Type>();
   let seen = new TypeSet<Type>();
   let left: Type[] = [...types];
@@ -71,17 +108,22 @@ function byName(typing: Mut<Typing>, types: Ref<Type[]>, names: Ref<string[]>, t
     if (typeof t === "string" || seen.has(t)) continue;
     seen.add(t);
     const r = typing.rec(t);
-    if (r.kind === "param" && names.includes(r.name)) swap.set(t, to[names.indexOf(r.name) as usize]!);
+    if (r.kind === "param" && names.includes(r.name))
+      swap.set(t, to[names.indexOf(r.name) as usize]!);
     for (const u of typing.links(t)) left.push(u);
   }
   return swap;
 }
 
-
 // Whether type parameters standing for those at their places in `to` are bounded otherwise, a
 // bound naming its fellows, as `U extends Holder<T>`, read with `swap` standing them for `to`'s.
 /** @throws {CompileError} */
-function boundsDiffer(members: Mut<Members>, own: Ref<Type[]>, to: Ref<Type[]>, swap: Ref<TypeMap<Type, Type>>): boolean {
+function boundsDiffer(
+  members: Mut<Members>,
+  own: Ref<Type[]>,
+  to: Ref<Type[]>,
+  swap: Ref<TypeMap<Type, Type>>,
+): boolean {
   for (let i: usize = 0; i < own.length; i++) {
     const x = boundOf(members.typingView(), own[i]!);
     const y = boundOf(members.typingView(), to[i]!);
@@ -90,7 +132,11 @@ function boundsDiffer(members: Mut<Members>, own: Ref<Type[]>, to: Ref<Type[]>, 
       continue;
     }
     const z = members.replaced(x, swap);
-    if (z !== y && members.typingView().keyId(z) !== members.typingView().keyId(y)) return true;
+    if (
+      z !== y &&
+      members.typingView().keyId(z) !== members.typingView().keyId(y)
+    )
+      return true;
   }
   return false;
 }
@@ -100,13 +146,17 @@ function boundOf(typing: Ref<Typing>, t: Type): Type | undefined {
   return r?.kind === "param" ? r.bound : undefined;
 }
 
-
 // Why a value of `type` doesn't satisfy `trait`, or undefined when it does. Satisfying is
 // by shape: a public field or getter of a fitting type for each of the interface's fields,
 // and a public method taking exactly its parameter types and returning a fitting type for
 // each of its methods. `implements` is never needed.
 /** @throws {CompileError} */
-export function unsatisfied(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span): string | undefined {
+export function unsatisfied(
+  type: Type,
+  trait: InterfaceType,
+  members: Mut<Members>,
+  at: Span,
+): string | undefined {
   // An interface can name itself, as a builder's methods return the builder, so a pair already
   // being checked is taken as satisfied rather than checked again forever.
   const key = `${members.typingView().keyId(type)} ${members.typingView().keyId(trait)}`;
@@ -125,7 +175,9 @@ export function unsatisfied(type: Type, trait: InterfaceType, members: Mut<Membe
 // function type written, which is what it is compared as.
 function implicitBound(typing: Ref<Typing>, t: Type): Type {
   const r = typeof t === "string" ? undefined : typing.rec(t);
-  return r?.kind === "param" && typing.kindOf(r.bound) === "function" ? r.bound! : t;
+  return r?.kind === "param" && typing.kindOf(r.bound) === "function"
+    ? r.bound!
+    : t;
 }
 
 function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
@@ -136,8 +188,12 @@ function same(typing: Mut<Typing>, a: Type, b: Type): boolean {
   // Function types, which each signature makes anew, are the same when their parts are.
   if (x?.kind === "function" && y?.kind === "function") {
     if (x.params.length !== y.params.length) return false;
-    for (let i: usize = 0; i < x.params.length; i++) if (!same(typing, x.params[i]!, y.params[i as usize]!)) return false;
-    return same(typing, x.returns, y.returns) && x.generic?.names.length === y.generic?.names.length;
+    for (let i: usize = 0; i < x.params.length; i++)
+      if (!same(typing, x.params[i]!, y.params[i as usize]!)) return false;
+    return (
+      same(typing, x.returns, y.returns) &&
+      x.generic?.names.length === y.generic?.names.length
+    );
   }
   return plain(typing, left) === plain(typing, right);
 }
@@ -148,158 +204,349 @@ function plain(typing: Mut<Typing>, t: Type): string {
   return typing.shapeKey(shaped);
 }
 
-
 /** @throws {CompileError} */
-function check(type: Type, trait: InterfaceType, members: Mut<Members>, at: Span): string | undefined {
+function check(
+  type: Type,
+  trait: InterfaceType,
+  members: Mut<Members>,
+  at: Span,
+): string | undefined {
   if (type === trait) return undefined;
   // An array, a Map, a Set, a string or a generator is an `Iterable<T>` for exactly what a loop
   // over it reads; a class is one through its `[Symbol.iterator]` method, checked as any method.
   const iterable = members.typingView().iterableElement(trait);
-  const gives = iterable === undefined ? undefined : members.typing().iteratedBy(type);
+  const gives =
+    iterable === undefined ? undefined : members.typing().iteratedBy(type);
   // A pair is the `readonly [K, V]` a table's entries are written as, whether or not it is readonly.
   if (gives !== undefined && iterable !== undefined) {
     const givesWritable = members.typing().writable(gives);
     const wantsWritable = members.typing().writable(iterable);
-    if (members.typing().lower(givesWritable) === members.typing().lower(wantsWritable)) return undefined;
+    if (
+      members.typing().lower(givesWritable) ===
+      members.typing().lower(wantsWritable)
+    )
+      return undefined;
     const loweredGives = members.typing().lower(gives);
-    if (members.typing().lower(iterable) === "string" && text(members.typing(), loweredGives)) return undefined;
+    if (
+      members.typing().lower(iterable) === "string" &&
+      text(members.typing(), loweredGives)
+    )
+      return undefined;
     return `it gives '${members.typingView().show(gives)}', not '${members.typingView().show(iterable)}'`;
   }
-  const t = typeof type === "string" ? undefined : members.typingView().rec(type);
+  const t =
+    typeof type === "string" ? undefined : members.typingView().rec(type);
   // A type parameter has what its bound has.
   if (t?.kind === "param") {
-    return t.bound !== undefined ? unsatisfied(t.bound, trait, members, at) : `type '${t.name}' has no members`;
+    return t.bound !== undefined
+      ? unsatisfied(t.bound, trait, members, at)
+      : `type '${t.name}' has no members`;
   }
   // A future is a `Promise<T>` for exactly what it gives, a type parameter's union in an
   // instance being the one it flattens into.
   if (t?.kind === "future") {
     const element = members.typingView().promiseElement(trait);
-    if (element === undefined) return `a promise has no members, which type '${members.typingView().rec(trait).name}' expects`;
-    return members.typing().lower(t.gives) === members.typing().lower(element) ? undefined : `it gives '${members.typingView().show(t.gives)}', not '${members.typingView().show(element)}'`;
+    if (element === undefined)
+      return `a promise has no members, which type '${members.typingView().rec(trait).name}' expects`;
+    return members.typing().lower(t.gives) === members.typing().lower(element)
+      ? undefined
+      : `it gives '${members.typingView().show(t.gives)}', not '${members.typingView().show(element)}'`;
   }
   // A generator is a `Generator<T>` for exactly what it yields, its `next` being its only member.
   if (t?.kind === "generator") {
-    const element = members.typingView().generatorElement(trait, t.async === true);
-    if (element === undefined) return `${t.async === true ? "an async" : "a"} generator has only 'next', which type '${members.typingView().rec(trait).name}' doesn't describe`;
-    if (t.throws !== undefined) return `its 'next' throws '${members.typingView().show(t.throws)}', which '${members.typingView().rec(trait).name}' doesn't`;
+    const element = members
+      .typingView()
+      .generatorElement(trait, t.async === true);
+    if (element === undefined)
+      return `${t.async === true ? "an async" : "a"} generator has only 'next', which type '${members.typingView().rec(trait).name}' doesn't describe`;
+    if (t.throws !== undefined)
+      return `its 'next' throws '${members.typingView().show(t.throws)}', which '${members.typingView().rec(trait).name}' doesn't`;
     // One taking values may still be advanced without, as `Generator<T>`'s `next()` is.
     const sends = members.typingView().generatorSends(trait);
-    if (sends !== undefined && (t.sends === undefined || members.typing().lower(t.sends) !== members.typing().lower(sends))) return `its 'next' takes ${t.sends === undefined ? "nothing" : `'${members.typingView().show(t.sends)}'`}, not '${members.typingView().show(sends)}'`;
+    if (
+      sends !== undefined &&
+      (t.sends === undefined ||
+        members.typing().lower(t.sends) !== members.typing().lower(sends))
+    )
+      return `its 'next' takes ${t.sends === undefined ? "nothing" : `'${members.typingView().show(t.sends)}'`}, not '${members.typingView().show(sends)}'`;
     // What the last `next()` gives is part of its result's layout, so it must match exactly.
     const returned = members.typingView().generatorReturns(trait);
-    const returnedNow = t.returns === undefined ? undefined : members.typing().lower(t.returns);
-    if ((returned === undefined ? undefined : members.typing().lower(returned)) !== returnedNow) return `it returns ${t.returns === undefined ? "nothing" : `'${members.typingView().show(t.returns)}'`}, not ${returned === undefined ? "nothing" : `'${members.typingView().show(returned)}'`}`;
-    return members.typing().lower(t.yields) === members.typing().lower(element) ? undefined : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().show(element)}'`;
+    const returnedNow =
+      t.returns === undefined ? undefined : members.typing().lower(t.returns);
+    if (
+      (returned === undefined
+        ? undefined
+        : members.typing().lower(returned)) !== returnedNow
+    )
+      return `it returns ${t.returns === undefined ? "nothing" : `'${members.typingView().show(t.returns)}'`}, not ${returned === undefined ? "nothing" : `'${members.typingView().show(returned)}'`}`;
+    return members.typing().lower(t.yields) === members.typing().lower(element)
+      ? undefined
+      : `it yields '${members.typingView().show(t.yields)}', not '${members.typingView().show(element)}'`;
   }
-  const c = t !== undefined && t.kind === "class" ? members.classIdOf(type as ClassType) : undefined;
+  const c =
+    t !== undefined && t.kind === "class"
+      ? members.classIdOf(type as ClassType)
+      : undefined;
   const wanted = members.typingView().rec(trait);
   for (const f of wanted.fields) {
-    const own = typeof type === "string" ? undefined : members.typingView().field(type, f.name);
+    const own =
+      typeof type === "string"
+        ? undefined
+        : members.typingView().field(type, f.name);
     const arenas = members.arenas();
-    const getter = own === undefined && c !== undefined ? inheritedId(arenas, arenas.classOf(c), "getters", f.name) : undefined;
-    if (getter !== undefined && members.arenas().bodyOf(getter).access === "public") {
+    const getter =
+      own === undefined && c !== undefined
+        ? inheritedId(arenas, arenas.classOf(c), "getters", f.name)
+        : undefined;
+    if (
+      getter !== undefined &&
+      members.arenas().bodyOf(getter).access === "public"
+    ) {
       const gets = members.returnOf(getter, { start: at.start, end: at.end });
-      if (!members.typing().fits(gets, f.type)) return `types of property '${f.name}' are incompatible`;
+      if (!members.typing().fits(gets, f.type))
+        return `types of property '${f.name}' are incompatible`;
       continue;
     }
-    if (own === undefined || (own.access ?? "public") !== "public") return missing(members.typing(), type, trait, "expr.missingProperty", f.name);
-    if (!members.typing().fits(own.type, f.type)) return `types of property '${f.name}' are incompatible`;
+    if (own === undefined || (own.access ?? "public") !== "public")
+      return missing(
+        members.typing(),
+        type,
+        trait,
+        "expr.missingProperty",
+        f.name,
+      );
+    if (!members.typing().fits(own.type, f.type))
+      return `types of property '${f.name}' are incompatible`;
   }
   for (const m of wanted.methods) {
-    const found = t?.kind === "interface" ? t.methods.find((x) => x.name === m.name) : undefined;
+    const found =
+      t?.kind === "interface"
+        ? t.methods.find((x) => x.name === m.name)
+        : undefined;
     if (found !== undefined) {
-      if (found.omittable === true && m.omittable !== true) return `method '${m.name}' is optional in type '${members.typingView().show(type)}' but required in type '${members.typingView().rec(trait).name}'`;
+      if (found.omittable === true && m.omittable !== true)
+        return `method '${m.name}' is optional in type '${members.typingView().show(type)}' but required in type '${members.typingView().rec(trait).name}'`;
       // Generic methods are compared with their type parameters standing for each other.
       let swap = new TypeMap<Type, Type>();
       if (m.generic !== undefined || found.generic !== undefined) {
-        if (found.generic?.names.length !== m.generic?.names.length) return `types of method '${m.name}' are incompatible`;
-        let parts: Type[] = [...found.params, found.returns, ...found.generic!.own];
+        if (found.generic?.names.length !== m.generic?.names.length)
+          return `types of method '${m.name}' are incompatible`;
+        let parts: Type[] = [
+          ...found.params,
+          found.returns,
+          ...found.generic!.own,
+        ];
         if (found.throws !== undefined) parts.push(found.throws);
-        swap = byName(members.typing(), parts, found.generic!.names, m.generic!.own);
-        if (boundsDiffer(members, found.generic!.own, m.generic!.own, swap)) return `types of method '${m.name}' are incompatible: their type parameters' bounds differ`;
+        swap = byName(
+          members.typing(),
+          parts,
+          found.generic!.names,
+          m.generic!.own,
+        );
+        if (boundsDiffer(members, found.generic!.own, m.generic!.own, swap))
+          return `types of method '${m.name}' are incompatible: their type parameters' bounds differ`;
       }
       const params = found.params.map((p) => members.replaced(p, swap));
-      const thrown = found.throws !== undefined ? members.replaced(found.throws, swap) : undefined;
-      let fit = params.length === m.params.length && !params.some((p, i) => !same(members.typing(), p, m.params[i as usize]!));
+      const thrown =
+        found.throws !== undefined
+          ? members.replaced(found.throws, swap)
+          : undefined;
+      let fit =
+        params.length === m.params.length &&
+        !params.some(
+          (p, i) => !same(members.typing(), p, m.params[i as usize]!),
+        );
       if (fit) {
         const returns = members.replaced(found.returns, swap);
-        fit = returnsFit(members, { start: at.start, end: at.end }, returns, m.returns);
+        fit = returnsFit(
+          members,
+          { start: at.start, end: at.end },
+          returns,
+          m.returns,
+        );
       }
-      if (fit && thrown !== undefined && (m.throws === undefined || !members.typing().fits(thrown, m.throws))) fit = false;
+      if (
+        fit &&
+        thrown !== undefined &&
+        (m.throws === undefined || !members.typing().fits(thrown, m.throws))
+      )
+        fit = false;
       if (!fit) return `types of method '${m.name}' are incompatible`;
       continue;
     }
     const arenas = members.arenas();
-    const method = c !== undefined ? inheritedId(arenas, arenas.classOf(c), "methods", m.name) : undefined;
-    const access = method !== undefined ? members.arenas().bodyOf(method).access : undefined;
+    const method =
+      c !== undefined
+        ? inheritedId(arenas, arenas.classOf(c), "methods", m.name)
+        : undefined;
+    const access =
+      method !== undefined ? members.arenas().bodyOf(method).access : undefined;
     // An optional method may be left out, but not stood in for by a field.
-    if (method === undefined && m.omittable === true && (typeof type === "string" || members.typingView().field(type, m.name) === undefined)) continue;
-    if (m.omittable === true && method === undefined) return `property '${m.name}' of type '${members.typingView().show(type)}' is a field, where '${members.typingView().rec(trait).name}' declares an optional method`;
-    if (m.omittable === true && access !== "public") return `method '${m.name}' is ${access === undefined ? "public" : access} in type '${members.typingView().show(type)}', where '${members.typingView().rec(trait).name}' declares it public`;
+    if (
+      method === undefined &&
+      m.omittable === true &&
+      (typeof type === "string" ||
+        members.typingView().field(type, m.name) === undefined)
+    )
+      continue;
+    if (m.omittable === true && method === undefined)
+      return `property '${m.name}' of type '${members.typingView().show(type)}' is a field, where '${members.typingView().rec(trait).name}' declares an optional method`;
+    if (m.omittable === true && access !== "public")
+      return `method '${m.name}' is ${access === undefined ? "public" : access} in type '${members.typingView().show(type)}', where '${members.typingView().rec(trait).name}' declares it public`;
     // An object's fields hold values, and a callable held in one isn't a method yet.
-    if (t?.kind === "object") return missing(members.typing(), type, trait, "interfaces.missingMethodObject", m.name);
-    if (method === undefined || access !== "public") return missing(members.typing(), type, trait, "interfaces.missingMethod", m.name);
-    if (members.arenas().bodyOf(method).throws !== undefined && m.throws === undefined) return `method '${m.name}' can throw, and an interface's methods can't declare errors yet`;
+    if (t?.kind === "object")
+      return missing(
+        members.typing(),
+        type,
+        trait,
+        "interfaces.missingMethodObject",
+        m.name,
+      );
+    if (method === undefined || access !== "public")
+      return missing(
+        members.typing(),
+        type,
+        trait,
+        "interfaces.missingMethod",
+        m.name,
+      );
+    if (
+      members.arenas().bodyOf(method).throws !== undefined &&
+      m.throws === undefined
+    )
+      return `method '${m.name}' can throw, and an interface's methods can't declare errors yet`;
     // A generic method stands in for one with as many type parameters, compared with them
     // standing for the interface's.
     let swap = new TypeMap<Type, Type>();
-    const written = members.paramTypesOf(method).map((p) => implicitBound(members.typing(), p));
+    const written = members
+      .paramTypesOf(method)
+      .map((p) => implicitBound(members.typing(), p));
     const given = members.returnOf(method, { start: at.start, end: at.end });
     const thrown = members.throwsOf(method);
     if (m.generic !== undefined) {
       const own = ownTypeParams(members.arenas().bodyOf(method));
-      if (own.length !== m.generic.names.length) return `method '${m.name}' must be generic with ${m.generic.names.length} type parameter${m.generic.names.length === 1 ? "" : "s"}, as '${members.typingView().rec(trait).name}' declares it`;
+      if (own.length !== m.generic.names.length)
+        return `method '${m.name}' must be generic with ${m.generic.names.length} type parameter${m.generic.names.length === 1 ? "" : "s"}, as '${members.typingView().rec(trait).name}' declares it`;
       const placeholders = members.typeParamsOf(method);
       let parts: Type[] = [...written, given, ...placeholders];
       if (thrown !== undefined) parts.push(thrown);
       swap = byName(members.typing(), parts, own, m.generic.own);
-      if (boundsDiffer(members, placeholders, m.generic.own, swap)) return `types of method '${m.name}' are incompatible: its type parameters' bounds differ from '${members.typingView().rec(trait).name}''s`;
+      if (boundsDiffer(members, placeholders, m.generic.own, swap))
+        return `types of method '${m.name}' are incompatible: its type parameters' bounds differ from '${members.typingView().rec(trait).name}''s`;
     }
     const params = written.map((p) => members.replaced(p, swap));
     const result = members.replaced(given, swap);
-    const error = thrown !== undefined ? members.replaced(thrown, swap) : undefined;
-    if (params.length !== m.params.length || params.some((p, i) => !same(members.typing(), p, m.params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, result, m.returns) || (error !== undefined && (m.throws === undefined || !members.typing().fits(error, m.throws)))) {
+    const error =
+      thrown !== undefined ? members.replaced(thrown, swap) : undefined;
+    if (
+      params.length !== m.params.length ||
+      params.some(
+        (p, i) => !same(members.typing(), p, m.params[i as usize]!),
+      ) ||
+      !returnsFit(
+        members,
+        { start: at.start, end: at.end },
+        result,
+        m.returns,
+      ) ||
+      (error !== undefined &&
+        (m.throws === undefined || !members.typing().fits(error, m.throws)))
+    ) {
       return `types of method '${m.name}' are incompatible`;
     }
     // An interface method's reference borrows from its receiver, so one borrowing from a
     // parameter instead can't stand in for it.
-    const r = typeof result === "string" ? undefined : members.typingView().rec(result);
+    const r =
+      typeof result === "string" ? undefined : members.typingView().rec(result);
     if (r !== undefined && r.kind === "ref" && r.life !== undefined) {
       return `method '${m.name}' returns a reference tied to lifetime '${r.life}' of a parameter, where '${members.typingView().rec(trait).name}' borrows from 'this'`;
     }
   }
-  return wanted.statics !== undefined ? staticsUnsatisfied(type, trait, c, members, at) : undefined;
+  return wanted.statics !== undefined
+    ? staticsUnsatisfied(type, trait, c, members, at)
+    : undefined;
 }
 
 // Why `type` lacks a static method `trait` declares, or undefined when it has each: a class's
 // public static method taking exactly its parameter types and returning a fitting type, `this`
 // in the interface's signature standing for the class. An interface has those it declares.
 /** @throws {CompileError} */
-function staticsUnsatisfied(type: Type, trait: InterfaceType, c: ClassId | undefined, members: Mut<Members>, at: Span): string | undefined {
+function staticsUnsatisfied(
+  type: Type,
+  trait: InterfaceType,
+  c: ClassId | undefined,
+  members: Mut<Members>,
+  at: Span,
+): string | undefined {
   const wanted = members.typingView().rec(trait);
-  const t = typeof type === "string" ? undefined : members.typingView().rec(type);
+  const t =
+    typeof type === "string" ? undefined : members.typingView().rec(type);
   let swap = new TypeMap<Type, Type>();
   swap.set(wanted.self!, type);
   for (const m of wanted.statics!) {
     const params = m.params.map((p) => members.replaced(p, swap));
     const returns = members.replaced(m.returns, swap);
-    const throws = m.throws !== undefined ? members.replaced(m.throws, swap) : undefined;
+    const throws =
+      m.throws !== undefined ? members.replaced(m.throws, swap) : undefined;
     if (t?.kind === "interface") {
-      const found = t.statics === undefined ? undefined : t.statics.find((x) => x.name === m.name);
-      if (found === undefined) return missing(members.typing(), type, trait, "interfaces.missingStaticMethod", m.name);
+      const found =
+        t.statics === undefined
+          ? undefined
+          : t.statics.find((x) => x.name === m.name);
+      if (found === undefined)
+        return missing(
+          members.typing(),
+          type,
+          trait,
+          "interfaces.missingStaticMethod",
+          m.name,
+        );
       let own = new TypeMap<Type, Type>();
       own.set(t.self!, type);
       const given = found.params.map((p) => members.replaced(p, own));
       const gives = members.replaced(found.returns, own);
-      const thrown = found.throws !== undefined ? members.replaced(found.throws, own) : undefined;
-      if (given.length !== params.length || given.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, gives, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) return `types of static method '${m.name}' are incompatible`;
+      const thrown =
+        found.throws !== undefined
+          ? members.replaced(found.throws, own)
+          : undefined;
+      if (
+        given.length !== params.length ||
+        given.some((p, i) => !same(members.typing(), p, params[i as usize]!)) ||
+        !returnsFit(
+          members,
+          { start: at.start, end: at.end },
+          gives,
+          returns,
+        ) ||
+        (thrown !== undefined &&
+          (throws === undefined || !members.typing().fits(thrown, throws)))
+      )
+        return `types of static method '${m.name}' are incompatible`;
       continue;
     }
-    if (c === undefined) return missing(members.typing(), type, trait, "interfaces.missingStaticNotClass", m.name);
+    if (c === undefined)
+      return missing(
+        members.typing(),
+        type,
+        trait,
+        "interfaces.missingStaticNotClass",
+        m.name,
+      );
     const arenas = members.arenas();
     const method = inheritedId(arenas, arenas.classOf(c), "statics", m.name);
-    if (method === undefined || members.arenas().bodyOf(method).access !== "public") return missing(members.typing(), type, trait, "interfaces.missingStaticMethod", m.name);
-    if (ownTypeParams(members.arenas().bodyOf(method)).length > 0) return `static method '${m.name}' is generic, where '${wanted.name}' declares it with no type parameters`;
+    if (
+      method === undefined ||
+      members.arenas().bodyOf(method).access !== "public"
+    )
+      return missing(
+        members.typing(),
+        type,
+        trait,
+        "interfaces.missingStaticMethod",
+        m.name,
+      );
+    if (ownTypeParams(members.arenas().bodyOf(method)).length > 0)
+      return `static method '${m.name}' is generic, where '${wanted.name}' declares it with no type parameters`;
     const written = members.paramTypesOf(method);
     const returned = members.returnOf(method, { start: at.start, end: at.end });
     // std's FromRequest is made per request inside a route's async wrapper, which awaits it and
@@ -307,7 +554,13 @@ function staticsUnsatisfied(type: Type, trait: InterfaceType, c: ClassId | undef
     const lenient = wanted.name === "FromRequest";
     const given = lenient ? settled(members, returned) : returned;
     const thrown = lenient ? undefined : members.throwsOf(method);
-    if (written.length !== params.length || written.some((p, i) => !same(members.typing(), p, params[i as usize]!)) || !returnsFit(members, { start: at.start, end: at.end }, given, returns) || (thrown !== undefined && (throws === undefined || !members.typing().fits(thrown, throws)))) {
+    if (
+      written.length !== params.length ||
+      written.some((p, i) => !same(members.typing(), p, params[i as usize]!)) ||
+      !returnsFit(members, { start: at.start, end: at.end }, given, returns) ||
+      (thrown !== undefined &&
+        (throws === undefined || !members.typing().fits(thrown, throws)))
+    ) {
       return `types of static method '${m.name}' are incompatible`;
     }
   }
@@ -322,20 +575,37 @@ function settled(members: Mut<Members>, t: Type): Type {
 
 // A return type fits an interface method's when it fits, or, for an interface, satisfies it.
 /** @throws {CompileError} */
-function returnsFit(members: Mut<Members>, at: Span, actual: Type, expected: Type): boolean {
-  const r = typeof expected === "string" ? undefined : members.typingView().rec(expected);
-  return r?.kind === "interface" ? unsatisfied(actual, expected as InterfaceType, members, at) === undefined : members.typing().fits(actual, expected);
+function returnsFit(
+  members: Mut<Members>,
+  at: Span,
+  actual: Type,
+  expected: Type,
+): boolean {
+  const r =
+    typeof expected === "string"
+      ? undefined
+      : members.typingView().rec(expected);
+  return r?.kind === "interface"
+    ? unsatisfied(actual, expected as InterfaceType, members, at) === undefined
+    : members.typing().fits(actual, expected);
 }
 
 // The catalog's message `key`: the member `name` of `trait` is missing in `type`.
-function missing(typing: Mut<Typing>, type: Type, trait: InterfaceType, key: string, name: string): string {
+function missing(
+  typing: Mut<Typing>,
+  type: Type,
+  trait: InterfaceType,
+  key: string,
+  name: string,
+): string {
   return message(key, [name, typing.show(type), typing.rec(trait).name]);
 }
 
 // A function's own type parameters' names, its lifetimes left out.
 function ownTypeParams(f: Ref<Body>): string[] {
   let own: string[] = [];
-  if (f.typeParams !== undefined) for (const p of f.typeParams) if (!isLifetime(p)) own.push(p.name);
+  if (f.typeParams !== undefined)
+    for (const p of f.typeParams) if (!isLifetime(p)) own.push(p.name);
   return own;
 }
 
@@ -346,4 +616,3 @@ function text(typing: Mut<Typing>, t: Type): boolean {
   for (const m of r.members) if (typing.widenLet(m) !== "string") return false;
   return true;
 }
-

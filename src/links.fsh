@@ -13,7 +13,13 @@ import type { ClassType, Field, Type } from "./typing.fsh";
 // Where a link can go: the path's segments, a param as `{name}` and the rest of a path as a last
 // `*`, whether it serves every path under it, its method in lower case, and the body its handler
 // reads.
-type Target = { path: string; segments: string[]; prefix: boolean; method: string; body?: Type };
+type Target = {
+  path: string;
+  segments: string[];
+  prefix: boolean;
+  method: string;
+  body?: Type;
+};
 
 function segmentsOf(path: string): string[] {
   return path.split("/").filter((s) => s !== "");
@@ -34,12 +40,20 @@ function targetsOf(tables: Ref<Tables>): Target[] | undefined {
   let routers: LocalId[] = [];
   for (const [_node, r] of [...tables.routes]) {
     if (unplaced(tables, r.router)) return undefined;
-    if (r.mount && (r.child === undefined || unplaced(tables, r.child))) return undefined;
+    if (r.mount && (r.child === undefined || unplaced(tables, r.child)))
+      return undefined;
     if (r.mount) mounts.push({ ...r });
     if (!routers.includes(r.router!)) routers.push(r.router!);
   }
   let out: Target[] = [];
-  for (const o of found.operations) out.push({ path: o.path, segments: segmentsOf(o.path), prefix: false, method: o.method, body: o.route.body });
+  for (const o of found.operations)
+    out.push({
+      path: o.path,
+      segments: segmentsOf(o.path),
+      prefix: false,
+      method: o.method,
+      body: o.route.body,
+    });
   for (const s of tables.served) {
     if (s.path === undefined || unplaced(tables, s.router)) return undefined;
     if (!routers.includes(s.router!)) routers.push(s.router!);
@@ -47,7 +61,12 @@ function targetsOf(tables: Ref<Tables>): Target[] | undefined {
     if (prefixes === undefined) return undefined;
     for (const p of prefixes) {
       const at = templated(`${p}/${s.path!}`).path;
-      out.push({ path: at, segments: segmentsOf(at), prefix: s.prefix, method: "get" });
+      out.push({
+        path: at,
+        segments: segmentsOf(at),
+        prefix: s.prefix,
+        method: "get",
+      });
     }
   }
   let top = 0;
@@ -58,9 +77,11 @@ function targetsOf(tables: Ref<Tables>): Target[] | undefined {
 
 // Whether a link's path segments, "\0" standing for a value computed, can reach a target's.
 function reaches(t: Ref<Target>, have: Ref<string[]>): boolean {
-  const rest = t.segments.length > 0 && t.segments[t.segments.length - 1] === "*";
+  const rest =
+    t.segments.length > 0 && t.segments[t.segments.length - 1] === "*";
   const fixed = rest ? t.segments.length - 1 : t.segments.length;
-  if (t.prefix || rest ? have.length < fixed : have.length !== fixed) return false;
+  if (t.prefix || rest ? have.length < fixed : have.length !== fixed)
+    return false;
   for (let i: usize = 0; i < fixed; i++) {
     const want = t.segments[i]!;
     const seg = have[i]!;
@@ -80,7 +101,12 @@ function bodyFields(tables: Ref<Tables>, body: Type): Field[] | undefined {
 }
 
 // What is wrong with one link, given where links can go.
-function linkErrorsOf(tables: Ref<Tables>, link: Ref<Link>, targets: Ref<Target[]>, out: Mut<CompileError[]>): void {
+function linkErrorsOf(
+  tables: Ref<Tables>,
+  link: Ref<Link>,
+  targets: Ref<Target[]>,
+  out: Mut<CompileError[]>,
+): void {
   let path = link.path;
   for (const cut of ["?", "#"]) {
     const at = path.indexOf(cut);
@@ -94,14 +120,25 @@ function linkErrorsOf(tables: Ref<Tables>, link: Ref<Link>, targets: Ref<Target[
     if (!reaches(t, have)) continue;
     const method = t.method.toUpperCase();
     if (!methods.includes(method)) methods.push(method);
-    if (target === undefined && (link.method === "" || method === link.method)) target = { ...t };
+    if (target === undefined && (link.method === "" || method === link.method))
+      target = { ...t };
   }
   if (methods.length === 0) {
-    out.push(catalogued("E0517", "check.linkNoRoute", [shown], link.start, link.end));
+    out.push(
+      catalogued("E0517", "check.linkNoRoute", [shown], link.start, link.end),
+    );
     return;
   }
   if (target === undefined) {
-    out.push(catalogued("E0517", "check.linkMethod", [shown, link.method, methods.join(", ")], link.start, link.end));
+    out.push(
+      catalogued(
+        "E0517",
+        "check.linkMethod",
+        [shown, link.method, methods.join(", ")],
+        link.start,
+        link.end,
+      ),
+    );
     return;
   }
   if (link.method !== "POST" || target!.body === undefined) return;
@@ -111,12 +148,34 @@ function linkErrorsOf(tables: Ref<Tables>, link: Ref<Link>, targets: Ref<Target[
   let names: string[] = [];
   for (const f of fields!) names.push(f.name);
   for (const n of link.names) {
-    if (!names.includes(n.name)) out.push(catalogued("E0517", "check.linkField", [n.name, shown, type, names.join("', '")], n.start, n.end));
+    if (!names.includes(n.name))
+      out.push(
+        catalogued(
+          "E0517",
+          "check.linkField",
+          [n.name, shown, type, names.join("', '")],
+          n.start,
+          n.end,
+        ),
+      );
   }
   if (!link.complete) return;
   for (const f of fields!) {
-    if (f.optional !== undefined || link.names.some((n) => n.name === f.name) || link.hidden.some((n) => n.name === f.name)) continue;
-    out.push(catalogued("E0517", "check.linkMissing", [shown, f.name, type], link.start, link.end));
+    if (
+      f.optional !== undefined ||
+      link.names.some((n) => n.name === f.name) ||
+      link.hidden.some((n) => n.name === f.name)
+    )
+      continue;
+    out.push(
+      catalogued(
+        "E0517",
+        "check.linkMissing",
+        [shown, f.name, type],
+        link.start,
+        link.end,
+      ),
+    );
   }
 }
 

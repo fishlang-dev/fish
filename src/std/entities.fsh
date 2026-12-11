@@ -9,11 +9,9 @@ function len(s: string): i64 {
   return s.length as i64;
 }
 
-
 function isDigit(c: string): boolean {
   return c !== "" && c >= "0" && c <= "9";
 }
-
 
 function isAsciiLetter(c: string): boolean {
   return c !== "" && ((c >= "a" && c <= "z") || (c >= "A" && c <= "Z"));
@@ -23,12 +21,20 @@ function isAsciiAlnum(c: string): boolean {
   return isAsciiLetter(c) || isDigit(c);
 }
 
-
 function escapeMarkup(s: string): string {
-  if (!s.includes("&") && !s.includes("<") && !s.includes(">") && !s.includes("\"")) return s;
-  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("\"", "&quot;");
+  if (
+    !s.includes("&") &&
+    !s.includes("<") &&
+    !s.includes(">") &&
+    !s.includes('"')
+  )
+    return s;
+  return s
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
-
 
 // The scheme a URL names, lowercased, or "" for a relative URL. Browsers drop tab and newline
 // anywhere in a URL and control characters and spaces around it; every character up to U+0020 is
@@ -64,7 +70,8 @@ function entityEnd(s: string, i: i64): i64 {
     const hex = s.charAt(j) === "x" || s.charAt(j) === "X";
     if (hex) j += 1;
     const start = j;
-    while (j - start < 7 && (hex ? isHex(s.charAt(j)) : isDigit(s.charAt(j)))) j += 1;
+    while (j - start < 7 && (hex ? isHex(s.charAt(j)) : isDigit(s.charAt(j))))
+      j += 1;
     const digits = j - start;
     if (digits === 0 || digits > (hex ? 6 : 7)) return -1;
   } else {
@@ -81,7 +88,7 @@ function decodeEntity(ref: string): string {
   if (ref.charAt(1) === "#") {
     const hex = ref.charAt(2) === "x" || ref.charAt(2) === "X";
     const cp = parseInt(ref.slice(hex ? 3 : 2, -1), hex ? 16 : 10) ?? 0;
-    if (cp === 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return "�";
+    if (cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return "�";
     return String.fromCodePoint(cp as u32);
   }
   return ENTITIES.get(ref.slice(1, -1)) ?? ref;
@@ -117,7 +124,8 @@ function numericEnd(s: string, amp: i64): i64 {
   const hex = s.charAt(amp + 2) === "x" || s.charAt(amp + 2) === "X";
   let j = amp + (hex ? 3 : 2);
   const start = j;
-  while (j - start < 7 && (hex ? isHex(s.charAt(j)) : isDigit(s.charAt(j)))) j += 1;
+  while (j - start < 7 && (hex ? isHex(s.charAt(j)) : isDigit(s.charAt(j))))
+    j += 1;
   return j > start && j - start <= (hex ? 6 : 7) ? j : -1;
 }
 
@@ -129,7 +137,8 @@ function entityTable(): Map<string, string> {
     const colon = entry.indexOf(":");
     if (colon < 0) continue;
     let value = "";
-    for (const hex of entry.slice(colon + 1).split(".")) value += String.fromCodePoint(hexValue(hex) as u32);
+    for (const hex of entry.slice(colon + 1).split("."))
+      value += String.fromCodePoint(hexValue(hex) as u32);
     m.set(entry.slice(0, colon), value);
   }
   return m;
@@ -138,7 +147,8 @@ function entityTable(): Map<string, string> {
 function hexValue(s: string): i64 {
   let v: i64 = 0;
   const n = len(s);
-  for (let i: i64 = 0; i < n; i++) v = v * 16 + (HEX.indexOf(s.charAt(i).toUpperCase()) as i64);
+  for (let i: i64 = 0; i < n; i++)
+    v = v * 16 + (HEX.indexOf(s.charAt(i).toUpperCase()) as i64);
   return v;
 }
 

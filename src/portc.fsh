@@ -12,13 +12,24 @@ import { comparison, outcomeOf } from "./compare.fsh";
 // and each pointer parameter gets a suggestion of the safe Fish type it could become.
 
 // The Fish source, each function left out with why, and the pointer suggestions.
-export type CPort = { source: string; skipped: string[]; suggestions: string[] };
+export type CPort = {
+  source: string;
+  skipped: string[];
+  suggestions: string[];
+};
 
 // Where a value lives: a Fish local (`path`) or the memory a pointer expression points at (`ptr`).
 type Place = { path?: string; ptr?: string; type: string };
 
 // What a pointer parameter's uses say about it.
-type Uses = { indexed: boolean; nullable: boolean; written: boolean; freed: boolean; kept: boolean; passed: string[] };
+type Uses = {
+  indexed: boolean;
+  nullable: boolean;
+  written: boolean;
+  freed: boolean;
+  kept: boolean;
+  passed: string[];
+};
 
 const UNSIGNED = new Set<string>(["u8", "u16", "u32", "u64", "u128", "usize"]);
 const COMPARISONS = new Set<string>(["<", ">", "<=", ">=", "==", "!="]);
@@ -74,12 +85,19 @@ class Translator {
 
   // A C type as clang spells it, with its typedef names expanded, qualifiers dropped.
   expand(this: Ref<this>, written: string): string {
-    let t = written.replace(/\b(__restrict|restrict|volatile|const)\b/g, "").replace(/\s+/g, " ").replace(/ \*/g, "*").replace(/\*/g, " *").trim();
+    let t = written
+      .replace(/\b(__restrict|restrict|volatile|const)\b/g, "")
+      .replace(/\s+/g, " ")
+      .replace(/ \*/g, "*")
+      .replace(/\*/g, " *")
+      .trim();
     for (let hops = 0; hops < 32; hops++) {
       if (t.endsWith("*")) return `${this.expand(t.slice(0, -1).trim())} *`;
       const array = /^(.*?)\s*\[(\d+)\]$/.exec(t);
       if (array !== null) return `${this.expand(array[1]!)} [${array[2]!}]`;
-      const named = /^[A-Za-z_][A-Za-z0-9_]*$/.test(t) ? this.typedefs.get(t) : undefined;
+      const named = /^[A-Za-z_][A-Za-z0-9_]*$/.test(t)
+        ? this.typedefs.get(t)
+        : undefined;
       if (named === undefined) break;
       t = named.replace(/\bconst\b/g, "").trim();
     }
@@ -89,16 +107,22 @@ class Translator {
   // A C type as a Fish type, or why it can't be one yet prefixed with `!`.
   fish(this: Mut<this>, written: string): string {
     const t = this.expand(written);
-    if (t.includes("(")) return /\(\s*\*\)/.test(t) ? "!a function pointer, which isn't ported yet" : `!the type '${written}', which isn't ported yet`;
+    if (t.includes("("))
+      return /\(\s*\*\)/.test(t)
+        ? "!a function pointer, which isn't ported yet"
+        : `!the type '${written}', which isn't ported yet`;
     const array = /^(.*) \[(\d+)\]$/.exec(t);
     if (array !== null) {
       const element = this.fish(array[1]!);
-      return element.startsWith("!") ? element : `FixedArray<${element}, ${array[2]!}>`;
+      return element.startsWith("!")
+        ? element
+        : `FixedArray<${element}, ${array[2]!}>`;
     }
     if (t.endsWith(" *")) {
       const pointee = t.slice(0, -2);
       if (pointee === "void") return "MutPtr<u8>";
-      if (pointee.startsWith("struct ")) return `MutPtr<${this.named(pointee)}>`;
+      if (pointee.startsWith("struct "))
+        return `MutPtr<${this.named(pointee)}>`;
       const to = this.fish(pointee);
       return to.startsWith("!") ? to : `MutPtr<${to}>`;
     }
@@ -107,7 +131,8 @@ class Translator {
     if (t === "char") return this.charSigned ? "i8" : "u8";
     if (t === "void") return "void";
     if (t.startsWith("enum ")) return "i32";
-    if (t.startsWith("struct ")) return `!the struct value '${t}', which isn't ported yet; pass it by pointer`;
+    if (t.startsWith("struct "))
+      return `!the struct value '${t}', which isn't ported yet; pass it by pointer`;
     if (t.startsWith("union ")) return "!a C union, which isn't ported yet";
     return `!the type '${written}', which isn't ported yet`;
   }
@@ -128,22 +153,43 @@ class Translator {
       const [size, align] = this.layout(array[1]!);
       return [size * (Number.parseInt(array[2]!) ?? 0), align];
     }
-    if (t === "char" || t === "signed char" || t === "unsigned char" || t === "_Bool" || t === "bool") return [1, 1];
+    if (
+      t === "char" ||
+      t === "signed char" ||
+      t === "unsigned char" ||
+      t === "_Bool" ||
+      t === "bool"
+    )
+      return [1, 1];
     if (t === "short" || t === "unsigned short") return [2, 2];
-    if (t === "int" || t === "unsigned int" || t === "float" || t.startsWith("enum ")) return [4, 4];
-    if (t === "long" || t === "unsigned long" || t === "long long" || t === "unsigned long long" || t === "double") return [8, 8];
+    if (
+      t === "int" ||
+      t === "unsigned int" ||
+      t === "float" ||
+      t.startsWith("enum ")
+    )
+      return [4, 4];
+    if (
+      t === "long" ||
+      t === "unsigned long" ||
+      t === "long long" ||
+      t === "unsigned long long" ||
+      t === "double"
+    )
+      return [8, 8];
     if (t === "__int128" || t === "unsigned __int128") return [16, 16];
     const s = this.structs.get(t);
     if (s === undefined) return [0, 0];
     let size: i64 = 0;
     let align: i64 = 1;
-    if (s.inner !== undefined) for (const f of s.inner!) {
-      if (f.kind !== "FieldDecl") continue;
-      const [fs, fa] = this.layout(typeText(f));
-      if (fa === 0 || f.isBitfield === true) return [0, 0];
-      size = roundUp(size, fa) + fs;
-      if (fa > align) align = fa;
-    }
+    if (s.inner !== undefined)
+      for (const f of s.inner!) {
+        if (f.kind !== "FieldDecl") continue;
+        const [fs, fa] = this.layout(typeText(f));
+        if (fa === 0 || f.isBitfield === true) return [0, 0];
+        size = roundUp(size, fa) + fs;
+        if (fa > align) align = fa;
+      }
     return [roundUp(size, align), align];
   }
 
@@ -152,14 +198,15 @@ class Translator {
     const s = this.structs.get(this.expand(c));
     if (s === undefined) return undefined;
     let at: i64 = 0;
-    if (s.inner !== undefined) for (const f of s.inner!) {
-      if (f.kind !== "FieldDecl") continue;
-      const [fs, fa] = this.layout(typeText(f));
-      if (fa === 0 || f.isBitfield === true) return undefined;
-      at = roundUp(at, fa);
-      if (f.name === name) return [at, typeText(f)];
-      at += fs;
-    }
+    if (s.inner !== undefined)
+      for (const f of s.inner!) {
+        if (f.kind !== "FieldDecl") continue;
+        const [fs, fa] = this.layout(typeText(f));
+        if (fa === 0 || f.isBitfield === true) return undefined;
+        at = roundUp(at, fa);
+        if (f.name === name) return [at, typeText(f)];
+        at += fs;
+      }
     return undefined;
   }
 
@@ -180,10 +227,15 @@ class Translator {
   value(this: Mut<this>, n: Ref<CNode>): string {
     const kind = n.kind;
     if (kind === "ParenExpr") return `(${this.value(child(n, 0))})`;
-    if (kind === "IntegerLiteral" || kind === "FloatingLiteral" || kind === "CharacterLiteral") {
+    if (
+      kind === "IntegerLiteral" ||
+      kind === "FloatingLiteral" ||
+      kind === "CharacterLiteral"
+    ) {
       const v = n.value;
       const text = typeof v === "string" ? v : `${v ?? 0}`;
-      if (kind === "FloatingLiteral" && !/[.eEn]/.test(text)) return `${text}.0`;
+      if (kind === "FloatingLiteral" && !/[.eEn]/.test(text))
+        return `${text}.0`;
       return text;
     }
     if (kind === "ConstantExpr") return this.value(child(n, 0));
@@ -191,11 +243,20 @@ class Translator {
       const p = this.place(n);
       return this.read(p);
     }
-    if (kind === "ImplicitCastExpr" || kind === "CStyleCastExpr") return this.cast(n);
+    if (kind === "ImplicitCastExpr" || kind === "CStyleCastExpr")
+      return this.cast(n);
     if (kind === "UnaryExprOrTypeTraitExpr") {
-      const of = n.argType !== undefined ? n.argType.qualType : count(n) > 0 ? typeText(child(n, 0)) : "";
+      const of =
+        n.argType !== undefined
+          ? n.argType.qualType
+          : count(n) > 0
+            ? typeText(child(n, 0))
+            : "";
       const [size, align] = this.layout(of);
-      if (align === 0) return this.refuse(`it takes the size of '${of}', which has no layout here`);
+      if (align === 0)
+        return this.refuse(
+          `it takes the size of '${of}', which has no layout here`,
+        );
       return `${n.name === "sizeof" ? size : align}`;
     }
     if (kind === "UnaryOperator") return this.unary(n);
@@ -224,7 +285,10 @@ class Translator {
   // Refuses when what was translated since `before` needs statements of its own, which can't run
   // first where C may not run it at all: an arm of `?:`, `&&` or `||`.
   settled(this: Mut<this>, before: usize): void {
-    if (this.pre.length !== before) this.refuse("it assigns inside '?:', '&&' or '||', which isn't ported yet");
+    if (this.pre.length !== before)
+      this.refuse(
+        "it assigns inside '?:', '&&' or '||', which isn't ported yet",
+      );
   }
 
   // An expression as a Fish boolean, as C tests it for not being zero.
@@ -238,8 +302,10 @@ class Translator {
       this.settled(before);
       return `(${a} ${n.opcode!} ${b})`;
     }
-    if (kind === "BinaryOperator" && COMPARISONS.has(n.opcode ?? "")) return this.comparison(n);
-    if (kind === "UnaryOperator" && n.opcode === "!") return `!${this.condition(child(n, 0))}`;
+    if (kind === "BinaryOperator" && COMPARISONS.has(n.opcode ?? ""))
+      return this.comparison(n);
+    if (kind === "UnaryOperator" && n.opcode === "!")
+      return `!${this.condition(child(n, 0))}`;
     const v = this.value(n);
     const t = this.typeOfNode(n);
     if (t === "boolean") return v;
@@ -252,8 +318,10 @@ class Translator {
     const pointers = this.typeOfNode(a).startsWith("MutPtr<");
     let l = this.value(a);
     let r = this.value(child(n, 1));
-    const op = n.opcode === "==" ? "===" : n.opcode === "!=" ? "!==" : n.opcode!;
-    if (pointers && op !== "===" && op !== "!==") return `((${l}) as usize ${op} (${r}) as usize)`;
+    const op =
+      n.opcode === "==" ? "===" : n.opcode === "!=" ? "!==" : n.opcode!;
+    if (pointers && op !== "===" && op !== "!==")
+      return `((${l}) as usize ${op} (${r}) as usize)`;
     return `(${l} ${op} ${r})`;
   }
 
@@ -293,7 +361,9 @@ class Translator {
         return `(${v} as ${to})`;
       }
       default:
-        return this.refuse(`it uses a C '${n.castKind ?? ""}' conversion, which isn't ported yet`);
+        return this.refuse(
+          `it uses a C '${n.castKind ?? ""}' conversion, which isn't ported yet`,
+        );
     }
   }
 
@@ -302,7 +372,7 @@ class Translator {
   decay(this: Mut<this>, n: Ref<CNode>, to: string): string {
     if (n.kind === "StringLiteral") {
       const v = n.value;
-      return `(cString(${typeof v === "string" ? v : "\"\""}) as ${to})`;
+      return `(cString(${typeof v === "string" ? v : '""'}) as ${to})`;
     }
     const p = this.place(n);
     if (p.path !== undefined) return `mutPtrOf(${p.path!}[0])`;
@@ -313,19 +383,24 @@ class Translator {
   place(this: Mut<this>, n: Ref<CNode>): Place {
     const kind = n.kind;
     const c = this.expand(typeText(n));
-    const type = c.startsWith("struct ") && !c.endsWith("*") ? this.named(c) : this.typeOfNode(n);
+    const type =
+      c.startsWith("struct ") && !c.endsWith("*")
+        ? this.named(c)
+        : this.typeOfNode(n);
     if (kind === "ParenExpr") return this.place(child(n, 0));
     if (kind === "DeclRefExpr") {
       const name = n.referencedDecl?.name ?? "";
       const declared = n.referencedDecl?.kind ?? "";
-      if (declared === "EnumConstantDecl" || declared === "FunctionDecl") return { path: safe(name), type };
+      if (declared === "EnumConstantDecl" || declared === "FunctionDecl")
+        return { path: safe(name), type };
       if (!this.locals.has(name)) {
         this.refuse(`it reads the global '${name}', which isn't ported yet`);
         return { path: "0", type };
       }
       return { path: safe(name), type };
     }
-    if (kind === "UnaryOperator" && n.opcode === "*") return { ptr: this.value(child(n, 0)), type };
+    if (kind === "UnaryOperator" && n.opcode === "*")
+      return { ptr: this.value(child(n, 0)), type };
     if (kind === "ArraySubscriptExpr") {
       const a = child(n, 0);
       const pointerFirst = this.typeOfNode(a).startsWith("MutPtr<");
@@ -344,18 +419,25 @@ class Translator {
       } else {
         const p = this.place(base);
         if (p.ptr === undefined) {
-          this.refuse(`it reads a field of the struct value '${owner}', which isn't ported yet; pass it by pointer`);
+          this.refuse(
+            `it reads a field of the struct value '${owner}', which isn't ported yet; pass it by pointer`,
+          );
           return { path: "0", type };
         }
         address = p.ptr!;
       }
       const found = this.field(owner, name);
       if (found === undefined) {
-        this.refuse(`it reaches the field '${name}' of '${owner}', whose layout isn't known here`);
+        this.refuse(
+          `it reaches the field '${name}' of '${owner}', whose layout isn't known here`,
+        );
         return { path: "0", type };
       }
       const [offset, _ft] = found!;
-      return { ptr: `(((${address}) as usize + ${offset}) as ${pointerTo(type)})`, type };
+      return {
+        ptr: `(((${address}) as usize + ${offset}) as ${pointerTo(type)})`,
+        type,
+      };
     }
     this.refuse(`it assigns to a C '${kind}', which isn't ported yet`);
     return { path: "0", type };
@@ -363,7 +445,15 @@ class Translator {
 
   read(this: Mut<this>, p: Ref<Place>): string {
     if (p.ptr !== undefined) {
-      if (p.type.startsWith("FixedArray<") || /^[A-Za-z_]/.test(p.type) && !SCALAR_TYPES.has(p.type) && !p.type.startsWith("MutPtr<")) return this.refuse("it reads a struct or array whole through a pointer, which isn't ported yet");
+      if (
+        p.type.startsWith("FixedArray<") ||
+        (/^[A-Za-z_]/.test(p.type) &&
+          !SCALAR_TYPES.has(p.type) &&
+          !p.type.startsWith("MutPtr<"))
+      )
+        return this.refuse(
+          "it reads a struct or array whole through a pointer, which isn't ported yet",
+        );
       return `${p.ptr!}.read()`;
     }
     return p.path ?? "0";
@@ -375,7 +465,13 @@ class Translator {
   }
 
   // `op` applied in C's way to two values of the Fish type `t`.
-  arithmetic(this: Ref<this>, op: string, a: string, b: string, t: string): string {
+  arithmetic(
+    this: Ref<this>,
+    op: string,
+    a: string,
+    b: string,
+    t: string,
+  ): string {
     if (UNSIGNED.has(t)) {
       if (op === "+") return `${a}.wrappingAdd(${b})`;
       if (op === "-") return `${a}.wrappingSub(${b})`;
@@ -391,7 +487,8 @@ class Translator {
     if (op === "&") {
       const p = this.place(inner);
       if (p.ptr !== undefined) return p.ptr!;
-      if (inner.kind === "DeclRefExpr") this.copied.add(inner.referencedDecl?.name ?? "");
+      if (inner.kind === "DeclRefExpr")
+        this.copied.add(inner.referencedDecl?.name ?? "");
       return `mutPtrOf(${p.path ?? "0"})`;
     }
     if (op === "*") {
@@ -418,7 +515,9 @@ class Translator {
     if (op === "-") return UNSIGNED.has(t) ? `${v}.wrappingNeg()` : `-${v}`;
     if (op === "~") return `~${v}`;
     if (op === "+") return v;
-    return this.refuse(`it uses the C operator '${op}', which isn't ported yet`);
+    return this.refuse(
+      `it uses the C operator '${op}', which isn't ported yet`,
+    );
   }
 
   // `v` moved one step by `++` or `--`.
@@ -429,7 +528,8 @@ class Translator {
 
   binary(this: Mut<this>, n: Ref<CNode>): string {
     const op = n.opcode ?? "";
-    if (COMPARISONS.has(op) || op === "&&" || op === "||") return `(${this.condition(n)} ? 1 : 0)`;
+    if (COMPARISONS.has(op) || op === "&&" || op === "||")
+      return `(${this.condition(n)} ? 1 : 0)`;
     if (op === "=") {
       const t = this.temp();
       const v = this.value(child(n, 1));
@@ -450,7 +550,9 @@ class Translator {
     const tb = this.typeOfNode(b);
     const t = this.typeOfNode(n);
     if (ta.startsWith("MutPtr<") && tb.startsWith("MutPtr<")) {
-      const [size, _align] = this.layout(this.expand(typeText(a)).replace(/ \*$/, ""));
+      const [size, _align] = this.layout(
+        this.expand(typeText(a)).replace(/ \*$/, ""),
+      );
       const l = this.value(a);
       const r = this.value(b);
       return `((((${l}) as usize as i64) - ((${r}) as usize as i64)) / ${size === 0 ? 1 : size})`;
@@ -480,21 +582,39 @@ class Translator {
     const rhs = this.value(child(n, 1));
     if (p.type.startsWith("MutPtr<")) {
       const was = this.read(p);
-      return this.write(p, `${was}.offset(${op === "-" ? "-" : ""}(${rhs} as i64))`);
+      return this.write(
+        p,
+        `${was}.offset(${op === "-" ? "-" : ""}(${rhs} as i64))`,
+      );
     }
-    const computed = n.computeLHSType !== undefined ? this.fish(n.computeLHSType.qualType) : p.type;
-    const widened = computed === p.type ? this.read(p) : `(${this.read(p)} as ${computed})`;
+    const computed =
+      n.computeLHSType !== undefined
+        ? this.fish(n.computeLHSType.qualType)
+        : p.type;
+    const widened =
+      computed === p.type ? this.read(p) : `(${this.read(p)} as ${computed})`;
     const changed = this.arithmetic(op, widened, rhs, computed);
-    return this.write(p, computed === p.type ? changed : `(${changed} as ${p.type})`);
+    return this.write(
+      p,
+      computed === p.type ? changed : `(${changed} as ${p.type})`,
+    );
   }
 
   call(this: Mut<this>, n: Ref<CNode>): string {
     const callee = strip(child(n, 0));
-    if (callee.kind !== "DeclRefExpr" || callee.referencedDecl?.kind !== "FunctionDecl") return this.refuse("it calls through a function pointer, which isn't ported yet");
+    if (
+      callee.kind !== "DeclRefExpr" ||
+      callee.referencedDecl?.kind !== "FunctionDecl"
+    )
+      return this.refuse(
+        "it calls through a function pointer, which isn't ported yet",
+      );
     const name = callee.referencedDecl!.name ?? "";
-    if (!this.defined.has(name) && !this.called.includes(name)) this.called.push(name);
+    if (!this.defined.has(name) && !this.called.includes(name))
+      this.called.push(name);
     let args: string[] = [];
-    for (let i: usize = 1; i < count(n); i++) args.push(this.value(child(n, i)));
+    for (let i: usize = 1; i < count(n); i++)
+      args.push(this.value(child(n, i)));
     return `${safe(name)}(${args.join(", ")})`;
   }
 
@@ -537,7 +657,8 @@ class Translator {
       }
       return "";
     }
-    if (kind === "ReturnStmt") return count(n) === 0 ? "return;" : `return ${this.value(child(n, 0))};`;
+    if (kind === "ReturnStmt")
+      return count(n) === 0 ? "return;" : `return ${this.value(child(n, 0))};`;
     if (kind === "BreakStmt") return "break;";
     if (kind === "ContinueStmt") return "continue;";
     if (kind === "IfStmt") {
@@ -571,7 +692,10 @@ class Translator {
       this.lines.pop();
       if (this.pre.length === 0) return `} while (${c});`;
       // The condition's own statements run at the end of each pass, which a `continue` would skip.
-      if (continues(child(n, 0))) this.refuse("it assigns inside the condition of a 'do...while' that continues, which isn't ported yet");
+      if (continues(child(n, 0)))
+        this.refuse(
+          "it assigns inside the condition of a 'do...while' that continues, which isn't ported yet",
+        );
       this.lines[at] = "while (true) {";
       this.flush();
       this.lines.push(`if (!(${c})) break;`);
@@ -579,8 +703,12 @@ class Translator {
     }
     if (kind === "ForStmt") return this.loop(n);
     if (kind === "SwitchStmt") return this.switchOf(n);
-    if (kind === "CaseStmt" || kind === "DefaultStmt") return this.refuse("it has a 'case' outside a switch's own block, which isn't ported yet");
-    if (kind === "LabelStmt" || kind === "GotoStmt") return this.refuse("it uses 'goto', which isn't ported yet");
+    if (kind === "CaseStmt" || kind === "DefaultStmt")
+      return this.refuse(
+        "it has a 'case' outside a switch's own block, which isn't ported yet",
+      );
+    if (kind === "LabelStmt" || kind === "GotoStmt")
+      return this.refuse("it uses 'goto', which isn't ported yet");
     return this.effect(n);
   }
 
@@ -594,7 +722,8 @@ class Translator {
   effect(this: Mut<this>, n: Ref<CNode>): string {
     const kind = n.kind;
     if (kind === "ParenExpr") return this.effect(child(n, 0));
-    if (kind === "CStyleCastExpr" && n.castKind === "ToVoid") return this.effect(child(n, 0));
+    if (kind === "CStyleCastExpr" && n.castKind === "ToVoid")
+      return this.effect(child(n, 0));
     if (kind === "BinaryOperator" && n.opcode === "=") {
       const v = this.value(child(n, 1));
       const p = this.place(child(n, 0));
@@ -622,9 +751,15 @@ class Translator {
   }
 
   declaration(this: Mut<this>, d: Ref<CNode>): string {
-    if (d.kind !== "VarDecl") return this.refuse(`it declares a C '${d.kind}' inside a function, which isn't ported yet`);
+    if (d.kind !== "VarDecl")
+      return this.refuse(
+        `it declares a C '${d.kind}' inside a function, which isn't ported yet`,
+      );
     const name = d.name ?? "";
-    if (d.storageClass === "static") return this.refuse(`it has the static local '${name}', which isn't ported yet`);
+    if (d.storageClass === "static")
+      return this.refuse(
+        `it has the static local '${name}', which isn't ported yet`,
+      );
     const t = this.fish(typeText(d));
     if (t.startsWith("!")) return this.refuse(t.slice(1));
     this.locals.set(name, t);
@@ -633,9 +768,13 @@ class Translator {
       const i = child(d, 0);
       if (i.kind === "InitListExpr") {
         const fixed = /^FixedArray<(.*), (\d+)>$/.exec(t);
-        if (fixed === null) return this.refuse("it initializes a struct with braces, which isn't ported yet");
+        if (fixed === null)
+          return this.refuse(
+            "it initializes a struct with braces, which isn't ported yet",
+          );
         let items: string[] = [];
-        if (i.inner !== undefined) for (const x of i.inner!) items.push(this.value(x));
+        if (i.inner !== undefined)
+          for (const x of i.inner!) items.push(this.value(x));
         const length = Number.parseInt(fixed[2]!) ?? 0;
         while ((items.length as i64) < length) items.push(zero(fixed[1]!));
         init = `[${items.join(", ")}]`;
@@ -651,7 +790,9 @@ class Translator {
     let head = "";
     if (start.kind === "DeclStmt") {
       let parts: string[] = [];
-      if (start.inner !== undefined) for (const d of start.inner!) parts.push(this.declaration(d).slice("let ".length as i64, -1));
+      if (start.inner !== undefined)
+        for (const d of start.inner!)
+          parts.push(this.declaration(d).slice("let ".length as i64, -1));
       head = `let ${parts.join(", ")}`;
       this.flush();
     } else if (start.kind !== "Null") {
@@ -671,8 +812,12 @@ class Translator {
     let s = "";
     if (step.kind !== "Null") {
       let parts: string[] = [];
-      for (const e of commaParts(step)) parts.push(this.effect(e).replace(/;$/, ""));
-      if (this.pre.length !== 0) this.refuse("its 'for' step needs statements of its own, which isn't ported yet");
+      for (const e of commaParts(step))
+        parts.push(this.effect(e).replace(/;$/, ""));
+      if (this.pre.length !== 0)
+        this.refuse(
+          "its 'for' step needs statements of its own, which isn't ported yet",
+        );
       this.pre = [];
       s = parts.join(", ");
     }
@@ -721,25 +866,30 @@ class Translator {
     this.refused = undefined;
     this.pre = [];
     if (name === "main") {
-      this.skipped.push("main: a program's 'main' stays C; port the library and link its tests to it with --compare");
+      this.skipped.push(
+        "main: a program's 'main' stays C; port the library and link its tests to it with --compare",
+      );
       return;
     }
     if (f.variadic === true) {
-      this.skipped.push(`${name}: it takes variadic arguments, which aren't ported yet`);
+      this.skipped.push(
+        `${name}: it takes variadic arguments, which aren't ported yet`,
+      );
       return;
     }
     const shape = typeText(f);
     const returns = this.fish(shape.slice(0, shape.indexOf("(")).trim());
     let params: [string, string][] = [];
     let body: Ref<CNode> | undefined = undefined;
-    if (f.inner !== undefined) for (const p of f.inner!) {
-      if (p.kind === "ParmVarDecl") {
-        const t = this.fish(typeText(p));
-        if (t.startsWith("!")) this.refuse(t.slice(1));
-        params.push([p.name ?? `a${params.length}`, t]);
-        this.locals.set(p.name ?? "", t);
-      } else if (p.kind === "CompoundStmt") body = p;
-    }
+    if (f.inner !== undefined)
+      for (const p of f.inner!) {
+        if (p.kind === "ParmVarDecl") {
+          const t = this.fish(typeText(p));
+          if (t.startsWith("!")) this.refuse(t.slice(1));
+          params.push([p.name ?? `a${params.length}`, t]);
+          this.locals.set(p.name ?? "", t);
+        } else if (p.kind === "CompoundStmt") body = p;
+      }
     if (returns.startsWith("!")) this.refuse(returns.slice(1));
     // Parameters the body assigns to or points at become locals of their own.
     assignedIn(body!, this.copied);
@@ -752,10 +902,16 @@ class Translator {
       return;
     }
     const exported = f.storageClass === "static" ? "" : "export ";
-    const signature = params.map(([p, t]) => `${this.copied.has(p) ? `${safe(p)}0` : safe(p)}: ${t}`).join(", ");
-    this.lines.push(`${exported}function ${safe(name)}(${signature}): ${returns} {`);
+    const signature = params
+      .map(([p, t]) => `${this.copied.has(p) ? `${safe(p)}0` : safe(p)}: ${t}`)
+      .join(", ");
+    this.lines.push(
+      `${exported}function ${safe(name)}(${signature}): ${returns} {`,
+    );
     this.lines.push("unsafe {");
-    for (const [p, t] of params) if (this.copied.has(p)) this.lines.push(`let ${safe(p)}: ${t} = ${safe(p)}0;`);
+    for (const [p, t] of params)
+      if (this.copied.has(p))
+        this.lines.push(`let ${safe(p)}: ${t} = ${safe(p)}0;`);
     // The body's own braces are dropped: the `unsafe` block holds it.
     for (const line of made.slice(1, -1)) this.lines.push(line);
     this.lines.push("}");
@@ -771,22 +927,38 @@ class Translator {
     const shape = typeText(f);
     const returns = this.fish(shape.slice(0, shape.indexOf("(")).trim());
     let params: string[] = [];
-    if (f.inner !== undefined) for (const p of f.inner!) {
-      if (p.kind !== "ParmVarDecl") continue;
-      params.push(`${safe(p.name ?? `a${params.length}`)}: ${this.fish(typeText(p))}`);
-    }
+    if (f.inner !== undefined)
+      for (const p of f.inner!) {
+        if (p.kind !== "ParmVarDecl") continue;
+        params.push(
+          `${safe(p.name ?? `a${params.length}`)}: ${this.fish(typeText(p))}`,
+        );
+      }
     if (f.variadic === true) params.push("...args: CVarArgs");
     const line = `declare function ${safe(name)}(${params.join(", ")}): ${returns};`;
     return line.includes("!") ? undefined : line;
   }
 
   // What a function's pointer parameters could become in safe Fish, from how its body uses them.
-  suggest(this: Mut<this>, f: Ref<CNode>, params: Ref<[string, string][]>): void {
+  suggest(
+    this: Mut<this>,
+    f: Ref<CNode>,
+    params: Ref<[string, string][]>,
+  ): void {
     const name = f.name ?? "";
     for (const [p, t] of params) {
       if (!t.startsWith("MutPtr<")) continue;
-      let uses: Uses = { indexed: false, nullable: false, written: false, freed: false, kept: false, passed: [] };
-      if (f.inner !== undefined) for (const s of f.inner!) if (s.kind === "CompoundStmt") usesOf(s, p, uses);
+      let uses: Uses = {
+        indexed: false,
+        nullable: false,
+        written: false,
+        freed: false,
+        kept: false,
+        passed: [],
+      };
+      if (f.inner !== undefined)
+        for (const s of f.inner!)
+          if (s.kind === "CompoundStmt") usesOf(s, p, uses);
       const pointee = t.slice("MutPtr<".length as i64, -1);
       let why: string[] = [];
       let made = "";
@@ -796,7 +968,9 @@ class Translator {
         why.push(uses.freed ? "frees it" : "keeps it past the call");
       } else {
         const borrow = uses.written ? "Mut" : "Ref";
-        made = uses.indexed ? `${borrow}<${pointee}[]>` : `${borrow}<${pointee}>`;
+        made = uses.indexed
+          ? `${borrow}<${pointee}[]>`
+          : `${borrow}<${pointee}>`;
         why.push(uses.indexed ? "indexes it" : "reaches one value through it");
         why.push(uses.written ? "writes through it" : "only reads through it");
       }
@@ -805,16 +979,39 @@ class Translator {
         why.push("tests it for NULL");
       }
       made = owned ? `an owned '${made}'` : `'${made}'`;
-      if (uses.passed.length > 0) why.push(`passes it to ${uses.passed.map((c) => `'${c}'`).join(", ")}`);
+      if (uses.passed.length > 0)
+        why.push(`passes it to ${uses.passed.map((c) => `'${c}'`).join(", ")}`);
       const last = why.pop()!;
-      this.suggestions.push(`${name}(${p}): ${made}, since it ${why.length > 0 ? `${why.join(", ")} and ` : ""}${last}`);
+      this.suggestions.push(
+        `${name}(${p}): ${made}, since it ${why.length > 0 ? `${why.join(", ")} and ` : ""}${last}`,
+      );
     }
-    const returns = this.fish(typeText(f).slice(0, typeText(f).indexOf("(")).trim());
-    if (returns.startsWith("MutPtr<") && allocates(f)) this.suggestions.push(`${name}(): returns an owned '${returns.slice("MutPtr<".length as i64, -1)}', since what it returns came from an allocator`);
+    const returns = this.fish(
+      typeText(f).slice(0, typeText(f).indexOf("(")).trim(),
+    );
+    if (returns.startsWith("MutPtr<") && allocates(f))
+      this.suggestions.push(
+        `${name}(): returns an owned '${returns.slice("MutPtr<".length as i64, -1)}', since what it returns came from an allocator`,
+      );
   }
 }
 
-const SCALAR_TYPES = new Set<string>(["i8", "i16", "i32", "i64", "i128", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64", "boolean"]);
+const SCALAR_TYPES = new Set<string>([
+  "i8",
+  "i16",
+  "i32",
+  "i64",
+  "i128",
+  "u8",
+  "u16",
+  "u32",
+  "u64",
+  "u128",
+  "usize",
+  "f32",
+  "f64",
+  "boolean",
+]);
 
 function roundUp(n: i64, to: i64): i64 {
   return ((n + to - 1) / to) * to;
@@ -844,47 +1041,66 @@ function pointerTo(t: string): string {
 // The zero C leaves an uninitialized local as, which Fish needs a value for.
 function zero(t: string): string {
   if (t === "boolean") return "false";
-  if (t.startsWith("MutPtr<")) return `nullPtr<${t.slice("MutPtr<".length as i64, -1)}>()`;
+  if (t.startsWith("MutPtr<"))
+    return `nullPtr<${t.slice("MutPtr<".length as i64, -1)}>()`;
   const fixed = /^FixedArray<(.*), (\d+)>$/.exec(t);
-  if (fixed !== null) return `FixedArray.filled<${fixed[1]!}, ${fixed[2]!}>(${zero(fixed[1]!)})`;
+  if (fixed !== null)
+    return `FixedArray.filled<${fixed[1]!}, ${fixed[2]!}>(${zero(fixed[1]!)})`;
   return "0";
 }
 
 // An expression without the conversions and parentheses around it.
 function strip(n: Ref<CNode>): Ref<CNode> {
-  if ((n.kind === "ImplicitCastExpr" || n.kind === "ParenExpr" || n.kind === "CStyleCastExpr") && count(n) > 0) return strip(child(n, 0));
+  if (
+    (n.kind === "ImplicitCastExpr" ||
+      n.kind === "ParenExpr" ||
+      n.kind === "CStyleCastExpr") &&
+    count(n) > 0
+  )
+    return strip(child(n, 0));
   return n;
 }
 
 // Whether a loop body has a `continue` of its own, outside any loop inside it.
 function continues(n: Ref<CNode>): boolean {
   if (n.kind === "ContinueStmt") return true;
-  if (n.kind === "ForStmt" || n.kind === "WhileStmt" || n.kind === "DoStmt") return false;
-  if (n.inner !== undefined) for (const c of n.inner!) if (continues(c)) return true;
+  if (n.kind === "ForStmt" || n.kind === "WhileStmt" || n.kind === "DoStmt")
+    return false;
+  if (n.inner !== undefined)
+    for (const c of n.inner!) if (continues(c)) return true;
   return false;
 }
 
 // Whether evaluating an lvalue twice does what evaluating it once does: no calls, assignments or steps.
 function pure(n: Ref<CNode>): boolean {
-  if (n.kind === "CallExpr" || n.kind === "CompoundAssignOperator") return false;
+  if (n.kind === "CallExpr" || n.kind === "CompoundAssignOperator")
+    return false;
   if (n.kind === "BinaryOperator" && n.opcode === "=") return false;
-  if (n.kind === "UnaryOperator" && (n.opcode === "++" || n.opcode === "--")) return false;
-  if (n.inner !== undefined) for (const c of n.inner!) if (!pure(c)) return false;
+  if (n.kind === "UnaryOperator" && (n.opcode === "++" || n.opcode === "--"))
+    return false;
+  if (n.inner !== undefined)
+    for (const c of n.inner!) if (!pure(c)) return false;
   return true;
 }
 
 // The expressions a comma operator joins, in order.
 function commaParts(n: Ref<CNode>): CNode[] {
-  if (n.kind === "BinaryOperator" && n.opcode === ",") return [...commaParts(child(n, 0)), ...commaParts(child(n, 1))];
+  if (n.kind === "BinaryOperator" && n.opcode === ",")
+    return [...commaParts(child(n, 0)), ...commaParts(child(n, 1))];
   return [{ ...n }];
 }
 
 // The names a body assigns to, steps or takes the address of.
 function assignedIn(n: Ref<CNode>, out: Mut<Set<string>>): void {
-  const target = n.kind === "BinaryOperator" && n.opcode === "=" || n.kind === "CompoundAssignOperator" || n.kind === "UnaryOperator" && (n.opcode === "++" || n.opcode === "--" || n.opcode === "&");
+  const target =
+    (n.kind === "BinaryOperator" && n.opcode === "=") ||
+    n.kind === "CompoundAssignOperator" ||
+    (n.kind === "UnaryOperator" &&
+      (n.opcode === "++" || n.opcode === "--" || n.opcode === "&"));
   if (target && count(n) > 0) {
     const t = strip(child(n, 0));
-    if (t.kind === "DeclRefExpr" && t.referencedDecl?.kind === "ParmVarDecl") out.add(t.referencedDecl!.name ?? "");
+    if (t.kind === "DeclRefExpr" && t.referencedDecl?.kind === "ParmVarDecl")
+      out.add(t.referencedDecl!.name ?? "");
   }
   if (n.inner !== undefined) for (const c of n.inner!) assignedIn(c, out);
 }
@@ -892,9 +1108,12 @@ function assignedIn(n: Ref<CNode>, out: Mut<Set<string>>): void {
 // The parameter or variable an lvalue is reached through, when a pointer leads to it.
 function rootOf(n: Ref<CNode>, p: string): boolean {
   const s = strip(n);
-  if (s.kind === "MemberExpr") return s.isArrow === true ? names(child(s, 0), p) : rootOf(child(s, 0), p);
-  if (s.kind === "UnaryOperator" && s.opcode === "*") return names(child(s, 0), p);
-  if (s.kind === "ArraySubscriptExpr") return names(child(s, 0), p) || names(child(s, 1), p);
+  if (s.kind === "MemberExpr")
+    return s.isArrow === true ? names(child(s, 0), p) : rootOf(child(s, 0), p);
+  if (s.kind === "UnaryOperator" && s.opcode === "*")
+    return names(child(s, 0), p);
+  if (s.kind === "ArraySubscriptExpr")
+    return names(child(s, 0), p) || names(child(s, 1), p);
   return false;
 }
 
@@ -909,22 +1128,59 @@ function names(n: Ref<CNode>, p: string): boolean {
 
 function usesOf(n: Ref<CNode>, p: string, uses: Mut<Uses>): void {
   const kind = n.kind;
-  if (kind === "ArraySubscriptExpr" && (names(child(n, 0), p) || names(child(n, 1), p))) uses.indexed = true;
-  if (kind === "BinaryOperator" && (n.opcode === "+" || n.opcode === "-") && (names(child(n, 0), p) || names(child(n, 1), p))) uses.indexed = true;
-  if (kind === "UnaryOperator" && (n.opcode === "++" || n.opcode === "--") && names(child(n, 0), p)) uses.indexed = true;
+  if (
+    kind === "ArraySubscriptExpr" &&
+    (names(child(n, 0), p) || names(child(n, 1), p))
+  )
+    uses.indexed = true;
+  if (
+    kind === "BinaryOperator" &&
+    (n.opcode === "+" || n.opcode === "-") &&
+    (names(child(n, 0), p) || names(child(n, 1), p))
+  )
+    uses.indexed = true;
+  if (
+    kind === "UnaryOperator" &&
+    (n.opcode === "++" || n.opcode === "--") &&
+    names(child(n, 0), p)
+  )
+    uses.indexed = true;
   if (kind === "BinaryOperator" && (n.opcode === "==" || n.opcode === "!=")) {
     const a = child(n, 0);
     const b = child(n, 1);
-    if (names(a, p) && nullish(b) || names(b, p) && nullish(a)) uses.nullable = true;
+    if ((names(a, p) && nullish(b)) || (names(b, p) && nullish(a)))
+      uses.nullable = true;
   }
-  if (kind === "UnaryOperator" && n.opcode === "!" && names(child(n, 0), p)) uses.nullable = true;
-  if ((kind === "IfStmt" || kind === "WhileStmt" || kind === "ConditionalOperator") && names(child(n, 0), p)) uses.nullable = true;
-  if (kind === "BinaryOperator" && (n.opcode === "&&" || n.opcode === "||") && (names(child(n, 0), p) || names(child(n, 1), p))) uses.nullable = true;
-  const writes = kind === "BinaryOperator" && n.opcode === "=" || kind === "CompoundAssignOperator" || kind === "UnaryOperator" && (n.opcode === "++" || n.opcode === "--");
+  if (kind === "UnaryOperator" && n.opcode === "!" && names(child(n, 0), p))
+    uses.nullable = true;
+  if (
+    (kind === "IfStmt" ||
+      kind === "WhileStmt" ||
+      kind === "ConditionalOperator") &&
+    names(child(n, 0), p)
+  )
+    uses.nullable = true;
+  if (
+    kind === "BinaryOperator" &&
+    (n.opcode === "&&" || n.opcode === "||") &&
+    (names(child(n, 0), p) || names(child(n, 1), p))
+  )
+    uses.nullable = true;
+  const writes =
+    (kind === "BinaryOperator" && n.opcode === "=") ||
+    kind === "CompoundAssignOperator" ||
+    (kind === "UnaryOperator" && (n.opcode === "++" || n.opcode === "--"));
   if (writes && rootOf(child(n, 0), p)) uses.written = true;
   // Stored where a pointer leads, or returned, it outlives the call.
-  if (kind === "BinaryOperator" && n.opcode === "=" && names(child(n, 1), p) && rootOf(child(n, 0), "")) uses.kept = true;
-  if (kind === "ReturnStmt" && count(n) > 0 && names(child(n, 0), p)) uses.kept = true;
+  if (
+    kind === "BinaryOperator" &&
+    n.opcode === "=" &&
+    names(child(n, 1), p) &&
+    rootOf(child(n, 0), "")
+  )
+    uses.kept = true;
+  if (kind === "ReturnStmt" && count(n) > 0 && names(child(n, 0), p))
+    uses.kept = true;
   if (kind === "CallExpr") {
     const callee = strip(child(n, 0));
     const name = callee.referencedDecl?.name ?? "";
@@ -960,14 +1216,26 @@ function allocates(f: Ref<CNode>): boolean {
 
 function allocationCall(n: Ref<CNode>): boolean {
   const s = strip(n);
-  return s.kind === "CallExpr" && ALLOCATORS.has(strip(child(s, 0)).referencedDecl?.name ?? "");
+  return (
+    s.kind === "CallExpr" &&
+    ALLOCATORS.has(strip(child(s, 0)).referencedDecl?.name ?? "")
+  );
 }
 
 // The locals an allocator's result is stored in, and what each `return` gives: a local's name, or
 // `""` for an allocator's call itself.
-function allocations(n: Ref<CNode>, stored: Mut<Set<string>>, returned: Mut<string[]>): void {
-  if (n.kind === "VarDecl" && count(n) > 0 && allocationCall(child(n, 0))) stored.add(n.name ?? "");
-  if (n.kind === "BinaryOperator" && n.opcode === "=" && allocationCall(child(n, 1))) {
+function allocations(
+  n: Ref<CNode>,
+  stored: Mut<Set<string>>,
+  returned: Mut<string[]>,
+): void {
+  if (n.kind === "VarDecl" && count(n) > 0 && allocationCall(child(n, 0)))
+    stored.add(n.name ?? "");
+  if (
+    n.kind === "BinaryOperator" &&
+    n.opcode === "=" &&
+    allocationCall(child(n, 1))
+  ) {
     const t = strip(child(n, 0));
     if (t.kind === "DeclRefExpr") stored.add(t.referencedDecl?.name ?? "");
   }
@@ -979,7 +1247,8 @@ function allocations(n: Ref<CNode>, stored: Mut<Set<string>>, returned: Mut<stri
       if (s.kind === "DeclRefExpr") returned.push(s.referencedDecl?.name ?? "");
     }
   }
-  if (n.inner !== undefined) for (const c of n.inner!) allocations(c, stored, returned);
+  if (n.inner !== undefined)
+    for (const c of n.inner!) allocations(c, stored, returned);
 }
 
 // The port of the C file `file`, from clang's JSON AST of it, `ast`.
@@ -993,43 +1262,81 @@ export function portC(ast: string, file: string, charSigned: boolean): CPort {
   let t = new Translator(charSigned);
   for (let i: usize = 0; i < decls.length; i++) {
     const d: Ref<CNode> = decls[i]!;
-    if (d.kind === "TypedefDecl" && d.name !== undefined && d.type !== undefined) {
+    if (
+      d.kind === "TypedefDecl" &&
+      d.name !== undefined &&
+      d.type !== undefined
+    ) {
       const desugared = d.type.desugaredQualType;
-      t.typedefs.set(d.name!, desugared !== undefined && desugared !== d.name ? desugared! : d.type.qualType);
+      t.typedefs.set(
+        d.name!,
+        desugared !== undefined && desugared !== d.name
+          ? desugared!
+          : d.type.qualType,
+      );
     }
-    if (d.kind === "RecordDecl" && d.tagUsed === "struct" && d.completeDefinition === true) {
+    if (
+      d.kind === "RecordDecl" &&
+      d.tagUsed === "struct" &&
+      d.completeDefinition === true
+    ) {
       const named = d.name !== undefined && d.name !== "";
-      const after = i + 1 < decls.length && decls[i + 1]!.kind === "TypedefDecl" ? decls[i + 1]!.name : undefined;
-      const key = named ? `struct ${d.name!}` : after !== undefined ? `struct ${after!}` : "";
+      const after =
+        i + 1 < decls.length && decls[i + 1]!.kind === "TypedefDecl"
+          ? decls[i + 1]!.name
+          : undefined;
+      const key = named
+        ? `struct ${d.name!}`
+        : after !== undefined
+          ? `struct ${after!}`
+          : "";
       if (key !== "") t.structs.set(key, { ...d });
     }
     if (d.kind === "FunctionDecl" && d.name !== undefined) {
       const ownFile = files[i]! !== "" && resolve(files[i]!) === own;
-      const hasBody = d.inner !== undefined && d.inner!.some((c) => c.kind === "CompoundStmt");
+      const hasBody =
+        d.inner !== undefined &&
+        d.inner!.some((c) => c.kind === "CompoundStmt");
       if (hasBody && ownFile) t.defined.add(d.name!);
       else if (!t.declared.has(d.name!)) t.declared.set(d.name!, { ...d });
     }
-    if (d.kind === "EnumDecl" && files[i]! !== "" && resolve(files[i]!) === own) {
+    if (
+      d.kind === "EnumDecl" &&
+      files[i]! !== "" &&
+      resolve(files[i]!) === own
+    ) {
       let next = 0;
-      if (d.inner !== undefined) for (const m of d.inner!) {
-        if (m.kind !== "EnumConstantDecl") continue;
-        let value = next;
-        if (m.inner !== undefined) for (const c of m.inner!) {
-          const v = c.value;
-          if (c.kind === "ConstantExpr" && typeof v === "string") value = Number.parseInt(v) ?? 0;
+      if (d.inner !== undefined)
+        for (const m of d.inner!) {
+          if (m.kind !== "EnumConstantDecl") continue;
+          let value = next;
+          if (m.inner !== undefined)
+            for (const c of m.inner!) {
+              const v = c.value;
+              if (c.kind === "ConstantExpr" && typeof v === "string")
+                value = Number.parseInt(v) ?? 0;
+            }
+          t.enums.push(`const ${safe(m.name ?? "")}: i32 = ${value};`);
+          next = value + 1;
         }
-        t.enums.push(`const ${safe(m.name ?? "")}: i32 = ${value};`);
-        next = value + 1;
-      }
     }
   }
   for (let i: usize = 0; i < decls.length; i++) {
     const d: Ref<CNode> = decls[i]!;
     if (files[i]! === "" || resolve(files[i]!) !== own) continue;
-    if (d.kind === "FunctionDecl" && d.inner !== undefined && d.inner!.some((c) => c.kind === "CompoundStmt")) t.definition(d);
-    else if (d.kind === "VarDecl") t.skipped.push(`${d.name ?? ""}: C global variables aren't ported yet`);
+    if (
+      d.kind === "FunctionDecl" &&
+      d.inner !== undefined &&
+      d.inner!.some((c) => c.kind === "CompoundStmt")
+    )
+      t.definition(d);
+    else if (d.kind === "VarDecl")
+      t.skipped.push(`${d.name ?? ""}: C global variables aren't ported yet`);
   }
-  let out: string[] = [`// Ported by 'fishc port --from-c' from ${file}: unsafe Fish keeping the C ABI.`, ""];
+  let out: string[] = [
+    `// Ported by 'fishc port --from-c' from ${file}: unsafe Fish keeping the C ABI.`,
+    "",
+  ];
   let externs: string[] = [];
   for (const name of t.called.clone()) {
     const line = t.external(name);
@@ -1041,7 +1348,11 @@ export function portC(ast: string, file: string, charSigned: boolean): CPort {
   for (const e of t.enums) out.push(e);
   if (t.enums.length > 0) out.push("");
   out.push(indent(t.lines));
-  return { source: out.join("\n"), skipped: [...t.skipped], suggestions: [...t.suggestions] };
+  return {
+    source: out.join("\n"),
+    skipped: [...t.skipped],
+    suggestions: [...t.suggestions],
+  };
 }
 
 // The lines with two spaces of indentation per open brace.
@@ -1051,7 +1362,11 @@ function indent(lines: Ref<string[]>): string {
   for (const line of lines) {
     if (line.startsWith("}")) depth--;
     const inCase = line.startsWith("case ") || line === "default:";
-    out.push(line === "" ? "" : `${"  ".repeat(Math.max(0, inCase ? depth - 1 : depth) as usize)}${line}`);
+    out.push(
+      line === ""
+        ? ""
+        : `${"  ".repeat(Math.max(0, inCase ? depth - 1 : depth) as usize)}${line}`,
+    );
     if (line.endsWith("{")) depth++;
   }
   return out.join("\n");
@@ -1061,8 +1376,19 @@ function indent(lines: Ref<string[]>): string {
 /** @throws {Error | IoError | JsonError} */
 export function portCFile(file: string, cc: string, args: string[]): CPort {
   if (!existsSync(file)) throw new Error(`can't find '${file}'`);
-  const run = spawnSync(cc, ["-x", "c", "-fsyntax-only", "-Xclang", "-ast-dump=json", ...args, file]);
-  if (run.status !== 0) throw new Error(`${cc} couldn't read '${file}':\n${new TextDecoder().decode(run.stderr)}`);
+  const run = spawnSync(cc, [
+    "-x",
+    "c",
+    "-fsyntax-only",
+    "-Xclang",
+    "-ast-dump=json",
+    ...args,
+    file,
+  ]);
+  if (run.status !== 0)
+    throw new Error(
+      `${cc} couldn't read '${file}':\n${new TextDecoder().decode(run.stderr)}`,
+    );
   const signed = !(process.platform === "linux" && process.arch === "arm64");
   return portC(new TextDecoder().decode(run.stdout), file, signed);
 }
@@ -1070,7 +1396,13 @@ export function portCFile(file: string, cc: string, args: string[]): CPort {
 // The C file's own tests, `test`, linked once to the C library and once to its port, both run and
 // compared: 0 when they match, 1 when they differ, 2 when either can't be built.
 /** @throws {IoError} */
-export function compareC(lib: string, test: string, port: Ref<CPort>, cc: string, args: string[]): i64 {
+export function compareC(
+  lib: string,
+  test: string,
+  port: Ref<CPort>,
+  cc: string,
+  args: string[],
+): i64 {
   if (!existsSync(test)) {
     console.error(`fishc port: can't find '${test}'`);
     return 2;
@@ -1084,18 +1416,30 @@ export function compareC(lib: string, test: string, port: Ref<CPort>, cc: string
     const library = join(dir, "libport.a");
     const steps: [string, string[]][] = [
       ["the C build", [cc, ...args, "-o", original, lib, test]],
-      ["the port", [process.execPath, "build", source, "--lib=static", "-o", library]],
-      ["the tests against the port", [cc, ...args, "-o", ported, test, library, "-lm", "-pthread"]],
+      [
+        "the port",
+        [process.execPath, "build", source, "--lib=static", "-o", library],
+      ],
+      [
+        "the tests against the port",
+        [cc, ...args, "-o", ported, test, library, "-lm", "-pthread"],
+      ],
     ];
     for (const [what, command] of steps) {
-      const built = Bun.spawnSync(command.clone(), { stdout: "inherit", stderr: "inherit" });
+      const built = Bun.spawnSync(command.clone(), {
+        stdout: "inherit",
+        stderr: "inherit",
+      });
       if (built.exitCode !== 0) {
         console.error(`fishc port: ${what} didn't build`);
         return 2;
       }
     }
     const none: u8[] = [];
-    const result = comparison(outcomeOf([original], none.clone()), outcomeOf([ported], none));
+    const result = comparison(
+      outcomeOf([original], none.clone()),
+      outcomeOf([ported], none),
+    );
     process.stdout.write(result.report);
     return result.same ? 0 : 1;
   } finally {

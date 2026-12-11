@@ -1,30 +1,139 @@
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "std:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "std:fs";
 import { didYouMean } from "./suggest.fsh";
 import { basename, dirname, join, relative, resolve } from "std:path";
 import { pathToFileURL } from "std:url";
-import { buildFor, fileEnd, fileStart, scriptSettings, type BuildInfo, type Compilation, type ReadsAt } from "./compilation.fsh";
-import { dependencyLib, dependencyOf, packageOf, resolvePackages, type Package as FishPackage } from "./dependencies.fsh";
+import {
+  buildFor,
+  fileEnd,
+  fileStart,
+  scriptSettings,
+  type BuildInfo,
+  type Compilation,
+  type ReadsAt,
+} from "./compilation.fsh";
+import {
+  dependencyLib,
+  dependencyOf,
+  packageOf,
+  resolvePackages,
+  type Package as FishPackage,
+} from "./dependencies.fsh";
 import { catalogued, CompileError, type Source } from "./diag.fsh";
 import { message } from "./messages.fsh";
 import { NODE_MODULES } from "./noderesolve.fsh";
 import { jsDeclaration, jsOverloads, referenced } from "./js.fsh";
-import { DeclarationReader, findTypings, type Declared, type Exports } from "./typings.fsh";
-import { parse, parseExpression, parseRecovering, type ClassMember, type ClassNode, type Declarator, type EnumMember, type Expr, type Func, type Interface, type MatchArm, type ObjectProp, type Param, type Pattern, type PatternProp, type Span, type Specifier, type Stmt, type SwitchCase, type TupleElement, type TypeAlias, type TypeMember, type TypeNode, type TypeParam } from "./parser.fsh";
+import {
+  DeclarationReader,
+  findTypings,
+  type Declared,
+  type Exports,
+} from "./typings.fsh";
+import {
+  parse,
+  parseExpression,
+  parseRecovering,
+  type ClassMember,
+  type ClassNode,
+  type Declarator,
+  type EnumMember,
+  type Expr,
+  type Func,
+  type Interface,
+  type MatchArm,
+  type ObjectProp,
+  type Param,
+  type Pattern,
+  type PatternProp,
+  type Span,
+  type Specifier,
+  type Stmt,
+  type SwitchCase,
+  type TupleElement,
+  type TypeAlias,
+  type TypeMember,
+  type TypeNode,
+  type TypeParam,
+} from "./parser.fsh";
 import { fishFiles } from "./fmt.fsh";
-import { aliasedSpecifier, CURRENT_EDITION, i18nSourceOf, MANIFEST, readsFor, type Edition, type RustDependency } from "./manifest.fsh";
+import {
+  aliasedSpecifier,
+  CURRENT_EDITION,
+  i18nSourceOf,
+  MANIFEST,
+  readsFor,
+  type Edition,
+  type RustDependency,
+} from "./manifest.fsh";
 import type { Reads } from "./reads.fsh";
 import { HANDLE, RUST_NAME, rustSymbol, type RustTables } from "./rust.fsh";
-import { CRYPTO, CRYPTO_OPENSSL_NAMES, ENGINE_HOOK, STD, STD_MODULES, STD_NAME_ONLY, STD_ONLY, STD_VALUES, stdModule, stdModuleNames } from "./std.fsh";
+import {
+  CRYPTO,
+  CRYPTO_OPENSSL_NAMES,
+  ENGINE_HOOK,
+  STD,
+  STD_MODULES,
+  STD_NAME_ONLY,
+  STD_ONLY,
+  STD_VALUES,
+  stdModule,
+  stdModuleNames,
+} from "./std.fsh";
 import { editionOf, refuseCompat } from "./migrate.fsh";
 import { lowerRcEdition } from "./refcounted.fsh";
-import { copied, importNamespaces, lowerNamespaces, memberPath, shownPath, type Spaces as Namespaces } from "./namespaces.fsh";
-import { Edits, isEncoding, namesOf, renameIn, scopedWalk, type Scoping } from "./scoping.fsh";
+import {
+  copied,
+  importNamespaces,
+  lowerNamespaces,
+  memberPath,
+  shownPath,
+  type Spaces as Namespaces,
+} from "./namespaces.fsh";
+import {
+  Edits,
+  isEncoding,
+  namesOf,
+  renameIn,
+  scopedWalk,
+  type Scoping,
+} from "./scoping.fsh";
 import { unsupported } from "./unsupported.fsh";
-import { dup, forEachChild, nextId, someNode, nodeIdOf, NodeMap, Rewrites, shiftSpansStmt, shiftSpansStmts, walk, walkWhile, type AnyNode, type Ids } from "./nodes.fsh";
-import { cloneClassMember, cloneExpr, cloneStmt, rebuiltStmts, type Replacements } from "./rebuild.fsh";
+import {
+  dup,
+  forEachChild,
+  nextId,
+  someNode,
+  nodeIdOf,
+  NodeMap,
+  Rewrites,
+  shiftSpansStmt,
+  shiftSpansStmts,
+  walk,
+  walkWhile,
+  type AnyNode,
+  type Ids,
+} from "./nodes.fsh";
+import {
+  cloneClassMember,
+  cloneExpr,
+  cloneStmt,
+  rebuiltStmts,
+  type Replacements,
+} from "./rebuild.fsh";
 import { forEachNamedChild, quoteTree, type QuoteValue } from "./walk.fsh";
 import { FILE_SPAN } from "./program.fsh";
-import { callsMain, makesAny, makings, runsAtStartUp, startUp } from "./startup.fsh";
+import {
+  callsMain,
+  makesAny,
+  makings,
+  runsAtStartUp,
+  startUp,
+} from "./startup.fsh";
 import { clientSource, clientStatements } from "./apiclient.fsh";
 import { buildFacts, buildModule } from "./target.fsh";
 import { catalogModule, type LocaleText } from "./i18n.fsh";
@@ -50,7 +159,22 @@ import { lowerStates } from "./states.fsh";
 // The module each import and re-export names, by the statement; named apart so the type can hold
 // the module type it is part of.
 export type Targets = NodeMap<Stmt, Module>;
-export type Module = { path: string; file: string; base: usize; src: string; statements: Stmt[]; targets: Targets; globals: Map<string, Module>; whole?: boolean; owner?: { name: string; dir: string; lib: string }; pkg?: string; rc?: true; spaces?: Namespaces; spaced?: true; embedded?: true };
+export type Module = {
+  path: string;
+  file: string;
+  base: usize;
+  src: string;
+  statements: Stmt[];
+  targets: Targets;
+  globals: Map<string, Module>;
+  whole?: boolean;
+  owner?: { name: string; dir: string; lib: string };
+  pkg?: string;
+  rc?: true;
+  spaces?: Namespaces;
+  spaced?: true;
+  embedded?: true;
+};
 // `packages`: each package specifier the program imports, by the directory its import resolves
 // from, its index naming it in the bundle.
 export type Package = { specifier: string; dir: string; at: Span };
@@ -58,7 +182,15 @@ export type Package = { specifier: string; dir: string; at: Span };
 // `links` is what linking made of each file, kept once the program is linked.
 // `fish` is the program's Fish packages, its own first, when it has a fish.toml.
 // `startUp` says some file has top-level code that runs before `main`.
-export type Loaded = { modules: Module[]; sources: Source[]; packages: Package[]; rust: RustCrate[]; links?: Linked[]; fish?: FishPackage[]; startUp?: true };
+export type Loaded = {
+  modules: Module[];
+  sources: Source[];
+  packages: Package[];
+  rust: RustCrate[];
+  links?: Linked[];
+  fish?: FishPackage[];
+  startUp?: true;
+};
 export type RustCrate = { dependency: RustDependency; dir: string };
 
 // What reads a file the program imports before the disk does: an editor's unsaved text, or
@@ -67,7 +199,14 @@ type Reader = ((path: string) => string | undefined) | undefined;
 type Namespace = Extract<Stmt, { kind: "namespace" }>;
 // What an import from a package is gathering: the declarations of the names it imports, each by
 // the name it is declared under here, and the names those refer to, still to declare.
-type Gathering = { reader: DeclarationReader; specifier: string; index: usize; statements: Stmt[]; declaredHere: Map<string, Declared>; pending: { declared: Declared; name: string }[] };
+type Gathering = {
+  reader: DeclarationReader;
+  specifier: string;
+  index: usize;
+  statements: Stmt[];
+  declaredHere: Map<string, Declared>;
+  pending: { declared: Declared; name: string }[];
+};
 
 /** @throws {IoError} */
 function readWith(read: Ref<Reader>, path: string): string {
@@ -89,8 +228,21 @@ export const BUILD_SCRIPT = "build.fsh";
 // `read`, before the disk: an editor's unsaved text is newer than the disk's. The program's files are noted in the
 // compilation's `files`.
 /** @throws {CompileError | Error | IoError} */
-export function load(compilation: Mut<Compilation>, entry: string, src: string = readFileSync(entry, "utf8"), read?: (path: string) => string | undefined, fish?: FishPackage[]): Loaded {
-  let loader = new Loader(entry, fish !== undefined ? fish : entry.startsWith(MEMORY) ? undefined : resolvePackages(entry, compilation.session.locking));
+export function load(
+  compilation: Mut<Compilation>,
+  entry: string,
+  src: string = readFileSync(entry, "utf8"),
+  read?: (path: string) => string | undefined,
+  fish?: FishPackage[],
+): Loaded {
+  let loader = new Loader(
+    entry,
+    fish !== undefined
+      ? fish
+      : entry.startsWith(MEMORY)
+        ? undefined
+        : resolvePackages(entry, compilation.session.locking),
+  );
   try {
     loader.visit(compilation, read, entry, src, entry);
   } catch (e) {
@@ -99,31 +251,56 @@ export function load(compilation: Mut<Compilation>, entry: string, src: string =
   }
   withoutUnusedOpenSsl(loader.modules);
   for (const m of loader.modules) {
-    const enabled = m.pkg === undefined || loader.fish === undefined ? undefined : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
+    const enabled =
+      m.pkg === undefined || loader.fish === undefined
+        ? undefined
+        : loader.fish!.find((p) => p.dir === m.pkg)?.manifest.unstable;
     const std = m.path.startsWith("std:");
-    const edition = std || m.embedded === true ? CURRENT_EDITION : loader.editionAt(m.path, m.src);
-    compilation.files.push({ base: m.base, file: m.base === 0 ? basename(entry) : m.file, src: m.src, std, pkg: m.pkg, unstable: enabled === undefined ? undefined : [...enabled!], edition: edition === CURRENT_EDITION ? undefined : edition });
+    const edition =
+      std || m.embedded === true
+        ? CURRENT_EDITION
+        : loader.editionAt(m.path, m.src);
+    compilation.files.push({
+      base: m.base,
+      file: m.base === 0 ? basename(entry) : m.file,
+      src: m.src,
+      std,
+      pkg: m.pkg,
+      unstable: enabled === undefined ? undefined : [...enabled!],
+      edition: edition === CURRENT_EDITION ? undefined : edition,
+    });
   }
   const reads = readsFor(loader.modules.map((m) => m.path));
   let at: ReadsAt = [];
   for (let i: usize = 0; i < loader.modules.length; i++) {
-    let entry: { base: usize; reads?: Reads } = { base: loader.modules[i]!.base };
+    let entry: { base: usize; reads?: Reads } = {
+      base: loader.modules[i]!.base,
+    };
     if (reads[i] !== undefined) entry.reads = reads[i]!.clone();
     at.push(entry);
   }
   at.sort((a, b) => (a.base < b.base ? -1 : a.base > b.base ? 1 : 0));
   compilation.readsAt = at;
-  if (compilation.session.timings !== undefined) for (const f of compilation.files) compilation.session.timings!.names.set(f.base, f.file.clone());
+  if (compilation.session.timings !== undefined)
+    for (const f of compilation.files)
+      compilation.session.timings!.names.set(f.base, f.file.clone());
   // std's text sits past every file's, so it goes last, where an offset past them finds it.
   const sources = withStd(loader.sources);
-  return { modules: loader.modules, sources, packages: loader.packages, rust: loader.rust, fish: loader.fish };
+  return {
+    modules: loader.modules,
+    sources,
+    packages: loader.packages,
+    rust: loader.rust,
+    fish: loader.fish,
+  };
 }
 
 // std:crypto's OpenSSL half, past CRYPTO in its text, is dropped unless a file using the module
 // names one of its declarations or re-exports the module whole, so its calls don't link OpenSSL.
 function withoutUnusedOpenSsl(modules: Mut<Module[]>): void {
   let at: usize | undefined = undefined;
-  for (let i: usize = 0; i < modules.length; i++) if (modules[i]!.path === "std:crypto") at = i;
+  for (let i: usize = 0; i < modules.length; i++)
+    if (modules[i]!.path === "std:crypto") at = i;
   if (at === undefined) return;
   let wanted = false;
   for (const m of modules) {
@@ -132,21 +309,35 @@ function withoutUnusedOpenSsl(modules: Mut<Module[]>): void {
     let using = m.globals.has("crypto");
     for (const s of m.statements) {
       const specifier = specifierOf(s);
-      if (specifier === undefined || stdModule(specifier) !== "crypto") continue;
+      if (specifier === undefined || stdModule(specifier) !== "crypto")
+        continue;
       using = true;
       if (s.kind === "exportAll") wanted = true;
-      if (s.kind === "import" && s.named !== undefined) for (const sp of s.named) if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
-      if (s.kind === "exportNamed") for (const sp of s.specifiers) if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
+      if (s.kind === "import" && s.named !== undefined)
+        for (const sp of s.named)
+          if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
+      if (s.kind === "exportNamed")
+        for (const sp of s.specifiers)
+          if (CRYPTO_OPENSSL_NAMES.has(sp.name)) wanted = true;
     }
     if (!using || wanted) continue;
     walk({ of: "stmts", node: m.statements }, (n) => {
-      const name = n.of === "expr" && n.node.kind === "ident" ? n.node.name : n.of === "expr" && n.node.kind === "member" ? n.node.name : n.of === "typeNode" && n.node.kind === "ref" ? n.node.name : undefined;
+      const name =
+        n.of === "expr" && n.node.kind === "ident"
+          ? n.node.name
+          : n.of === "expr" && n.node.kind === "member"
+            ? n.node.name
+            : n.of === "typeNode" && n.node.kind === "ref"
+              ? n.node.name
+              : undefined;
       if (name !== undefined && CRYPTO_OPENSSL_NAMES.has(name)) wanted = true;
     });
   }
   if (wanted) return;
   const cut = modules[at!]!.base + CRYPTO.length;
-  modules[at!]!.statements = modules[at!]!.statements.filter((s) => s.start < cut);
+  modules[at!]!.statements = modules[at!]!.statements.filter(
+    (s) => s.start < cut,
+  );
 }
 
 function withStd(sources: Ref<Source[]>): Source[] {
@@ -179,17 +370,38 @@ class Loader {
   }
 
   /** @throws {CompileError | Error | IoError} */
-  std(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, name: string): Module {
+  std(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    name: string,
+  ): Module {
     if (name === "build") {
-      const info: BuildInfo = cx.session.build !== undefined ? buildFor(cx.session.build, undefined, cx.session.build!.release) : { triple: "", release: false, flags: [] };
+      const info: BuildInfo =
+        cx.session.build !== undefined
+          ? buildFor(cx.session.build, undefined, cx.session.build!.release)
+          : { triple: "", release: false, flags: [] };
       return this.visit(cx, read, "std:build", buildModule(info), "std:build");
     }
     const text = STD_MODULES[name];
-    return this.visit(cx, read, `std:${name}`, text !== undefined ? text : "", name === "Bun" ? "bun" : `std:${name}`);
+    return this.visit(
+      cx,
+      read,
+      `std:${name}`,
+      text !== undefined ? text : "",
+      name === "Bun" ? "bun" : `std:${name}`,
+    );
   }
 
   /** @throws {CompileError | Error | IoError} */
-  visit(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, text: string, file: string): Module {
+  visit(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    path: string,
+    text: string,
+    file: string,
+  ): Module {
     const std = path.startsWith("std:");
     const memory = path.startsWith(MEMORY) || path === BUILD_MODULE;
     if (!std && !memory) cx.looked.push(resolve(path));
@@ -198,7 +410,8 @@ class Loader {
     if (known !== undefined) return known;
     const base = this.modules.length * (FILE_SPAN as usize);
     if (base > 0) this.sources.push({ base, src: text, file });
-    if (text.length >= (FILE_SPAN as usize)) throw catalogued("E0909", "modules.fileTooLarge", [file], base, base);
+    if (text.length >= (FILE_SPAN as usize))
+      throw catalogued("E0909", "modules.fileTooLarge", [file], base, base);
     let parsed: Stmt[] = [];
     try {
       // A TS-compat file isn't compiled, whether or not it parses.
@@ -229,7 +442,13 @@ class Loader {
     if (!std) lowerMemos(cx, parsed, text, base);
     if (!std) lowerStates(cx.ids, parsed);
     const lowered = std ? undefined : lowerNamespaces(cx.ids, parsed);
-    if (lowered !== undefined) for (const [path, space] of lowered.spaces) for (const m of space.members) cx.names.madeUp.set(memberPath(path, m), `'${shownPath(memberPath(path, m))}'`);
+    if (lowered !== undefined)
+      for (const [path, space] of lowered.spaces)
+        for (const m of space.members)
+          cx.names.madeUp.set(
+            memberPath(path, m),
+            `'${shownPath(memberPath(path, m))}'`,
+          );
     // A Rust crate's declarations are reached by importing `rust:<crate>`, not as this file's own.
     let statements: Stmt[] = [];
     let blocks: Namespace[] = [];
@@ -242,12 +461,25 @@ class Loader {
         if (block !== undefined) blocks.push(block);
       }
     }
-    if (!std && blocks.length > 0) this.rustScopes.set(key, rustScopeOf(statements));
+    if (!std && blocks.length > 0)
+      this.rustScopes.set(key, rustScopeOf(statements));
     if (!std) this.rustBlocks.set(key, blocks);
-    const pkg = this.fish !== undefined && !std && !memory ? packageOf(this.fish, key)?.dir : undefined;
+    const pkg =
+      this.fish !== undefined && !std && !memory
+        ? packageOf(this.fish, key)?.dir
+        : undefined;
     // The module is known before its imports are, so a cycle of imports finds it; its imports
     // and globals are filled in once they are loaded.
-    let made: Module = { path: key, file, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>(), pkg };
+    let made: Module = {
+      path: key,
+      file,
+      base,
+      src: text,
+      statements: [],
+      targets: noTargets(),
+      globals: new Map<string, Module>(),
+      pkg,
+    };
     if (lowered !== undefined) {
       made.spaces = lowered.exported;
       made.spaced = true;
@@ -263,7 +495,11 @@ class Loader {
       // The map holds a copy of the statement it is keyed by, as only its id is read.
       targets.set(cloneStmt(s), target);
     }
-    if (!std && importNamespaces(cx.ids, statements, (s) => this.spacesOf(targets, s))) this.modules[index]!.spaced = true;
+    if (
+      !std &&
+      importNamespaces(cx.ids, statements, (s) => this.spacesOf(targets, s))
+    )
+      this.modules[index]!.spaced = true;
     let globals = new Map<string, Module>();
     for (const name of globalsIn(statements)) {
       const global = this.std(cx, read, name);
@@ -273,7 +509,10 @@ class Loader {
       const crossing = this.crossing(statements, targets);
       let warned = lowerRcEdition(cx.ids, statements, crossing);
       if (warned.length > 0) {
-        let all: CompileError[] = cx.editionWarnings !== undefined ? cx.editionWarnings!.map((w) => w.clone()) : [];
+        let all: CompileError[] =
+          cx.editionWarnings !== undefined
+            ? cx.editionWarnings!.map((w) => w.clone())
+            : [];
         warned.reverse();
         while (warned.length > 0) all.push(warned.pop()!);
         cx.editionWarnings = all;
@@ -287,42 +526,97 @@ class Loader {
   }
 
   // The namespaces the file an import names exports.
-  spacesOf(this: Ref<this>, targets: Ref<Targets>, s: Ref<Stmt>): Namespaces | undefined {
+  spacesOf(
+    this: Ref<this>,
+    targets: Ref<Targets>,
+    s: Ref<Stmt>,
+  ): Namespaces | undefined {
     const target = targets.get(s);
     if (target === undefined) return undefined;
     const m = this.modules.find((m) => m.path === target.path);
-    return m === undefined || m.spaces === undefined ? undefined : copied(m.spaces!);
+    return m === undefined || m.spaces === undefined
+      ? undefined
+      : copied(m.spaces!);
   }
 
   // The module an import or re-export in the file at `path`, known as `key`, names.
   /** @throws {CompileError | Error | IoError} */
-  target(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, key: string, s: Ref<Stmt>, specifier: string, importing: Ref<Stmt[]>): Module {
+  target(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    path: string,
+    key: string,
+    s: Ref<Stmt>,
+    specifier: string,
+    importing: Ref<Stmt[]>,
+  ): Module {
     const std = path.startsWith("std:");
     if (specifier === "std:engine") {
-      if (!cx.session.engineHook) throw catalogued("E0903", "modules.engineHook", [], s.start, s.end);
+      if (!cx.session.engineHook)
+        throw catalogued("E0903", "modules.engineHook", [], s.start, s.end);
       return this.visit(cx, read, "std:engine", ENGINE_HOOK, "std:engine");
     }
-    if (path === BUILD_MODULE && stdModule(specifier) === undefined) throw new CompileError("E0913", `the code a build script gives may import std's modules, not '${specifier}'`, s.start, s.end);
+    if (path === BUILD_MODULE && stdModule(specifier) === undefined)
+      throw new CompileError(
+        "E0913",
+        `the code a build script gives may import std's modules, not '${specifier}'`,
+        s.start,
+        s.end,
+      );
     if (specifier === BUILD_MODULE) return this.buildScript(cx, read, path, s);
-    if (specifier.startsWith("rust:")) return this.rustModule(cx, read, key, specifier.slice("rust:".length as i64), s);
+    if (specifier.startsWith("rust:"))
+      return this.rustModule(
+        cx,
+        read,
+        key,
+        specifier.slice("rust:".length as i64),
+        s,
+      );
     if (specifier === "std:i18n") return this.i18n(cx, read, s);
     // A path alias the importing file's package lists stands for a file of that package, before
     // any package of the name, as tsconfig's `paths` do.
-    const aliased = std || path === BUILD_MODULE ? undefined : this.aliased(path, specifier);
-    if (aliased !== undefined) return this.target(cx, read, path, key, s, aliased, importing);
+    const aliased =
+      std || path === BUILD_MODULE ? undefined : this.aliased(path, specifier);
+    if (aliased !== undefined)
+      return this.target(cx, read, path, key, s, aliased, importing);
     // A bare name the importing file's own fish.toml depends on is that Fish package, even one
     // Node also has; `std:` and `node:` always mean the built-in, and any other bare name is npm's.
-    const lib = this.fish !== undefined && !std && !/^(\.\.?(\/|$)|node:|std:)/.test(specifier) ? dependencyLib(this.fish, path, specifier, { start: s.start, end: s.end }) : undefined;
+    const lib =
+      this.fish !== undefined &&
+      !std &&
+      !/^(\.\.?(\/|$)|node:|std:)/.test(specifier)
+        ? dependencyLib(this.fish, path, specifier, {
+            start: s.start,
+            end: s.end,
+          })
+        : undefined;
     if (lib !== undefined) {
       const text = readWith(read, lib);
-      let target = this.visit(cx, read, lib, text, relative(dirname(this.entry), lib));
-      const holder = this.fish !== undefined ? packageOf(this.fish, lib) : undefined;
+      let target = this.visit(
+        cx,
+        read,
+        lib,
+        text,
+        relative(dirname(this.entry), lib),
+      );
+      const holder =
+        this.fish !== undefined ? packageOf(this.fish, lib) : undefined;
       if (holder !== undefined) {
-        target.owner = { name: holder.manifest.name, dir: holder.dir, lib: holder.manifest.lib };
+        target.owner = {
+          name: holder.manifest.name,
+          dir: holder.dir,
+          lib: holder.manifest.lib,
+        };
         // The module the program is linked from is the stored one, which in Fish `visit` gave a
         // copy of, so it learns its package too.
         for (let i: usize = 0; i < this.modules.length; i++) {
-          if (this.modules[i]!.path === target.path) this.modules[i]!.owner = { name: holder.manifest.name, dir: holder.dir, lib: holder.manifest.lib };
+          if (this.modules[i]!.path === target.path)
+            this.modules[i]!.owner = {
+              name: holder.manifest.name,
+              dir: holder.dir,
+              lib: holder.manifest.lib,
+            };
         }
       }
       return target;
@@ -332,35 +626,113 @@ class Loader {
     // Std's own modules had `fish:` names once; saying where one went beats npm not having it.
     if (specifier.startsWith("fish:")) {
       const moved = specifier.slice("fish:".length as i64);
-      if (stdModule(`std:${moved}`) !== undefined) throw catalogued("E0902", "modules.fishPrefixMoved", [specifier, moved], s.start, s.end);
-      throw catalogued("E0902", "modules.fishPrefix", [specifier], s.start, s.end);
+      if (stdModule(`std:${moved}`) !== undefined)
+        throw catalogued(
+          "E0902",
+          "modules.fishPrefixMoved",
+          [specifier, moved],
+          s.start,
+          s.end,
+        );
+      throw catalogued(
+        "E0902",
+        "modules.fishPrefix",
+        [specifier],
+        s.start,
+        s.end,
+      );
     }
-    if (specifier.startsWith("std:")) throw catalogued("E0902", "modules.noStdModule", [specifier.slice("std:".length as i64), stdModuleNames().map((n) => `'${n}'`).join(", ")], s.start, s.end);
-    if (path.startsWith(MEMORY)) throw catalogued("E0901", "modules.oneFile", [specifier], s.start, s.end);
-    if (!/^\.\.?(\/|$)/.test(specifier)) return this.packageModule(cx, path, specifier, s, importing);
+    if (specifier.startsWith("std:"))
+      throw catalogued(
+        "E0902",
+        "modules.noStdModule",
+        [
+          specifier.slice("std:".length as i64),
+          stdModuleNames()
+            .map((n) => `'${n}'`)
+            .join(", "),
+        ],
+        s.start,
+        s.end,
+      );
+    if (path.startsWith(MEMORY))
+      throw catalogued("E0901", "modules.oneFile", [specifier], s.start, s.end);
+    if (!/^\.\.?(\/|$)/.test(specifier))
+      return this.packageModule(cx, path, specifier, s, importing);
     // A dependency builds from its own files, which its checksum covers, and reaches others by name,
     // whether the path climbs out as written or through a link.
-    const owner = this.fish !== undefined && !std ? dependencyOf(this.fish, path) : undefined;
+    const owner =
+      this.fish !== undefined && !std
+        ? dependencyOf(this.fish, path)
+        : undefined;
     const ownerDir = owner !== undefined ? owner.dir : undefined;
     const ownerName = owner !== undefined ? owner.manifest.name : "";
-    if (outside(ownerDir, join(dirname(realpathSync(path)), specifier))) throw escaped(specifier, ownerName, s);
+    if (outside(ownerDir, join(dirname(realpathSync(path)), specifier)))
+      throw escaped(specifier, ownerName, s);
     const attributed = attributeType(s);
-    if (attributed !== undefined && attributed !== "json" && attributed !== "text" && attributed !== "bytes" && attributed !== "openapi") throw catalogued("E0911", "modules.importType", [attributed], s.start, s.end);
-    if (attributed !== undefined || specifier.endsWith(".json")) return this.embedded(cx, read, path, specifier, s, ownerDir, ownerName, attributed ?? "json");
-    const target = resolveSpecifier(path, specifier, { start: s.start, end: s.end }, cx.looked);
-    if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
+    if (
+      attributed !== undefined &&
+      attributed !== "json" &&
+      attributed !== "text" &&
+      attributed !== "bytes" &&
+      attributed !== "openapi"
+    )
+      throw catalogued(
+        "E0911",
+        "modules.importType",
+        [attributed],
+        s.start,
+        s.end,
+      );
+    if (attributed !== undefined || specifier.endsWith(".json"))
+      return this.embedded(
+        cx,
+        read,
+        path,
+        specifier,
+        s,
+        ownerDir,
+        ownerName,
+        attributed ?? "json",
+      );
+    const target = resolveSpecifier(
+      path,
+      specifier,
+      { start: s.start, end: s.end },
+      cx.looked,
+    );
+    if (outside(ownerDir, realpathSync(target)))
+      throw escaped(specifier, ownerName, s);
     // Another package's files are reached through its lib, by name, even from a directory
     // that holds it.
     if (this.fish !== undefined && !std) {
       const holder = packageOf(this.fish, target);
-      if (holder !== undefined && !samePackage(holder.dir, this.fish, path)) throw catalogued("E0903", "modules.fileOfPackage", [specifier, holder.manifest.name], s.start, s.end);
+      if (holder !== undefined && !samePackage(holder.dir, this.fish, path))
+        throw catalogued(
+          "E0903",
+          "modules.fileOfPackage",
+          [specifier, holder.manifest.name],
+          s.start,
+          s.end,
+        );
     }
     const text = readWith(read, target);
     // A TS-compat .ts file isn't compiled: a Fish file importing it runs it in the JS engine, as
     // a package, typed from its own source and bundled by its path from the importing file.
-    if (!std && target.endsWith(".ts") && this.editionAt(target, text) === "ts-compat") {
+    if (
+      !std &&
+      target.endsWith(".ts") &&
+      this.editionAt(target, text) === "ts-compat"
+    ) {
       const real = realpathSync(target);
-      return this.packageModule(cx, path, `./${relative(dirname(realpathSync(path)), real)}`, s, importing, real);
+      return this.packageModule(
+        cx,
+        path,
+        `./${relative(dirname(realpathSync(path)), real)}`,
+        s,
+        importing,
+        real,
+      );
     }
     const shown = relative(dirname(this.entry), target);
     return this.visit(cx, read, target, text, shown !== "" ? shown : target);
@@ -369,18 +741,57 @@ class Loader {
   // The module `build:`, the Fish source the entry package's build script gives, run the first
   // time a file imports it. Only that package's own files may, and the script's files may not.
   /** @throws {CompileError | Error | IoError} */
-  buildScript(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, s: Ref<Stmt>): Module {
+  buildScript(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    path: string,
+    s: Ref<Stmt>,
+  ): Module {
     const known = this.byPath.get(BUILD_MODULE);
     if (known !== undefined) return known;
     const add = `add a '${BUILD_SCRIPT}' beside fish.toml exporting 'function build(): string'`;
-    if (this.fish === undefined || this.fish!.length === 0) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and this program has no fish.toml; ${add}`, s.start, s.end);
-    if (dependencyOf(this.fish!, path) !== undefined) throw new CompileError("E0913", `a dependency can't import '${BUILD_MODULE}': it is the module the program's own build script gives`, s.start, s.end);
+    if (this.fish === undefined || this.fish!.length === 0)
+      throw new CompileError(
+        "E0913",
+        `'${BUILD_MODULE}' is the module a build script gives, and this program has no fish.toml; ${add}`,
+        s.start,
+        s.end,
+      );
+    if (dependencyOf(this.fish!, path) !== undefined)
+      throw new CompileError(
+        "E0913",
+        `a dependency can't import '${BUILD_MODULE}': it is the module the program's own build script gives`,
+        s.start,
+        s.end,
+      );
     const script = join(this.fish![0]!.dir, BUILD_SCRIPT);
     cx.looked.push(script);
-    if (!existsSync(script)) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and this package has none; ${add}`, s.start, s.end);
-    if (realpathSync(this.entry) === realpathSync(script)) throw new CompileError("E0913", `a build script can't import '${BUILD_MODULE}', since that is the module it gives`, s.start, s.end);
-    if (cx.session.buildScripts === undefined) throw new CompileError("E0913", `'${BUILD_MODULE}' is the module a build script gives, and build scripts aren't run here; build the program with fishc`, s.start, s.end);
-    const made = cx.session.buildScripts!(scriptSettings(cx.session), script, { start: s.start, end: s.end });
+    if (!existsSync(script))
+      throw new CompileError(
+        "E0913",
+        `'${BUILD_MODULE}' is the module a build script gives, and this package has none; ${add}`,
+        s.start,
+        s.end,
+      );
+    if (realpathSync(this.entry) === realpathSync(script))
+      throw new CompileError(
+        "E0913",
+        `a build script can't import '${BUILD_MODULE}', since that is the module it gives`,
+        s.start,
+        s.end,
+      );
+    if (cx.session.buildScripts === undefined)
+      throw new CompileError(
+        "E0913",
+        `'${BUILD_MODULE}' is the module a build script gives, and build scripts aren't run here; build the program with fishc`,
+        s.start,
+        s.end,
+      );
+    const made = cx.session.buildScripts!(scriptSettings(cx.session), script, {
+      start: s.start,
+      end: s.end,
+    });
     for (const f of made.looked) cx.looked.push(f);
     if (made.text === undefined) throw made.error!;
     return this.visit(cx, read, BUILD_MODULE, made.text!, BUILD_MODULE);
@@ -389,18 +800,30 @@ class Loader {
   // std:i18n, made from the messages the entry's package names under `[i18n] source` and the
   // other locales' files beside it, once for the program at its first import `s`.
   /** @throws {CompileError | Error | IoError} */
-  i18n(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, s: Ref<Stmt>): Module {
+  i18n(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    s: Ref<Stmt>,
+  ): Module {
     const known = this.byPath.get("std:i18n");
     if (known !== undefined) return known;
     const named = i18nSourceOf(this.entry);
-    if (named === undefined) throw catalogued("E1120", "i18n.noSource", [], s.start, s.end);
+    if (named === undefined)
+      throw catalogued("E1120", "i18n.noSource", [], s.start, s.end);
     const dir = dirname(named!.path);
     const own = basename(named!.path);
     let names: string[] = [];
     try {
       names = readdirSync(dir).filter((f) => f.endsWith(".json") && f !== own);
     } catch (_e) {
-      throw catalogued("E1120", "i18n.unread", [named!.written], s.start, s.end);
+      throw catalogued(
+        "E1120",
+        "i18n.unread",
+        [named!.written],
+        s.start,
+        s.end,
+      );
     }
     names.sort();
     names.unshift(own);
@@ -420,7 +843,10 @@ class Loader {
     }
     const made = catalogModule(files, s.start, s.end);
     if (made.warnings.length > 0) {
-      let all: CompileError[] = cx.editionWarnings !== undefined ? cx.editionWarnings!.map((w) => w.clone()) : [];
+      let all: CompileError[] =
+        cx.editionWarnings !== undefined
+          ? cx.editionWarnings!.map((w) => w.clone())
+          : [];
       for (const w of made.warnings) all.push(w.clone());
       cx.editionWarnings = all;
     }
@@ -429,10 +855,16 @@ class Loader {
 
   // The relative specifier `specifier` stands for under the `[paths]` of the package holding `path`.
   /** @throws {IoError} */
-  aliased(this: Ref<this>, path: string, specifier: string): string | undefined {
+  aliased(
+    this: Ref<this>,
+    path: string,
+    specifier: string,
+  ): string | undefined {
     if (this.fish === undefined) return undefined;
     const owner = packageOf(this.fish!, path);
-    return owner === undefined || owner.manifest.paths === undefined ? undefined : aliasedSpecifier(owner.dir, owner.manifest.paths!, path, specifier);
+    return owner === undefined || owner.manifest.paths === undefined
+      ? undefined
+      : aliasedSpecifier(owner.dir, owner.manifest.paths!, path, specifier);
   }
 
   // A file an import embeds as data, as a module whose one statement exports its value: JSON
@@ -440,14 +872,50 @@ class Loader {
   // bytes as a `u8[]` constant. As in an ES module, the value is the module's only export. An
   // OpenAPI document is instead the Fish source of its client, its schemas' types exported by name.
   /** @throws {CompileError | IoError} */
-  embedded(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, path: string, specifier: string, s: Ref<Stmt>, ownerDir: string | undefined, ownerName: string, type: string): Module {
+  embedded(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    path: string,
+    specifier: string,
+    s: Ref<Stmt>,
+    ownerDir: string | undefined,
+    ownerName: string,
+    type: string,
+  ): Module {
     const target = join(dirname(path), specifier);
     cx.looked.push(resolve(target));
-    if (!existsSync(target) || !statSync(target).isFile()) throw catalogued("E0901", "modules.cantFind", [specifier], s.start, s.end);
-    if (outside(ownerDir, realpathSync(target))) throw escaped(specifier, ownerName, s);
-    if (type !== "openapi" && s.kind === "import" && s.named !== undefined && s.named!.length > 0) {
-      if (type === "json") throw catalogued("E0911", "modules.jsonWhole", [specifier], s.start, s.end);
-      throw catalogued("E0911", type === "text" ? "modules.textWhole" : "modules.bytesWhole", [specifier], s.start, s.end);
+    if (!existsSync(target) || !statSync(target).isFile())
+      throw catalogued(
+        "E0901",
+        "modules.cantFind",
+        [specifier],
+        s.start,
+        s.end,
+      );
+    if (outside(ownerDir, realpathSync(target)))
+      throw escaped(specifier, ownerName, s);
+    if (
+      type !== "openapi" &&
+      s.kind === "import" &&
+      s.named !== undefined &&
+      s.named!.length > 0
+    ) {
+      if (type === "json")
+        throw catalogued(
+          "E0911",
+          "modules.jsonWhole",
+          [specifier],
+          s.start,
+          s.end,
+        );
+      throw catalogued(
+        "E0911",
+        type === "text" ? "modules.textWhole" : "modules.bytesWhole",
+        [specifier],
+        s.start,
+        s.end,
+      );
     }
     const real = realpathSync(target);
     // One file may be imported as more than one type, each its own module.
@@ -457,7 +925,13 @@ class Loader {
     const shown = relative(dirname(this.entry), target);
     const file = shown !== "" ? shown : target;
     const tooLarge = (size: usize) => size > JSON_LIMIT;
-    const limit = catalogued("E0909", "modules.importTooLarge", [file], s.start, s.end);
+    const limit = catalogued(
+      "E0909",
+      "modules.importTooLarge",
+      [file],
+      s.start,
+      s.end,
+    );
     const base = this.modules.length * (FILE_SPAN as usize);
     let text = "";
     let statements: Stmt[] = [];
@@ -468,19 +942,46 @@ class Loader {
       statements = parse(text, cx.ids);
       shiftSpansStmts(statements, base);
     } else if (type === "openapi") {
-      if (/\.ya?ml$/i.test(target)) throw catalogued("E0911", "modules.openapiYaml", [file], s.start, s.end);
+      if (/\.ya?ml$/i.test(target))
+        throw catalogued(
+          "E0911",
+          "modules.openapiYaml",
+          [file],
+          s.start,
+          s.end,
+        );
       const given = read !== undefined ? read(target) : undefined;
       const raw = given !== undefined ? given! : readFileSync(target, "utf8");
       let doc: Json = null;
       try {
         doc = JSON.parse(raw);
       } catch (e) {
-        throw catalogued("E0911", "modules.invalidJson", [file, e.message], s.start, s.end);
+        throw catalogued(
+          "E0911",
+          "modules.invalidJson",
+          [file, e.message],
+          s.start,
+          s.end,
+        );
       }
       const made = clientSource(doc);
-      if ("problem" in made) throw catalogued("E0911", "modules.openapiProblem", [file, made.problem], s.start, s.end);
+      if ("problem" in made)
+        throw catalogued(
+          "E0911",
+          "modules.openapiProblem",
+          [file, made.problem],
+          s.start,
+          s.end,
+        );
       text = made.source;
-      if (text.length >= (FILE_SPAN as usize)) throw catalogued("E0909", "modules.clientTooLarge", [file], s.start, s.end);
+      if (text.length >= (FILE_SPAN as usize))
+        throw catalogued(
+          "E0909",
+          "modules.clientTooLarge",
+          [file],
+          s.start,
+          s.end,
+        );
       try {
         statements = clientStatements(cx.ids, text);
       } catch (e) {
@@ -497,17 +998,36 @@ class Loader {
         try {
           text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
         } catch (_e) {
-          throw catalogued("E0911", "modules.invalidUtf8", [file], s.start, s.end);
+          throw catalogued(
+            "E0911",
+            "modules.invalidUtf8",
+            [file],
+            s.start,
+            s.end,
+          );
         }
       } else text = readFileSync(target, "utf8");
       if (tooLarge(text.length)) throw limit;
       let value: Expr | undefined = undefined;
-      if (type === "text") value = { id: nextId(cx.ids), kind: "string", value: text, start: 0, end: text.length };
+      if (type === "text")
+        value = {
+          id: nextId(cx.ids),
+          kind: "string",
+          value: text,
+          start: 0,
+          end: text.length,
+        };
       else {
         try {
           JSON.parse(text);
         } catch (e) {
-          throw catalogued("E0911", "modules.invalidJson", [file, e.message], s.start, s.end);
+          throw catalogued(
+            "E0911",
+            "modules.invalidJson",
+            [file, e.message],
+            s.start,
+            s.end,
+          );
         }
         try {
           value = parseExpression(text, cx.ids);
@@ -518,11 +1038,34 @@ class Loader {
       }
       const at = value!.start;
       const end = value!.end;
-      statements = [shiftSpansStmt({ id: nextId(cx.ids), kind: "exportDefault", declaration: undefined, value: value!, start: at, end }, base)];
+      statements = [
+        shiftSpansStmt(
+          {
+            id: nextId(cx.ids),
+            kind: "exportDefault",
+            declaration: undefined,
+            value: value!,
+            start: at,
+            end,
+          },
+          base,
+        ),
+      ];
     }
     this.sources.push({ base, src: text, file });
-    const pkg = this.fish !== undefined ? packageOf(this.fish, real)?.dir : undefined;
-    const made: Module = { path: key, file, base, src: text, statements, targets: noTargets(), globals: new Map<string, Module>(), pkg, embedded: true };
+    const pkg =
+      this.fish !== undefined ? packageOf(this.fish, real)?.dir : undefined;
+    const made: Module = {
+      path: key,
+      file,
+      base,
+      src: text,
+      statements,
+      targets: noTargets(),
+      globals: new Map<string, Module>(),
+      pkg,
+      embedded: true,
+    };
     const handle = handleOf(made);
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
@@ -541,18 +1084,30 @@ class Loader {
   packaged(this: Ref<this>, key: string): Edition | undefined {
     if (key === BUILD_MODULE) return undefined;
     if (key.endsWith(".ts")) return "ts-compat";
-    return this.fish !== undefined ? packageOf(this.fish, key)?.manifest.edition : undefined;
+    return this.fish !== undefined
+      ? packageOf(this.fish, key)?.manifest.edition
+      : undefined;
   }
 
   // The names a file in the reference-counted edition imports from Fish files in the ownership
   // edition, which take what it passes them by value.
   /** @throws {CompileError | IoError} */
-  crossing(this: Ref<this>, statements: Ref<Stmt[]>, targets: Ref<Targets>): Set<string> {
+  crossing(
+    this: Ref<this>,
+    statements: Ref<Stmt[]>,
+    targets: Ref<Targets>,
+  ): Set<string> {
     let out = new Set<string>();
     for (const s of statements) {
       if (s.kind !== "import" || s.named === undefined) continue;
       const t = targets.get(s);
-      if (t === undefined || t.path.startsWith("std:") || !(t.path.endsWith(".fsh") || t.path.endsWith(".ts")) || this.editionAt(t.path, t.src) === "rc") continue;
+      if (
+        t === undefined ||
+        t.path.startsWith("std:") ||
+        !(t.path.endsWith(".fsh") || t.path.endsWith(".ts")) ||
+        this.editionAt(t.path, t.src) === "rc"
+      )
+        continue;
       for (const n of s.named!) if (!n.typeOnly) out.add(n.alias ?? n.name);
     }
     return out;
@@ -569,7 +1124,15 @@ class Loader {
     const base = this.modules.length * (FILE_SPAN as usize);
     const shown = relative(dirname(this.entry), file);
     this.sources.push({ base, src: text, file: shown });
-    const made: Module = { path: key, file: shown, base, src: text, statements: [], targets: noTargets(), globals: new Map<string, Module>() };
+    const made: Module = {
+      path: key,
+      file: shown,
+      base,
+      src: text,
+      statements: [],
+      targets: noTargets(),
+      globals: new Map<string, Module>(),
+    };
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
     return base;
@@ -579,39 +1142,91 @@ class Loader {
   // imports, each where the package declares it, as JS declarations.
   /** @throws {CompileError | IoError} */
   // `file` is a local .ts file that is its own declarations.
-  packageModule(this: Mut<this>, cx: Mut<Compilation>, from: string, specifier: string, s: Ref<Stmt>, importing: Ref<Stmt[]>, file?: string): Module {
+  packageModule(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    from: string,
+    specifier: string,
+    s: Ref<Stmt>,
+    importing: Ref<Stmt[]>,
+    file?: string,
+  ): Module {
     let reader = new DeclarationReader();
-    const exports = packageExports(cx.ids, reader, from, specifier, s, this.entry, file);
+    const exports = packageExports(
+      cx.ids,
+      reader,
+      from,
+      specifier,
+      s,
+      this.entry,
+      file,
+    );
     const dir = dirname(realpathSync(from));
     let found: usize | undefined = undefined;
     for (let i: usize = 0; i < this.packages.length; i++) {
-      if (found === undefined && this.packages[i]!.specifier === specifier && this.packages[i]!.dir === dir) found = i;
+      if (
+        found === undefined &&
+        this.packages[i]!.specifier === specifier &&
+        this.packages[i]!.dir === dir
+      )
+        found = i;
     }
     let index: usize = 0;
     if (found !== undefined) index = found;
     else {
       index = this.packages.length;
-      this.packages.push({ specifier, dir, at: { start: s.start, end: s.end } });
+      this.packages.push({
+        specifier,
+        dir,
+        at: { start: s.start, end: s.end },
+      });
     }
-    if (s.kind === "exportAll") throw catalogued("E0801", "modules.reexportAllPackage", [], s.start, s.end);
+    if (s.kind === "exportAll")
+      throw catalogued(
+        "E0801",
+        "modules.reexportAllPackage",
+        [],
+        s.start,
+        s.end,
+      );
     // A package imported whole, or a default export that is a namespace, is reached through its
     // name: the members the file uses, as `ns.f`, are what it imports.
-    const defaulted = s.kind === "import" && s.default !== undefined ? exports.names.get("default") : undefined;
-    const spaced = defaulted !== undefined && unwrapped(defaulted.at).kind === "namespace";
-    const whole = s.kind === "import" ? (s.namespace !== undefined ? s.namespace : spaced ? s.default : undefined) : undefined;
+    const defaulted =
+      s.kind === "import" && s.default !== undefined
+        ? exports.names.get("default")
+        : undefined;
+    const spaced =
+      defaulted !== undefined && unwrapped(defaulted.at).kind === "namespace";
+    const whole =
+      s.kind === "import"
+        ? s.namespace !== undefined
+          ? s.namespace
+          : spaced
+            ? s.default
+            : undefined
+        : undefined;
     // Each name imported is exported by the module; the types its declaration names, and theirs,
     // are declared in it too, as they are where the package declares them.
     // The names imported come first, so one also referred to is exported.
-    let g: Gathering = { reader, specifier, index, statements: [], declaredHere: new Map<string, Declared>(), pending: [] };
+    let g: Gathering = {
+      reader,
+      specifier,
+      index,
+      statements: [],
+      declaredHere: new Map<string, Declared>(),
+      pending: [],
+    };
     if (s.kind === "import" && s.named !== undefined) {
       for (const sp of s.named) {
         const declared = exports.names.get(sp.name);
-        if (declared !== undefined) this.add(cx, g, declared, sp.name, true, sp, sp.name);
+        if (declared !== undefined)
+          this.add(cx, g, declared, sp.name, true, sp, sp.name);
       }
     } else if (s.kind === "exportNamed") {
       for (const sp of s.specifiers) {
         const declared = exports.names.get(sp.name);
-        if (declared !== undefined) this.add(cx, g, declared, sp.name, true, sp, sp.name);
+        if (declared !== undefined)
+          this.add(cx, g, declared, sp.name, true, sp, sp.name);
       }
     }
     // A member it lacks may be another name's, under a binding of its own; one reached through
@@ -619,16 +1234,45 @@ class Loader {
     if (whole !== undefined) {
       for (const m of membersUsed(importing, whole)) {
         const declared = exports.names.get(m.name);
-        if (declared !== undefined) this.add(cx, g, declared, m.name, true, m, m.name);
+        if (declared !== undefined)
+          this.add(cx, g, declared, m.name, true, m, m.name);
       }
     }
     // A default export that isn't a namespace is a declaration of its own, exported as the default.
     if (defaulted !== undefined && !spaced) {
       // A named declaration keeps its name, which it may use of itself.
       const own = declaredName(unwrapped(defaulted.at));
-      const local = own !== undefined && !g.declaredHere.has(own) ? own : `${specifier} default`;
-      this.add(cx, g, defaulted, local, false, { start: s.start, end: s.end }, "default");
-      g.statements.push({ id: nextId(cx.ids), kind: "exportNamed", typeOnly: false, specifiers: [{ id: nextId(cx.ids), name: local, alias: "default", typeOnly: false, start: s.start, end: s.end }], module: undefined, start: s.start, end: s.end });
+      const local =
+        own !== undefined && !g.declaredHere.has(own)
+          ? own
+          : `${specifier} default`;
+      this.add(
+        cx,
+        g,
+        defaulted,
+        local,
+        false,
+        { start: s.start, end: s.end },
+        "default",
+      );
+      g.statements.push({
+        id: nextId(cx.ids),
+        kind: "exportNamed",
+        typeOnly: false,
+        specifiers: [
+          {
+            id: nextId(cx.ids),
+            name: local,
+            alias: "default",
+            typeOnly: false,
+            start: s.start,
+            end: s.end,
+          },
+        ],
+        module: undefined,
+        start: s.start,
+        end: s.end,
+      });
     }
     // In rounds, so what a round adds comes after it, as a queue gives it.
     while (g.pending.length > 0) {
@@ -636,12 +1280,24 @@ class Loader {
       round.reverse();
       while (round.length > 0) {
         const next = round.pop()!;
-        const at: Span = { start: next.declared.at.start, end: next.declared.at.end };
+        const at: Span = {
+          start: next.declared.at.start,
+          end: next.declared.at.end,
+        };
         this.add(cx, g, next.declared, next.name, false, at, next.name);
       }
     }
     const path = `pkg:${this.modules.length}`;
-    const made: Module = { path, file: specifier, base: this.modules.length * (FILE_SPAN as usize), src: "", statements: g.statements, targets: noTargets(), globals: new Map<string, Module>(), whole: whole !== undefined };
+    const made: Module = {
+      path,
+      file: specifier,
+      base: this.modules.length * (FILE_SPAN as usize),
+      src: "",
+      statements: g.statements,
+      targets: noTargets(),
+      globals: new Map<string, Module>(),
+      whole: whole !== undefined,
+    };
     const handle = handleOf(made);
     this.byPath.set(path, handleOf(made));
     this.modules.push(made);
@@ -650,23 +1306,57 @@ class Loader {
 
   // Declares `name` in the package's module, as the declaration `declared` the package has.
   /** @throws {CompileError | IoError} */
-  add(this: Mut<this>, cx: Mut<Compilation>, g: Mut<Gathering>, declared: Declared, name: string, exported: boolean, at: Ref<Span>, given: string): void {
+  add(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    g: Mut<Gathering>,
+    declared: Declared,
+    name: string,
+    exported: boolean,
+    at: Ref<Span>,
+    given: string,
+  ): void {
     const had = g.declaredHere.get(name);
     if (had !== undefined) {
-      if (had.at.id !== declared.at.id) throw catalogued("E0907", "modules.declaredTwice", [g.specifier, name], at.start, at.end);
+      if (had.at.id !== declared.at.id)
+        throw catalogued(
+          "E0907",
+          "modules.declaredTwice",
+          [g.specifier, name],
+          at.start,
+          at.end,
+        );
       return;
     }
     const [kept, here] = dup(declared);
     g.declaredHere.set(name, kept);
     let made: Stmt | undefined = undefined;
     try {
-      made = jsDeclaration(cx.ids, here, g.reader.statementsOf(here), name, g.specifier, g.index, at, given);
+      made = jsDeclaration(
+        cx.ids,
+        here,
+        g.reader.statementsOf(here),
+        name,
+        g.specifier,
+        g.index,
+        at,
+        given,
+      );
     } catch (e) {
       // A declaration only referred to that Fish can't take is left out, refused where named.
       if (exported || !(e instanceof CompileError)) throw e;
     }
     if (made === undefined) return;
-    let overloads = jsOverloads(cx.ids, here, g.reader.statementsOf(here), made, name, g.specifier, g.index, given);
+    let overloads = jsOverloads(
+      cx.ids,
+      here,
+      g.reader.statementsOf(here),
+      made,
+      name,
+      g.specifier,
+      g.index,
+      given,
+    );
     // The first signature lists the others, which are declared beside it too.
     let listed: Func[] = [];
     let group: Stmt[] = [];
@@ -676,7 +1366,8 @@ class Loader {
       listed.push(one);
       group.push(other);
     }
-    if (listed.length > 0 && made.kind === "function" && made.js !== undefined) made.js.overloads = listed;
+    if (listed.length > 0 && made.kind === "function" && made.js !== undefined)
+      made.js.overloads = listed;
     group.unshift(made);
     const refers = referenced(group);
     const base = this.declarationFile(here.file);
@@ -688,7 +1379,13 @@ class Loader {
     if (exported) {
       const start = first.start;
       const end = first.end;
-      g.statements.push({ id: nextId(cx.ids), kind: "export", body: first, start, end });
+      g.statements.push({
+        id: nextId(cx.ids),
+        kind: "export",
+        body: first,
+        start,
+        end,
+      });
     } else g.statements.push(first);
     shifted.reverse();
     while (shifted.length > 0) g.statements.push(shifted.pop()!);
@@ -700,7 +1397,12 @@ class Loader {
 
   // The blocks in a file of a package, read for them when the program doesn't import the file.
   /** @throws {CompileError | IoError} */
-  blocksIn(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, file: string): Namespace[] {
+  blocksIn(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    file: string,
+  ): Namespace[] {
     const key = realpathSync(file);
     const known = this.rustBlocks.get(key);
     if (known !== undefined) return known;
@@ -737,13 +1439,30 @@ class Loader {
   // What `import { f } from "rust:<crate>"` names: the functions the importing file's package
   // declares for the crate, which its fish.toml must list.
   /** @throws {CompileError | Error | IoError} */
-  rustModule(this: Mut<this>, cx: Mut<Compilation>, read: Ref<Reader>, from: string, crate: string, s: Ref<Stmt>): Module {
-    const pkg = this.fish !== undefined ? packageOf(this.fish, from) : undefined;
+  rustModule(
+    this: Mut<this>,
+    cx: Mut<Compilation>,
+    read: Ref<Reader>,
+    from: string,
+    crate: string,
+    s: Ref<Stmt>,
+  ): Module {
+    const pkg =
+      this.fish !== undefined ? packageOf(this.fish, from) : undefined;
     let dependency: RustDependency | undefined = undefined;
     if (pkg !== undefined && pkg.manifest.rustDependencies !== undefined) {
-      for (const d of pkg.manifest.rustDependencies) if (dependency === undefined && d.name === crate) dependency = copiedDependency(d);
+      for (const d of pkg.manifest.rustDependencies)
+        if (dependency === undefined && d.name === crate)
+          dependency = copiedDependency(d);
     }
-    if (pkg === undefined || dependency === undefined) throw catalogued("E1004", "modules.rustNotDependency", [crate, MANIFEST], s.start, s.end);
+    if (pkg === undefined || dependency === undefined)
+      throw catalogued(
+        "E1004",
+        "modules.rustNotDependency",
+        [crate, MANIFEST],
+        s.start,
+        s.end,
+      );
     const dir = pkg.dir;
     const key = `rust:${dir}:${crate}`;
     const known = this.byPath.get(key);
@@ -753,17 +1472,36 @@ class Loader {
     let declaring = "";
     for (const file of fishFiles(dir, problems)) {
       // The blocks a file has are kept for the next crate, so only the matching ones are taken.
-      let matching = this.blocksIn(cx, read, file).filter((b) => b.name === `rust:${crate}`);
+      let matching = this.blocksIn(cx, read, file).filter(
+        (b) => b.name === `rust:${crate}`,
+      );
       if (matching.length > 0) declaring = file;
       matching.reverse();
       while (matching.length > 0) blocks.push(matching.pop()!);
     }
-    if (blocks.length === 0) throw catalogued("E1004", "modules.rustUndeclared", [crate], s.start, s.end);
-    if (blocks.length > 1) throw catalogued("E1004", "modules.rustDeclaredTwice", [crate], blocks[1]!.start, blocks[1]!.end);
+    if (blocks.length === 0)
+      throw catalogued(
+        "E1004",
+        "modules.rustUndeclared",
+        [crate],
+        s.start,
+        s.end,
+      );
+    if (blocks.length > 1)
+      throw catalogued(
+        "E1004",
+        "modules.rustDeclaredTwice",
+        [crate],
+        blocks[1]!.start,
+        blocks[1]!.end,
+      );
     this.rust.push({ dependency, dir });
     let statements: Stmt[] = [];
     const block = blocks.shift()!;
-    if (block.body !== undefined) statements = block.body.map((st) => rustFunction(cx.ids, cx.rust, crate, st));
+    if (block.body !== undefined)
+      statements = block.body.map((st) =>
+        rustFunction(cx.ids, cx.rust, crate, st),
+      );
     // Each interface a Rust type implements is imported as the file declaring the block names it.
     let targets = noTargets();
     const scope = this.rustScopes.get(realpathSync(declaring));
@@ -778,9 +1516,23 @@ class Loader {
           const name = t.name.split(".")[0]!;
           if (named.has(name)) continue;
           named.add(name);
-          const imported = rustImport(cx.ids, scope, name, `./${basename(declaring)}`, t);
+          const imported = rustImport(
+            cx.ids,
+            scope,
+            name,
+            `./${basename(declaring)}`,
+            t,
+          );
           if (imported === undefined || imported.kind !== "import") continue;
-          const target = this.target(cx, read, declaring, realpathSync(declaring), imported, imported.module, []);
+          const target = this.target(
+            cx,
+            read,
+            declaring,
+            realpathSync(declaring),
+            imported,
+            imported.module,
+            [],
+          );
           targets.set(cloneStmt(imported), target);
           imports.push(imported);
         }
@@ -788,7 +1540,15 @@ class Loader {
     }
     imports.reverse();
     while (imports.length > 0) statements.unshift(imports.pop()!);
-    const made: Module = { path: key, file: `rust:${crate}`, base: this.modules.length * (FILE_SPAN as usize), src: "", statements, targets, globals: new Map<string, Module>() };
+    const made: Module = {
+      path: key,
+      file: `rust:${crate}`,
+      base: this.modules.length * (FILE_SPAN as usize),
+      src: "",
+      statements,
+      targets,
+      globals: new Map<string, Module>(),
+    };
     const handle = handleOf(made);
     this.byPath.set(key, handleOf(made));
     this.modules.push(made);
@@ -798,14 +1558,31 @@ class Loader {
 
 // Whether the package holding `file` is the one whose directory is `dir`.
 /** @throws {IoError} */
-function samePackage(dir: string, fish: Ref<FishPackage[]>, file: string): boolean {
+function samePackage(
+  dir: string,
+  fish: Ref<FishPackage[]>,
+  file: string,
+): boolean {
   const from = packageOf(fish, file);
   return from !== undefined && from.dir === dir;
 }
 
 function copiedDependency(d: Ref<RustDependency>): RustDependency {
   const features: Ref<string[] | undefined> = d.features;
-  return { name: d.name, start: d.start, end: d.end, package: d.package, version: d.version, features: features !== undefined ? features.slice() : undefined, defaultFeatures: d.defaultFeatures, path: d.path, git: d.git, rev: d.rev, tag: d.tag, branch: d.branch };
+  return {
+    name: d.name,
+    start: d.start,
+    end: d.end,
+    package: d.package,
+    version: d.version,
+    features: features !== undefined ? features.slice() : undefined,
+    defaultFeatures: d.defaultFeatures,
+    path: d.path,
+    git: d.git,
+    rev: d.rev,
+    tag: d.tag,
+    branch: d.branch,
+  };
 }
 
 // What an importer holds of the module it names: where it is, with none of its statements or of
@@ -813,8 +1590,19 @@ function copiedDependency(d: Ref<RustDependency>): RustDependency {
 // its path or its base and finds the module itself in that list; a copy of the module in every
 // importer held a program's whole tree several times over.
 function handleOf(m: Ref<Module>): Module {
-  let out: Module = { path: m.path, file: m.file, base: m.base, src: "", statements: [], targets: noTargets(), globals: new Map<string, Module>(), whole: m.whole, pkg: m.pkg };
-  if (m.owner !== undefined) out.owner = { name: m.owner.name, dir: m.owner.dir, lib: m.owner.lib };
+  let out: Module = {
+    path: m.path,
+    file: m.file,
+    base: m.base,
+    src: "",
+    statements: [],
+    targets: noTargets(),
+    globals: new Map<string, Module>(),
+    whole: m.whole,
+    pkg: m.pkg,
+  };
+  if (m.owner !== undefined)
+    out.owner = { name: m.owner.name, dir: m.owner.dir, lib: m.owner.lib };
   return out;
 }
 
@@ -829,12 +1617,27 @@ function outside(dir: string | undefined, file: string): boolean {
 }
 
 function escaped(specifier: string, name: string, s: Ref<Stmt>): CompileError {
-  return catalogued("E0903", "modules.leadsOutside", [specifier, name], s.start, s.end);
+  return catalogued(
+    "E0903",
+    "modules.leadsOutside",
+    [specifier, name],
+    s.start,
+    s.end,
+  );
 }
 
 // The name a declaration is written with, if it has one.
 function declaredName(s: Ref<Stmt>): string | undefined {
-  if (s.kind === "function" || s.kind === "enum" || s.kind === "typeAlias" || s.kind === "interface" || s.kind === "namespace" || s.kind === "importEquals" || s.kind === "exportAsNamespace") return s.name;
+  if (
+    s.kind === "function" ||
+    s.kind === "enum" ||
+    s.kind === "typeAlias" ||
+    s.kind === "interface" ||
+    s.kind === "namespace" ||
+    s.kind === "importEquals" ||
+    s.kind === "exportAsNamespace"
+  )
+    return s.name;
   if (s.kind === "class") return s.name;
   return undefined;
 }
@@ -857,27 +1660,87 @@ function rustScopeOf(statements: Ref<Stmt[]>): RustScope {
 // An import of `name` alone for a Rust module, at `at`: as the declaring file imports it, or from
 // that file itself (`self`) when it declares it there, which it must then export. A name it has
 // neither way is left to the checker, which says it can't find it.
-function rustImport(ids: Mut<Ids>, scope: Ref<RustScope>, name: string, self: string, at: Ref<TypeNode>): Stmt | undefined {
+function rustImport(
+  ids: Mut<Ids>,
+  scope: Ref<RustScope>,
+  name: string,
+  self: string,
+  at: Ref<TypeNode>,
+): Stmt | undefined {
   for (const s of scope.imports) {
     if (s.kind !== "import") continue;
-    if (s.default === name) return importOf(ids, s.module, name, undefined, undefined, at);
-    if (s.namespace === name) return importOf(ids, s.module, undefined, name, undefined, at);
+    if (s.default === name)
+      return importOf(ids, s.module, name, undefined, undefined, at);
+    if (s.namespace === name)
+      return importOf(ids, s.module, undefined, name, undefined, at);
     if (s.named !== undefined) {
-      for (const sp of s.named) if ((sp.alias ?? sp.name) === name) return importOf(ids, s.module, undefined, undefined, { name: sp.name, alias: sp.alias }, at);
+      for (const sp of s.named)
+        if ((sp.alias ?? sp.name) === name)
+          return importOf(
+            ids,
+            s.module,
+            undefined,
+            undefined,
+            { name: sp.name, alias: sp.alias },
+            at,
+          );
     }
   }
   if (!scope.declared.includes(name)) return undefined;
-  return importOf(ids, self, undefined, undefined, { name, alias: undefined }, at);
+  return importOf(
+    ids,
+    self,
+    undefined,
+    undefined,
+    { name, alias: undefined },
+    at,
+  );
 }
 
-function importOf(ids: Mut<Ids>, module: string, d: string | undefined, ns: string | undefined, one: { name: string; alias: string | undefined } | undefined, at: Ref<TypeNode>): Stmt {
-  const named: Specifier[] | undefined = one !== undefined ? [{ id: nextId(ids), name: one.name, alias: one.alias, typeOnly: false, start: at.start, end: at.end }] : undefined;
-  return { id: nextId(ids), kind: "import", typeOnly: false, defer: false, default: d, namespace: ns, named, module, attributes: undefined, start: at.start, end: at.end };
+function importOf(
+  ids: Mut<Ids>,
+  module: string,
+  d: string | undefined,
+  ns: string | undefined,
+  one: { name: string; alias: string | undefined } | undefined,
+  at: Ref<TypeNode>,
+): Stmt {
+  const named: Specifier[] | undefined =
+    one !== undefined
+      ? [
+          {
+            id: nextId(ids),
+            name: one.name,
+            alias: one.alias,
+            typeOnly: false,
+            start: at.start,
+            end: at.end,
+          },
+        ]
+      : undefined;
+  return {
+    id: nextId(ids),
+    kind: "import",
+    typeOnly: false,
+    defer: false,
+    default: d,
+    namespace: ns,
+    named,
+    module,
+    attributes: undefined,
+    start: at.start,
+    end: at.end,
+  };
 }
 
 // `declare module "rust:<crate>" { ... }`.
 function isRustBlock(s: Ref<Stmt>): boolean {
-  return s.kind === "declare" && s.body.kind === "namespace" && s.body.quoted && s.body.name.startsWith("rust:");
+  return (
+    s.kind === "declare" &&
+    s.body.kind === "namespace" &&
+    s.body.quoted &&
+    s.body.name.startsWith("rust:")
+  );
 }
 
 // The namespace a `declare` holds.
@@ -890,51 +1753,148 @@ function rustBlockOf(s: Stmt): Namespace | undefined {
 // A function or class a Rust module declares, exported, its bodies the crate's: under the Fish
 // name, at the Rust path `@rust` gives from the crate's root, or else at the same name there.
 /** @throws {CompileError} */
-function rustFunction(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, s: Ref<Stmt>): Stmt {
+function rustFunction(
+  ids: Mut<Ids>,
+  rust: Mut<RustTables>,
+  crate: string,
+  s: Ref<Stmt>,
+): Stmt {
   const f: Ref<Stmt> = s.kind === "export" ? s.body : s;
-  if (f.kind === "class") return { id: nextId(ids), kind: "export", body: rustClass(ids, rust, crate, f), start: s.start, end: s.end };
-  if (f.kind !== "function") throw catalogued("E1004", "modules.rustModuleForm", [], s.start, s.end);
-  if (f.body !== undefined) throw catalogued("E1004", "modules.rustFunctionBody", [], f.start, f.end);
-  if (!RUST_NAME.test(f.name)) throw catalogued("E1004", "modules.rustFunctionName", [f.name], f.start, f.end);
-  const path = f.decorators !== undefined ? rustPath(f.decorators, f.name, "function") : f.name;
-  const [declared, keyed] = dup<Func>({ ...f, id: nextId(ids), decorators: undefined });
+  if (f.kind === "class")
+    return {
+      id: nextId(ids),
+      kind: "export",
+      body: rustClass(ids, rust, crate, f),
+      start: s.start,
+      end: s.end,
+    };
+  if (f.kind !== "function")
+    throw catalogued("E1004", "modules.rustModuleForm", [], s.start, s.end);
+  if (f.body !== undefined)
+    throw catalogued("E1004", "modules.rustFunctionBody", [], f.start, f.end);
+  if (!RUST_NAME.test(f.name))
+    throw catalogued(
+      "E1004",
+      "modules.rustFunctionName",
+      [f.name],
+      f.start,
+      f.end,
+    );
+  const path =
+    f.decorators !== undefined
+      ? rustPath(f.decorators, f.name, "function")
+      : f.name;
+  const [declared, keyed] = dup<Func>({
+    ...f,
+    id: nextId(ids),
+    decorators: undefined,
+  });
   rust.names.set(keyed, { crate, path, symbol: rustSymbol(crate, path) });
-  return { id: nextId(ids), kind: "export", body: declared, start: s.start, end: s.end };
+  return {
+    id: nextId(ids),
+    kind: "export",
+    body: declared,
+    start: s.start,
+    end: s.end,
+  };
 }
 
 // A Rust type declared as a class: a handle holding the boxed Rust value, whose constructor,
 // statics and methods are the type's.
 /** @throws {CompileError} */
-function rustClass(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, c: Ref<Extract<Stmt, { kind: "class" }>>): Stmt {
-  if (c.name === undefined || !RUST_NAME.test(c.name)) throw catalogued("E1004", "modules.rustTypeName", [], c.start, c.end);
-  if (c.typeParams.length > 0) throw catalogued("E1004", "modules.rustGeneric", [], c.typeParams[0]!.start, c.typeParams[0]!.end);
-  if (c.extends !== undefined) throw catalogued("E1004", "modules.rustExtends", [], c.extends.start, c.extends.end);
+function rustClass(
+  ids: Mut<Ids>,
+  rust: Mut<RustTables>,
+  crate: string,
+  c: Ref<Extract<Stmt, { kind: "class" }>>,
+): Stmt {
+  if (c.name === undefined || !RUST_NAME.test(c.name))
+    throw catalogued("E1004", "modules.rustTypeName", [], c.start, c.end);
+  if (c.typeParams.length > 0)
+    throw catalogued(
+      "E1004",
+      "modules.rustGeneric",
+      [],
+      c.typeParams[0]!.start,
+      c.typeParams[0]!.end,
+    );
+  if (c.extends !== undefined)
+    throw catalogued(
+      "E1004",
+      "modules.rustExtends",
+      [],
+      c.extends.start,
+      c.extends.end,
+    );
   const path = rustPath(c.decorators, c.name, "type");
   let members: ClassMember[] = [];
-  for (const m of c.members) members.push(rustMember(ids, rust, crate, path, m));
+  for (const m of c.members)
+    members.push(rustMember(ids, rust, crate, path, m));
   // The one field, the address of the boxed value, which nothing in Fish reads; the IR holds it
   // as a pointer. It is a number to the checker, so the handle crosses threads as its type does.
   const at = { start: c.start, end: c.start };
-  const handle: ClassMember = { id: nextId(ids), kind: "field", name: HANDLE, optional: false, definite: false, type: { id: nextId(ids), kind: "ref", name: "usize", args: [], ...at }, init: undefined, modifiers: [], decorators: [], ...at };
+  const handle: ClassMember = {
+    id: nextId(ids),
+    kind: "field",
+    name: HANDLE,
+    optional: false,
+    definite: false,
+    type: { id: nextId(ids), kind: "ref", name: "usize", args: [], ...at },
+    init: undefined,
+    modifiers: [],
+    decorators: [],
+    ...at,
+  };
   let all: ClassMember[] = [handle];
   members.reverse();
   while (members.length > 0) all.push(members.pop()!);
-  const [declared, keyed] = dup<Extract<Stmt, { kind: "class" }>>({ ...c, id: nextId(ids), decorators: [], members: all });
+  const [declared, keyed] = dup<Extract<Stmt, { kind: "class" }>>({
+    ...c,
+    id: nextId(ids),
+    decorators: [],
+    members: all,
+  });
   rust.classNodes.set(keyed, { crate, path, name: c.name });
   return declared;
 }
 
 // A member of a Rust type's class, under the Rust path of the type's own.
 /** @throws {CompileError} */
-function rustMember(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, path: string, m: Ref<ClassMember>): ClassMember {
-  const named = m.kind === "constructor" ? "new" : m.kind === "method" && typeof m.name === "string" ? m.name : undefined;
-  if (named === undefined || (m.kind !== "constructor" && m.kind !== "method") || (m.kind === "method" && (m.optional || m.generator || m.typeParams.length > 0))) {
+function rustMember(
+  ids: Mut<Ids>,
+  rust: Mut<RustTables>,
+  crate: string,
+  path: string,
+  m: Ref<ClassMember>,
+): ClassMember {
+  const named =
+    m.kind === "constructor"
+      ? "new"
+      : m.kind === "method" && typeof m.name === "string"
+        ? m.name
+        : undefined;
+  if (
+    named === undefined ||
+    (m.kind !== "constructor" && m.kind !== "method") ||
+    (m.kind === "method" &&
+      (m.optional || m.generator || m.typeParams.length > 0))
+  ) {
     throw catalogued("E1004", "modules.rustMembers", [], m.start, m.end);
   }
-  if (m.kind === "method" && m.name === "constructor") throw catalogued("E0407", "classes.methodConstructor", [], m.start, m.end);
-  if (m.body !== undefined) throw catalogued("E1004", "modules.rustMemberBody", [], m.start, m.end);
-  if (m.modifiers.some((x) => x !== "static")) throw catalogued("E1004", "modules.rustModifiers", [], m.start, m.end);
-  if (m.kind === "method" && !RUST_NAME.test(named)) throw catalogued("E1004", "modules.rustFunctionName", [named], m.start, m.end);
+  if (m.kind === "method" && m.name === "constructor")
+    throw catalogued("E0407", "classes.methodConstructor", [], m.start, m.end);
+  if (m.body !== undefined)
+    throw catalogued("E1004", "modules.rustMemberBody", [], m.start, m.end);
+  if (m.modifiers.some((x) => x !== "static"))
+    throw catalogued("E1004", "modules.rustModifiers", [], m.start, m.end);
+  if (m.kind === "method" && !RUST_NAME.test(named))
+    throw catalogued(
+      "E1004",
+      "modules.rustFunctionName",
+      [named],
+      m.start,
+      m.end,
+    );
   const member = rustPath(m.decorators, named, "member");
   let copy = cloneClassMember(m);
   const id = nextId(ids);
@@ -948,28 +1908,63 @@ function rustMember(ids: Mut<Ids>, rust: Mut<RustTables>, crate: string, path: s
     copy.body = [];
   }
   const [declared, keyed] = dup(copy);
-  rust.names.set(keyed, { crate, path: `${path}::${member}`, symbol: rustSymbol(crate, `${path}::${member}`) });
+  rust.names.set(keyed, {
+    crate,
+    path: `${path}::${member}`,
+    symbol: rustSymbol(crate, `${path}::${member}`),
+  });
   return declared;
 }
 
 // The Rust path of a declaration from its decorators: `@rust("path")` from the crate's root, or
 // for a member from its type.
 /** @throws {CompileError} */
-function rustPath(decorators: Ref<Expr[]>, name: string, what: "function" | "type" | "member"): string {
+function rustPath(
+  decorators: Ref<Expr[]>,
+  name: string,
+  what: "function" | "type" | "member",
+): string {
   let path = name;
   for (const d of decorators) {
     // Fish moves values between threads, so a Rust type that isn't Send has no place yet.
-    if (what === "type" && d.kind === "member" && d.object.kind === "ident" && d.object.name === "rust" && d.name === "local") {
+    if (
+      what === "type" &&
+      d.kind === "member" &&
+      d.object.kind === "ident" &&
+      d.object.name === "rust" &&
+      d.name === "local"
+    ) {
       throw catalogued("E1004", "modules.rustNotSend", [], d.start, d.end);
     }
-    const only = what === "type" ? "modules.rustTypeDecorator" : what === "member" ? "modules.rustMemberDecorator" : "modules.rustFunctionDecorator";
-    if (d.kind !== "call" || d.callee.kind !== "ident" || d.callee.name !== "rust") throw catalogued("E1004", only, [], d.start, d.end);
-    if (d.args.length !== 1) throw catalogued("E1004", "modules.rustPathArg", [], d.start, d.end);
+    const only =
+      what === "type"
+        ? "modules.rustTypeDecorator"
+        : what === "member"
+          ? "modules.rustMemberDecorator"
+          : "modules.rustFunctionDecorator";
+    if (
+      d.kind !== "call" ||
+      d.callee.kind !== "ident" ||
+      d.callee.name !== "rust"
+    )
+      throw catalogued("E1004", only, [], d.start, d.end);
+    if (d.args.length !== 1)
+      throw catalogued("E1004", "modules.rustPathArg", [], d.start, d.end);
     const arg: Ref<Expr> = d.args[0]!;
-    if (arg.kind !== "string") throw catalogued("E1004", "modules.rustPathArg", [], d.start, d.end);
+    if (arg.kind !== "string")
+      throw catalogued("E1004", "modules.rustPathArg", [], d.start, d.end);
     const parts = arg.value.split("::");
-    if (!parts.every((part) => RUST_NAME.test(part)) || (what === "member" && parts.length > 1)) {
-      throw catalogued("E1004", what === "member" ? "modules.rustMemberPath" : "modules.rustPath", [], arg.start, arg.end);
+    if (
+      !parts.every((part) => RUST_NAME.test(part)) ||
+      (what === "member" && parts.length > 1)
+    ) {
+      throw catalogued(
+        "E1004",
+        what === "member" ? "modules.rustMemberPath" : "modules.rustPath",
+        [],
+        arg.start,
+        arg.end,
+      );
     }
     path = arg.value;
   }
@@ -984,13 +1979,21 @@ function unwrapped(s: Ref<Stmt>): Ref<Stmt> {
 }
 
 // The members of a name a file reaches, as `ns.f`, each where it is first reached.
-function membersUsed(statements: Ref<Stmt[]>, name: string): { name: string; start: usize; end: usize }[] {
+function membersUsed(
+  statements: Ref<Stmt[]>,
+  name: string,
+): { name: string; start: usize; end: usize }[] {
   let found: { name: string; start: usize; end: usize }[] = [];
   let seen = new Set<string>();
   walk({ of: "stmts", node: statements }, (x) => {
     if (x.of !== "expr") return;
     const n = x.node;
-    if (n.kind === "member" && n.object.kind === "ident" && n.object.name === name && !seen.has(n.name)) {
+    if (
+      n.kind === "member" &&
+      n.object.kind === "ident" &&
+      n.object.name === name &&
+      !seen.has(n.name)
+    ) {
       seen.add(n.name);
       found.push({ name: n.name, start: n.start, end: n.end });
     }
@@ -1001,25 +2004,61 @@ function membersUsed(statements: Ref<Stmt[]>, name: string): { name: string; sta
 // The exports of the package an import names, once each name it imports is found among them;
 // a name not found is refused saying what the package exports.
 /** @throws {CompileError | IoError} */
-function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: string, specifier: string, s: Ref<Stmt>, entry: string, file: string | undefined): Exports {
+function packageExports(
+  ids: Mut<Ids>,
+  reader: Mut<DeclarationReader>,
+  from: string,
+  specifier: string,
+  s: Ref<Stmt>,
+  entry: string,
+  file: string | undefined,
+): Exports {
   const declarations = file ?? typingsOf(from, specifier, s);
-  const exports = reader.exportsOf(ids, declarations, file === undefined ? specifier : undefined);
-  if (typeof exports === "string") throw new CompileError("E0902", exports, s.start, s.end);
+  const exports = reader.exportsOf(
+    ids,
+    declarations,
+    file === undefined ? specifier : undefined,
+  );
+  if (typeof exports === "string")
+    throw new CompileError("E0902", exports, s.start, s.end);
   let names: string[] = [];
   if (s.kind === "import") {
     if (s.default !== undefined) names.push("default");
     if (s.named !== undefined) for (const sp of s.named) names.push(sp.name);
-  } else if (s.kind === "exportNamed") for (const sp of s.specifiers) names.push(sp.name);
+  } else if (s.kind === "exportNamed")
+    for (const sp of s.specifiers) names.push(sp.name);
   const missing = names.find((n) => !exports.names.has(n));
   if (missing !== undefined) {
     let known: string[] = [];
     for (const k of exports.names.keys()) known.push(k);
     known.sort();
-    const listed = known.length === 0 ? "nothing" : known.slice(0, 12).map((n) => `'${n}'`).join(", ") + (known.length > 12 ? `, and ${known.length - 12} more` : "");
+    const listed =
+      known.length === 0
+        ? "nothing"
+        : known
+            .slice(0, 12)
+            .map((n) => `'${n}'`)
+            .join(", ") +
+          (known.length > 12 ? `, and ${known.length - 12} more` : "");
     // What a re-export couldn't reach may be where the name is.
-    const unread = exports.problems.length > 0 ? `; ${exports.problems[0]}` : "";
+    const unread =
+      exports.problems.length > 0 ? `; ${exports.problems[0]}` : "";
     const at = specifierAt(s, missing);
-    throw catalogued("E0902", missing === "default" ? "modules.packageNoDefault" : "modules.packageNoExport", [specifier, missing, relative(dirname(entry), declarations), listed, unread], at.start, at.end);
+    throw catalogued(
+      "E0902",
+      missing === "default"
+        ? "modules.packageNoDefault"
+        : "modules.packageNoExport",
+      [
+        specifier,
+        missing,
+        relative(dirname(entry), declarations),
+        listed,
+        unread,
+      ],
+      at.start,
+      at.end,
+    );
   }
   return exports;
 }
@@ -1029,20 +2068,35 @@ function packageExports(ids: Mut<Ids>, reader: Mut<DeclarationReader>, from: str
 function typingsOf(from: string, specifier: string, s: Ref<Stmt>): string {
   // A name a Node module has is that module, unless an npm package of that name is installed, as
   // a bundler takes it.
-  const found = specifier.startsWith("node:") || specifier.startsWith("std:") ? undefined : findTypings(from, specifier);
-  if (found === undefined || ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))) {
-    throw catalogued("E0908", "modules.nodeModuleMissing", [specifier], s.start, s.end);
+  const found =
+    specifier.startsWith("node:") || specifier.startsWith("std:")
+      ? undefined
+      : findTypings(from, specifier);
+  if (
+    found === undefined ||
+    ("missing" in found && NODE_MODULES.has(specifier.split("/")[0]!))
+  ) {
+    throw catalogued(
+      "E0908",
+      "modules.nodeModuleMissing",
+      [specifier],
+      s.start,
+      s.end,
+    );
   }
-  if ("missing" in found) throw new CompileError("E0902", found.missing, s.start, s.end);
+  if ("missing" in found)
+    throw new CompileError("E0902", found.missing, s.start, s.end);
   return found.file;
 }
 
 // Where an import or re-export names `name`, or the statement when it names it as its default.
 function specifierAt(s: Ref<Stmt>, name: string): Span {
   if (s.kind === "import" && s.named !== undefined) {
-    for (const sp of s.named) if (sp.name === name) return { start: sp.start, end: sp.end };
+    for (const sp of s.named)
+      if (sp.name === name) return { start: sp.start, end: sp.end };
   } else if (s.kind === "exportNamed") {
-    for (const sp of s.specifiers) if (sp.name === name) return { start: sp.start, end: sp.end };
+    for (const sp of s.specifiers)
+      if (sp.name === name) return { start: sp.start, end: sp.end };
   }
   return { start: s.start, end: s.end };
 }
@@ -1055,8 +2109,11 @@ function globalsIn(statements: Ref<Stmt[]>): string[] {
     if (s.kind === "import") {
       if (s.default !== undefined) bound.add(s.default);
       if (s.namespace !== undefined) bound.add(s.namespace);
-      if (s.named !== undefined) for (const sp of s.named) bound.add(sp.alias !== undefined ? sp.alias : sp.name);
-    } else if (s.kind === "export") for (const n of namesOf(s.body)) bound.add(n);
+      if (s.named !== undefined)
+        for (const sp of s.named)
+          bound.add(sp.alias !== undefined ? sp.alias : sp.name);
+    } else if (s.kind === "export")
+      for (const n of namesOf(s.body)) bound.add(n);
     else for (const n of namesOf(s)) bound.add(n);
   }
   let found: string[] = [];
@@ -1064,7 +2121,13 @@ function globalsIn(statements: Ref<Stmt[]>): string[] {
   walk({ of: "stmts", node: statements }, (x) => {
     if (x.of !== "expr") return;
     const n = x.node;
-    if (n.kind === "member" && n.object.kind === "ident" && STD_NAMES.has(n.object.name) && !bound.has(n.object.name) && !seen.has(n.object.name)) {
+    if (
+      n.kind === "member" &&
+      n.object.kind === "ident" &&
+      STD_NAMES.has(n.object.name) &&
+      !bound.has(n.object.name) &&
+      !seen.has(n.object.name)
+    ) {
       seen.add(n.object.name);
       found.push(n.object.name);
     }
@@ -1075,7 +2138,8 @@ function globalsIn(statements: Ref<Stmt[]>): string[] {
 // The names of std's modules a program may also write bare, as its table has them.
 function bareNames(): Set<string> {
   let names = new Set<string>();
-  for (const name of Object.keys(STD_MODULES)) if (!STD_ONLY.has(name)) names.add(name);
+  for (const name of Object.keys(STD_MODULES))
+    if (!STD_ONLY.has(name)) names.add(name);
   return names;
 }
 
@@ -1090,7 +2154,13 @@ function attributeType(s: Ref<Stmt>): string | undefined {
   const a: Ref<Expr> = s.attributes!;
   if (a.kind !== "object") return undefined;
   for (const p of a.props) {
-    if (p.kind === "property" && typeof p.key === "string" && p.key === "type" && p.value.kind === "string") return p.value.value;
+    if (
+      p.kind === "property" &&
+      typeof p.key === "string" &&
+      p.key === "type" &&
+      p.value.kind === "string"
+    )
+      return p.value.value;
   }
   return undefined;
 }
@@ -1107,17 +2177,46 @@ export function specifierOf(s: Ref<Stmt>): string | undefined {
 // stands in where its `.fsh` file isn't, so a TypeScript project ports in place. When none is
 // found, the files looked for are added to `looked`.
 /** @throws {CompileError | IoError} */
-export function resolveSpecifier(from: string, specifier: string, at: Ref<Span>, looked: Mut<string[]>): string {
+export function resolveSpecifier(
+  from: string,
+  specifier: string,
+  at: Ref<Span>,
+  looked: Mut<string[]>,
+): string {
   if (!/^\.\.?(\/|$)/.test(specifier)) {
-    throw catalogued("E0901", "modules.notAPath", [specifier], at.start, at.end);
+    throw catalogued(
+      "E0901",
+      "modules.notAPath",
+      [specifier],
+      at.start,
+      at.end,
+    );
   }
   const path = join(dirname(from), specifier);
   const bare = path.replace(/\.(ts|js|mts|mjs)$/, "");
-  const candidates = path.endsWith(".fsh") ? [path] : bare !== path ? [`${bare}.fsh`, `${bare}.ts`] : [`${path}.fsh`, join(path, "index.fsh"), `${path}.ts`, join(path, "index.ts")];
-  for (const c of candidates) if (existsSync(c) && statSync(c).isFile()) return c;
+  const candidates = path.endsWith(".fsh")
+    ? [path]
+    : bare !== path
+      ? [`${bare}.fsh`, `${bare}.ts`]
+      : [
+          `${path}.fsh`,
+          join(path, "index.fsh"),
+          `${path}.ts`,
+          join(path, "index.ts"),
+        ];
+  for (const c of candidates)
+    if (existsSync(c) && statSync(c).isFile()) return c;
   for (const c of candidates) looked.push(resolve(c));
-  const tried = candidates.map((c) => `'${relative(dirname(from), c)}'`).join(" and ");
-  throw catalogued("E0901", "modules.cantFindLooked", [specifier, tried], at.start, at.end);
+  const tried = candidates
+    .map((c) => `'${relative(dirname(from), c)}'`)
+    .join(" and ");
+  throw catalogued(
+    "E0901",
+    "modules.cantFindLooked",
+    [specifier, tried],
+    at.start,
+    at.end,
+  );
 }
 
 // A top-level declaration, under the name it has program-wide. A `fixed` one keeps its name: a C
@@ -1151,9 +2250,15 @@ export type Linked = {
 // With `lenient`, an import of a name no file exports is left unlinked, as one an expansion of a
 // macro has yet to make.
 /** @throws {CompileError} */
-export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, library = false, lenient = false): Stmt[] {
+export function flatten(
+  compilation: Mut<Compilation>,
+  loaded: Mut<Loaded>,
+  library = false,
+  lenient = false,
+): Stmt[] {
   let indexOf = new Map<string, usize>();
-  for (let i: usize = 0; i < loaded.modules.length; i++) indexOf.set(loaded.modules[i]!.path, i);
+  for (let i: usize = 0; i < loaded.modules.length; i++)
+    indexOf.set(loaded.modules[i]!.path, i);
   let all: Linked[] = [];
   for (let i: usize = 0; i < loaded.modules.length; i++) {
     const l = linkOf(compilation.ids, loaded.modules, i, indexOf, library);
@@ -1164,21 +2269,75 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
     for (const [alias, imp] of l.imports) {
       const name = imp.name;
       const at: Ref<Span> = imp.at;
-      if (l.own.has(alias)) throw catalogued("E0907", "modules.importedAndDeclared", [alias, name, `${alias.slice(0, 1).toUpperCase()}${alias.slice(1)}`], at.start, at.end);
-      if (exported(all, imp.from, name, new Set<string>()) !== undefined || lenient) continue;
+      if (l.own.has(alias))
+        throw catalogued(
+          "E0907",
+          "modules.importedAndDeclared",
+          [alias, name, `${alias.slice(0, 1).toUpperCase()}${alias.slice(1)}`],
+          at.start,
+          at.end,
+        );
+      if (
+        exported(all, imp.from, name, new Set<string>()) !== undefined ||
+        lenient
+      )
+        continue;
       const from: Ref<Module> = modules[imp.from]!;
       // A std module's own declarations aren't for a program to export.
-      const hidden = all[imp.from]!.own.has(name) && !from.path.startsWith("std:") ? message("modules.notExported", [name]) : "";
+      const hidden =
+        all[imp.from]!.own.has(name) && !from.path.startsWith("std:")
+          ? message("modules.notExported", [name])
+          : "";
       // Reached by a package's name from outside it, the lib is all there is to see.
-      const owner: Ref<{ name: string; dir: string; lib: string } | undefined> = from.owner;
+      const owner: Ref<{ name: string; dir: string; lib: string } | undefined> =
+        from.owner;
       if (owner !== undefined && l.pkg !== owner.dir) {
         // Only the package's files this build loaded are known; one its lib never imports isn't.
-        const inner = name !== "default" && all.some((m) => m.index !== imp.from && m.pkg === owner.dir && m.exports.has(name));
-        if (inner) throw catalogued("E0903", "modules.privateToPackage", [name, owner.name, owner.lib], at.start, at.end);
-        throw catalogued("E0902", name === "default" ? "modules.libNoDefault" : "modules.libNoExport", [name, owner.name, owner.lib, hidden], at.start, at.end);
+        const inner =
+          name !== "default" &&
+          all.some(
+            (m) =>
+              m.index !== imp.from &&
+              m.pkg === owner.dir &&
+              m.exports.has(name),
+          );
+        if (inner)
+          throw catalogued(
+            "E0903",
+            "modules.privateToPackage",
+            [name, owner.name, owner.lib],
+            at.start,
+            at.end,
+          );
+        throw catalogued(
+          "E0902",
+          name === "default" ? "modules.libNoDefault" : "modules.libNoExport",
+          [name, owner.name, owner.lib, hidden],
+          at.start,
+          at.end,
+        );
       }
-      if (name === "default") throw catalogued("E0902", "modules.noDefaultExport", [from.file, hidden], at.start, at.end);
-      throw catalogued("E0902", "modules.noNamedExport", [from.file, name, hidden !== "" ? hidden : didYouMean(name, [...all[imp.from]!.exports.keys()])], at.start, at.end);
+      if (name === "default")
+        throw catalogued(
+          "E0902",
+          "modules.noDefaultExport",
+          [from.file, hidden],
+          at.start,
+          at.end,
+        );
+      throw catalogued(
+        "E0902",
+        "modules.noNamedExport",
+        [
+          from.file,
+          name,
+          hidden !== ""
+            ? hidden
+            : didYouMean(name, [...all[imp.from]!.exports.keys()]),
+        ],
+        at.start,
+        at.end,
+      );
     }
   }
   const taken = settledUniques(all);
@@ -1219,7 +2378,8 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
         made.reverse();
         while (made.length > 0) ran.push(made.pop()!);
       }
-      if (firstForeign(s, foreign, file !== "" ? file : "the entry file")) program.push(s);
+      if (firstForeign(s, foreign, file !== "" ? file : "the entry file"))
+        program.push(s);
     }
     runs.push(ran);
     imports.push([...all[li]!.deps]);
@@ -1232,17 +2392,23 @@ export function flatten(compilation: Mut<Compilation>, loaded: Mut<Loaded>, libr
   if (!lenient) loaded.links = all;
   // Linking a file reads the others' statements, so each kept its own; a plain build reads none
   // again, so they go before the check holds the program beside them.
-  if (!lenient && compilation.session.plain === true) for (let i: usize = 0; i < loaded.modules.length; i++) loaded.modules[i]!.statements = [];
+  if (!lenient && compilation.session.plain === true)
+    for (let i: usize = 0; i < loaded.modules.length; i++)
+      loaded.modules[i]!.statements = [];
   return program;
 }
 
 // The program-wide names of what each Fish package's lib exports, which other packages may call.
-function publishedNames(all: Ref<Linked[]>, modules: Ref<Module[]>): Set<string> {
+function publishedNames(
+  all: Ref<Linked[]>,
+  modules: Ref<Module[]>,
+): Set<string> {
   let out = new Set<string>();
   for (let i: usize = 0; i < all.length; i++) {
     if (modules[i]!.owner === undefined) continue;
     let names: string[] = [...all[i]!.exports.keys()];
-    for (const star of all[i]!.stars) for (const n of all[star]!.exports.keys()) names.push(n);
+    for (const star of all[i]!.stars)
+      for (const n of all[star]!.exports.keys()) names.push(n);
     for (const n of names) {
       const d = exported(all, i, n, new Set<string>());
       if (d !== undefined) out.add(d.unique);
@@ -1256,41 +2422,102 @@ function publishedNames(all: Ref<Linked[]>, modules: Ref<Module[]>): Set<string>
 // still reaches the file it did; the caller has found the file's imports unchanged. Gives why it
 // can't be parsed in place instead, when it holds a Rust block or reaches another global.
 /** @throws {CompileError} */
-export function reparsedFile(ids: Mut<Ids>, loaded: Ref<Loaded>, index: usize, text: string): { statements: Stmt[]; fallback: string | undefined } {
+export function reparsedFile(
+  ids: Mut<Ids>,
+  loaded: Ref<Loaded>,
+  index: usize,
+  text: string,
+): { statements: Stmt[]; fallback: string | undefined } {
   const m: Ref<Module> = loaded.modules[index]!;
-  if (m.embedded === true) return { statements: [], fallback: "the file is imported as data" };
+  if (m.embedded === true)
+    return { statements: [], fallback: "the file is imported as data" };
   let parsed = parse(text, ids);
   if (m.base > 0) shiftSpansStmts(parsed, m.base);
   lowerImportMeta(ids, parsed, m.path, index === 0);
-  if (parsed.some((s) => isRustBlock(s))) return { statements: [], fallback: "the file declares Rust" };
-  if (m.rc === true) return { statements: [], fallback: "the file is in the reference-counted edition" };
-  if (m.spaced === true || parsed.some((s) => s.kind === "namespace" || (s.kind === "export" && s.body.kind === "namespace"))) return { statements: [], fallback: "the file declares or imports namespaces" };
+  if (parsed.some((s) => isRustBlock(s)))
+    return { statements: [], fallback: "the file declares Rust" };
+  if (m.rc === true)
+    return {
+      statements: [],
+      fallback: "the file is in the reference-counted edition",
+    };
+  if (
+    m.spaced === true ||
+    parsed.some(
+      (s) =>
+        s.kind === "namespace" ||
+        (s.kind === "export" && s.body.kind === "namespace"),
+    )
+  )
+    return {
+      statements: [],
+      fallback: "the file declares or imports namespaces",
+    };
   // What a macro made of the file is in the program, which the file as written isn't.
-  if (parsed.some((s) => decorated(s))) return { statements: [], fallback: "the file has decorators or macros" };
+  if (parsed.some((s) => decorated(s)))
+    return { statements: [], fallback: "the file has decorators or macros" };
   const known = m.targets.ids();
   let at: usize = 0;
   for (let i: usize = 0; i < parsed.length; i++) {
     if (specifierOf(parsed[i]!) === undefined) continue;
-    if (at >= known.length) return { statements: [], fallback: "the file's imports changed" };
+    if (at >= known.length)
+      return { statements: [], fallback: "the file's imports changed" };
     renumbered(parsed[i]!, known[at]!);
     at++;
   }
-  if (at !== known.length) return { statements: [], fallback: "the file's imports changed" };
-  if (loaded.startUp === true || parsed.some((s) => runsAtStartUp(s) || makesAny(s))) return { statements: [], fallback: "the program has top-level code that runs at start-up" };
+  if (at !== known.length)
+    return { statements: [], fallback: "the file's imports changed" };
+  if (
+    loaded.startUp === true ||
+    parsed.some((s) => runsAtStartUp(s) || makesAny(s))
+  )
+    return {
+      statements: [],
+      fallback: "the program has top-level code that runs at start-up",
+    };
   const globals = globalsIn(parsed);
-  if (globals.length !== m.globals.size || globals.some((g) => !m.globals.has(g))) return { statements: [], fallback: "the file reaches other std modules through their names" };
+  if (
+    globals.length !== m.globals.size ||
+    globals.some((g) => !m.globals.has(g))
+  )
+    return {
+      statements: [],
+      fallback: "the file reaches other std modules through their names",
+    };
   return { statements: parsed, fallback: undefined };
 }
 
 // Whether a top-level statement is a macro, or has a decorator a macro expands.
 function decorated(s: Ref<Stmt>): boolean {
-  const d: Ref<Stmt> = s.kind === "export" ? s.body : s.kind === "exportDefault" && s.declaration !== undefined ? s.declaration : s;
-  if (d.kind === "function") return d.macro || (d.decorators !== undefined && d.decorators.length > 0);
-  if (d.kind === "declare" && d.body.kind === "function") return (d.body.decorators !== undefined && d.body.decorators.length > 0) || d.body.params.some((p) => p.decorators.length > 0);
-  if (d.kind === "class") return d.decorators.length > 0 || d.members.some((m) => m.kind !== "index" && m.kind !== "staticBlock" && m.decorators.length > 0);
-  if (d.kind === "typeAlias") return d.decorators !== undefined && d.decorators.length > 0;
-  if (d.kind === "interface") return d.decorators !== undefined && d.decorators.length > 0;
-  if (d.kind === "enum") return d.decorators !== undefined && d.decorators.length > 0;
+  const d: Ref<Stmt> =
+    s.kind === "export"
+      ? s.body
+      : s.kind === "exportDefault" && s.declaration !== undefined
+        ? s.declaration
+        : s;
+  if (d.kind === "function")
+    return d.macro || (d.decorators !== undefined && d.decorators.length > 0);
+  if (d.kind === "declare" && d.body.kind === "function")
+    return (
+      (d.body.decorators !== undefined && d.body.decorators.length > 0) ||
+      d.body.params.some((p) => p.decorators.length > 0)
+    );
+  if (d.kind === "class")
+    return (
+      d.decorators.length > 0 ||
+      d.members.some(
+        (m) =>
+          m.kind !== "index" &&
+          m.kind !== "staticBlock" &&
+          m.decorators.length > 0,
+      )
+    );
+  if (d.kind === "typeAlias")
+    return d.decorators !== undefined && d.decorators.length > 0;
+  if (d.kind === "interface")
+    return d.decorators !== undefined && d.decorators.length > 0;
+  if (d.kind === "enum")
+    return d.decorators !== undefined && d.decorators.length > 0;
   return false;
 }
 
@@ -1314,22 +2541,40 @@ function renumbered(s: Mut<Stmt>, id: usize): void {
 // or why that can't be, when its declarations, imports or exports, or the unique names any file's
 // declarations take, come out otherwise. Its module and link are replaced either way.
 /** @throws {CompileError} */
-export function relinkedFile(ids: Mut<Ids>, loaded: Mut<Loaded>, index: usize, text: string, statements: Stmt[], library: boolean): { statements: Stmt[]; fallback: string | undefined } {
-  if (loaded.links === undefined) return { statements: [], fallback: "the program wasn't linked" };
-  if (statements.some((s) => s.kind === "declare")) return { statements: [], fallback: "the file declares C or JS names" };
+export function relinkedFile(
+  ids: Mut<Ids>,
+  loaded: Mut<Loaded>,
+  index: usize,
+  text: string,
+  statements: Stmt[],
+  library: boolean,
+): { statements: Stmt[]; fallback: string | undefined } {
+  if (loaded.links === undefined)
+    return { statements: [], fallback: "the program wasn't linked" };
+  if (statements.some((s) => s.kind === "declare"))
+    return { statements: [], fallback: "the file declares C or JS names" };
   let m: Mut<Module> = loaded.modules[index]!;
   m.src = text;
   m.statements = statements;
   let indexOf = new Map<string, usize>();
-  for (let i: usize = 0; i < loaded.modules.length; i++) indexOf.set(loaded.modules[i]!.path, i);
+  for (let i: usize = 0; i < loaded.modules.length; i++)
+    indexOf.set(loaded.modules[i]!.path, i);
   let l = linkOf(ids, loaded.modules, index, indexOf, library);
   let links: Mut<Linked[]> = loaded.links!;
   const before = uniquesOf(links);
   const same = sameLink(links[index]!, l);
   links[index] = l;
   const taken = settledUniques(links);
-  if (!same) return { statements: [], fallback: "the file's declarations, imports or exports changed" };
-  if (uniquesOf(links) !== before) return { statements: [], fallback: "a file's declaration takes another name in the program" };
+  if (!same)
+    return {
+      statements: [],
+      fallback: "the file's declarations, imports or exports changed",
+    };
+  if (uniquesOf(links) !== before)
+    return {
+      statements: [],
+      fallback: "a file's declaration takes another name in the program",
+    };
   const to = renamesIn(links, index, taken);
   let body = links[index]!.body.splice(0);
   renameIn(ids, body, (name) => to.get(name));
@@ -1339,16 +2584,29 @@ export function relinkedFile(ids: Mut<Ids>, loaded: Mut<Loaded>, index: usize, t
 // Every declaration's unique name, file by file, as one text to compare.
 function uniquesOf(links: Ref<Linked[]>): string {
   let out: string[] = [];
-  for (const l of links) for (const [name, d] of l.own) out.push(`${l.index}:${name}=${d.unique}`);
+  for (const l of links)
+    for (const [name, d] of l.own) out.push(`${l.index}:${name}=${d.unique}`);
   return out.join(",");
 }
 
 // Whether two links of a file declare, import and export the same names.
 function sameLink(a: Ref<Linked>, b: Ref<Linked>): boolean {
-  const own = (l: Ref<Linked>) => [...l.own].map(([n, d]) => `${n}=${d.name}:${d.fixed}`).join(",");
-  const imports = (l: Ref<Linked>) => [...l.imports].map(([n, i]) => `${n}=${i.from}.${i.name}`).join(",");
-  const exports = (l: Ref<Linked>) => [...l.exports].map(([n, e]) => ("local" in e ? `${n}=${e.local}` : `${n}=${e.from}.${e.name}`)).join(",");
-  return own(a) === own(b) && imports(a) === imports(b) && exports(a) === exports(b) && a.stars.join(",") === b.stars.join(",");
+  const own = (l: Ref<Linked>) =>
+    [...l.own].map(([n, d]) => `${n}=${d.name}:${d.fixed}`).join(",");
+  const imports = (l: Ref<Linked>) =>
+    [...l.imports].map(([n, i]) => `${n}=${i.from}.${i.name}`).join(",");
+  const exports = (l: Ref<Linked>) =>
+    [...l.exports]
+      .map(([n, e]) =>
+        "local" in e ? `${n}=${e.local}` : `${n}=${e.from}.${e.name}`,
+      )
+      .join(",");
+  return (
+    own(a) === own(b) &&
+    imports(a) === imports(b) &&
+    exports(a) === exports(b) &&
+    a.stars.join(",") === b.stars.join(",")
+  );
 }
 
 // Settles each top-level declaration's unique name, giving every unique name taken. A name keeps
@@ -1362,17 +2620,34 @@ function settledUniques(all: Mut<Linked[]>): Set<string> {
     for (const name of names) {
       const d = all[li]!.own.get(name);
       if (d === undefined) continue;
-      const elsewhere = all.some((o) => o.index !== li && o.used.has(d.name) && !sameDecl(local(all, o.index, d.name, new Set<string>()), d));
-      const unique = d.fixed || (!elsewhere && !taken.has(d.name)) ? d.name : apart(d.name, li);
+      const elsewhere = all.some(
+        (o) =>
+          o.index !== li &&
+          o.used.has(d.name) &&
+          !sameDecl(local(all, o.index, d.name, new Set<string>()), d),
+      );
+      const unique =
+        d.fixed || (!elsewhere && !taken.has(d.name))
+          ? d.name
+          : apart(d.name, li);
       taken.add(unique);
-      all[li]!.own.set(name, { name: d.name, unique, fixed: d.fixed, file: d.file });
+      all[li]!.own.set(name, {
+        name: d.name,
+        unique,
+        fixed: d.fixed,
+        file: d.file,
+      });
     }
   }
   return taken;
 }
 
 // What each name file `li` uses is renamed to in the program.
-function renamesIn(all: Ref<Linked[]>, li: usize, taken: Ref<Set<string>>): Map<string, string> {
+function renamesIn(
+  all: Ref<Linked[]>,
+  li: usize,
+  taken: Ref<Set<string>>,
+): Map<string, string> {
   let to = new Map<string, string>();
   for (const name of all[li]!.used) {
     // `name-fsh<n>`, a name a macro's quote written in file n pins, is what `name` means there.
@@ -1380,14 +2655,18 @@ function renamesIn(all: Ref<Linked[]>, li: usize, taken: Ref<Set<string>>): Map<
     if (pinned !== null) {
       const meant = String(pinned[1]);
       const there = Number(String(pinned[2]));
-      const d = there !== null && there < (all.length as f64) ? local(all, there as usize, meant, new Set<string>()) : undefined;
+      const d =
+        there !== null && there < (all.length as f64)
+          ? local(all, there as usize, meant, new Set<string>())
+          : undefined;
       if (d !== undefined) to.set(name, d.unique);
       continue;
     }
     const d = local(all, li, name, new Set<string>());
     // A name another file declares, and this one neither declares nor imports, is this file's
     // own local or nothing at all here.
-    const unique = d !== undefined ? d.unique : taken.has(name) ? apart(name, li) : name;
+    const unique =
+      d !== undefined ? d.unique : taken.has(name) ? apart(name, li) : name;
     if (unique !== name) to.set(name, unique);
   }
   return to;
@@ -1396,7 +2675,11 @@ function renamesIn(all: Ref<Linked[]>, li: usize, taken: Ref<Set<string>>): Map<
 // Whether a statement stays in the program: a C function declared again with the same types is
 // left out, and with other types refused.
 /** @throws {CompileError} */
-function firstForeign(s: Ref<Stmt>, foreign: Mut<Map<string, { signature: string; file: string }>>, file: string): boolean {
+function firstForeign(
+  s: Ref<Stmt>,
+  foreign: Mut<Map<string, { signature: string; file: string }>>,
+  file: string,
+): boolean {
   if (s.kind !== "declare") return true;
   const f: Ref<Stmt> = s.body;
   if (f.kind !== "function") return true;
@@ -1407,18 +2690,33 @@ function firstForeign(s: Ref<Stmt>, foreign: Mut<Map<string, { signature: string
     foreign.set(f.name, { signature, file });
     return true;
   }
-  if (known.signature !== signature) throw catalogued("E1002", "modules.cFunctionTypes", [f.name, known.file], f.start, f.end);
+  if (known.signature !== signature)
+    throw catalogued(
+      "E1002",
+      "modules.cFunctionTypes",
+      [f.name, known.file],
+      f.start,
+      f.end,
+    );
   return false;
 }
 
 // The declaration a module exports as `name`, through its re-exports.
-function exported(all: Ref<Linked[]>, m: usize, name: string, seen: Mut<Set<string>>): Decl | undefined {
+function exported(
+  all: Ref<Linked[]>,
+  m: usize,
+  name: string,
+  seen: Mut<Set<string>>,
+): Decl | undefined {
   const l: Ref<Linked> = all[m]!;
   const key = `${l.path}\0${name}`;
   if (seen.has(key)) return undefined;
   seen.add(key);
   const e = l.exports.get(name);
-  if (e !== undefined) return "local" in e ? local(all, m, e.local, seen) : exported(all, e.from, e.name, seen);
+  if (e !== undefined)
+    return "local" in e
+      ? local(all, m, e.local, seen)
+      : exported(all, e.from, e.name, seen);
   if (name === "default") return undefined;
   for (const star of l.stars) {
     const found = exported(all, star, name, seen);
@@ -1428,11 +2726,18 @@ function exported(all: Ref<Linked[]>, m: usize, name: string, seen: Mut<Set<stri
 }
 
 // The declaration `name` means in a file: its own, or what it imports under that name.
-function local(all: Ref<Linked[]>, l: usize, name: string, seen: Mut<Set<string>>): Decl | undefined {
+function local(
+  all: Ref<Linked[]>,
+  l: usize,
+  name: string,
+  seen: Mut<Set<string>>,
+): Decl | undefined {
   const own = all[l]!.own.get(name);
   if (own !== undefined) return own;
   const imported = all[l]!.imports.get(name);
-  return imported !== undefined ? exported(all, imported.from, imported.name, seen) : undefined;
+  return imported !== undefined
+    ? exported(all, imported.from, imported.name, seen)
+    : undefined;
 }
 
 function sameDecl(a: Ref<Decl | undefined>, b: Ref<Decl>): boolean {
@@ -1459,22 +2764,52 @@ function lent(m: Mut<Module>): Stmt[] {
 }
 
 /** @throws {CompileError} */
-function bindIn(imports: Mut<Map<string, Import>>, alias: string, from: usize, name: string, at: Ref<Span>): void {
-  if (imports.has(alias)) throw catalogued("E0907", "modules.alreadyImported", [alias], at.start, at.end);
+function bindIn(
+  imports: Mut<Map<string, Import>>,
+  alias: string,
+  from: usize,
+  name: string,
+  at: Ref<Span>,
+): void {
+  if (imports.has(alias))
+    throw catalogued(
+      "E0907",
+      "modules.alreadyImported",
+      [alias],
+      at.start,
+      at.end,
+    );
   imports.set(alias, { from, name, at: { start: at.start, end: at.end } });
 }
 
 /** @throws {CompileError} */
-function declareIn(l: Mut<Linked>, s: Stmt, entry: boolean, library: boolean): void {
+function declareIn(
+  l: Mut<Linked>,
+  s: Stmt,
+  entry: boolean,
+  library: boolean,
+): void {
   const inner = innerOf(s);
-  const fixed = s.kind === "declare" || (s.kind === "export" && (s.body.kind === "declare" || (entry && library && s.body.kind === "function"))) || (entry && s.kind === "function" && s.name === "main");
+  const fixed =
+    s.kind === "declare" ||
+    (s.kind === "export" &&
+      (s.body.kind === "declare" ||
+        (entry && library && s.body.kind === "function"))) ||
+    (entry && s.kind === "function" && s.name === "main");
   if (!entry && inner.kind === "function" && inner.name === "main") {
-    throw catalogued("E0405", "modules.mainOutsideEntry", [l.file], inner.start, inner.end);
+    throw catalogued(
+      "E0405",
+      "modules.mainOutsideEntry",
+      [l.file],
+      inner.start,
+      inner.end,
+    );
   }
   const names = inner.kind === "declare" ? namesOf(inner.body) : namesOf(inner);
   l.body.push(s);
   for (const name of names) {
-    if (!l.own.has(name)) l.own.set(name, { name, unique: name, fixed, file: l.index });
+    if (!l.own.has(name))
+      l.own.set(name, { name, unique: name, fixed, file: l.index });
   }
 }
 
@@ -1497,11 +2832,33 @@ function cOnly(at: Ref<Span>): CompileError {
 }
 
 /** @throws {CompileError} */
-function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Ref<Map<string, usize>>, library: boolean): Linked {
+function linkOf(
+  ids: Mut<Ids>,
+  modules: Mut<Module[]>,
+  index: usize,
+  indexOf: Ref<Map<string, usize>>,
+  library: boolean,
+): Linked {
   const entry = index === 0;
   let statements = lent(modules[index]!);
   const module: Ref<Module> = modules[index]!;
-  let l: Linked = { path: module.path, file: module.file, base: module.base, pkg: module.pkg, index, body: [], own: new Map<string, Decl>(), imports: new Map<string, Import>(), exports: new Map<string, { local: string } | { from: usize; name: string }>(), stars: [], used: new Set<string>(), deps: [] };
+  let l: Linked = {
+    path: module.path,
+    file: module.file,
+    base: module.base,
+    pkg: module.pkg,
+    index,
+    body: [],
+    own: new Map<string, Decl>(),
+    imports: new Map<string, Import>(),
+    exports: new Map<
+      string,
+      { local: string } | { from: usize; name: string }
+    >(),
+    stars: [],
+    used: new Set<string>(),
+    deps: [],
+  };
   // A library gives C its entry file's exported functions, under their own names.
   let listed: Specifier[] = [];
   let spaces = new Map<string, { from: usize; explicit: boolean }>();
@@ -1511,34 +2868,105 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     const target = module.targets.get(s);
     const from = target !== undefined ? indexOf.get(target.path) : undefined;
     const to: usize = from !== undefined ? from : 0;
-    if (from !== undefined && !(s.kind === "import" && s.typeOnly) && !l.deps.includes(to)) l.deps.push(to);
-    if (entry && library && (s.kind === "exportAll" || s.kind === "exportDefault" || (s.kind === "exportNamed" && from !== undefined))) throw cOnly({ start: s.start, end: s.end });
+    if (
+      from !== undefined &&
+      !(s.kind === "import" && s.typeOnly) &&
+      !l.deps.includes(to)
+    )
+      l.deps.push(to);
+    if (
+      entry &&
+      library &&
+      (s.kind === "exportAll" ||
+        s.kind === "exportDefault" ||
+        (s.kind === "exportNamed" && from !== undefined))
+    )
+      throw cOnly({ start: s.start, end: s.end });
     if (s.kind === "import") {
       // A std module imported whole is reached through its name, as `os.hostname()`.
       const whole = s.namespace !== undefined ? s.namespace : s.default;
-      const spaced = from !== undefined && modules[to]!.whole === true && (s.namespace !== undefined || s.default !== undefined);
-      if (whole !== undefined && (stdModule(s.module) !== undefined || spaced)) spaces.set(whole, { from: to, explicit: true });
-      else if (s.namespace !== undefined) throw catalogued("E0801", "modules.namespaceImport", [s.module], s.start, s.end);
-      else if (s.default !== undefined) bindIn(l.imports, s.default, to, "default", { start: s.start, end: s.end });
+      const spaced =
+        from !== undefined &&
+        modules[to]!.whole === true &&
+        (s.namespace !== undefined || s.default !== undefined);
+      if (whole !== undefined && (stdModule(s.module) !== undefined || spaced))
+        spaces.set(whole, { from: to, explicit: true });
+      else if (s.namespace !== undefined)
+        throw catalogued(
+          "E0801",
+          "modules.namespaceImport",
+          [s.module],
+          s.start,
+          s.end,
+        );
+      else if (s.default !== undefined)
+        bindIn(l.imports, s.default, to, "default", {
+          start: s.start,
+          end: s.end,
+        });
       if (s.named !== undefined) {
         for (const sp of s.named) {
           if (modules[to]!.path === "std:buffer" && sp.name === "Buffer") {
-            if (sp.alias !== undefined && sp.alias !== "Buffer") throw catalogued("E0907", "modules.bufferGlobal", [], sp.start, sp.end);
+            if (sp.alias !== undefined && sp.alias !== "Buffer")
+              throw catalogued(
+                "E0907",
+                "modules.bufferGlobal",
+                [],
+                sp.start,
+                sp.end,
+              );
             continue;
           }
           const path = modules[to]!.path;
-          if (!s.module.startsWith("std:") && path.startsWith("std:") && STD_NAME_ONLY.has(`${path.slice(4)}.${sp.name}`)) throw catalogued("E0902", "modules.stdNameOnly", [s.module, sp.name, path], sp.start, sp.end);
-          bindIn(l.imports, sp.alias !== undefined ? sp.alias : sp.name, to, sp.name, sp);
+          if (
+            !s.module.startsWith("std:") &&
+            path.startsWith("std:") &&
+            STD_NAME_ONLY.has(`${path.slice(4)}.${sp.name}`)
+          )
+            throw catalogued(
+              "E0902",
+              "modules.stdNameOnly",
+              [s.module, sp.name, path],
+              sp.start,
+              sp.end,
+            );
+          bindIn(
+            l.imports,
+            sp.alias !== undefined ? sp.alias : sp.name,
+            to,
+            sp.name,
+            sp,
+          );
         }
       }
     } else if (s.kind === "importEquals") {
-      throw catalogued("E0801", "modules.importEquals", [s.name], s.start, s.end);
+      throw catalogued(
+        "E0801",
+        "modules.importEquals",
+        [s.name],
+        s.start,
+        s.end,
+      );
     } else if (s.kind === "exportAll") {
-      if (s.alias !== undefined) throw unsupported("unsupported.namespaceReExportsExportNameFrom", s);
+      if (s.alias !== undefined)
+        throw unsupported("unsupported.namespaceReExportsExportNameFrom", s);
       l.stars.push(to);
     } else if (s.kind === "exportNamed") {
-      for (const sp of s.specifiers) l.exports.set(sp.alias !== undefined ? sp.alias : sp.name, from !== undefined ? { from, name: sp.name } : { local: sp.name });
-      if (entry && library) for (const sp of s.specifiers) listed.push({ id: sp.id, name: sp.name, alias: sp.alias, typeOnly: sp.typeOnly, start: sp.start, end: sp.end });
+      for (const sp of s.specifiers)
+        l.exports.set(
+          sp.alias !== undefined ? sp.alias : sp.name,
+          from !== undefined ? { from, name: sp.name } : { local: sp.name },
+        );
+      if (entry && library)
+        for (const sp of s.specifiers)
+          listed.push({
+            id: sp.id,
+            name: sp.name,
+            alias: sp.alias,
+            typeOnly: sp.typeOnly,
+            start: sp.start,
+            end: sp.end,
+          });
     } else if (s.kind === "export") {
       const names = exportedNames(s);
       if (entry && s.body.kind === "function") declareIn(l, s, entry, library);
@@ -1550,9 +2978,36 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
         l.exports.set("default", { local: value.name });
         continue;
       }
-      let declaration: Stmt = s.declaration !== undefined ? s.declaration : { id: nextId(ids), kind: "let", keyword: "const", declarations: [{ id: nextId(ids), target: { id: nextId(ids), kind: "ident", name: "default", start: s.start, end: s.end }, type: undefined, init: value, start: s.start, end: s.end }], start: s.start, end: s.end };
-      if (declaration.kind === "class" && declaration.name === undefined) declaration.name = "default";
-      if (declaration.kind === "function" && unnamed(declaration)) declaration.name = "default";
+      let declaration: Stmt =
+        s.declaration !== undefined
+          ? s.declaration
+          : {
+              id: nextId(ids),
+              kind: "let",
+              keyword: "const",
+              declarations: [
+                {
+                  id: nextId(ids),
+                  target: {
+                    id: nextId(ids),
+                    kind: "ident",
+                    name: "default",
+                    start: s.start,
+                    end: s.end,
+                  },
+                  type: undefined,
+                  init: value,
+                  start: s.start,
+                  end: s.end,
+                },
+              ],
+              start: s.start,
+              end: s.end,
+            };
+      if (declaration.kind === "class" && declaration.name === undefined)
+        declaration.name = "default";
+      if (declaration.kind === "function" && unnamed(declaration))
+        declaration.name = "default";
       const names = namesOf(declaration);
       const first = names.length > 0 ? names[0]! : "default";
       declareIn(l, declaration, entry, library);
@@ -1561,20 +3016,37 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
   }
   for (const sp of listed) {
     // Only functions cross to C; a listed class, type or const stays a module export.
-    if (!l.body.some((s) => s.kind === "function" && s.name === sp.name)) continue;
-    const at = l.body.findIndex((s) => s.kind === "function" && s.name === sp.name && s.body !== undefined);
-    if (at < 0 || (sp.alias !== undefined && sp.alias !== sp.name)) throw cOnly(sp);
+    if (!l.body.some((s) => s.kind === "function" && s.name === sp.name))
+      continue;
+    const at = l.body.findIndex(
+      (s) =>
+        s.kind === "function" && s.name === sp.name && s.body !== undefined,
+    );
+    if (at < 0 || (sp.alias !== undefined && sp.alias !== sp.name))
+      throw cOnly(sp);
     let removed = l.body.splice(at, 1);
     const body = removed.shift()!;
     const start = body.start;
     const end = body.end;
     l.body.splice(at, 0, { id: nextId(ids), kind: "export", body, start, end });
     const d = l.own.get(sp.name);
-    if (d !== undefined) l.own.set(sp.name, { name: d.name, unique: d.unique, fixed: true, file: d.file });
+    if (d !== undefined)
+      l.own.set(sp.name, {
+        name: d.name,
+        unique: d.unique,
+        fixed: true,
+        file: d.file,
+      });
   }
   for (const [name, global] of module.globals) {
     const from = indexOf.get(global.path);
-    if (from !== undefined && !l.own.has(name) && !l.imports.has(name) && !spaces.has(name)) spaces.set(name, { from, explicit: false });
+    if (
+      from !== undefined &&
+      !l.own.has(name) &&
+      !l.imports.has(name) &&
+      !spaces.has(name)
+    )
+      spaces.set(name, { from, explicit: false });
   }
   // A std module's value members imported by name, as `import { argv } from "std:process"`.
   let valued = new Map<string, "value" | "table">();
@@ -1582,13 +3054,16 @@ function linkOf(ids: Mut<Ids>, modules: Mut<Module[]>, index: usize, indexOf: Re
     const kind = valuesOf(modules[imp.from]!).get(imp.name);
     if (kind !== undefined) valued.set(alias, kind);
   }
-  if (spaces.size > 0 || valued.size > 0) throughSpaces(ids, modules, l.body, spaces, l.imports, valued);
+  if (spaces.size > 0 || valued.size > 0)
+    throughSpaces(ids, modules, l.body, spaces, l.imports, valued);
   // A file module's call naming an encoding, linked to the function giving a string.
   let encoded = false;
-  for (const imp of l.imports.values()) if (ENCODED.has(modules[imp.from]!.path)) encoded = true;
+  for (const imp of l.imports.values())
+    if (ENCODED.has(modules[imp.from]!.path)) encoded = true;
   if (encoded) byEncoding(modules, l.body, l.imports);
   if (module.src.includes("fatal")) fatalDecoders(l.body);
-  if (module.src.includes("withFileTypes")) fileTypes(modules, l.body, l.imports);
+  if (module.src.includes("withFileTypes"))
+    fileTypes(modules, l.body, l.imports);
   let used = new Set<string>();
   renameIn(ids, l.body, (name) => {
     used.add(name);
@@ -1607,7 +3082,16 @@ function unnamed(f: Ref<Func>): boolean {
 type Bind = { alias: string; from: usize; name: string; at: Span };
 // What turning a std module's members into imports needs of the module bound whole: its file,
 // whether it is a package's, its exports, and how its members are read.
-type Space = { from: usize; explicit: boolean; path: string; file: string; whole: boolean; exports: string[]; values: Map<string, "value" | "table">; members: string[] };
+type Space = {
+  from: usize;
+  explicit: boolean;
+  path: string;
+  file: string;
+  whole: boolean;
+  exports: string[];
+  values: Map<string, "value" | "table">;
+  members: string[];
+};
 
 // Turns each `os.hostname` on a std module bound whole into a name imported from it, written
 // so no program can write it. A global's member the module doesn't have is left alone, since a
@@ -1635,26 +3119,64 @@ class Spaces implements Scoping {
     return true;
   }
 
-  bind(this: Mut<this>, alias: string, from: usize, name: string, at: Ref<Span>): void {
-    if (!this.bound.has(alias)) this.binds.push({ alias, from, name, at: { start: at.start, end: at.end } });
+  bind(
+    this: Mut<this>,
+    alias: string,
+    from: usize,
+    name: string,
+    at: Ref<Span>,
+  ): void {
+    if (!this.bound.has(alias))
+      this.binds.push({
+        alias,
+        from,
+        name,
+        at: { start: at.start, end: at.end },
+      });
     this.bound.add(alias);
   }
 
   // `process.env.HOME` and `process.env[name]`: a table member's key, read through its function.
-  table(x: Ref<Expr>, hidden: Ref<Set<string>>): { from: usize; owner: string; name: string } | undefined {
+  table(
+    x: Ref<Expr>,
+    hidden: Ref<Set<string>>,
+  ): { from: usize; owner: string; name: string } | undefined {
     if (x.kind !== "member") return undefined;
     const object: Ref<Expr> = x.object;
     if (object.kind !== "ident" || hidden.has(object.name)) return undefined;
     const on = this.spaces.get(object.name);
-    return on !== undefined && on.values.get(x.name) === "table" ? { from: on.from, owner: object.name, name: x.name } : undefined;
+    return on !== undefined && on.values.get(x.name) === "table"
+      ? { from: on.from, owner: object.name, name: x.name }
+      : undefined;
   }
 
   // `n` replaced by a call of the table's module's function `fn`.
-  tableCall(this: Mut<this>, n: Ref<Expr>, t: { from: usize; owner: string }, fn: string, args: Expr[]): boolean {
+  tableCall(
+    this: Mut<this>,
+    n: Ref<Expr>,
+    t: { from: usize; owner: string },
+    fn: string,
+    args: Expr[],
+  ): boolean {
     const alias = `${t.owner}:${fn}`;
     this.bind(alias, t.from, fn, { start: n.start, end: n.end });
-    const callee: Expr = { id: nextId(this.ids), kind: "ident", name: alias, start: n.start, end: n.end };
-    this.rewrites.replaceAt(n.id, { id: 0, kind: "call", callee, typeArgs: [], args, optional: false, start: n.start, end: n.end });
+    const callee: Expr = {
+      id: nextId(this.ids),
+      kind: "ident",
+      name: alias,
+      start: n.start,
+      end: n.end,
+    };
+    this.rewrites.replaceAt(n.id, {
+      id: 0,
+      kind: "call",
+      callee,
+      typeArgs: [],
+      args,
+      optional: false,
+      start: n.start,
+      end: n.end,
+    });
     return true;
   }
 
@@ -1669,7 +3191,8 @@ class Spaces implements Scoping {
       const prop = x.node;
       if (prop.kind !== "spread") return false;
       const whole = this.table(prop.value, hidden);
-      if (whole !== undefined && this.exportsHave(whole.owner, "__envObject")) return this.tableCall(prop.value, whole, "__envObject", []);
+      if (whole !== undefined && this.exportsHave(whole.owner, "__envObject"))
+        return this.tableCall(prop.value, whole, "__envObject", []);
       return false;
     }
     if (x.of !== "expr") return false;
@@ -1679,10 +3202,32 @@ class Spaces implements Scoping {
       const target: Ref<Expr> = n.target;
       if (target.kind === "member" || target.kind === "index") {
         const named: Ref<Expr> = target.object;
-        if (named.kind === "ident" && this.valued.get(named.name) === "table" && !hidden.has(named.name)) return this.fail(catalogued("E0908", "modules.setTable", [named.name], n.start, n.end));
+        if (
+          named.kind === "ident" &&
+          this.valued.get(named.name) === "table" &&
+          !hidden.has(named.name)
+        )
+          return this.fail(
+            catalogued(
+              "E0908",
+              "modules.setTable",
+              [named.name],
+              n.start,
+              n.end,
+            ),
+          );
         const t = this.table(named, hidden);
         if (t !== undefined) {
-          if (n.op !== "=" || !this.exportsHave(t.owner, "__envSet")) return this.fail(catalogued("E0908", "modules.tableOperator", [n.op, t.owner, t.name], n.start, n.end));
+          if (n.op !== "=" || !this.exportsHave(t.owner, "__envSet"))
+            return this.fail(
+              catalogued(
+                "E0908",
+                "modules.tableOperator",
+                [n.op, t.owner, t.name],
+                n.start,
+                n.end,
+              ),
+            );
           const key = this.keyOf(target, hidden);
           scopedWalk(this, { of: "expr", node: n.value }, hidden);
           return this.tableCall(n, t, "__envSet", [key, cloneExpr(n.value)]);
@@ -1691,7 +3236,10 @@ class Spaces implements Scoping {
     }
     if (n.kind === "unary" && n.op === "delete") {
       const operand: Ref<Expr> = n.operand;
-      if ((operand.kind === "member" || operand.kind === "index") && !operand.optional) {
+      if (
+        (operand.kind === "member" || operand.kind === "index") &&
+        !operand.optional
+      ) {
         const t = this.table(operand.object, hidden);
         if (t !== undefined && this.exportsHave(t.owner, "__envDelete")) {
           const key = this.keyOf(operand, hidden);
@@ -1702,10 +3250,29 @@ class Spaces implements Scoping {
     // `env.HOME` and `env[k]` on a table imported by name call it with the key.
     if ((n.kind === "member" || n.kind === "index") && !n.optional) {
       const imported: Ref<Expr> = n.object;
-      if (imported.kind === "ident" && this.valued.get(imported.name) === "table" && !hidden.has(imported.name)) {
+      if (
+        imported.kind === "ident" &&
+        this.valued.get(imported.name) === "table" &&
+        !hidden.has(imported.name)
+      ) {
         const key = this.keyOf(n, hidden);
-        const callee: Expr = { id: nextId(this.ids), kind: "ident", name: imported.name, start: imported.start, end: imported.end };
-        this.rewrites.replaceAt(n.id, { id: 0, kind: "call", callee, typeArgs: [], args: [key], optional: false, start: n.start, end: n.end });
+        const callee: Expr = {
+          id: nextId(this.ids),
+          kind: "ident",
+          name: imported.name,
+          start: imported.start,
+          end: imported.end,
+        };
+        this.rewrites.replaceAt(n.id, {
+          id: 0,
+          kind: "call",
+          callee,
+          typeArgs: [],
+          args: [key],
+          optional: false,
+          start: n.start,
+          end: n.end,
+        });
         return true;
       }
     }
@@ -1715,10 +3282,28 @@ class Spaces implements Scoping {
       const keyed = this.table(n.object, hidden);
       if (keyed !== undefined) {
         const alias = `${keyed.owner}:${keyed.name}`;
-        this.bind(alias, keyed.from, keyed.name, { start: n.start, end: n.end });
+        this.bind(alias, keyed.from, keyed.name, {
+          start: n.start,
+          end: n.end,
+        });
         const key = this.keyOf(n, hidden);
-        const callee: Expr = { id: nextId(this.ids), kind: "ident", name: alias, start: n.start, end: n.end };
-        this.rewrites.replaceAt(n.id, { id: 0, kind: "call", callee, typeArgs: [], args: [key], optional: false, start: n.start, end: n.end });
+        const callee: Expr = {
+          id: nextId(this.ids),
+          kind: "ident",
+          name: alias,
+          start: n.start,
+          end: n.end,
+        };
+        this.rewrites.replaceAt(n.id, {
+          id: 0,
+          kind: "call",
+          callee,
+          typeArgs: [],
+          args: [key],
+          optional: false,
+          start: n.start,
+          end: n.end,
+        });
         return true;
       }
     }
@@ -1726,42 +3311,109 @@ class Spaces implements Scoping {
       // `Object.entries(process.env)` and `Object.keys(process.env)`: the whole table, through the
       // module's own function for it, where it has one.
       const callee: Ref<Expr> = n.callee;
-      const whole = n.args.length === 1 ? this.table(n.args[0]!, hidden) : undefined;
-      const reader = callee.kind === "member" || callee.kind === "ident" ? (callee.name === "entries" ? "__envEntries" : callee.name === "keys" ? "__envKeys" : undefined) : undefined;
-      if (whole !== undefined && reader !== undefined && callee.kind === "member" && callee.object.kind === "ident" && callee.object.name === "Object" && !hidden.has("Object") && this.exportsHave(whole.owner, reader)) return this.tableCall(n, whole, reader, []);
+      const whole =
+        n.args.length === 1 ? this.table(n.args[0]!, hidden) : undefined;
+      const reader =
+        callee.kind === "member" || callee.kind === "ident"
+          ? callee.name === "entries"
+            ? "__envEntries"
+            : callee.name === "keys"
+              ? "__envKeys"
+              : undefined
+          : undefined;
+      if (
+        whole !== undefined &&
+        reader !== undefined &&
+        callee.kind === "member" &&
+        callee.object.kind === "ident" &&
+        callee.object.name === "Object" &&
+        !hidden.has("Object") &&
+        this.exportsHave(whole.owner, reader)
+      )
+        return this.tableCall(n, whole, reader, []);
       // A call's callee is the function itself; a value member elsewhere reads through its function.
       if (callee.kind === "ident" && this.valued.has(callee.name)) {
-        for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
+        for (const a of n.args)
+          scopedWalk(this, { of: "expr", node: a }, hidden);
         return true;
       }
       if (callee.kind === "member") {
         const owner: Ref<Expr> = callee.object;
-        if (owner.kind === "ident" && this.spaces.has(owner.name) && !hidden.has(owner.name)) {
+        if (
+          owner.kind === "ident" &&
+          this.spaces.has(owner.name) &&
+          !hidden.has(owner.name)
+        ) {
           this.rewrite(callee, owner.name, false);
-          for (const a of n.args) scopedWalk(this, { of: "expr", node: a }, hidden);
+          for (const a of n.args)
+            scopedWalk(this, { of: "expr", node: a }, hidden);
           return true;
         }
       }
     }
     if (n.kind === "member") {
       const object: Ref<Expr> = n.object;
-      if (object.kind === "ident" && !hidden.has(object.name) && this.spaces.has(object.name)) return this.rewrite(n, object.name, true);
-      if (object.kind === "member" && (object.name === "stdout" || object.name === "stderr") && n.name !== "write" && n.name !== "isTTY") {
+      if (
+        object.kind === "ident" &&
+        !hidden.has(object.name) &&
+        this.spaces.has(object.name)
+      )
+        return this.rewrite(n, object.name, true);
+      if (
+        object.kind === "member" &&
+        (object.name === "stdout" || object.name === "stderr") &&
+        n.name !== "write" &&
+        n.name !== "isTTY"
+      ) {
         const owner: Ref<Expr> = object.object;
-        const name = owner.kind === "ident" && !hidden.has(owner.name) ? owner.name : "";
+        const name =
+          owner.kind === "ident" && !hidden.has(owner.name) ? owner.name : "";
         const space = this.spaces.get(name);
-        if (space !== undefined && space.path === "std:process") return this.fail(catalogued("E0801", "modules.streamMember", [name, object.name, n.name], n.start, n.end));
+        if (space !== undefined && space.path === "std:process")
+          return this.fail(
+            catalogued(
+              "E0801",
+              "modules.streamMember",
+              [name, object.name, n.name],
+              n.start,
+              n.end,
+            ),
+          );
       }
     }
     return false;
   }
 
   // A name imported by name as a value member, read by calling it.
-  valuedName(this: Mut<this>, id: usize, name: string, at: Ref<Span>, hidden: Ref<Set<string>>): boolean {
+  valuedName(
+    this: Mut<this>,
+    id: usize,
+    name: string,
+    at: Ref<Span>,
+    hidden: Ref<Set<string>>,
+  ): boolean {
     if (!this.valued.has(name) || hidden.has(name)) return false;
-    if (this.valued.get(name) === "table") return this.fail(catalogued("E0908", "modules.readByKey", [name], at.start, at.end));
-    const callee: Expr = { id: nextId(this.ids), kind: "ident", name, start: at.start, end: at.end };
-    this.rewrites.replaceAt(id, { id: 0, kind: "call", callee, typeArgs: [], args: [], optional: false, start: at.start, end: at.end });
+    if (this.valued.get(name) === "table")
+      return this.fail(
+        catalogued("E0908", "modules.readByKey", [name], at.start, at.end),
+      );
+    const callee: Expr = {
+      id: nextId(this.ids),
+      kind: "ident",
+      name,
+      start: at.start,
+      end: at.end,
+    };
+    this.rewrites.replaceAt(id, {
+      id: 0,
+      kind: "call",
+      callee,
+      typeArgs: [],
+      args: [],
+      optional: false,
+      start: at.start,
+      end: at.end,
+    });
     return true;
   }
 
@@ -1772,7 +3424,13 @@ class Spaces implements Scoping {
       return cloneExpr(n.index);
     }
     const name = n.kind === "member" ? n.name : "";
-    return { id: nextId(this.ids), kind: "string", value: name, start: n.start, end: n.end };
+    return {
+      id: nextId(this.ids),
+      kind: "string",
+      value: name,
+      start: n.start,
+      end: n.end,
+    };
   }
 
   exportsHave(owner: string, name: string): boolean {
@@ -1781,36 +3439,109 @@ class Spaces implements Scoping {
   }
 
   // `os.hostname` into the name imported from the module, called when it is a value member.
-  rewrite(this: Mut<this>, n: Ref<Expr>, owner: string, read: boolean): boolean {
+  rewrite(
+    this: Mut<this>,
+    n: Ref<Expr>,
+    owner: string,
+    read: boolean,
+  ): boolean {
     const space = this.spaces.get(owner);
     if (n.kind !== "member" || space === undefined) return false;
     const name = n.name;
     if (!space.exports.includes(name)) {
       // A package's module holds only the members the file uses, so what else it has isn't listed.
-      if (space.explicit && space.whole) return this.fail(catalogued("E0902", "modules.noExport", [space.file, name], n.start, n.end));
-      if (space.explicit) return this.fail(catalogued("E0902", "modules.noExportListed", [space.file, name, space.exports.map((e) => `'${e}'`).join(", ")], n.start, n.end));
+      if (space.explicit && space.whole)
+        return this.fail(
+          catalogued(
+            "E0902",
+            "modules.noExport",
+            [space.file, name],
+            n.start,
+            n.end,
+          ),
+        );
+      if (space.explicit)
+        return this.fail(
+          catalogued(
+            "E0902",
+            "modules.noExportListed",
+            [space.file, name, space.exports.map((e) => `'${e}'`).join(", ")],
+            n.start,
+            n.end,
+          ),
+        );
       // Nothing else in a program is named Bun, so a member it lacks is one outside Fish's subset.
-      if (space.path === "std:Bun") return this.fail(catalogued("E0902", "modules.bunSubset", [name, space.members.map((e) => `'${e}'`).join(", ")], n.start, n.end));
+      if (space.path === "std:Bun")
+        return this.fail(
+          catalogued(
+            "E0902",
+            "modules.bunSubset",
+            [name, space.members.map((e) => `'${e}'`).join(", ")],
+            n.start,
+            n.end,
+          ),
+        );
       return false;
     }
     const kind = space.values.get(name);
-    if (read && kind === "table") return this.fail(catalogued("E0908", "modules.memberReadByKey", [owner, name], n.start, n.end));
+    if (read && kind === "table")
+      return this.fail(
+        catalogued(
+          "E0908",
+          "modules.memberReadByKey",
+          [owner, name],
+          n.start,
+          n.end,
+        ),
+      );
     const alias = `${owner}:${name}`;
     this.bind(alias, space.from, name, { start: n.start, end: n.end });
-    const ident: Expr = { id: nextId(this.ids), kind: "ident", name: alias, start: n.start, end: n.end };
-    if (read && kind === "value") this.rewrites.replaceAt(n.id, { id: 0, kind: "call", callee: ident, typeArgs: [], args: [], optional: false, start: n.start, end: n.end });
+    const ident: Expr = {
+      id: nextId(this.ids),
+      kind: "ident",
+      name: alias,
+      start: n.start,
+      end: n.end,
+    };
+    if (read && kind === "value")
+      this.rewrites.replaceAt(n.id, {
+        id: 0,
+        kind: "call",
+        callee: ident,
+        typeArgs: [],
+        args: [],
+        optional: false,
+        start: n.start,
+        end: n.end,
+      });
     else this.rewrites.replaceAt(n.id, ident);
     return true;
   }
 }
 
 /** @throws {CompileError} */
-function throughSpaces(ids: Mut<Ids>, modules: Ref<Module[]>, body: Mut<Stmt[]>, spaces: Ref<Map<string, { from: usize; explicit: boolean }>>, imports: Mut<Map<string, Import>>, valued: Map<string, "value" | "table">): void {
+function throughSpaces(
+  ids: Mut<Ids>,
+  modules: Ref<Module[]>,
+  body: Mut<Stmt[]>,
+  spaces: Ref<Map<string, { from: usize; explicit: boolean }>>,
+  imports: Mut<Map<string, Import>>,
+  valued: Map<string, "value" | "table">,
+): void {
   let w = new Spaces();
   for (const [name, space] of spaces) {
     const m: Ref<Module> = modules[space.from]!;
     const members: string[] = m.path === "std:Bun" ? bunMembers(m) : [];
-    const made: Space = { from: space.from, explicit: space.explicit, path: m.path, file: m.file, whole: m.whole === true, exports: exportNames(m), values: valuesOf(m), members };
+    const made: Space = {
+      from: space.from,
+      explicit: space.explicit,
+      path: m.path,
+      file: m.file,
+      whole: m.whole === true,
+      exports: exportNames(m),
+      values: valuesOf(m),
+      members,
+    };
     w.spaces.set(name, made);
   }
   w.valued = valued;
@@ -1827,8 +3558,15 @@ function bunMembers(m: Ref<Module>): string[] {
   let out: string[] = [];
   for (const s of m.statements) {
     // The `__` functions are the loader's, for `Bun.env` written and spread.
-    if (s.kind === "export" && s.body.kind === "function" && !s.body.name.startsWith("__")) out.push(s.body.name);
-    else if (s.kind === "exportNamed") for (const sp of s.specifiers) out.push(sp.alias !== undefined ? sp.alias : sp.name);
+    if (
+      s.kind === "export" &&
+      s.body.kind === "function" &&
+      !s.body.name.startsWith("__")
+    )
+      out.push(s.body.name);
+    else if (s.kind === "exportNamed")
+      for (const sp of s.specifiers)
+        out.push(sp.alias !== undefined ? sp.alias : sp.name);
   }
   return out;
 }
@@ -1868,19 +3606,37 @@ class Encodings implements Scoping {
     if (at >= n.args.length) return false;
     const given: Ref<Expr> = n.args[at]!;
     const options = typeof role === "number";
-    if (options && (given.kind !== "object" || !given.props.some((p) => isEncoding(p)))) return false;
+    if (
+      options &&
+      (given.kind !== "object" || !given.props.some((p) => isEncoding(p)))
+    )
+      return false;
     let found: { name: string | null } | undefined = undefined;
     if (given.kind === "string" && !options) found = { name: given.value };
     else if (given.kind === "object") found = encodingOf(given, options);
     if (found === undefined) {
-      if (this.failure === undefined) this.failure = catalogued("E0908", options ? "modules.encodingOptionLiteral" : "modules.encodingLiteral", [target.name], given.start, given.end);
+      if (this.failure === undefined)
+        this.failure = catalogued(
+          "E0908",
+          options ? "modules.encodingOptionLiteral" : "modules.encodingLiteral",
+          [target.name],
+          given.start,
+          given.end,
+        );
       return false;
     }
     let encoding = found.name;
     // Node's "buffer" asks for bytes, what no encoding gives.
     if (options && encoding === "buffer") encoding = null;
     if (encoding !== null && !/^utf-?8$/i.test(encoding)) {
-      if (this.failure === undefined) this.failure = catalogued("E0908", "modules.encodingUnknown", [target.name, encoding], given.start, given.end);
+      if (this.failure === undefined)
+        this.failure = catalogued(
+          "E0908",
+          "modules.encodingUnknown",
+          [target.name, encoding],
+          given.start,
+          given.end,
+        );
       return false;
     }
     if (options) this.edits.unencoded.add(given.id);
@@ -1889,7 +3645,12 @@ class Encodings implements Scoping {
     const alias = `${callee.name}:text`;
     if (!this.taken.has(alias)) {
       this.taken.add(alias);
-      this.binds.push({ alias, from: target.from, name: `${target.name}Text`, at: { start: given.start, end: given.end } });
+      this.binds.push({
+        alias,
+        from: target.from,
+        name: `${target.name}Text`,
+        at: { start: given.start, end: given.end },
+      });
     }
     this.edits.names.set(callee.id, alias);
     return false;
@@ -1897,13 +3658,18 @@ class Encodings implements Scoping {
 }
 
 /** @throws {CompileError} */
-function byEncoding(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map<string, Import>>): void {
+function byEncoding(
+  modules: Ref<Module[]>,
+  body: Mut<Stmt[]>,
+  imports: Mut<Map<string, Import>>,
+): void {
   let w = new Encodings();
   for (const [alias, imp] of imports) {
     w.taken.add(alias);
     const roles = ENCODED.get(modules[imp.from]!.path);
     const role = roles !== undefined ? roles.get(imp.name) : undefined;
-    if (role !== undefined) w.files.set(alias, { from: imp.from, name: imp.name, role });
+    if (role !== undefined)
+      w.files.set(alias, { from: imp.from, name: imp.name, role });
   }
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
   if (w.failure !== undefined) throw w.failure;
@@ -1930,7 +3696,12 @@ class FatalDecoders implements Scoping {
     const n = x.node;
     if (n.kind !== "new") return false;
     const callee: Ref<Expr> = n.callee;
-    if (callee.kind !== "ident" || callee.name !== "TextDecoder" || hidden.has("TextDecoder")) return false;
+    if (
+      callee.kind !== "ident" ||
+      callee.name !== "TextDecoder" ||
+      hidden.has("TextDecoder")
+    )
+      return false;
     const args: Ref<Expr[] | undefined> = n.args;
     if (args === undefined || args.length < 2) return false;
     const options: Ref<Expr> = args[1]!;
@@ -1939,14 +3710,16 @@ class FatalDecoders implements Scoping {
       if (p.kind === "property" && p.key === "fatal") {
         const value: Ref<Expr> = p.value;
         if (value.kind !== "bool") {
-          if (this.failure === undefined) this.failure = fatalLiteral(value.start, value.end);
+          if (this.failure === undefined)
+            this.failure = fatalLiteral(value.start, value.end);
           return false;
         }
         if (value.value) this.edits.names.set(callee.id, "__FatalTextDecoder");
         return false;
       }
       if (p.kind === "shorthand" && p.name === "fatal") {
-        if (this.failure === undefined) this.failure = fatalLiteral(p.start, p.end);
+        if (this.failure === undefined)
+          this.failure = fatalLiteral(p.start, p.end);
         return false;
       }
     }
@@ -1984,20 +3757,27 @@ class FileTypes implements Scoping {
     if (options.kind !== "object") return false;
     for (const p of options.props) {
       if (p.kind === "shorthand" && p.name === "withFileTypes") {
-        if (this.failure === undefined) this.failure = fileTypesLiteral(p.start, p.end);
+        if (this.failure === undefined)
+          this.failure = fileTypesLiteral(p.start, p.end);
         return false;
       }
       if (p.kind !== "property" || p.key !== "withFileTypes") continue;
       const value: Ref<Expr> = p.value;
       if (value.kind !== "bool") {
-        if (this.failure === undefined) this.failure = fileTypesLiteral(value.start, value.end);
+        if (this.failure === undefined)
+          this.failure = fileTypesLiteral(value.start, value.end);
         return false;
       }
       if (!value.value) return false;
       const alias = `${callee.name}:entries`;
       if (!this.taken.has(alias)) {
         this.taken.add(alias);
-        this.binds.push({ alias, from: from!, name: "readdirEntries", at: { start: options.start, end: options.end } });
+        this.binds.push({
+          alias,
+          from: from!,
+          name: "readdirEntries",
+          at: { start: options.start, end: options.end },
+        });
       }
       this.edits.names.set(callee.id, alias);
       return false;
@@ -2011,11 +3791,16 @@ function fileTypesLiteral(start: usize, end: usize): CompileError {
 }
 
 /** @throws {CompileError} */
-function fileTypes(modules: Ref<Module[]>, body: Mut<Stmt[]>, imports: Mut<Map<string, Import>>): void {
+function fileTypes(
+  modules: Ref<Module[]>,
+  body: Mut<Stmt[]>,
+  imports: Mut<Map<string, Import>>,
+): void {
   let w = new FileTypes();
   for (const [alias, imp] of imports) {
     w.taken.add(alias);
-    if (modules[imp.from]!.path === "std:fs/promises" && imp.name === "readdir") w.files.set(alias, imp.from);
+    if (modules[imp.from]!.path === "std:fs/promises" && imp.name === "readdir")
+      w.files.set(alias, imp.from);
   }
   if (w.files.size === 0) return;
   scopedWalk(w, { of: "stmts", node: body }, new Set<string>());
@@ -2039,15 +3824,37 @@ function fatalDecoders(body: Mut<Stmt[]>): void {
 // The std calls typed by their encoding, by module: which read, which write, and which take it
 // among other options, at the argument given.
 const ENCODED = new Map<string, Map<string, "read" | "write" | usize>>([
-  ["std:fs/promises", new Map<string, "read" | "write" | usize>([["readFile", "read"], ["writeFile", "write"]])],
-  ["std:fs", new Map<string, "read" | "write" | usize>([["readFileSync", "read"], ["writeFileSync", "write"]])],
-  ["std:child_process", new Map<string, "read" | "write" | usize>([["spawnSync", 2], ["execFileSync", 2], ["execSync", 1]])],
+  [
+    "std:fs/promises",
+    new Map<string, "read" | "write" | usize>([
+      ["readFile", "read"],
+      ["writeFile", "write"],
+    ]),
+  ],
+  [
+    "std:fs",
+    new Map<string, "read" | "write" | usize>([
+      ["readFileSync", "read"],
+      ["writeFileSync", "write"],
+    ]),
+  ],
+  [
+    "std:child_process",
+    new Map<string, "read" | "write" | usize>([
+      ["spawnSync", 2],
+      ["execFileSync", 2],
+      ["execSync", 1],
+    ]),
+  ],
 ]);
 
 // The encoding an options object names: its text, null for `encoding: null`, or undefined when
 // it isn't a literal, or the object holds anything else and `others` doesn't allow it. The name is
 // held in an object, since Fish has one absent value where JS has two.
-function encodingOf(o: Ref<Extract<Expr, { kind: "object" }>>, others: boolean): { name: string | null } | undefined {
+function encodingOf(
+  o: Ref<Extract<Expr, { kind: "object" }>>,
+  others: boolean,
+): { name: string | null } | undefined {
   let named: usize = 0;
   for (const p of o.props) if (isEncoding(p)) named++;
   if (named !== 1 || (!others && o.props.length > 1)) return undefined;
@@ -2093,40 +3900,80 @@ type Decided = { value: string | boolean | null } | undefined;
 // `if (comptime target.os === "linux")`, decided as the file is loaded: the branch not taken is
 // dropped unchecked, as Zig does, so code for one platform may call what only that platform has.
 // A condition reading anything else is an ordinary one, both branches checked.
-function foldBuildConditions(ids: Mut<Ids>, statements: Mut<Stmt[]>, build: Ref<BuildInfo | undefined>): void {
+function foldBuildConditions(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  build: Ref<BuildInfo | undefined>,
+): void {
   // Each name this file imports from std:build, as `target`, `flags` or `*` for the namespace.
   let names = new Map<string, string>();
   for (const s of statements) {
     if (s.kind !== "import" || s.module !== "std:build") continue;
     if (s.namespace !== undefined) names.set(s.namespace!, "*");
-    if (s.named !== undefined) for (const sp of s.named!) if (sp.name === "target" || sp.name === "flags") names.set(sp.alias ?? sp.name, sp.name);
+    if (s.named !== undefined)
+      for (const sp of s.named!)
+        if (sp.name === "target" || sp.name === "flags")
+          names.set(sp.alias ?? sp.name, sp.name);
   }
   if (names.size === 0) return;
-  const info: BuildInfo = build !== undefined ? buildFor(build, undefined, build.release) : { triple: "", release: false, flags: [] };
+  const info: BuildInfo =
+    build !== undefined
+      ? buildFor(build, undefined, build.release)
+      : { triple: "", release: false, flags: [] };
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: statements }, (x) => {
-    if (x.of !== "stmt" || x.node.kind !== "if" || !someNode({ of: "expr", node: x.node.cond }, (n) => n.of === "expr" && n.node.kind === "comptime")) return;
+    if (
+      x.of !== "stmt" ||
+      x.node.kind !== "if" ||
+      !someNode(
+        { of: "expr", node: x.node.cond },
+        (n) => n.of === "expr" && n.node.kind === "comptime",
+      )
+    )
+      return;
     const decided = decide(x.node.cond, names, info);
     if (decided === undefined || typeof decided.value !== "boolean") return;
-    const taken: Ref<Stmt[] | undefined> = decided.value ? x.node.then : x.node.else;
+    const taken: Ref<Stmt[] | undefined> = decided.value
+      ? x.node.then
+      : x.node.else;
     const at = { start: x.node.start, end: x.node.end };
-    if (taken === undefined) rewrites.replaceStmt(x.node, { id: nextId(ids), kind: "empty", ...at });
-    else rewrites.replaceStmt(x.node, { id: nextId(ids), kind: "block", body: taken.map((s) => cloneStmt(s)), ...at });
+    if (taken === undefined)
+      rewrites.replaceStmt(x.node, { id: nextId(ids), kind: "empty", ...at });
+    else
+      rewrites.replaceStmt(x.node, {
+        id: nextId(ids),
+        kind: "block",
+        body: taken.map((s) => cloneStmt(s)),
+        ...at,
+      });
   });
   rebuiltStmts(statements, rewrites);
 }
 
 // Which of `target` and `flags` an expression names: by the name imported, or through the namespace.
-function buildName(e: Ref<Expr>, names: Ref<Map<string, string>>): string | undefined {
+function buildName(
+  e: Ref<Expr>,
+  names: Ref<Map<string, string>>,
+): string | undefined {
   if (e.kind === "ident") {
     const named = names.get(e.name);
     return named === "*" ? undefined : named;
   }
-  if (e.kind === "member" && e.object.kind === "ident" && names.get(e.object.name) === "*" && (e.name === "target" || e.name === "flags")) return e.name;
+  if (
+    e.kind === "member" &&
+    e.object.kind === "ident" &&
+    names.get(e.object.name) === "*" &&
+    (e.name === "target" || e.name === "flags")
+  )
+    return e.name;
   return undefined;
 }
 
-function decide(e: Ref<Expr>, names: Ref<Map<string, string>>, info: Ref<BuildInfo>): Decided {
+function decide(
+  e: Ref<Expr>,
+  names: Ref<Map<string, string>>,
+  info: Ref<BuildInfo>,
+): Decided {
   switch (e.kind) {
     case "comptime":
       return decide(e.expr, names, info);
@@ -2139,14 +3986,27 @@ function decide(e: Ref<Expr>, names: Ref<Map<string, string>>, info: Ref<BuildIn
     case "unary": {
       if (e.op !== "!") return undefined;
       const inner = decide(e.operand, names, info);
-      return inner !== undefined && typeof inner.value === "boolean" ? { value: !inner.value } : undefined;
+      return inner !== undefined && typeof inner.value === "boolean"
+        ? { value: !inner.value }
+        : undefined;
     }
     case "binary": {
       const left = decide(e.left, names, info);
       const right = decide(e.right, names, info);
       if (left === undefined || right === undefined) return undefined;
-      if (e.op === "===" || e.op === "!==") return { value: (left.value === right.value) === (e.op === "===") };
-      if ((e.op === "&&" || e.op === "||") && typeof left.value === "boolean" && typeof right.value === "boolean") return { value: e.op === "&&" ? left.value && right.value : left.value || right.value };
+      if (e.op === "===" || e.op === "!==")
+        return { value: (left.value === right.value) === (e.op === "===") };
+      if (
+        (e.op === "&&" || e.op === "||") &&
+        typeof left.value === "boolean" &&
+        typeof right.value === "boolean"
+      )
+        return {
+          value:
+            e.op === "&&"
+              ? left.value && right.value
+              : left.value || right.value,
+        };
       return undefined;
     }
     case "member": {
@@ -2159,12 +4019,19 @@ function decide(e: Ref<Expr>, names: Ref<Map<string, string>>, info: Ref<BuildIn
       return undefined;
     }
     case "call": {
-      if (e.callee.kind !== "member" || buildName(e.callee.object, names) !== "flags" || e.args.length !== 1 || e.args[0]!.kind !== "string") return undefined;
+      if (
+        e.callee.kind !== "member" ||
+        buildName(e.callee.object, names) !== "flags" ||
+        e.args.length !== 1 ||
+        e.args[0]!.kind !== "string"
+      )
+        return undefined;
       const arg: Ref<Expr> = e.args[0]!;
       const name = arg.kind === "string" ? arg.value : "";
       const found = info.flags.find((f) => f.name === name);
       if (e.callee.name === "has") return { value: found !== null };
-      if (e.callee.name === "get") return { value: found !== null ? found.value : null };
+      if (e.callee.name === "get")
+        return { value: found !== null ? found.value : null };
       return undefined;
     }
     default:
@@ -2172,7 +4039,12 @@ function decide(e: Ref<Expr>, names: Ref<Map<string, string>>, info: Ref<BuildIn
   }
 }
 
-function lowerImportMeta(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: string, entry: boolean): void {
+function lowerImportMeta(
+  ids: Mut<Ids>,
+  statements: Mut<Stmt[]>,
+  path: string,
+  entry: boolean,
+): void {
   // A script's `if (import.meta.main) main();`, as Bun runs one, says only what a native program
   // does anyway, so it goes.
   let i = statements.length;
@@ -2180,20 +4052,42 @@ function lowerImportMeta(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: string, e
     i--;
     if (startsMain(statements[i]!)) statements.splice(i as i64, 1);
   }
-  let values = new Map<string, string | boolean>([["path", path], ["file", basename(path)], ["dir", dirname(path)], ["url", pathToFileURL(path).href], ["main", entry], ["dirname", dirname(path)], ["filename", path]]);
+  let values = new Map<string, string | boolean>([
+    ["path", path],
+    ["file", basename(path)],
+    ["dir", dirname(path)],
+    ["url", pathToFileURL(path).href],
+    ["main", entry],
+    ["dirname", dirname(path)],
+    ["filename", path],
+  ]);
   let rewrites = new Rewrites();
   walk({ of: "stmts", node: statements }, (x) => {
     if (x.of === "declarator") {
       const d = x.node;
       const init: Ref<Expr | undefined> = d.init;
-      if (d.target.kind !== "object" || init === undefined || !isMeta(init)) return;
+      if (d.target.kind !== "object" || init === undefined || !isMeta(init))
+        return;
       const at: Span = { start: init.start, end: init.end };
       let props: ObjectProp[] = [];
       for (const [key, value] of values) {
         const id = nextId(ids);
-        props.push({ id, kind: "property", key, value: metaLiteral(ids, value, at), start: at.start, end: at.end });
+        props.push({
+          id,
+          kind: "property",
+          key,
+          value: metaLiteral(ids, value, at),
+          start: at.start,
+          end: at.end,
+        });
       }
-      rewrites.replaceAt(init.id, { id: nextId(ids), kind: "object", props, start: at.start, end: at.end });
+      rewrites.replaceAt(init.id, {
+        id: nextId(ids),
+        kind: "object",
+        props,
+        start: at.start,
+        end: at.end,
+      });
       return;
     }
     if (x.of !== "expr") return;
@@ -2207,7 +4101,10 @@ function lowerImportMeta(ids: Mut<Ids>, statements: Mut<Stmt[]>, path: string, e
     if (key === undefined) return;
     const value = values.get(key);
     if (value === undefined) return;
-    rewrites.replaceAt(n.id, metaLiteral(ids, value, { start: n.start, end: n.end }));
+    rewrites.replaceAt(
+      n.id,
+      metaLiteral(ids, value, { start: n.start, end: n.end }),
+    );
   });
   rebuiltStmts(statements, rewrites);
 }
@@ -2216,18 +4113,40 @@ function isMeta(e: Ref<Expr>): boolean {
   return e.kind === "meta" && e.name === "import.meta";
 }
 
-function metaLiteral(ids: Mut<Ids>, value: string | boolean, at: Ref<Span>): Expr {
-  if (typeof value === "string") return { id: nextId(ids), kind: "string", value, start: at.start, end: at.end };
+function metaLiteral(
+  ids: Mut<Ids>,
+  value: string | boolean,
+  at: Ref<Span>,
+): Expr {
+  if (typeof value === "string")
+    return {
+      id: nextId(ids),
+      kind: "string",
+      value,
+      start: at.start,
+      end: at.end,
+    };
   return { id: nextId(ids), kind: "bool", value, start: at.start, end: at.end };
 }
 
 function startsMain(s: Ref<Stmt>): boolean {
-  if (s.kind !== "if" || s.else !== undefined || s.then.length !== 1) return false;
+  if (s.kind !== "if" || s.else !== undefined || s.then.length !== 1)
+    return false;
   const cond: Ref<Expr> = s.cond;
   const body: Ref<Stmt> = s.then[0]!;
   if (body.kind !== "expr") return false;
   const call: Ref<Expr> = body.expr;
-  return cond.kind === "member" && cond.object.kind === "meta" && cond.object.name === "import.meta" && cond.name === "main" && call.kind === "call" && call.callee.kind === "ident" && call.callee.name === "main" && call.args.length === 0 && call.typeArgs.length === 0;
+  return (
+    cond.kind === "member" &&
+    cond.object.kind === "meta" &&
+    cond.object.name === "import.meta" &&
+    cond.name === "main" &&
+    call.kind === "call" &&
+    call.callee.kind === "ident" &&
+    call.callee.name === "main" &&
+    call.args.length === 0 &&
+    call.typeArgs.length === 0
+  );
 }
 
 // The names a module exports.
@@ -2235,14 +4154,18 @@ function exportNames(from: Ref<Module>): string[] {
   let out: string[] = [];
   for (const s of from.statements) {
     if (s.kind === "export") for (const n of namesOf(s.body)) out.push(n);
-    else if (s.kind === "exportNamed") for (const sp of s.specifiers) out.push(sp.alias !== undefined ? sp.alias : sp.name);
+    else if (s.kind === "exportNamed")
+      for (const sp of s.specifiers)
+        out.push(sp.alias !== undefined ? sp.alias : sp.name);
   }
   return out;
 }
 
 // A type as written, without where or its ids, to compare two declarations' types by.
 function shapeOf(t: Ref<TypeNode | undefined>): string {
-  return t === undefined ? "" : quotedShape(quoteTree({ of: "typeNode", node: t }));
+  return t === undefined
+    ? ""
+    : quotedShape(quoteTree({ of: "typeNode", node: t }));
 }
 
 function quotedShape(v: Ref<QuoteValue>): string {
@@ -2263,7 +4186,9 @@ function quotedShape(v: Ref<QuoteValue>): string {
       return `[${v.items.map((x) => quotedShape(x)).join(",")}]`;
     case "node": {
       let parts: string[] = [];
-      for (const f of v.fields) if (f.name !== "start" && f.name !== "end" && f.name !== "id") parts.push(`${f.name}:${quotedShape(f.value)}`);
+      for (const f of v.fields)
+        if (f.name !== "start" && f.name !== "end" && f.name !== "id")
+          parts.push(`${f.name}:${quotedShape(f.value)}`);
       return `${v.of}{${parts.join(",")}}`;
     }
   }

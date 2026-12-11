@@ -1,13 +1,23 @@
-
 // Starts TLS as the client on a connected stream and finishes the handshake, so a server whose
 // certificate doesn't verify fails here: an empty write sends nothing past the handshake.
-async function __tlsClient(conn: Ref<TcpStream>, serverName: string, ca: string, signal: AbortSignal): Promise<void> throws IoError | AbortError {
+async function __tlsClient(
+  conn: Ref<TcpStream>,
+  serverName: string,
+  ca: string,
+  signal: AbortSignal,
+): Promise<void> throws IoError | AbortError {
   await __tlsClientOffering(conn, serverName, ca, "", signal);
 }
 
 // __tlsClient offering ALPN the protocols named, as "h2,http/1.1", and giving the one the server
 // chose, or an empty string.
-async function __tlsClientOffering(conn: Ref<TcpStream>, serverName: string, ca: string, alpn: string, signal: AbortSignal): Promise<string> throws IoError | AbortError {
+async function __tlsClientOffering(
+  conn: Ref<TcpStream>,
+  serverName: string,
+  ca: string,
+  alpn: string,
+  signal: AbortSignal,
+): Promise<string> throws IoError | AbortError {
   const why = conn.startTls(serverName, ca, alpn);
   if (why.length > 0) throw new IoError(why);
   await conn.write([], signal);
@@ -28,7 +38,9 @@ class TlsListener {
   }
 
   // A connection, whose handshake runs in its first read or write.
-  async accept(signal?: AbortSignal): Promise<TcpStream> throws IoError | AbortError {
+  async accept(
+    signal?: AbortSignal,
+  ): Promise<TcpStream> throws IoError | AbortError {
     const given = signal;
     if (given !== null) return await this.#held.listener.accept(given);
     return await this.#held.listener.accept();
@@ -38,7 +50,8 @@ class TlsListener {
   // now on use them. Open connections keep the certificate they began with.
   reload(cert: string, key: string): void throws IoError {
     const why = this.#held.listener.reloadTls(cert, key);
-    if (why.length > 0) throw new IoError("can't reload the TLS certificate: " + why);
+    if (why.length > 0)
+      throw new IoError("can't reload the TLS certificate: " + why);
   }
 
   clone(): TlsListener {
@@ -50,13 +63,20 @@ class TlsListener {
 function __tlsSession(conn: Ref<TcpStream>): string[] throws IoError {
   const said = conn.tlsSession();
   const fields = said.split("\x01");
-  if (fields.length < 4) throw new IoError("tls.sessionInfo can't read the session: " + said);
+  if (fields.length < 4)
+    throw new IoError("tls.sessionInfo can't read the session: " + said);
   return fields;
 }
 
-async function __tlsListen(host: string, port: i64, cert: string, key: string): Promise<TlsListener> throws IoError {
+async function __tlsListen(
+  host: string,
+  port: i64,
+  cert: string,
+  key: string,
+): Promise<TlsListener> throws IoError {
   const listener = await TcpListener.bind(host, port);
   const why = listener.listenTls(cert, key);
-  if (why.length > 0) throw new IoError("tls.listen can't use its certificate: " + why);
+  if (why.length > 0)
+    throw new IoError("tls.listen can't use its certificate: " + why);
   return new TlsListener(shared({ listener }));
 }

@@ -1,4 +1,3 @@
-
 import { platform } from "std:os";
 import { resolve } from "std:path";
 
@@ -13,7 +12,22 @@ export function pathToFileURL(path: string): URL {
   let out = "file://";
   for (const b of bytes) {
     const c = b as i64;
-    if (c <= 32 || c >= 127 || c === 34 || c === 35 || c === 37 || c === 60 || c === 62 || c === 63 || c === 91 || c === 92 || c === 93 || c === 94 || c === 96 || (c >= 123 && c <= 126)) {
+    if (
+      c <= 32 ||
+      c >= 127 ||
+      c === 34 ||
+      c === 35 ||
+      c === 37 ||
+      c === 60 ||
+      c === 62 ||
+      c === 63 ||
+      c === 91 ||
+      c === 92 ||
+      c === 93 ||
+      c === 94 ||
+      c === 96 ||
+      (c >= 123 && c <= 126)
+    ) {
       out = out + "%" + hex[(c >> 4) as usize] + hex[(c & 15) as usize];
     } else out = out + String.fromCharCode(c as u16);
   }
@@ -29,10 +43,15 @@ export function pathToFileURL(path: string): URL {
 // refused.
 export function fileURLToPath(url: string | URL): string throws TypeError {
   const u = typeof url === "string" ? new URL(url) : url;
-  if (u.protocol !== "file:") throw new TypeError("The URL must be of scheme file");
-  if (u.hostname !== "") throw new TypeError("File URL host must be \"localhost\" or empty on " + platform());
+  if (u.protocol !== "file:")
+    throw new TypeError("The URL must be of scheme file");
+  if (u.hostname !== "")
+    throw new TypeError(
+      'File URL host must be "localhost" or empty on ' + platform(),
+    );
   const pathname = u.pathname;
-  if (pathname.includes("%2f") || pathname.includes("%2F")) throw new TypeError("File URL path must not include encoded / characters");
+  if (pathname.includes("%2f") || pathname.includes("%2F"))
+    throw new TypeError("File URL path must not include encoded / characters");
   const bytes = new TextEncoder().encode(pathname);
   let out: u8[] = [];
   let i: usize = 0;
@@ -52,7 +71,8 @@ export function fileURLToPath(url: string | URL): string throws TypeError {
   const decoded = new TextDecoder().decode(out);
   const again = new TextEncoder().encode(decoded);
   if (again.length !== out.length) throw new TypeError("URI malformed");
-  for (let k: usize = 0; k < out.length; k++) if (again[k] !== out[k]) throw new TypeError("URI malformed");
+  for (let k: usize = 0; k < out.length; k++)
+    if (again[k] !== out[k]) throw new TypeError("URI malformed");
   return decoded;
 }
 

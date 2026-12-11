@@ -5,9 +5,23 @@ import { percentile } from "std:load";
 // Everything one run saw: health probes and those answered 200, restarts after the service
 // exited, requests sent and those not answered 200, each answered request's latency in µs, and
 // the service's resident memory in KiB, sampled once a tick.
-export type Samples = { probes: i64; up: i64; restarts: i64; requests: i64; errors: i64; latencies: f64[]; rss: i64[] };
+export type Samples = {
+  probes: i64;
+  up: i64;
+  restarts: i64;
+  requests: i64;
+  errors: i64;
+  latencies: f64[];
+  rss: i64[];
+};
 
-export type Run = { version: string; commit: string; date: string; machine: string; seconds: f64 };
+export type Run = {
+  version: string;
+  commit: string;
+  date: string;
+  machine: string;
+  seconds: f64;
+};
 
 export type Soak = {
   version: string;
@@ -28,7 +42,15 @@ export type Soak = {
 };
 
 export function samples(): Samples {
-  return { probes: 0, up: 0, restarts: 0, requests: 0, errors: 0, latencies: [], rss: [] };
+  return {
+    probes: 0,
+    up: 0,
+    restarts: 0,
+    requests: 0,
+    errors: 0,
+    latencies: [],
+    rss: [],
+  };
 }
 
 export function summarize(s: Ref<Samples>, run: Run): Soak {

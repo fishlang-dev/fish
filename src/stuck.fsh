@@ -35,15 +35,22 @@ export function readCosts(path: string): Cost[] {
 }
 
 export function costsJson(costs: Ref<Cost[]>): string {
-  const lines = costs.map((c) => `    { "code": ${JSON.stringify(c.code)}, "hits": ${c.hits}, "edits": ${c.edits} }`);
+  const lines = costs.map(
+    (c) =>
+      `    { "code": ${JSON.stringify(c.code)}, "hits": ${c.hits}, "edits": ${c.edits} }`,
+  );
   return `{\n  "codes": [\n${lines.join(",\n")}\n  ]\n}\n`;
 }
 
 // The codes worth a note: the COSTLIEST by edits outlived, among those that outlived FOUGHT.
 export function costliest(costs: Ref<Cost[]>): Cost[] {
   let out: Cost[] = [];
-  for (const c of costs) if (c.edits >= FOUGHT) out.push({ code: c.code, hits: c.hits, edits: c.edits });
-  out.sort((a, b) => (b.edits !== a.edits ? b.edits - a.edits : a.code < b.code ? -1 : 1));
+  for (const c of costs)
+    if (c.edits >= FOUGHT)
+      out.push({ code: c.code, hits: c.hits, edits: c.edits });
+  out.sort((a, b) =>
+    b.edits !== a.edits ? b.edits - a.edits : a.code < b.code ? -1 : 1,
+  );
   while (out.length > COSTLIEST) out.pop();
   return out;
 }
@@ -87,7 +94,8 @@ export class Stuck {
     this.texts.set(uri, text);
     const prefix = `${uri}\n`;
     let now = new Map<string, i64>();
-    for (const [k, v] of this.fighting) if (!k.startsWith(prefix)) now.set(k, v);
+    for (const [k, v] of this.fighting)
+      if (!k.startsWith(prefix)) now.set(k, v);
     let changed = false;
     for (const code of codes) {
       const key = `${prefix}${code}`;
@@ -111,13 +119,15 @@ export class Stuck {
     this.texts.delete(uri);
     const prefix = `${uri}\n`;
     let now = new Map<string, i64>();
-    for (const [k, v] of this.fighting) if (!k.startsWith(prefix)) now.set(k, v);
+    for (const [k, v] of this.fighting)
+      if (!k.startsWith(prefix)) now.set(k, v);
     this.fighting = now;
   }
 
   // The note for an error with `code`, when the code is one of the costliest.
   note(code: string): string | undefined {
-    for (const c of costliest(this.costs)) if (c.code === code) return noteFor(code, c.edits);
+    for (const c of costliest(this.costs))
+      if (c.code === code) return noteFor(code, c.edits);
     return undefined;
   }
 

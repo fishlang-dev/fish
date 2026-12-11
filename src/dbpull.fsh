@@ -5,7 +5,12 @@
 
 // A column as the program reports it: its table or view, its name, the type the database gives
 // it, and 1 when it can be null.
-export type DbColumn = { table: string; column: string; type: string; nullable: i64 };
+export type DbColumn = {
+  table: string;
+  column: string;
+  type: string;
+  nullable: i64;
+};
 
 export type Dialect = "postgres" | "sqlite";
 
@@ -50,7 +55,9 @@ async function main(): Promise<void> {
 // Which client reads `url`: a postgres:// or postgresql:// URL is a Postgres server, anything
 // else the path of a SQLite file.
 export function dialectOf(url: string): Dialect {
-  return url.startsWith("postgres://") || url.startsWith("postgresql://") ? "postgres" : "sqlite";
+  return url.startsWith("postgres://") || url.startsWith("postgresql://")
+    ? "postgres"
+    : "sqlite";
 }
 
 // The Fish type std's client reads a column of `type` into. Postgres names its type by udt_name;
@@ -60,17 +67,20 @@ export function fishType(dialect: Dialect, type: string): string {
   const t = type.toLowerCase();
   if (dialect === "postgres") {
     if (t === "bool") return "boolean";
-    if (t === "int2" || t === "int4" || t === "int8" || t === "oid") return "i64";
+    if (t === "int2" || t === "int4" || t === "int8" || t === "oid")
+      return "i64";
     if (t === "float4" || t === "float8") return "f64";
     if (t === "json" || t === "jsonb") return "Json";
     if (t === "bytea") return "u8[]";
     return "string";
   }
   if (t.includes("int")) return "i64";
-  if (t.includes("char") || t.includes("clob") || t.includes("text")) return "string";
+  if (t.includes("char") || t.includes("clob") || t.includes("text"))
+    return "string";
   if (t.includes("blob")) return "u8[]";
   if (t === "") return "Json";
-  if (t.includes("real") || t.includes("floa") || t.includes("doub")) return "f64";
+  if (t.includes("real") || t.includes("floa") || t.includes("doub"))
+    return "f64";
   if (t.includes("date") || t.includes("time")) return "string";
   if (t.includes("bool")) return "i64";
   return "f64";
@@ -85,7 +95,8 @@ function key(name: string): string {
 // made unique among `taken`.
 function typeName(table: string, taken: Ref<Set<string>>): string {
   let name = "";
-  for (const word of table.split(/[^A-Za-z0-9]+/)) if (word.length > 0) name += word.slice(0, 1).toUpperCase() + word.slice(1);
+  for (const word of table.split(/[^A-Za-z0-9]+/))
+    if (word.length > 0) name += word.slice(0, 1).toUpperCase() + word.slice(1);
   if (name === "" || /^[0-9]/.test(name)) name = `Table${name}`;
   let unique = name;
   for (let n = 2; taken.has(unique); n++) unique = `${name}${n}`;
@@ -95,7 +106,9 @@ function typeName(table: string, taken: Ref<Set<string>>): string {
 // The Fish source `fishc db pull` writes for `columns`, in the order the database gave them.
 export function tableTypes(dialect: Dialect, columns: Ref<DbColumn[]>): string {
   let taken = new Set<string>(["DB", "Json"]);
-  let lines = [`// Written by \`fishc db pull\` from a ${dialect === "postgres" ? "Postgres" : "SQLite"} database; run it again when the schema changes.`];
+  let lines = [
+    `// Written by \`fishc db pull\` from a ${dialect === "postgres" ? "Postgres" : "SQLite"} database; run it again when the schema changes.`,
+  ];
   let tables: string[] = [];
   let i: usize = 0;
   while (i < columns.length) {
@@ -105,12 +118,18 @@ export function tableTypes(dialect: Dialect, columns: Ref<DbColumn[]>): string {
     let fields: string[] = [];
     while (i < columns.length && columns[i]!.table === table) {
       const c: Ref<DbColumn> = columns[i]!;
-      fields.push(`${key(c.column)}: ${fishType(dialect, c.type)}${c.nullable === 1 ? " | null" : ""}`);
+      fields.push(
+        `${key(c.column)}: ${fishType(dialect, c.type)}${c.nullable === 1 ? " | null" : ""}`,
+      );
       i++;
     }
     lines.push(`export type ${name} = { ${fields.join("; ")} };`);
     tables.push(`${key(table)}: ${name}`);
   }
-  lines.push(tables.length === 0 ? "export type DB = {};" : `export type DB = { ${tables.join("; ")} };`);
+  lines.push(
+    tables.length === 0
+      ? "export type DB = {};"
+      : `export type DB = { ${tables.join("; ")} };`,
+  );
   return `${lines.join("\n")}\n`;
 }

@@ -3,7 +3,23 @@ import { Lowering } from "./arithmetic.fsh";
 import type { Expr, Span, Stmt } from "./parser.fsh";
 import { ARRAY, Conversions } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { isLock, type ClosureType, integerInfo, type ArrayType, type MapType, type FutureType, type InteriorType, type PointerType, type SharedType, type BlockType, isFloat, isInteger, type ObjectType, type Type, type UnionType } from "./typing.fsh";
+import {
+  isLock,
+  type ClosureType,
+  integerInfo,
+  type ArrayType,
+  type MapType,
+  type FutureType,
+  type InteriorType,
+  type PointerType,
+  type SharedType,
+  type BlockType,
+  isFloat,
+  isInteger,
+  type ObjectType,
+  type Type,
+  type UnionType,
+} from "./typing.fsh";
 import { simpleKey } from "./typefns.fsh";
 import { type CodegenHost, Hooks, exprKey, keyAt, stmtKey } from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
@@ -43,14 +59,20 @@ export class Cells<H extends CodegenHost> {
 
   // A raw pointer's method: a load or a store of what it points at, volatile for a device's
   // registers, the address `n` elements along, or whether it is null.
-  pointerCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
+  pointerCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): string | undefined {
     const p = this.host.valueType(callee.object) as PointerType;
     const at = this.host.value(callee.object, false);
     const result = this.host.temp();
     switch (callee.name) {
       case "read":
       case "readVolatile":
-        this.host.emit(`${result} = load ${callee.name === "readVolatile" ? "volatile " : ""}${this.host.llvm(this.host.tables.typing.rec(p).to)}, ptr ${at}`);
+        this.host.emit(
+          `${result} = load ${callee.name === "readVolatile" ? "volatile " : ""}${this.host.llvm(this.host.tables.typing.rec(p).to)}, ptr ${at}`,
+        );
         return result;
       case "write":
       case "writeVolatile":
@@ -79,11 +101,18 @@ export class Cells<H extends CodegenHost> {
 
   // A new Atomic, Cell, Lock or RwLock: what it holds, a boolean widened to a byte in an Atomic,
   // and a lock's word unlocked.
-  interiorNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, t: InteriorType): string {
+  interiorNew(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "new" }>>,
+    t: InteriorType,
+  ): string {
     const v = this.transfers().owned(e.args![0]!);
     const result = this.host.temp();
     if (isLock(this.host.tables.typing.rec(t))) {
-      const word = this.lockWord(this.host.tables.typing.rec(t).which === "Lock", { start: e.start, end: e.end });
+      const word = this.lockWord(
+        this.host.tables.typing.rec(t).which === "Lock",
+        { start: e.start, end: e.end },
+      );
       let free = `{ i32 0, ${this.host.llvm(this.host.tables.typing.rec(t).of)} poison }`;
       if (word !== "0") {
         free = this.host.temp();
@@ -92,22 +121,33 @@ export class Cells<H extends CodegenHost> {
       }
       const line2 = `${result} = insertvalue ${this.host.llvm(t)} ${free}, ${this.host.llvm(this.host.tables.typing.rec(t).of)} ${v}, 1`;
       this.host.emit(line2);
-    }
-    else if (this.host.llvm(t) !== this.host.llvm(this.host.tables.typing.rec(t).of)) this.host.emit(`${result} = zext i1 ${v} to i8`);
+    } else if (
+      this.host.llvm(t) !== this.host.llvm(this.host.tables.typing.rec(t).of)
+    )
+      this.host.emit(`${result} = zext i1 ${v} to i8`);
     else return v;
     return result;
   }
 
   // An Atomic's method, as one sequentially consistent atomic instruction on where it lives.
-  atomicCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
-    const t = this.host.referent(this.host.valueType(callee.object)) as InteriorType;
+  atomicCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): string | undefined {
+    const t = this.host.referent(
+      this.host.valueType(callee.object),
+    ) as InteriorType;
     const at = this.host.receiver(callee.object, false);
     if (this.host.tables.typing.rec(t).which === "Cell") {
       const v = this.dynamic().cellCall(e, callee, t, at);
-      const held = this.host.tables.typing.lowerKeepingBrands(this.host.tables.typing.rec(t).of);
+      const held = this.host.tables.typing.lowerKeepingBrands(
+        this.host.tables.typing.rec(t).of,
+      );
       return this.transfers().chained(e, v, held);
     }
-    if (isLock(this.host.tables.typing.rec(t))) return this.dynamic().lockUpdate(e, t, at);
+    if (isLock(this.host.tables.typing.rec(t)))
+      return this.dynamic().lockUpdate(e, t, at);
     const ty = this.host.llvm(t);
     const align = `align ${ty === "i8" ? 1 : ty === "i16" ? 2 : ty === "i32" ? 4 : 8}`;
     const byte = ty !== this.host.llvm(this.host.tables.typing.rec(t).of);
@@ -121,27 +161,44 @@ export class Cells<H extends CodegenHost> {
     const result = this.host.temp();
     switch (callee.name) {
       case "load":
-        this.host.emit(`${result} = load atomic ${ty}, ptr ${at} seq_cst, ${align}`);
+        this.host.emit(
+          `${result} = load atomic ${ty}, ptr ${at} seq_cst, ${align}`,
+        );
         break;
       case "store":
-        this.host.emit(`store atomic ${ty} ${args[0]!}, ptr ${at} seq_cst, ${align}`);
+        this.host.emit(
+          `store atomic ${ty} ${args[0]!}, ptr ${at} seq_cst, ${align}`,
+        );
         return undefined;
       case "compareExchange": {
         const pair = this.host.temp();
-        this.host.emit(`${pair} = cmpxchg ptr ${at}, ${ty} ${args[0]!}, ${ty} ${args[1]!} seq_cst seq_cst`);
+        this.host.emit(
+          `${pair} = cmpxchg ptr ${at}, ${ty} ${args[0]!}, ${ty} ${args[1]!} seq_cst seq_cst`,
+        );
         this.host.emit(`${result} = extractvalue { ${ty}, i1 } ${pair}, 0`);
         break;
       }
       default: {
         // An unsigned Atomic's max and min compare unsigned, as Rust's AtomicU64 does.
-        const of = this.host.tables.typing.lower(this.host.tables.typing.rec(t).of);
+        const of = this.host.tables.typing.lower(
+          this.host.tables.typing.rec(t).of,
+        );
         const unsigned = typeof of === "string" && of.startsWith("u");
-        const op = callee.name === "exchange" ? "xchg" : (callee.name === "max" || callee.name === "min") && unsigned ? `u${callee.name}` : callee.name;
-        this.host.emit(`${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} seq_cst`);
+        const op =
+          callee.name === "exchange"
+            ? "xchg"
+            : (callee.name === "max" || callee.name === "min") && unsigned
+              ? `u${callee.name}`
+              : callee.name;
+        this.host.emit(
+          `${result} = atomicrmw ${op} ptr ${at}, ${ty} ${args[0]!} seq_cst`,
+        );
       }
     }
     if (!byte) {
-      const held = this.host.tables.typing.lowerKeepingBrands(this.host.tables.typing.rec(t).of);
+      const held = this.host.tables.typing.lowerKeepingBrands(
+        this.host.tables.typing.rec(t).of,
+      );
       return this.transfers().chained(e, result, held);
     }
     const narrow = this.host.temp();
@@ -157,54 +214,112 @@ export class Cells<H extends CodegenHost> {
       this.host.emit("call void @fsh_rt_weak_release(ptr %v)");
       return;
     }
-    const [last, held, at, value] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [last, held, at, value] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     const [free, done] = [this.host.label(), this.host.label()];
-    this.host.emit(`${last} = call i32 @fsh_rt_${which === "Rc" ? "rc" : "shared"}_release(ptr %v)`);
+    this.host.emit(
+      `${last} = call i32 @fsh_rt_${which === "Rc" ? "rc" : "shared"}_release(ptr %v)`,
+    );
     this.host.emit(`${held} = icmp ne i32 ${last}, 0`);
     this.host.emit(`br i1 ${held}, label %${free}, label %${done}`);
     this.host.startBlock(free);
     const line = `${at} = getelementptr ${this.dynamic().sharedBlock(t)}, ptr %v, i32 0, i32 1, i32 1`;
     this.host.emit(line);
-    this.host.emit(`${value} = load ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr ${at}`);
+    this.host.emit(
+      `${value} = load ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr ${at}`,
+    );
     this.host.dispose(value, this.host.tables.typing.rec(t).of);
-    this.host.emit(which === "Rc" ? "call void @fsh_rt_weak_release(ptr %v)" : "call void @fsh_rt_free(ptr %v)");
+    this.host.emit(
+      which === "Rc"
+        ? "call void @fsh_rt_weak_release(ptr %v)"
+        : "call void @fsh_rt_free(ptr %v)",
+    );
     this.host.emit(`br label %${done}`);
     this.host.startBlock(done);
   }
 
   // Takes a lock word, panicking if this thread already holds it, which would wait forever, or
   // if a task panicked holding it, which leaves it held over a value it may have half changed.
-  takeLock(this: Mut<this>, word: string, at: Ref<Span>, take: string = "fsh_rt_lock"): void {
-    const [taken, held, poisoned] = [this.host.temp(), this.host.temp(), this.host.temp()];
+  takeLock(
+    this: Mut<this>,
+    word: string,
+    at: Ref<Span>,
+    take: string = "fsh_rt_lock",
+  ): void {
+    const [taken, held, poisoned] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     // A debug build checks the order a Lock is taken in against the program's other takings.
     if (take === "fsh_rt_lock" && !this.host.release) {
       const site = this.host.panicAt(at);
-      this.host.emit(`${taken} = call i32 @fsh_rt_lock_at(ptr ${word}, ptr ${site})`);
-    }
-    else this.host.emit(`${taken} = call i32 @${take}(ptr ${word})`);
+      this.host.emit(
+        `${taken} = call i32 @fsh_rt_lock_at(ptr ${word}, ptr ${site})`,
+      );
+    } else this.host.emit(`${taken} = call i32 @${take}(ptr ${word})`);
     this.host.emit(`${held} = icmp eq i32 ${taken}, 1`);
-    const holder = take === "fsh_rt_lock" ? "an `update`" : "a `read` or an `update`";
-    new Lowering(this.host).panicIf(held, `this lock is already held by ${holder} running here; use the value its callback is given`, at);
+    const holder =
+      take === "fsh_rt_lock" ? "an `update`" : "a `read` or an `update`";
+    new Lowering(this.host).panicIf(
+      held,
+      `this lock is already held by ${holder} running here; use the value its callback is given`,
+      at,
+    );
     this.host.emit(`${poisoned} = icmp eq i32 ${taken}, 2`);
-    new Lowering(this.host).panicIf(poisoned, "a task panicked while holding this lock, so the value it guards may be half changed", at);
+    new Lowering(this.host).panicIf(
+      poisoned,
+      "a task panicked while holding this lock, so the value it guards may be half changed",
+      at,
+    );
   }
 
   // Marks an Rc's value read or changed for a callback, panicking where the two would overlap.
-  borrowRc(this: Mut<this>, word: string, at: Ref<Span>, reading: boolean): void {
-    const [taken, changing, read] = [this.host.temp(), this.host.temp(), this.host.temp()];
-    this.host.emit(`${taken} = call i32 @fsh_rt_rc_${reading ? "read" : "write"}(ptr ${word})`);
+  borrowRc(
+    this: Mut<this>,
+    word: string,
+    at: Ref<Span>,
+    reading: boolean,
+  ): void {
+    const [taken, changing, read] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${taken} = call i32 @fsh_rt_rc_${reading ? "read" : "write"}(ptr ${word})`,
+    );
     this.host.emit(`${changing} = icmp eq i32 ${taken}, 1`);
-    new Lowering(this.host).panicIf(changing, reading ? "this Rc's value is being changed by an `update` running here, so it can't be read until that returns" : "this Rc's value is already being changed by an `update` running here; use the value its callback is given", at);
+    new Lowering(this.host).panicIf(
+      changing,
+      reading
+        ? "this Rc's value is being changed by an `update` running here, so it can't be read until that returns"
+        : "this Rc's value is already being changed by an `update` running here; use the value its callback is given",
+      at,
+    );
     if (reading) return;
     this.host.emit(`${read} = icmp eq i32 ${taken}, 2`);
-    new Lowering(this.host).panicIf(read, "this Rc's value is being read by a `read` or a method running here, so `update` can't change it until that returns", at);
+    new Lowering(this.host).panicIf(
+      read,
+      "this Rc's value is being read by a `read` or a method running here, so `update` can't change it until that returns",
+      at,
+    );
   }
 
   // 'AbortSignal.any's handles and their count: a literal's, lent one by one, in a stack array,
   // and otherwise the borrowed array's own buffer.
   signalList(this: Mut<this>, list: Ref<Expr>): string {
     if (list.kind !== "array") {
-      const [array, whole, buffer, length] = [this.host.value(list, false), this.host.temp(), this.host.temp(), this.host.temp()];
+      const [array, whole, buffer, length] = [
+        this.host.value(list, false),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${whole} = load ${ARRAY}, ptr ${array}`);
       this.host.emit(`${buffer} = extractvalue ${ARRAY} ${whole}, 0`);
       this.host.emit(`${length} = extractvalue ${ARRAY} ${whole}, 1`);
@@ -219,15 +334,23 @@ export class Cells<H extends CodegenHost> {
       const [handle, at] = [this.host.temp(), this.host.temp()];
       const line = `${handle} = load ptr, ptr ${this.host.value(x!, false)}`;
       this.host.emit(line);
-      this.host.emit(`${at} = getelementptr [${Math.max(n, 1)} x ptr], ptr ${handles}, i32 0, i32 ${i}`);
+      this.host.emit(
+        `${at} = getelementptr [${Math.max(n, 1)} x ptr], ptr ${handles}, i32 0, i32 ${i}`,
+      );
       this.host.emit(`store ptr ${handle}, ptr ${at}`);
     }
     return `ptr ${handles}, i64 ${n}`;
   }
 
   // A wait's frame given an AbortSignal, its last argument: a count on it goes in the frame.
-  signalled(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, future: FutureType, frame: string): string {
-    if (this.host.tables.typing.leafOf.get(future)?.signal !== true) return frame;
+  signalled(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    future: FutureType,
+    frame: string,
+  ): string {
+    if (this.host.tables.typing.leafOf.get(future)?.signal !== true)
+      return frame;
     const [handle, next] = [this.host.temp(), this.host.temp()];
     const line = `${handle} = load ptr, ptr ${this.host.value(e.args.at(-1)!, false)}`;
     this.host.emit(line);
@@ -246,15 +369,24 @@ export class Cells<H extends CodegenHost> {
   }
 
   // `c.signal`, another handle to a controller's signal, and `signal.aborted`.
-  blockProperty(this: Mut<this>, e: Ref<Extract<Expr, { kind: "member" }>>): string {
+  blockProperty(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "member" }>>,
+  ): string {
     const holder = this.host.typeAt(e.object)!;
-    const handle = this.host.isRef(holder) ? this.host.temp() : this.host.value(e.object, false);
+    const handle = this.host.isRef(holder)
+      ? this.host.temp()
+      : this.host.value(e.object, false);
     if (this.host.isRef(holder)) {
       const line = `${handle} = load ptr, ptr ${this.host.value(e.object, false)}`;
       this.host.emit(line);
     }
     // A group's signal is a block of its own, which the group hands out counted.
-    if (e.name === "signal" && this.host.tables.typing.rec(this.host.referent(holder) as BlockType).which === "TaskGroup") {
+    if (
+      e.name === "signal" &&
+      this.host.tables.typing.rec(this.host.referent(holder) as BlockType)
+        .which === "TaskGroup"
+    ) {
       const made = this.host.temp();
       this.host.emit(`${made} = call ptr @fsh_rt_group_signal(ptr ${handle})`);
       return made;
@@ -269,7 +401,11 @@ export class Cells<H extends CodegenHost> {
       return port;
     }
     if (e.name === "reason") {
-      const [raw, none, made] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      const [raw, none, made] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${raw} = call ptr @fsh_rt_signal_reason(ptr ${handle})`);
       this.host.emit(`${none} = icmp eq ptr ${raw}, null`);
       const option = this.host.tables.typing.unionType(["string", "null"]);
@@ -278,13 +414,19 @@ export class Cells<H extends CodegenHost> {
       return made;
     }
     const [aborted, yes] = [this.host.temp(), this.host.temp()];
-    this.host.emit(`${aborted} = call i32 @fsh_rt_signal_aborted(ptr ${handle})`);
+    this.host.emit(
+      `${aborted} = call i32 @fsh_rt_signal_aborted(ptr ${handle})`,
+    );
     this.host.emit(`${yes} = icmp ne i32 ${aborted}, 0`);
     return yes;
   }
 
   // `new Semaphore(n)` and `new Channel<T>(capacity)`: a block in the runtime with one count.
-  blockNew(this: Mut<this>, e: Ref<Extract<Expr, { kind: "new" }>>, t: BlockType): string {
+  blockNew(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "new" }>>,
+    t: BlockType,
+  ): string {
     const made = this.host.temp();
     if (this.host.tables.typing.rec(t).which === "AbortController") {
       this.host.emit(`${made} = call ptr @fsh_rt_signal_new()`);
@@ -293,34 +435,60 @@ export class Cells<H extends CodegenHost> {
     // `new Channel<T>()` is unbounded, which the runtime takes a capacity of 0 for.
     if (e.args === undefined || e.args.length === 0) {
       const [end, size] = [this.host.temp(), this.host.temp()];
-      this.host.emit(`${end} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr null, i64 1`);
+      this.host.emit(
+        `${end} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr null, i64 1`,
+      );
       this.host.emit(`${size} = ptrtoint ptr ${end} to i64`);
-      const drop = this.dynamic().elementDrop(this.host.tables.typing.rec(t).of);
-      this.host.emit(`${made} = call ptr @fsh_rt_channel_new(i64 0, i64 ${size}, ptr ${drop})`);
+      const drop = this.dynamic().elementDrop(
+        this.host.tables.typing.rec(t).of,
+      );
+      this.host.emit(
+        `${made} = call ptr @fsh_rt_channel_new(i64 0, i64 ${size}, ptr ${drop})`,
+      );
       return made;
     }
     const n = this.host.value(e.args![0]!, false);
     if (this.host.tables.typing.rec(t).which === "Semaphore") {
       const negative = this.host.temp();
       this.host.emit(`${negative} = icmp slt i64 ${n}, 0`);
-      new Lowering(this.host).panicIf(negative, "a semaphore's number of slots can't be negative", { start: e.start, end: e.end });
+      new Lowering(this.host).panicIf(
+        negative,
+        "a semaphore's number of slots can't be negative",
+        { start: e.start, end: e.end },
+      );
       this.host.emit(`${made} = call ptr @fsh_rt_semaphore_new(i64 ${n})`);
       return made;
     }
     const small = this.host.temp();
     this.host.emit(`${small} = icmp slt i64 ${n}, 1`);
-    new Lowering(this.host).panicIf(small, "a channel's capacity must be at least 1", { start: e.start, end: e.end });
+    new Lowering(this.host).panicIf(
+      small,
+      "a channel's capacity must be at least 1",
+      { start: e.start, end: e.end },
+    );
     // The ring is allocated whole, so its size in bytes must fit.
     // ponytail: the ring is allocated up front, grow it on demand if large capacities matter
-    const [end, size, wide, most, large] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
-    this.host.emit(`${end} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr null, i64 1`);
+    const [end, size, wide, most, large] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
+    this.host.emit(
+      `${end} = getelementptr ${this.host.llvm(this.host.tables.typing.rec(t).of)}, ptr null, i64 1`,
+    );
     this.host.emit(`${size} = ptrtoint ptr ${end} to i64`);
     this.host.emit(`${wide} = icmp eq i64 ${size}, 0`);
     this.host.emit(`${most} = select i1 ${wide}, i64 1, i64 ${size}`);
     const limit = this.host.temp();
     this.host.emit(`${limit} = udiv i64 ${(1n << 47n).toString()}, ${most}`);
     this.host.emit(`${large} = icmp sgt i64 ${n}, ${limit}`);
-    new Lowering(this.host).panicIf(large, "a channel's capacity is too large to allocate", { start: e.start, end: e.end });
+    new Lowering(this.host).panicIf(
+      large,
+      "a channel's capacity is too large to allocate",
+      { start: e.start, end: e.end },
+    );
     const line = `${made} = call ptr @fsh_rt_channel_new(i64 ${n}, i64 ${size}, ptr ${this.dynamic().elementDrop(this.host.tables.typing.rec(t).of)})`;
     this.host.emit(line);
     return made;
@@ -329,7 +497,11 @@ export class Cells<H extends CodegenHost> {
   // The byte offset of part `i` of an LLVM struct type, or with no `i`, the type's size.
   offsetOf(this: Mut<this>, type: string, i?: usize): string {
     const [at, n] = [this.host.temp(), this.host.temp()];
-    this.host.emit(i === undefined ? `${at} = getelementptr ${type}, ptr null, i64 1` : `${at} = getelementptr ${type}, ptr null, i64 0, i32 ${i}`);
+    this.host.emit(
+      i === undefined
+        ? `${at} = getelementptr ${type}, ptr null, i64 1`
+        : `${at} = getelementptr ${type}, ptr null, i64 0, i32 ${i}`,
+    );
     this.host.emit(`${n} = ptrtoint ptr ${at} to i64`);
     return n;
   }
@@ -354,21 +526,31 @@ export class Cells<H extends CodegenHost> {
   keyBits(this: Mut<this>, v: string, key: Type): string {
     // A tuple, class or enum key is hashed and compared through its own functions, from its address.
     if (!simpleKey(this.host.tables.typing, key)) {
-      const [slot, bits] = [this.host.alloca(this.host.llvm(key)), this.host.temp()];
+      const [slot, bits] = [
+        this.host.alloca(this.host.llvm(key)),
+        this.host.temp(),
+      ];
       this.host.emit(`store ${this.host.llvm(key)} ${v}, ptr ${slot}`);
       this.host.emit(`${bits} = ptrtoint ptr ${slot} to i64`);
       return bits;
     }
     const k = this.host.tables.typing.lower(key);
     if (isFloat(k)) {
-      const [wide, raw, nan, bits] = [k === "f64" ? this.sameValueZero(v, key) : this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      const [wide, raw, nan, bits] = [
+        k === "f64" ? this.sameValueZero(v, key) : this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       if (k === "f32") {
         const line = `${wide} = fpext float ${this.sameValueZero(v, key)} to double`;
         this.host.emit(line);
       }
       this.host.emit(`${raw} = bitcast double ${wide} to i64`);
       this.host.emit(`${nan} = fcmp uno double ${wide}, 0.0`);
-      this.host.emit(`${bits} = select i1 ${nan}, i64 ${0x7ff8000000000000n}, i64 ${raw}`);
+      this.host.emit(
+        `${bits} = select i1 ${nan}, i64 ${0x7ff8000000000000n}, i64 ${raw}`,
+      );
       return bits;
     }
     if (k === "string") {
@@ -379,7 +561,9 @@ export class Cells<H extends CodegenHost> {
     if (isInteger(k)) {
       if (integerInfo(k).bits === 64) return v;
       const bits = this.host.temp();
-      this.host.emit(`${bits} = ${integerInfo(k).signed ? "sext" : "zext"} ${this.host.llvm(k)} ${v} to i64`);
+      this.host.emit(
+        `${bits} = ${integerInfo(k).signed ? "sext" : "zext"} ${this.host.llvm(k)} ${v} to i64`,
+      );
       return bits;
     }
     if (this.host.kindOf(k) === "union") {
@@ -395,9 +579,9 @@ export class Cells<H extends CodegenHost> {
   // With `from`, the array whose pairs or members it takes over, a later key replacing an earlier.
   mapNew(this: Mut<this>, t: MapType, from: Ref<Expr> | undefined): string {
     // The array runs first, so a panic in it has no table to leave behind.
-    const whole = (from !== undefined ? this.transfers().owned(from) : undefined);
+    const whole = from !== undefined ? this.transfers().owned(from) : undefined;
     const made = this.emptyMap(t);
-    if (from === undefined || (whole === undefined || whole === "")) return made;
+    if (from === undefined || whole === undefined || whole === "") return made;
     const fromType = this.host.coercionAt(from) ?? this.host.typeAt(from);
     const array = this.host.tables.typing.rec(fromType as ArrayType);
     const et = this.host.llvm(array.element);
@@ -422,19 +606,32 @@ export class Cells<H extends CodegenHost> {
 
   emptyMap(this: Mut<this>, t: MapType): string {
     const entry = this.host.entryType(t);
-    const [size, keyAt, valueAt] = [this.offsetOf(entry), this.offsetOf(entry, 3), this.offsetOf(entry, 4)];
-    const drop = (cg: Mut<H>, part: Type) => (cg.needsDrop(part) ? new Dynamic(cg).elementDrop(part) : "null");
+    const [size, keyAt, valueAt] = [
+      this.offsetOf(entry),
+      this.offsetOf(entry, 3),
+      this.offsetOf(entry, 4),
+    ];
+    const drop = (cg: Mut<H>, part: Type) =>
+      cg.needsDrop(part) ? new Dynamic(cg).elementDrop(part) : "null";
     const made = this.host.temp();
-    const chosen = this.host.tables.typing.lower(this.host.tables.typing.rec(t).key) === "string" ? 1 : 0;
+    const chosen =
+      this.host.tables.typing.lower(this.host.tables.typing.rec(t).key) ===
+      "string"
+        ? 1
+        : 0;
     const part2 = this.host.tables.typing.rec(t).key;
     const drop2 = drop(this.host, part2);
     const value = this.host.tables.typing.rec(t).value;
-    const drop3 = this.host.tables.typing.rec(t).set ? "null" : drop(this.host, value);
+    const drop3 = this.host.tables.typing.rec(t).set
+      ? "null"
+      : drop(this.host, value);
     const line = `${made} = call ptr @fsh_rt_map_new(i64 ${size}, i64 ${keyAt}, i64 ${valueAt}, i32 ${chosen}, ptr ${drop2}, ptr ${drop3})`;
     this.host.emit(line);
     if (!simpleKey(this.host.tables.typing, part2)) {
       const [hash, same] = this.keyFunctions(part2);
-      this.host.emit(`call void @fsh_rt_map_keyed(ptr ${made}, ptr ${hash}, ptr ${same})`);
+      this.host.emit(
+        `call void @fsh_rt_map_keyed(ptr ${made}, ptr ${hash}, ptr ${same})`,
+      );
     }
     return made;
   }
@@ -500,17 +697,27 @@ export class Cells<H extends CodegenHost> {
       if (info.bits === 64) return this.mixed(h, v);
       if (info.bits < 64) {
         const x = this.host.temp();
-        this.host.emit(`${x} = ${info.signed ? "sext" : "zext"} ${this.host.llvm(t)} ${v} to i64`);
+        this.host.emit(
+          `${x} = ${info.signed ? "sext" : "zext"} ${this.host.llvm(t)} ${v} to i64`,
+        );
         return this.mixed(h, x);
       }
-      const [low, shifted, high] = [this.host.temp(), this.host.temp(), this.host.temp()];
+      const [low, shifted, high] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${low} = trunc i128 ${v} to i64`);
       this.host.emit(`${shifted} = lshr i128 ${v}, 64`);
       this.host.emit(`${high} = trunc i128 ${shifted} to i64`);
       const lowMixed = this.mixed(h, low);
       return this.mixed(lowMixed, high);
     }
-    if (typeof t === "string" || this.host.tables.typing.rec(t).kind === "literal") return h;
+    if (
+      typeof t === "string" ||
+      this.host.tables.typing.rec(t).kind === "literal"
+    )
+      return h;
     const ll = this.host.llvm(t);
     const described = this.host.tables.typing.described(t);
     const shape = `hash ${described} ${ll}`;
@@ -532,7 +739,12 @@ export class Cells<H extends CodegenHost> {
 
   // `h` mixed with a compound value's parts: a union's member index then what it holds, or an
   // object's, an instance's or an enum member's fields, a base first.
-  hashParts(this: Mut<this>, h: string, v: string, t: Exclude<Type, string>): string {
+  hashParts(
+    this: Mut<this>,
+    h: string,
+    v: string,
+    t: Exclude<Type, string>,
+  ): string {
     const r = this.host.tables.typing.rec(t);
     const ll = this.host.llvm(t);
     if (r.kind === "recursive") {
@@ -560,7 +772,10 @@ export class Cells<H extends CodegenHost> {
       return new Conversions(this.host).joined(u, "u64");
     }
     if (r.kind !== "object" && r.kind !== "class" && r.kind !== "variant") {
-      assert(false, `internal error: a '${this.host.tables.typing.show(t)}' key has no hash`);
+      assert(
+        false,
+        `internal error: a '${this.host.tables.typing.show(t)}' key has no hash`,
+      );
       return h;
     }
     let out = h;
@@ -590,15 +805,32 @@ export class Cells<H extends CodegenHost> {
 
   // Puts an owned key, and for a Map its owned value, into the table: a key already there keeps
   // its first copy and its place in the order, as JavaScript's does, and its old value is dropped.
-  inserted(this: Mut<this>, t: MapType, map: string, key: string, v: string | undefined) {
+  inserted(
+    this: Mut<this>,
+    t: MapType,
+    map: string,
+    key: string,
+    v: string | undefined,
+  ) {
     const entry = this.host.entryType(t);
-    const [kt, vt] = [this.host.llvm(this.host.tables.typing.rec(t).key), this.host.llvm(this.host.tables.typing.rec(t).value)];
+    const [kt, vt] = [
+      this.host.llvm(this.host.tables.typing.rec(t).key),
+      this.host.llvm(this.host.tables.typing.rec(t).value),
+    ];
     const valueAt = (cg: Mut<H>, at: string) => {
       const slot = cg.temp();
       cg.emit(`${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 4`);
       return slot;
     };
-    const [found, at, was, there, replace, fresh, done] = [this.host.alloca("i32"), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label(), this.host.label()];
+    const [found, at, was, there, replace, fresh, done] = [
+      this.host.alloca("i32"),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     const line = `${at} = call ptr @fsh_rt_map_insert(ptr ${map}, i64 ${this.keyBits(key, this.host.tables.typing.rec(t).key)}, ptr ${found})`;
     this.host.emit(line);
     this.host.emit(`${was} = load i32, ptr ${found}`);
@@ -615,7 +847,9 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`br label %${done}`);
     this.host.startBlock(fresh);
     const keySlot = this.host.temp();
-    this.host.emit(`${keySlot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 3`);
+    this.host.emit(
+      `${keySlot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 3`,
+    );
     const line2 = `store ${kt} ${this.sameValueZero(key, this.host.tables.typing.rec(t).key)}, ptr ${keySlot}`;
     this.host.emit(line2);
     if (v !== undefined) {
@@ -630,11 +864,21 @@ export class Cells<H extends CodegenHost> {
   // in place. A value's copy may panic, and the copy so far goes with it.
   copyMap(this: Mut<this>, t: MapType): string {
     const entry = this.host.entryType(t);
-    const [copy, used, index] = [this.host.temp(), this.host.temp(), this.host.alloca("i64")];
+    const [copy, used, index] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.alloca("i64"),
+    ];
     this.host.emit(`${copy} = call ptr @fsh_rt_map_copy(ptr %v)`);
     this.host.emit(`${used} = call i64 @fsh_rt_map_used(ptr ${copy})`);
     this.host.emit(`store i64 0, ptr ${index}`);
-    const [head, body, live, next, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [head, body, live, next, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${head}`);
     this.host.startBlock(head);
     const [i, more] = [this.host.temp(), this.host.temp()];
@@ -642,21 +886,41 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`${more} = icmp ult i64 ${i}, ${used}`);
     this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
     this.host.startBlock(body);
-    const [at, state, copying] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [at, state, copying] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${at} = call ptr @fsh_rt_map_at(ptr ${copy}, i64 ${i})`);
     this.host.emit(`${state} = load i64, ptr ${at}`);
     this.host.emit(`${copying} = icmp eq i64 ${state}, 3`);
     this.host.emit(`br i1 ${copying}, label %${live}, label %${next}`);
     this.host.startBlock(live);
-    if (!this.host.tables.typing.rec(t).set && this.host.needsDrop(this.host.tables.typing.rec(t).value)) {
-      const [slot, v, made] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    if (
+      !this.host.tables.typing.rec(t).set &&
+      this.host.needsDrop(this.host.tables.typing.rec(t).value)
+    ) {
+      const [slot, v, made] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       const vt = this.host.llvm(this.host.tables.typing.rec(t).value);
-      this.host.emit(`${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 4`);
+      this.host.emit(
+        `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 4`,
+      );
       this.host.emit(`${v} = load ${vt}, ptr ${slot}`);
       const held = this.host.recOf(this.host.tables.typing.rec(t).value);
-      if (held !== undefined && held.kind !== "handle" && held.kind !== "interior" && held.kind !== "pattern") {
+      if (
+        held !== undefined &&
+        held.kind !== "handle" &&
+        held.kind !== "interior" &&
+        held.kind !== "pattern"
+      ) {
         const line = `call ${vt} ${this.host.helper("copy", this.host.tables.typing.rec(t).value as Exclude<Type, string>)}(${this.statements().glueArgument(this.host.tables.typing.rec(t).value, v)})`;
-        this.transfers().unwinding(line, made, (cg: Mut<H>) => cg.emit(`call void @fsh_rt_map_free(ptr ${copy})`));
+        this.transfers().unwinding(line, made, (cg: Mut<H>) =>
+          cg.emit(`call void @fsh_rt_map_free(ptr ${copy})`),
+        );
         this.host.emit(`store ${vt} ${made}, ptr ${slot}`);
       } else {
         const line2 = `store ${vt} ${this.host.copied(v, this.host.tables.typing.rec(t).value)}, ptr ${slot}`;
@@ -665,7 +929,9 @@ export class Cells<H extends CodegenHost> {
     }
     const [keySlot, k] = [this.host.temp(), this.host.temp()];
     const kt = this.host.llvm(this.host.tables.typing.rec(t).key);
-    this.host.emit(`${keySlot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 3`);
+    this.host.emit(
+      `${keySlot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 3`,
+    );
     this.host.emit(`${k} = load ${kt}, ptr ${keySlot}`);
     const key = this.host.copied(k, this.host.tables.typing.rec(t).key);
     this.host.emit(`store ${kt} ${key}, ptr ${keySlot}`);
@@ -683,13 +949,22 @@ export class Cells<H extends CodegenHost> {
 
   // A Map's or a Set's method on the table its receiver holds. `set` and `add` give the receiver
   // back, a `Mut` borrow of where the table lives.
-  mapCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, callee: Ref<Extract<Expr, { kind: "member" }>>): string | undefined {
+  mapCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    callee: Ref<Extract<Expr, { kind: "member" }>>,
+  ): string | undefined {
     const t = this.host.valueType(callee.object) as MapType;
     const entry = this.host.entryType(t);
     const at = this.host.receiver(callee.object, false);
     const map = this.host.temp();
     this.host.emit(`${map} = load ptr, ptr ${at}`);
-    const [kt, vt] = [this.host.llvm(this.host.tables.typing.rec(t).key), this.host.tables.typing.rec(t).set ? "{}" : this.host.llvm(this.host.tables.typing.rec(t).value)];
+    const [kt, vt] = [
+      this.host.llvm(this.host.tables.typing.rec(t).key),
+      this.host.tables.typing.rec(t).set
+        ? "{}"
+        : this.host.llvm(this.host.tables.typing.rec(t).value),
+    ];
     const part = (cg: Mut<H>, e: string, i: 3 | 4) => {
       const slot = cg.temp();
       cg.emit(`${slot} = getelementptr ${entry}, ptr ${e}, i64 0, i32 ${i}`);
@@ -705,19 +980,36 @@ export class Cells<H extends CodegenHost> {
       this.host.emit(`call void @fsh_rt_map_clear(ptr ${map})`);
       return undefined;
     }
-    if (name === "keys" || name === "values" || name === "entries") return this.listed(e, name, t, map);
+    if (name === "keys" || name === "values" || name === "entries")
+      return this.listed(e, name, t, map);
     if (name === "forEach") return this.eachEntry(e, t, map);
     // A string or bigint key only looked up is read where it is, since nothing runs between the
     // read and the lookup. Any other key is owned for the call: kept when it goes in, dropped once
     // it has been looked up. A panic in the value's argument drops the key made before it.
-    const looked = e.args.length > 0 && name !== "set" && name !== "add" && !this.host.fresh(e.args[0]!) && this.counted(this.host.valueType(e.args[0]!)) && this.counted(this.host.tables.typing.rec(t).key);
-    const pair: [string, string | undefined] = looked ? [this.host.value(e.args[0]!, false), undefined] : this.transfers().delivered<[string, string | undefined]>((cg): [string, string | undefined] => {
-      const owned2 = new Transfers(cg).owned(e.args[0]!);
-      const hand2 = new Transfers(cg).hand(owned2, cg.tables.typing.rec(t).key);
-      if (name !== "set") return [hand2, undefined];
-      const owned3 = new Transfers(cg).owned(e.args[1]!);
-      return [hand2, new Transfers(cg).hand(owned3, cg.tables.typing.rec(t).value)];
-    });
+    const looked =
+      e.args.length > 0 &&
+      name !== "set" &&
+      name !== "add" &&
+      !this.host.fresh(e.args[0]!) &&
+      this.counted(this.host.valueType(e.args[0]!)) &&
+      this.counted(this.host.tables.typing.rec(t).key);
+    const pair: [string, string | undefined] = looked
+      ? [this.host.value(e.args[0]!, false), undefined]
+      : this.transfers().delivered<[string, string | undefined]>(
+          (cg): [string, string | undefined] => {
+            const owned2 = new Transfers(cg).owned(e.args[0]!);
+            const hand2 = new Transfers(cg).hand(
+              owned2,
+              cg.tables.typing.rec(t).key,
+            );
+            if (name !== "set") return [hand2, undefined];
+            const owned3 = new Transfers(cg).owned(e.args[1]!);
+            return [
+              hand2,
+              new Transfers(cg).hand(owned3, cg.tables.typing.rec(t).value),
+            ];
+          },
+        );
     const [key, given] = pair;
     if (name === "set" || name === "add") {
       this.inserted(t, map, key, given);
@@ -725,8 +1017,15 @@ export class Cells<H extends CodegenHost> {
     }
     const bits = this.keyBits(key, this.host.tables.typing.rec(t).key);
     if (name === "delete") {
-      const [gone, removed, drop, done] = [this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
-      this.host.emit(`${gone} = call ptr @fsh_rt_map_remove(ptr ${map}, i64 ${bits})`);
+      const [gone, removed, drop, done] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.label(),
+        this.host.label(),
+      ];
+      this.host.emit(
+        `${gone} = call ptr @fsh_rt_map_remove(ptr ${map}, i64 ${bits})`,
+      );
       if (!looked) this.host.dispose(key, this.host.tables.typing.rec(t).key);
       this.host.emit(`${removed} = icmp ne ptr ${gone}, null`);
       this.host.emit(`br i1 ${removed}, label %${drop}, label %${done}`);
@@ -748,7 +1047,11 @@ export class Cells<H extends CodegenHost> {
     if (!looked) this.host.dispose(key, this.host.tables.typing.rec(t).key);
     this.host.emit(`${there} = icmp sge i64 ${i}, 0`);
     if (name === "has") return there;
-    const [hit, miss, done] = [this.host.label(), this.host.label(), this.host.label()];
+    const [hit, miss, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     // `update(k, f)`: the arrow called once with the value to change, when the key is there.
     if (name === "update") {
       const callback: Ref<Expr> = e.args[1]!;
@@ -759,24 +1062,48 @@ export class Cells<H extends CodegenHost> {
       if (this.host.tables.entryUpdates.has(e)) {
         const gone = this.host.temp();
         this.host.emit(`${gone} = xor i1 ${there}, true`);
-        new Lowering(this.host).panicIf(gone, "called `Option::unwrap()` on a `None` value", { start: e.start, end: e.end });
+        new Lowering(this.host).panicIf(
+          gone,
+          "called `Option::unwrap()` on a `None` value",
+          { start: e.start, end: e.end },
+        );
       }
       this.host.emit(`br i1 ${there}, label %${hit}, label %${done}`);
       this.host.startBlock(hit);
       const found = this.host.temp();
-      this.host.emit(`${found} = call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`);
+      this.host.emit(
+        `${found} = call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`,
+      );
       const target = this.host.callOf(callback)!;
-      const slice2 = [`ptr ${part(this.host, found, 4)}`].slice(0, this.host.bodyAt(target).params.length as i64);
-      const part5 = new Hooks<H>(undefined, move (cg: Mut<H>) => new Dynamic(cg).dropStashed(env, closure));
-      const gives = this.transfers().invoke(target, env, slice2, exprKey(e), part5);
-      if (gives !== undefined && this.host.needsDrop(this.host.tables.typing.rec(closure).returns)) this.host.dispose(gives, this.host.tables.typing.rec(closure).returns);
+      const slice2 = [`ptr ${part(this.host, found, 4)}`].slice(
+        0,
+        this.host.bodyAt(target).params.length as i64,
+      );
+      const part5 = new Hooks<H>(undefined, move (cg: Mut<H>) =>
+        new Dynamic(cg).dropStashed(env, closure),
+      );
+      const gives = this.transfers().invoke(
+        target,
+        env,
+        slice2,
+        exprKey(e),
+        part5,
+      );
+      if (
+        gives !== undefined &&
+        this.host.needsDrop(this.host.tables.typing.rec(closure).returns)
+      )
+        this.host.dispose(gives, this.host.tables.typing.rec(closure).returns);
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
       this.dynamic().dropStashed(env, closure);
       return there;
     }
     // `get`: a clone of the value, or nothing.
-    const option = this.host.tables.typing.unionType([this.host.tables.typing.rec(t).value, "null"]);
+    const option = this.host.tables.typing.unionType([
+      this.host.tables.typing.rec(t).value,
+      "null",
+    ]);
     const out = this.host.alloca(this.host.llvm(option));
     this.host.emit(`br i1 ${there}, label %${hit}, label %${miss}`);
     this.host.startBlock(hit);
@@ -784,7 +1111,10 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`${found} = call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`);
     const part4 = part(this.host, found, 4);
     const load4 = load(this.host, vt, part4);
-    const copied2 = this.host.copied(load4, this.host.tables.typing.rec(t).value);
+    const copied2 = this.host.copied(
+      load4,
+      this.host.tables.typing.rec(t).value,
+    );
     const line2 = `store ${this.host.llvm(option)} ${this.host.convert(copied2, this.host.tables.typing.rec(t).value, option)}, ptr ${out}`;
     this.host.emit(line2);
     this.host.emit(`br label %${done}`);
@@ -795,20 +1125,32 @@ export class Cells<H extends CodegenHost> {
     this.host.startBlock(done);
     const llvm2 = this.host.llvm(option);
     const v = load(this.host, llvm2, out);
-    if (!this.host.typed(e) && this.host.needsDrop(option)) this.host.pending.push({ v, type: option });
+    if (!this.host.typed(e) && this.host.needsDrop(option))
+      this.host.pending.push({ v, type: option });
     return v;
   }
 
   // `for...of` over a Map's entries or a Set's members, in insertion order. The table's pointer
   // and the entry reached live in slots, so a generator's loop may stop at a `yield`; the loop
   // owns the table only when it was made for it.
-  mapLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, t: MapType): void {
+  mapLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    t: MapType,
+  ): void {
     const local = this.host.resolved(s.left as Stmt);
     const entry = this.host.entryType(t);
     this.host.scopes.push({ transient: false, held: [] });
-    const [held, counter] = [this.statements().loopSlot(s, 0, "ptr"), this.statements().loopSlot(s, 1, "i64")];
+    const [held, counter] = [
+      this.statements().loopSlot(s, 0, "ptr"),
+      this.statements().loopSlot(s, 1, "i64"),
+    ];
     const kept = this.statements().frameKept(s);
-    if (kept !== undefined ? this.host.kindOf(kept) === "map" : this.host.fresh(s.right)) {
+    if (
+      kept !== undefined
+        ? this.host.kindOf(kept) === "map"
+        : this.host.fresh(s.right)
+    ) {
       this.transfers().own(held, t);
       const line = `store ptr ${this.transfers().owned(s.right)}, ptr ${held}`;
       this.host.emit(line);
@@ -818,23 +1160,42 @@ export class Cells<H extends CodegenHost> {
     }
     this.transfers().settle();
     this.host.emit(`store i64 0, ptr ${counter}`);
-    const [test, live, loop, next, end] = [this.host.label(), this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [test, live, loop, next, end] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${test}`);
     this.host.startBlock(test);
-    const [i, map, used, more] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+    const [i, map, used, more] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${i} = load i64, ptr ${counter}`);
     this.host.emit(`${map} = load ptr, ptr ${held}`);
     this.host.emit(`${used} = call i64 @fsh_rt_map_used(ptr ${map})`);
     this.host.emit(`${more} = icmp slt i64 ${i}, ${used}`);
     this.host.emit(`br i1 ${more}, label %${live}, label %${end}`);
     this.host.startBlock(live);
-    const [at, state, alive] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [at, state, alive] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${at} = call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`);
     this.host.emit(`${state} = load i64, ptr ${at}`);
     this.host.emit(`${alive} = icmp eq i64 ${state}, 1`);
     this.host.emit(`br i1 ${alive}, label %${loop}, label %${next}`);
     this.host.startBlock(loop);
-    this.host.exits.set(stmtKey(s), { exit: end, next, depth: this.host.scopes.length });
+    this.host.exits.set(stmtKey(s), {
+      exit: end,
+      next,
+      depth: this.host.scopes.length,
+    });
     this.host.scopes.push({ transient: false, held: [] });
     this.statements().reserve(local);
     const slot2 = this.host.slot(local);
@@ -855,8 +1216,7 @@ export class Cells<H extends CodegenHost> {
       const part7 = this.host.loc(local).type;
       const line3 = `store ${this.host.llvm(part7)} ${piece(this.host, 3, part2, part3)}, ptr ${this.host.slot(local)}`;
       this.host.emit(line3);
-    }
-    else {
+    } else {
       const entry = this.host.loc(local).type as ObjectType;
       const [k, v] = this.host.tables.typing.elementsOf(entry);
       const [first, pair] = [this.host.temp(), this.host.temp()];
@@ -888,12 +1248,23 @@ export class Cells<H extends CodegenHost> {
   }
 
   // Runs the body for each live entry of a map, in insertion order, with a pointer to it.
-  entriesLoop(this: Mut<this>, t: MapType, map: string, each: (cg: Mut<H>, entry: string) => void) {
+  entriesLoop(
+    this: Mut<this>,
+    t: MapType,
+    map: string,
+    each: (cg: Mut<H>, entry: string) => void,
+  ) {
     const [used, index] = [this.host.temp(), this.host.alloca("i64")];
     const order = this.dictOrder(t, map);
     this.host.emit(`${used} = call i64 @fsh_rt_map_used(ptr ${map})`);
     this.host.emit(`store i64 0, ptr ${index}`);
-    const [head, body, live, next, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [head, body, live, next, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${head}`);
     this.host.startBlock(head);
     const [i, more] = [this.host.temp(), this.host.temp()];
@@ -901,7 +1272,11 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`${more} = icmp slt i64 ${i}, ${used}`);
     this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
     this.host.startBlock(body);
-    const [at, state, alive] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [at, state, alive] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     const entryPtr = this.entryAt(map, order, i);
     this.host.emit(`${at} = ${entryPtr}`);
     this.host.emit(`${state} = load i64, ptr ${at}`);
@@ -916,7 +1291,8 @@ export class Cells<H extends CodegenHost> {
     this.host.emit(`store i64 ${after}, ptr ${index}`);
     this.host.emit(`br label %${head}`);
     this.host.startBlock(done);
-    if ((order !== undefined && order !== "")) this.host.emit(`call void @fsh_rt_free(ptr ${order})`);
+    if (order !== undefined && order !== "")
+      this.host.emit(`call void @fsh_rt_free(ptr ${order})`);
   }
 
   // A dictionary's entries are read in the order JavaScript gives an object's keys, which the
@@ -929,12 +1305,20 @@ export class Cells<H extends CodegenHost> {
   }
 
   entryAt(map: string, order: string | undefined, i: string): string {
-    return (order !== undefined && order !== "") ? `call ptr @fsh_rt_dict_at(ptr ${map}, ptr ${order}, i64 ${i})` : `call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`;
+    return order !== undefined && order !== ""
+      ? `call ptr @fsh_rt_dict_at(ptr ${map}, ptr ${order}, i64 ${i})`
+      : `call ptr @fsh_rt_map_at(ptr ${map}, i64 ${i})`;
   }
 
   // `keys()`, `values()` and `entries()`: arrays of clones, in insertion order. A Set's values
   // are its members, and its entries pair each member with itself, as JavaScript's do.
-  listed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string, t: MapType, map: string): string {
+  listed(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+    t: MapType,
+    map: string,
+  ): string {
     const result = this.host.typeAt(e) as ArrayType;
     const out = this.host.alloca(ARRAY);
     this.host.emit(`store ${ARRAY} zeroinitializer, ptr ${out}`);
@@ -946,7 +1330,10 @@ export class Cells<H extends CodegenHost> {
       return cg.copied(v, type);
     };
     this.entriesLoop(t, map, (cg, at) => {
-      if (name === "keys" || (name === "values" && cg.tables.typing.rec(t).set)) {
+      if (
+        name === "keys" ||
+        (name === "values" && cg.tables.typing.rec(t).set)
+      ) {
         const part = cg.tables.typing.rec(t).key;
         const read2 = read(cg, at, 3, part);
         new Arrays(cg).appended(out, cg.tables.typing.rec(t).key, read2);
@@ -963,10 +1350,19 @@ export class Cells<H extends CodegenHost> {
       const read4 = read(cg, at, 3, part3);
       const key = cg.tables.typing.rec(t).key;
       const value = cg.tables.typing.rec(t).value;
-      const [k, v] = [read4, cg.tables.typing.rec(t).set ? read(cg, at, 3, key) : read(cg, at, 4, value)];
+      const [k, v] = [
+        read4,
+        cg.tables.typing.rec(t).set
+          ? read(cg, at, 3, key)
+          : read(cg, at, 4, value),
+      ];
       const [first, both] = [cg.temp(), cg.temp()];
-      cg.emit(`${first} = insertvalue ${cg.llvm(pair)} undef, ${cg.llvm(cg.tables.typing.rec(t).key)} ${k}, 0`);
-      cg.emit(`${both} = insertvalue ${cg.llvm(pair)} ${first}, ${cg.tables.typing.rec(t).set ? cg.llvm(cg.tables.typing.rec(t).key) : cg.llvm(cg.tables.typing.rec(t).value)} ${v}, 1`);
+      cg.emit(
+        `${first} = insertvalue ${cg.llvm(pair)} undef, ${cg.llvm(cg.tables.typing.rec(t).key)} ${k}, 0`,
+      );
+      cg.emit(
+        `${both} = insertvalue ${cg.llvm(pair)} ${first}, ${cg.tables.typing.rec(t).set ? cg.llvm(cg.tables.typing.rec(t).key) : cg.llvm(cg.tables.typing.rec(t).value)} ${v}, 1`,
+      );
       new Arrays(cg).appended(out, pair, both);
     });
     const v = this.host.temp();
@@ -976,7 +1372,12 @@ export class Cells<H extends CodegenHost> {
   }
 
   // `forEach(f)`: the arrow called with each value and its key, or each member, borrowed or copied.
-  eachEntry(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, t: MapType, map: string): undefined {
+  eachEntry(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    t: MapType,
+    map: string,
+  ): undefined {
     const entry = this.host.entryType(t);
     const callback: Ref<Expr> = e.args[0]!;
     const closure = this.host.typeAt(callback) as ClosureType;
@@ -984,18 +1385,30 @@ export class Cells<H extends CodegenHost> {
     const env = this.host.alloca(this.host.llvm(closure));
     const line = `store ${this.host.llvm(closure)} ${this.transfers().owned(callback)}, ptr ${env}`;
     this.host.emit(line);
-    const parts: [3 | 4, Type][] = this.host.tables.typing.rec(t).set ? [[3, this.host.tables.typing.rec(t).key], [3, this.host.tables.typing.rec(t).key]] : [[4, this.host.tables.typing.rec(t).value], [3, this.host.tables.typing.rec(t).key]];
+    const parts: [3 | 4, Type][] = this.host.tables.typing.rec(t).set
+      ? [
+          [3, this.host.tables.typing.rec(t).key],
+          [3, this.host.tables.typing.rec(t).key],
+        ]
+      : [
+          [4, this.host.tables.typing.rec(t).value],
+          [3, this.host.tables.typing.rec(t).key],
+        ];
     this.entriesLoop(t, map, (cg, at) => {
-      const passed = parts.slice(0, cg.tables.typing.rec(closure).params.length as i64).map(([i, type], n) => {
-        const slot = cg.temp();
-        cg.emit(`${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`);
-        const given = cg.tables.typing.rec(closure).params[n as usize]!;
-        if (cg.isRef(given)) return `ptr ${slot}`;
-        const v = cg.temp();
-        cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${slot}`);
-        const copied2 = cg.copied(v, type);
-        return `${cg.llvm(given)} ${cg.convert(copied2, type, given)}`;
-      });
+      const passed = parts
+        .slice(0, cg.tables.typing.rec(closure).params.length as i64)
+        .map(([i, type], n) => {
+          const slot = cg.temp();
+          cg.emit(
+            `${slot} = getelementptr ${entry}, ptr ${at}, i64 0, i32 ${i}`,
+          );
+          const given = cg.tables.typing.rec(closure).params[n as usize]!;
+          if (cg.isRef(given)) return `ptr ${slot}`;
+          const v = cg.temp();
+          cg.emit(`${v} = load ${cg.llvm(type)}, ptr ${slot}`);
+          const copied2 = cg.copied(v, type);
+          return `${cg.llvm(given)} ${cg.convert(copied2, type, given)}`;
+        });
       const slice2 = passed.slice(0, cg.bodyAt(target).params.length as i64);
       const part = new Hooks<H>(undefined, move (cg: Mut<H>) => {
         if (cg.needsDrop(closure)) {
@@ -1003,8 +1416,18 @@ export class Cells<H extends CodegenHost> {
           cg.dispose(unstash2, closure);
         }
       });
-      const gives = new Transfers(cg).invoke(target, env, slice2, exprKey(e), part);
-      if (gives !== undefined && cg.needsDrop(cg.tables.typing.rec(closure).returns)) cg.dispose(gives, cg.tables.typing.rec(closure).returns);
+      const gives = new Transfers(cg).invoke(
+        target,
+        env,
+        slice2,
+        exprKey(e),
+        part,
+      );
+      if (
+        gives !== undefined &&
+        cg.needsDrop(cg.tables.typing.rec(closure).returns)
+      )
+        cg.dispose(gives, cg.tables.typing.rec(closure).returns);
     });
     if (this.host.needsDrop(closure)) {
       const unstash3 = this.futures().unstash(env, closure);

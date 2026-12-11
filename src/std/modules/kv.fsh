@@ -1,4 +1,18 @@
-import { closeSync, constants, existsSync, FileLock, fstatSync, fsyncSync, ftruncateSync, lockFileSync, openSync, readSync, renameSync, unlinkSync, writeSync } from "std:fs";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  FileLock,
+  fstatSync,
+  fsyncSync,
+  ftruncateSync,
+  lockFileSync,
+  openSync,
+  readSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "std:fs";
 import { crc32 } from "std:zlib";
 
 declare function usleep(microseconds: u32): i32;
@@ -48,11 +62,22 @@ const PATIENCE: i64 = 200;
 // SQLite's wal_autocheckpoint counts them. readOnly: only read, beside a writer in this process or
 // another, each read seeing the last commit. wait: when another writer has the store open, wait
 // for it to close rather than throw EAGAIN.
-export type KvOptions = { create?: boolean; checkpointPages?: i64; readOnly?: boolean; wait?: boolean };
+export type KvOptions = {
+  create?: boolean;
+  checkpointPages?: i64;
+  readOnly?: boolean;
+  wait?: boolean;
+};
 
 // Which keys range gives, compared by their bytes: from start, before end, beginning with prefix,
 // last first when reverse, and at most limit of them.
-export type KvRange = { start?: string | u8[]; end?: string | u8[]; prefix?: string | u8[]; reverse?: boolean; limit?: i64 };
+export type KvRange = {
+  start?: string | u8[];
+  end?: string | u8[];
+  prefix?: string | u8[];
+  reverse?: boolean;
+  limit?: i64;
+};
 
 // A key and its value, each a string when it was given as one.
 export type KvEntry = { key: string | u8[]; value: string | u8[] };
@@ -114,7 +139,10 @@ export class KvTx {
     this.#freed = getInt(head, 32, 8);
   }
 
-  get(this: Ref<this>, key: string | u8[]): string | u8[] | null throws IoError {
+  get(
+    this: Ref<this>,
+    key: string | u8[],
+  ): string | u8[] | null throws IoError {
     const k = bytesOf(key);
     let at = this.#root;
     while (true) {
@@ -134,13 +162,25 @@ export class KvTx {
     return this.get(key) !== null;
   }
 
-  put(this: Mut<this>, key: string | u8[], value: string | u8[]): void throws IoError {
+  put(
+    this: Mut<this>,
+    key: string | u8[],
+    value: string | u8[],
+  ): void throws IoError {
     const k = bytesOf(key);
-    if (k.length as i64 > MAX_KEY) throw invalid("a key is at most " + String(MAX_KEY) + " bytes, not " + String(k.length));
+    if ((k.length as i64) > MAX_KEY)
+      throw invalid(
+        "a key is at most " +
+          String(MAX_KEY) +
+          " bytes, not " +
+          String(k.length),
+      );
     const v = bytesOf(value);
-    let flags = (typeof key === "string" ? KEY_TEXT : 0) | (typeof value === "string" ? VALUE_TEXT : 0);
+    let flags =
+      (typeof key === "string" ? KEY_TEXT : 0) |
+      (typeof value === "string" ? VALUE_TEXT : 0);
     let body: u8[] = [];
-    if ((k.length + v.length) as i64 > INLINE) {
+    if (((k.length + v.length) as i64) > INLINE) {
       body = new Array(16).fill(0 as u8);
       putInt(body, 0, this.#chain(v), 8);
       putInt(body, 8, v.length as i64, 8);
@@ -176,8 +216,10 @@ export class KvTx {
   }
 
   range(this: Ref<this>, options: KvRange = {}): KvEntry[] throws IoError {
-    let lo: u8[] | null = options.start === undefined ? null : bytesOf(options.start);
-    let hi: u8[] | null = options.end === undefined ? null : bytesOf(options.end);
+    let lo: u8[] | null =
+      options.start === undefined ? null : bytesOf(options.start);
+    let hi: u8[] | null =
+      options.end === undefined ? null : bytesOf(options.end);
     if (options.prefix !== undefined) {
       const p = bytesOf(options.prefix);
       if (lo === null || compare(lo, p) < 0) lo = p.clone();
@@ -192,7 +234,15 @@ export class KvTx {
   }
 
   // The keys of node at, from lo up to hi, in order or reversed, until out holds limit.
-  #collect(this: Ref<this>, at: i64, lo: Ref<u8[] | null>, hi: Ref<u8[] | null>, reverse: boolean, limit: i64, out: Mut<KvEntry[]>): void throws IoError {
+  #collect(
+    this: Ref<this>,
+    at: i64,
+    lo: Ref<u8[] | null>,
+    hi: Ref<u8[] | null>,
+    reverse: boolean,
+    limit: i64,
+    out: Mut<KvEntry[]>,
+  ): void throws IoError {
     const node = this.#node(at);
     const n = (node.leaf ? node.cells.length : node.children.length) as i64;
     for (let j: i64 = 0; j < n; j++) {
@@ -202,18 +252,31 @@ export class KvTx {
         const cell: Ref<LeafCell> = node.cells[i as usize];
         if (lo !== null && compare(cell.key, lo) < 0) continue;
         if (hi !== null && compare(cell.key, hi) >= 0) continue;
-        const key: string | u8[] = (cell.flags & KEY_TEXT) !== 0 ? new TextDecoder().decode(cell.key) : cell.key.clone();
+        const key: string | u8[] =
+          (cell.flags & KEY_TEXT) !== 0
+            ? new TextDecoder().decode(cell.key)
+            : cell.key.clone();
         out.push({ key, value: this.#value(cell) });
         continue;
       }
       // Child i holds the keys from keys[i - 1] up to keys[i].
-      if (hi !== null && i > 0 && compare(node.keys[(i - 1) as usize], hi) >= 0) continue;
-      if (lo !== null && i < (node.keys.length as i64) && compare(node.keys[i as usize], lo) <= 0) continue;
+      if (hi !== null && i > 0 && compare(node.keys[(i - 1) as usize], hi) >= 0)
+        continue;
+      if (
+        lo !== null &&
+        i < (node.keys.length as i64) &&
+        compare(node.keys[i as usize], lo) <= 0
+      )
+        continue;
       this.#collect(node.children[i as usize], lo, hi, reverse, limit, out);
     }
   }
 
-  #insert(this: Mut<this>, at: i64, cell: LeafCell): Split | null throws IoError {
+  #insert(
+    this: Mut<this>,
+    at: i64,
+    cell: LeafCell,
+  ): Split | null throws IoError {
     let node = this.#node(at);
     if (node.leaf) {
       const [i, found] = search(node.cells, cell.key);
@@ -270,7 +333,11 @@ export class KvTx {
       return node.cells.length === 0;
     }
     const i = childFor(node.keys, key);
-    if (!this.#remove(node.children[i as usize], key) || node.children.length < 2) return false;
+    if (
+      !this.#remove(node.children[i as usize], key) ||
+      node.children.length < 2
+    )
+      return false;
     this.#release(node.children[i as usize]);
     node.children.splice(i, 1);
     node.keys.splice(i === 0 ? 0 : i - 1, 1);
@@ -325,7 +392,8 @@ export class KvTx {
       putInt(page, 1, i + 1 < count ? ats[(i + 1) as usize] : 0, 8);
       const from = i * room;
       const to = Math.min(from + room, value.length as i64);
-      for (let j = from; j < to; j++) page[(9 + j - from) as usize] = value[j as usize];
+      for (let j = from; j < to; j++)
+        page[(9 + j - from) as usize] = value[j as usize];
       this.#dirty.set(ats[i as usize], page);
     }
     return ats[0];
@@ -392,7 +460,11 @@ export class KvSnapshot {
 
   // A snapshot of the store at path: over the writer's own index of its log when given one, else
   // over the log's committed pages as they are read now.
-  static __open(path: string, logged: Ref<Map<i64, i64>> | null, head: Ref<u8[]>): KvSnapshot throws IoError {
+  static __open(
+    path: string,
+    logged: Ref<Map<i64, i64>> | null,
+    head: Ref<u8[]>,
+  ): KvSnapshot throws IoError {
     let snap = new KvSnapshot();
     // Locked first, so no checkpoint or compaction changes the files between the reads below. The
     // writer's own snapshots skip the gate: its checkpoints never wait while they are taken.
@@ -412,11 +484,15 @@ export class KvSnapshot {
     const [found, _end] = scan(snap.#log);
     snap.#head = committed(snap.#fd, snap.#log, found, 0);
     snap.#logged = found;
-    if (new TextDecoder().decode(snap.#head.slice(0, 8)) !== MAGIC) throw invalid(path + " is not a key-value store");
+    if (new TextDecoder().decode(snap.#head.slice(0, 8)) !== MAGIC)
+      throw invalid(path + " is not a key-value store");
     return snap;
   }
 
-  get(this: Ref<this>, key: string | u8[]): string | u8[] | null throws IoError {
+  get(
+    this: Ref<this>,
+    key: string | u8[],
+  ): string | u8[] | null throws IoError {
     return this.view((tx) => tx.get(key));
   }
 
@@ -428,7 +504,10 @@ export class KvSnapshot {
     return this.view((tx) => tx.range(options));
   }
 
-  view<T = void, E = never>(this: Ref<this>, fn: (tx: Ref<KvTx>) => T throws E): T throws E | IoError {
+  view<T = void, E = never>(
+    this: Ref<this>,
+    fn: (tx: Ref<KvTx>) => T throws E,
+  ): T throws E | IoError {
     const tx = this.__tx();
     return fn(tx);
   }
@@ -455,8 +534,7 @@ export class KvSnapshot {
   [Symbol.dispose](this: Mut<this>): void {
     try {
       this.close();
-    } catch (e) {
-    }
+    } catch (e) {}
   }
 }
 
@@ -508,7 +586,10 @@ export class KvStore {
     return store;
   }
 
-  get(this: Ref<this>, key: string | u8[]): string | u8[] | null throws IoError {
+  get(
+    this: Ref<this>,
+    key: string | u8[],
+  ): string | u8[] | null throws IoError {
     return this.view((tx) => tx.get(key));
   }
 
@@ -520,7 +601,11 @@ export class KvStore {
     return this.view((tx) => tx.range(options));
   }
 
-  put(this: Mut<this>, key: string | u8[], value: string | u8[]): void throws IoError {
+  put(
+    this: Mut<this>,
+    key: string | u8[],
+    value: string | u8[],
+  ): void throws IoError {
     this.#writable();
     let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
     tx.put(key, value);
@@ -539,7 +624,10 @@ export class KvStore {
 
   // Runs fn in a transaction and commits what it changed when it returns. If it throws, nothing it
   // did is kept and the error passes on.
-  update<E = never>(this: Mut<this>, fn: (tx: Mut<KvTx>) => void throws E): void throws E | IoError {
+  update<E = never>(
+    this: Mut<this>,
+    fn: (tx: Mut<KvTx>) => void throws E,
+  ): void throws E | IoError {
     this.#writable();
     let tx = new KvTx(this.#fd, this.#log, this.#logged, this.#head);
     fn(tx);
@@ -548,11 +636,17 @@ export class KvStore {
   }
 
   // Runs fn over the last commit, giving what it returns.
-  view<T = void, E = never>(this: Ref<this>, fn: (tx: Ref<KvTx>) => T throws E): T throws E | IoError {
+  view<T = void, E = never>(
+    this: Ref<this>,
+    fn: (tx: Ref<KvTx>) => T throws E,
+  ): T throws E | IoError {
     this.#usable();
     // A read-only store reads a snapshot taken for the call.
     const snap = this.#readOnly ? this.snapshot() : null;
-    const tx = snap === null ? new KvTx(this.#fd, this.#log, this.#logged, this.#head) : snap.__tx();
+    const tx =
+      snap === null
+        ? new KvTx(this.#fd, this.#log, this.#logged, this.#head)
+        : snap.__tx();
     return fn(tx);
   }
 
@@ -579,11 +673,15 @@ export class KvStore {
     const readers = lockReaders(this.#path, patience);
     if (readers === null) return false;
     try {
-      for (const [at, position] of this.#logged) writeAll(this.#fd, readPage(this.#log, position), at * PAGE);
+      for (const [at, position] of this.#logged)
+        writeAll(this.#fd, readPage(this.#log, position), at * PAGE);
       fsyncSync(this.#fd);
       ftruncateSync(this.#log, 0);
     } catch (e) {
-      this.#broken = "a checkpoint failed partway; open the store again to finish it (" + e.message + ")";
+      this.#broken =
+        "a checkpoint failed partway; open the store again to finish it (" +
+        e.message +
+        ")";
       throw e;
     }
     this.#logged = new Map();
@@ -598,17 +696,23 @@ export class KvStore {
   // must be empty for the file to be replaced under it.
   compact(this: Mut<this>): void throws IoError {
     if (!this.checkpoint()) {
-      let busy = new IoError("the key-value store can't be compacted while a snapshot of it is open");
+      let busy = new IoError(
+        "the key-value store can't be compacted while a snapshot of it is open",
+      );
       busy.code = "EBUSY";
       throw busy;
     }
     const temp = this.#path + ".compact";
-    for (const leftover of [temp, temp + "-wal", temp + "-lock"]) if (existsSync(leftover)) unlinkSync(leftover);
+    for (const leftover of [temp, temp + "-wal", temp + "-lock"])
+      if (existsSync(leftover)) unlinkSync(leftover);
     {
       using copy = KvStore.open(temp);
       let after: u8[] | null = null;
       while (true) {
-        const batch = after === null ? this.range({ limit: BATCH }) : this.range({ start: after.clone(), limit: BATCH });
+        const batch =
+          after === null
+            ? this.range({ limit: BATCH })
+            : this.range({ start: after.clone(), limit: BATCH });
         if (batch.length === 0) break;
         let last = bytesOf(batch[batch.length - 1].key);
         last.push(0);
@@ -645,8 +749,7 @@ export class KvStore {
   [Symbol.dispose](this: Mut<this>): void {
     try {
       this.close();
-    } catch (e) {
-    }
+    } catch (e) {}
   }
 
   #closeFiles(this: Mut<this>): void throws IoError {
@@ -661,8 +764,16 @@ export class KvStore {
   #load(this: Mut<this>, create: boolean): void throws IoError {
     this.#broken = null;
     try {
-      this.#fd = openSync(this.#path, constants.O_RDWR | (create ? constants.O_CREAT : 0), 0o644);
-      this.#log = openSync(this.#path + "-wal", constants.O_RDWR | constants.O_CREAT, 0o644);
+      this.#fd = openSync(
+        this.#path,
+        constants.O_RDWR | (create ? constants.O_CREAT : 0),
+        0o644,
+      );
+      this.#log = openSync(
+        this.#path + "-wal",
+        constants.O_RDWR | constants.O_CREAT,
+        0o644,
+      );
       // The log's committed transactions are kept and what follows the last commit record cut off;
       // a snapshot open in another process reads nothing past it.
       const [found, end] = scan(this.#log);
@@ -681,7 +792,8 @@ export class KvStore {
         this.#checkpoint(0);
       } else {
         const head = committed(this.#fd, this.#log, this.#logged, 0);
-        if (new TextDecoder().decode(head.slice(0, 8)) !== MAGIC) throw invalid(this.#path + " is not a key-value store");
+        if (new TextDecoder().decode(head.slice(0, 8)) !== MAGIC)
+          throw invalid(this.#path + " is not a key-value store");
         this.#head = head;
         this.#checkpoint(0);
       }
@@ -701,7 +813,8 @@ export class KvStore {
 
   #writable(this: Ref<this>): void throws IoError {
     this.#usable();
-    if (this.#readOnly) throw invalid("the key-value store was opened read-only");
+    if (this.#readOnly)
+      throw invalid("the key-value store was opened read-only");
   }
 
   // Appends changes to the log as one transaction and syncs it, then checkpoints when the log has
@@ -731,7 +844,10 @@ export class KvStore {
       fsyncSync(this.#log);
     } catch (e) {
       // What reached the log may or may not hold a whole commit; opening again decides.
-      this.#broken = "a commit failed while writing the log; open the store again (" + e.message + ")";
+      this.#broken =
+        "a commit failed while writing the log; open the store again (" +
+        e.message +
+        ")";
       throw e;
     }
     this.#logEnd = position + RECORD;
@@ -741,7 +857,8 @@ export class KvStore {
     const due = this.#checkpointPages * (RECORD + PAGE);
     if (this.#logEnd < due) return;
     const patient = this.#logEnd >= this.#patientAt;
-    if (!this.#checkpoint(patient ? PATIENCE : 0) && patient) this.#patientAt = this.#logEnd * 2;
+    if (!this.#checkpoint(patient ? PATIENCE : 0) && patient)
+      this.#patientAt = this.#logEnd * 2;
   }
 }
 
@@ -750,7 +867,10 @@ function lockWriter(path: string, wait: boolean): FileLock throws IoError {
     return lockFileSync(path + "-lock", { wait });
   } catch (e) {
     if (e.code !== "EAGAIN") throw e;
-    let busy = new IoError(path + " is open for writing elsewhere; open it with readOnly to read beside that writer, or with wait to wait for it");
+    let busy = new IoError(
+      path +
+        " is open for writing elsewhere; open it with readOnly to read beside that writer, or with wait to wait for it",
+    );
     busy.code = "EAGAIN";
     throw busy;
   }
@@ -759,7 +879,10 @@ function lockWriter(path: string, wait: boolean): FileLock throws IoError {
 // The log locked against snapshots, for a checkpoint to change what they read, or null when the
 // open ones have not closed after patience milliseconds. The gate is shut meanwhile, so no new one
 // opens; a snapshot only holds the gate while it locks the log, so shutting it waits little.
-function lockReaders(path: string, patience: i64): FileLock | null throws IoError {
+function lockReaders(
+  path: string,
+  patience: i64,
+): FileLock | null throws IoError {
   using gate = lockFileSync(path);
   for (let waited: i64 = 0; ; waited++) {
     try {
@@ -768,7 +891,9 @@ function lockReaders(path: string, patience: i64): FileLock | null throws IoErro
       if (e.code !== "EAGAIN") throw e;
     }
     if (waited >= patience) return null;
-    unsafe { usleep(1000) };
+    unsafe {
+      usleep(1000);
+    }
   }
   return null;
 }
@@ -793,7 +918,8 @@ function scan(log: i64): [Map<i64, i64>, i64] throws IoError {
   while (at + RECORD <= got) {
     const kind = bytes[at as usize];
     const size = kind === LOGGED_PAGE ? RECORD + PAGE : RECORD;
-    if ((kind !== LOGGED_PAGE && kind !== LOGGED_COMMIT) || at + size > got) break;
+    if ((kind !== LOGGED_PAGE && kind !== LOGGED_COMMIT) || at + size > got)
+      break;
     const record = bytes.slice(at, at + size);
     if (checksum(record) !== getInt(record, 4, 4)) break;
     at = at + size;
@@ -801,7 +927,7 @@ function scan(log: i64): [Map<i64, i64>, i64] throws IoError {
       pending.push(at - size);
       continue;
     }
-    if (getInt(record, 8, 8) !== pending.length as i64) break;
+    if (getInt(record, 8, 8) !== (pending.length as i64)) break;
     for (const p of pending) logged.set(getInt(bytes, p + 8, 8), p + RECORD);
     pending = [];
     end = at;
@@ -810,7 +936,12 @@ function scan(log: i64): [Map<i64, i64>, i64] throws IoError {
 }
 
 // Page at as the last commit left it: its latest image in the log, else the file's.
-function committed(fd: i64, log: i64, logged: Ref<Map<i64, i64>>, at: i64): u8[] throws IoError {
+function committed(
+  fd: i64,
+  log: i64,
+  logged: Ref<Map<i64, i64>>,
+  at: i64,
+): u8[] throws IoError {
   const position = logged.get(at);
   if (position !== undefined) return readPage(log, position);
   return readPage(fd, at * PAGE);
@@ -828,10 +959,15 @@ function readPage(fd: i64, position: i64): u8[] throws IoError {
   return page;
 }
 
-function writeAll(fd: i64, bytes: Ref<u8[]>, position: i64): void throws IoError {
+function writeAll(
+  fd: i64,
+  bytes: Ref<u8[]>,
+  position: i64,
+): void throws IoError {
   let done: i64 = 0;
   const length = bytes.length as i64;
-  while (done < length) done = done + writeSync(fd, bytes, done, length - done, position + done);
+  while (done < length)
+    done = done + writeSync(fd, bytes, done, length - done, position + done);
 }
 
 // The CRC-32 of a log record with its checksum field read as zero.
@@ -871,7 +1007,8 @@ function bytesOf(data: Ref<string | u8[]>): u8[] {
 function compare(a: Ref<u8[]>, b: Ref<u8[]>): i64 {
   const n = Math.min(a.length as i64, b.length as i64);
   for (let i: i64 = 0; i < n; i++) {
-    if (a[i as usize] !== b[i as usize]) return (a[i as usize] as i64) - (b[i as usize] as i64);
+    if (a[i as usize] !== b[i as usize])
+      return (a[i as usize] as i64) - (b[i as usize] as i64);
   }
   return (a.length as i64) - (b.length as i64);
 }
@@ -936,7 +1073,11 @@ function middle(node: Ref<Node>): i64 {
   const n = (node.leaf ? node.cells.length : node.keys.length) as i64;
   let total: i64 = 0;
   for (let i: i64 = 0; i < n; i++) {
-    total = total + (node.leaf ? cellSize(node.cells[i as usize]) : 10 + (node.keys[i as usize].length as i64));
+    total =
+      total +
+      (node.leaf
+        ? cellSize(node.cells[i as usize])
+        : 10 + (node.keys[i as usize].length as i64));
     if (total >= half) return Math.max(1, Math.min(i, n - 2));
   }
   return n / 2;
@@ -987,7 +1128,11 @@ function decode(page: Ref<u8[]>): Node {
     }
     return node;
   }
-  assert(page[0] === BRANCH, "the key-value store's file is corrupt: a tree page of kind " + String(page[0]));
+  assert(
+    page[0] === BRANCH,
+    "the key-value store's file is corrupt: a tree page of kind " +
+      String(page[0]),
+  );
   let node = new Node(false);
   node.children.push(getInt(page, 3, 8));
   let at: i64 = 11;
@@ -1002,16 +1147,19 @@ function decode(page: Ref<u8[]>): Node {
 }
 
 function put(page: Mut<u8[]>, at: i64, bytes: Ref<u8[]>): i64 {
-  for (let i: i64 = 0; i < (bytes.length as i64); i++) page[(at + i) as usize] = bytes[i as usize];
+  for (let i: i64 = 0; i < (bytes.length as i64); i++)
+    page[(at + i) as usize] = bytes[i as usize];
   return at + (bytes.length as i64);
 }
 
 function putInt(bytes: Mut<u8[]>, at: i64, value: i64, width: i64): void {
-  for (let i: i64 = 0; i < width; i++) bytes[(at + i) as usize] = ((value >> (8 * i)) & 0xff) as u8;
+  for (let i: i64 = 0; i < width; i++)
+    bytes[(at + i) as usize] = ((value >> (8 * i)) & 0xff) as u8;
 }
 
 function getInt(bytes: Ref<u8[]>, at: i64, width: i64): i64 {
   let value: i64 = 0;
-  for (let i: i64 = 0; i < width; i++) value = value | ((bytes[(at + i) as usize] as i64) << (8 * i));
+  for (let i: i64 = 0; i < width; i++)
+    value = value | ((bytes[(at + i) as usize] as i64) << (8 * i));
   return value;
 }

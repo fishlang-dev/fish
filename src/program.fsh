@@ -12,7 +12,15 @@ export const FILE_SPAN = 2 ** 24;
 // the directory of the Fish package holding it, none outside one, and `unstable` the features that
 // package's fish.toml enables. `edition` is the file's, by its directive or its package, for one
 // outside the current edition.
-export type SourceFile = { base: usize; file: string; src: string; std: boolean; pkg?: string; unstable?: string[]; edition?: Edition };
+export type SourceFile = {
+  base: usize;
+  file: string;
+  src: string;
+  std: boolean;
+  pkg?: string;
+  unstable?: string[];
+  edition?: Edition;
+};
 
 // The file a source offset is in, among a compilation's `files`, as written relative to the
 // entry's directory.
@@ -29,19 +37,31 @@ export function editionAt(files: Ref<SourceFile[]>, offset: usize): Edition {
 // The name std's module holding a source offset is shown by, as "std:fs", or nothing when the
 // offset is in a file of the program's own, whatever that file is named. std's prelude sits past
 // every file, so an offset beyond the last file's span is in none of them.
-export function stdModuleAt(files: Ref<SourceFile[]>, offset: usize): string | undefined {
+export function stdModuleAt(
+  files: Ref<SourceFile[]>,
+  offset: usize,
+): string | undefined {
   const f = files.findLast((f) => offset >= f.base);
-  return f !== undefined && f.std && offset - f.base < (FILE_SPAN as usize) ? f.file : undefined;
+  return f !== undefined && f.std && offset - f.base < (FILE_SPAN as usize)
+    ? f.file
+    : undefined;
 }
 
 // The source text a span covers in the program last loaded; std's prelude is in none of its files.
 export function textAt(files: Ref<SourceFile[]>, at: Ref<Span>): string {
   const f = files.findLast((f) => at.start >= f.base);
-  return f !== undefined && at.end - f.base <= f.src.length ? f.src.slice((at.start - f.base) as i64, (at.end - f.base) as i64) : "";
+  return f !== undefined && at.end - f.base <= f.src.length
+    ? f.src.slice((at.start - f.base) as i64, (at.end - f.base) as i64)
+    : "";
 }
 
 // Whether a build may change `fish.lock`, as `fishc build --locked` says it may not, for CI;
 // whether it may reach the network, which `--offline` forbids, leaving the lock and the caches;
 // whether the lock is only worked out and not written, as `fishc update --dry-run` asks; and which
 // registry packages `fishc update` moves past their locked versions, "all" for every one.
-export type Locking = { locked: boolean; offline?: boolean; dryRun?: boolean; update?: Set<string> | "all" };
+export type Locking = {
+  locked: boolean;
+  offline?: boolean;
+  dryRun?: boolean;
+  update?: Set<string> | "all";
+};

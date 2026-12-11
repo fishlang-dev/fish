@@ -12,20 +12,45 @@ export type RegexNode =
   | { kind: "char"; c: u32; fold: boolean }
   | { kind: "dot"; dotAll: boolean }
   // A class: what it matches as ranges, or, under `v`, also strings; `fold` when it ignores case.
-  | { kind: "set"; ranges: Ranges; negated: boolean; strings: string[]; fold: boolean }
+  | {
+      kind: "set";
+      ranges: Ranges;
+      negated: boolean;
+      strings: string[];
+      fold: boolean;
+    }
   | { kind: "seq"; items: RegexNode[] }
   | { kind: "alt"; options: RegexNode[] }
   | { kind: "group"; index: usize | undefined; body: RegexNode }
   | { kind: "look"; behind: boolean; negated: boolean; body: RegexNode }
-  | { kind: "assert"; which: "start" | "end" | "word" | "notWord"; multiline: boolean; fold: boolean }
+  | {
+      kind: "assert";
+      which: "start" | "end" | "word" | "notWord";
+      multiline: boolean;
+      fold: boolean;
+    }
   // A backreference to every group of a name, or to one by number.
   | { kind: "backref"; groups: u32[]; fold: boolean; name?: string }
   // `captures` are the groups inside, which each pass resets.
-  | { kind: "repeat"; id: u32; min: usize; max: usize | undefined; greedy: boolean; body: RegexNode; captures: [usize, usize] };
+  | {
+      kind: "repeat";
+      id: u32;
+      min: usize;
+      max: usize | undefined;
+      greedy: boolean;
+      body: RegexNode;
+      captures: [usize, usize];
+    };
 
 export type Capture = { name: string | undefined; optional: boolean };
 
-export type RegexPattern = { tree: RegexNode; captures: Capture[]; flags: string; unicode: boolean; backtracks: boolean };
+export type RegexPattern = {
+  tree: RegexNode;
+  captures: Capture[];
+  flags: string;
+  unicode: boolean;
+  backtracks: boolean;
+};
 
 export class RegexSyntaxError {
   message: string;
@@ -49,8 +74,24 @@ const SYNTAX = syntaxCodes();
 const at = (c: string): u32 => c.charCodeAt(0) as u32;
 
 export const DIGITS: Ranges = [[0x30, 0x39]];
-export const WORD: Ranges = [[0x30, 0x39], [0x41, 0x5a], [0x5f, 0x5f], [0x61, 0x7a]];
-export const SPACE: Ranges = [[0x09, 0x0d], [0x20, 0x20], [0xa0, 0xa0], [0x1680, 0x1680], [0x2000, 0x200a], [0x2028, 0x2029], [0x202f, 0x202f], [0x205f, 0x205f], [0x3000, 0x3000], [0xfeff, 0xfeff]];
+export const WORD: Ranges = [
+  [0x30, 0x39],
+  [0x41, 0x5a],
+  [0x5f, 0x5f],
+  [0x61, 0x7a],
+];
+export const SPACE: Ranges = [
+  [0x09, 0x0d],
+  [0x20, 0x20],
+  [0xa0, 0xa0],
+  [0x1680, 0x1680],
+  [0x2000, 0x200a],
+  [0x2028, 0x2029],
+  [0x202f, 0x202f],
+  [0x205f, 0x205f],
+  [0x3000, 0x3000],
+  [0xfeff, 0xfeff],
+];
 
 export function normalize(ranges: Ref<Ranges>): Ranges {
   const sorted = ranges.toSorted((a, b) => (a[0] as i64) - (b[0] as i64));
@@ -77,24 +118,40 @@ export function complement(ranges: Ref<Ranges>, top: u32): Ranges {
 
 function intersect(a: Ref<Ranges>, b: Ref<Ranges>): Ranges {
   let out: Ranges = [];
-  for (const [alo, ahi] of a) for (const [blo, bhi] of b) if (Math.max(alo, blo) <= Math.min(ahi, bhi)) out.push([Math.max(alo, blo), Math.min(ahi, bhi)]);
+  for (const [alo, ahi] of a)
+    for (const [blo, bhi] of b)
+      if (Math.max(alo, blo) <= Math.min(ahi, bhi))
+        out.push([Math.max(alo, blo), Math.min(ahi, bhi)]);
   return normalize(out);
 }
 
 // The properties of strings `v` allows, which match emoji sequences rather than characters.
-const STRING_PROPERTIES = new Set(["Basic_Emoji", "Emoji_Keycap_Sequence", "RGI_Emoji", "RGI_Emoji_Flag_Sequence", "RGI_Emoji_Modifier_Sequence", "RGI_Emoji_Tag_Sequence", "RGI_Emoji_ZWJ_Sequence"]);
+const STRING_PROPERTIES = new Set([
+  "Basic_Emoji",
+  "Emoji_Keycap_Sequence",
+  "RGI_Emoji",
+  "RGI_Emoji_Flag_Sequence",
+  "RGI_Emoji_Modifier_Sequence",
+  "RGI_Emoji_Tag_Sequence",
+  "RGI_Emoji_ZWJ_Sequence",
+]);
 
 // What property escapes match and which characters fold together, each worked out once, so the
 // caller keeps them between patterns. `folds` is keyed by 'u' for Unicode's case folding and '' for
 // the other.
-export type RegexTables = { properties: Map<string, Ranges>; folds: Map<string, u32[][]> };
+export type RegexTables = {
+  properties: Map<string, Ranges>;
+  folds: Map<string, u32[][]>;
+};
 
 // The digits `encodeRanges` writes: the low 32 end a number, the high 32 carry five more bits.
-const RANGE_DIGITS = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/";
+const RANGE_DIGITS =
+  "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ+/";
 
 function rangeNumber(n: u32): string {
   let out = RANGE_DIGITS[(n % 32) as usize]!;
-  for (let v = n / 32; v > 0; v = v / 32) out = RANGE_DIGITS[(32 + (v % 32)) as usize]! + out;
+  for (let v = n / 32; v > 0; v = v / 32)
+    out = RANGE_DIGITS[(32 + (v % 32)) as usize]! + out;
   return out;
 }
 
@@ -130,18 +187,31 @@ export function decodeRanges(text: string): Ranges {
 }
 
 // The property names `\p{Name=Value}` takes, by the kind of value each names.
-const PROPERTY_KINDS = new Map<string, string>([["General_Category", "gc"], ["gc", "gc"], ["Script", "sc"], ["sc", "sc"], ["Script_Extensions", "scx"], ["scx", "scx"]]);
+const PROPERTY_KINDS = new Map<string, string>([
+  ["General_Category", "gc"],
+  ["gc", "gc"],
+  ["Script", "sc"],
+  ["sc", "sc"],
+  ["Script_Extensions", "scx"],
+  ["scx", "scx"],
+]);
 
 function propertyRow(kind: string, name: string): string | undefined {
-  for (const row of UNICODE_PROPERTIES) if (row[0]! === kind && row.slice(2).includes(name)) return row[1]!;
+  for (const row of UNICODE_PROPERTIES)
+    if (row[0]! === kind && row.slice(2).includes(name)) return row[1]!;
   return undefined;
 }
 
 // What a property escape matches, as ECMAScript names them: a General_Category value or binary
 // property alone, or `gc`, `sc` or `scx` with a value, every name matched exactly.
 /** @throws {RegexSyntaxError} */
-function property(tables: Mut<RegexTables>, body: string, sets: boolean): Ranges {
-  if (sets && STRING_PROPERTIES.has(body)) return fail("properties of strings are not supported yet");
+function property(
+  tables: Mut<RegexTables>,
+  body: string,
+  sets: boolean,
+): Ranges {
+  if (sets && STRING_PROPERTIES.has(body))
+    return fail("properties of strings are not supported yet");
   if (!tables.properties.has(body)) {
     const eq = body.indexOf("=");
     let row: string | undefined = undefined;
@@ -150,7 +220,10 @@ function property(tables: Mut<RegexTables>, body: string, sets: boolean): Ranges
       const kind = PROPERTY_KINDS.get(body.slice(0, eq));
       const value = body.slice(eq + 1);
       // A script whose extensions are only itself has no scx row of its own.
-      if (kind !== undefined) row = propertyRow(kind, value) ?? (kind === "scx" ? propertyRow("sc", value) : undefined);
+      if (kind !== undefined)
+        row =
+          propertyRow(kind, value) ??
+          (kind === "scx" ? propertyRow("sc", value) : undefined);
     }
     if (row === undefined) return fail("invalid property expression");
     tables.properties.set(body, decodeRanges(row));
@@ -158,8 +231,16 @@ function property(tables: Mut<RegexTables>, body: string, sets: boolean): Ranges
   return tables.properties.get(body)!;
 }
 
-const isDigit = (c: u32 | undefined): boolean => c !== undefined && c >= 0x30 && c <= 0x39;
-const hexValue = (c: u32 | undefined): i32 => (c === undefined ? -1 : isDigit(c) ? ((c - 0x30) as i32) : (c | 0x20) >= 0x61 && (c | 0x20) <= 0x66 ? (((c | 0x20) - 0x61 + 10) as i32) : -1);
+const isDigit = (c: u32 | undefined): boolean =>
+  c !== undefined && c >= 0x30 && c <= 0x39;
+const hexValue = (c: u32 | undefined): i32 =>
+  c === undefined
+    ? -1
+    : isDigit(c)
+      ? ((c - 0x30) as i32)
+      : (c | 0x20) >= 0x61 && (c | 0x20) <= 0x66
+        ? (((c | 0x20) - 0x61 + 10) as i32)
+        : -1;
 
 class Parser {
   sets: boolean;
@@ -184,16 +265,30 @@ class Parser {
     this.sets = sets;
     this.unicode = unicode;
     this.top = unicode ? 0x10ffff : 0xffff;
-    this.text = unicode ? [...source].map((c) => c.codePointAt(0)!) : Array.from({ length: source.length }, (_, i) => source.charCodeAt(i as usize) as u32);
+    this.text = unicode
+      ? [...source].map((c) => c.codePointAt(0)!)
+      : Array.from(
+          { length: source.length },
+          (_, i) => source.charCodeAt(i as usize) as u32,
+        );
     this.fold = flags.includes("i");
     this.multiline = flags.includes("m");
     this.dotAll = flags.includes("s");
     // Named groups make `\k` a backreference even without `u`, as Annex B says.
-    this.named = this.groupOpenings().some((i) => i + 3 < this.text.length && this.text[i + 1] === at("?") && this.text[i + 2] === at("<") && this.text[i + 3] !== at("=") && this.text[i + 3] !== at("!"));
+    this.named = this.groupOpenings().some(
+      (i) =>
+        i + 3 < this.text.length &&
+        this.text[i + 1] === at("?") &&
+        this.text[i + 2] === at("<") &&
+        this.text[i + 3] !== at("=") &&
+        this.text[i + 3] !== at("!"),
+    );
   }
 
   peek(this: Ref<this>, k: usize = 0): u32 | undefined {
-    return this.pos + k < this.text.length ? this.text[this.pos + k] : undefined;
+    return this.pos + k < this.text.length
+      ? this.text[this.pos + k]
+      : undefined;
   }
 
   eat(this: Mut<this>, c: string): boolean {
@@ -206,7 +301,10 @@ class Parser {
   disjunction(this: Mut<this>, tables: Mut<RegexTables>): RegexNode {
     let options = [this.alternative(tables)];
     while (this.eat("|")) {
-      this.alternativeNames = [...this.alternativeNames.slice(0, -1), new Set()];
+      this.alternativeNames = [
+        ...this.alternativeNames.slice(0, -1),
+        new Set(),
+      ];
       options.push(this.alternative(tables));
     }
     return options.length === 1 ? options.pop()! : { kind: "alt", options };
@@ -215,8 +313,17 @@ class Parser {
   /** @throws {RegexSyntaxError} */
   alternative(this: Mut<this>, tables: Mut<RegexTables>): RegexNode {
     let items: RegexNode[] = [];
-    while (this.pos < this.text.length && this.peek() !== at("|") && this.peek() !== at(")")) items.push(this.term(tables));
-    return items.length === 0 ? { kind: "empty" } : items.length === 1 ? items.pop()! : { kind: "seq", items };
+    while (
+      this.pos < this.text.length &&
+      this.peek() !== at("|") &&
+      this.peek() !== at(")")
+    )
+      items.push(this.term(tables));
+    return items.length === 0
+      ? { kind: "empty" }
+      : items.length === 1
+        ? items.pop()!
+        : { kind: "seq", items };
   }
 
   /** @throws {RegexSyntaxError} */
@@ -225,15 +332,30 @@ class Parser {
     const [atom, quantifiable] = this.atomOrAssertion(tables);
     const quantifier = this.quantifierHere();
     if (quantifier === undefined) return atom;
-    if (!quantifiable) fail(atom.kind === "look" && atom.behind ? "invalid quantifier" : "nothing to repeat");
+    if (!quantifiable)
+      fail(
+        atom.kind === "look" && atom.behind
+          ? "invalid quantifier"
+          : "nothing to repeat",
+      );
     const [min, max, greedy] = quantifier;
-    return { kind: "repeat", id: this.repeats++, min, max, greedy, body: atom, captures: [first, this.captures.length] };
+    return {
+      kind: "repeat",
+      id: this.repeats++,
+      min,
+      max,
+      greedy,
+      body: atom,
+      captures: [first, this.captures.length],
+    };
   }
 
   // A quantifier here, read and consumed, or none. Without `u`, a `{` that doesn't begin one is
   // an ordinary character.
   /** @throws {RegexSyntaxError} */
-  quantifierHere(this: Mut<this>): [usize, usize | undefined, boolean] | undefined {
+  quantifierHere(
+    this: Mut<this>,
+  ): [usize, usize | undefined, boolean] | undefined {
     const c = this.peek();
     let min: usize, max: usize | undefined;
     if (c === at("*")) [min, max] = [0, undefined];
@@ -243,7 +365,8 @@ class Parser {
       const braced = this.bracedQuantifier();
       if (braced === undefined) return undefined;
       [min, max] = braced;
-      if (max !== undefined && min > max) fail("numbers out of order in {} quantifier");
+      if (max !== undefined && min > max)
+        fail("numbers out of order in {} quantifier");
       return [min, max, !this.eat("?")];
     } else return undefined;
     this.pos++;
@@ -255,48 +378,90 @@ class Parser {
     const start = this.pos;
     this.pos++;
     let min: f64 = -1;
-    while (isDigit(this.peek())) min = (min < 0 ? 0 : min) * 10 + ((this.text[this.pos++]! - 0x30) as f64);
+    while (isDigit(this.peek()))
+      min = (min < 0 ? 0 : min) * 10 + ((this.text[this.pos++]! - 0x30) as f64);
     let max: f64 | undefined = min;
     if (min >= 0 && this.eat(",")) {
       let m: f64 = -1;
-      while (isDigit(this.peek())) m = (m < 0 ? 0 : m) * 10 + ((this.text[this.pos++]! - 0x30) as f64);
+      while (isDigit(this.peek()))
+        m = (m < 0 ? 0 : m) * 10 + ((this.text[this.pos++]! - 0x30) as f64);
       max = m < 0 ? undefined : m;
     }
-    if (min >= 0 && this.eat("}")) return [Math.min(min, 2 ** 31) as usize, max === undefined ? undefined : (Math.min(max, 2 ** 31) as usize)];
+    if (min >= 0 && this.eat("}"))
+      return [
+        Math.min(min, 2 ** 31) as usize,
+        max === undefined ? undefined : (Math.min(max, 2 ** 31) as usize),
+      ];
     this.pos = start;
     if (this.unicode) fail("incomplete {} quantifier for Unicode pattern");
     return undefined;
   }
 
   /** @throws {RegexSyntaxError} */
-  atomOrAssertion(this: Mut<this>, tables: Mut<RegexTables>): [RegexNode, boolean] {
+  atomOrAssertion(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): [RegexNode, boolean] {
     const c = this.peek()!;
     if (c === at("^")) {
       this.pos++;
-      return [{ kind: "assert", which: "start", multiline: this.multiline, fold: this.fold }, false];
+      return [
+        {
+          kind: "assert",
+          which: "start",
+          multiline: this.multiline,
+          fold: this.fold,
+        },
+        false,
+      ];
     }
     if (c === at("$")) {
       this.pos++;
-      return [{ kind: "assert", which: "end", multiline: this.multiline, fold: this.fold }, false];
+      return [
+        {
+          kind: "assert",
+          which: "end",
+          multiline: this.multiline,
+          fold: this.fold,
+        },
+        false,
+      ];
     }
-    if (c === at("\\") && (this.peek(1) === at("b") || this.peek(1) === at("B"))) {
+    if (
+      c === at("\\") &&
+      (this.peek(1) === at("b") || this.peek(1) === at("B"))
+    ) {
       this.pos += 2;
-      const which: "word" | "notWord" = this.text[this.pos - 1] === at("b") ? "word" : "notWord";
-      return [{ kind: "assert", which, multiline: this.multiline, fold: this.fold }, false];
+      const which: "word" | "notWord" =
+        this.text[this.pos - 1] === at("b") ? "word" : "notWord";
+      return [
+        { kind: "assert", which, multiline: this.multiline, fold: this.fold },
+        false,
+      ];
     }
     if (c === at("(")) return this.group(tables);
     if (c === at(".")) {
       this.pos++;
       return [{ kind: "dot", dotAll: this.dotAll }, true];
     }
-    if (c === at("[")) return [this.sets ? this.classSet(tables) : this.classRanges(tables), true];
+    if (c === at("["))
+      return [
+        this.sets ? this.classSet(tables) : this.classRanges(tables),
+        true,
+      ];
     if (c === at("\\")) return [this.atomEscape(tables), true];
-    if (c === at("*") || c === at("+") || c === at("?")) fail("nothing to repeat");
+    if (c === at("*") || c === at("+") || c === at("?"))
+      fail("nothing to repeat");
     if (c === at("{")) {
       if (this.unicode) fail("incomplete {} quantifier for Unicode pattern");
       if (this.bracedQuantifier() !== undefined) fail("nothing to repeat");
     }
-    if (this.unicode && (c === at("}") || c === at("]"))) fail(c === at("}") ? "incomplete {} quantifier for Unicode pattern" : "unmatched ] in Unicode pattern");
+    if (this.unicode && (c === at("}") || c === at("]")))
+      fail(
+        c === at("}")
+          ? "incomplete {} quantifier for Unicode pattern"
+          : "unmatched ] in Unicode pattern",
+      );
     this.pos++;
     return [{ kind: "char", c, fold: this.fold }, true];
   }
@@ -312,7 +477,10 @@ class Parser {
         const body = this.disjunction(tables);
         if (!this.eat(")")) fail("missing )");
         // Without `u`, a lookahead may be quantified, as Annex B allows.
-        return [{ kind: "look", behind, negated, body }, !behind && !this.unicode];
+        return [
+          { kind: "look", behind, negated, body },
+          !behind && !this.unicode,
+        ];
       }
       if (behind) {
         const name = this.groupName();
@@ -325,9 +493,14 @@ class Parser {
   }
 
   /** @throws {RegexSyntaxError} */
-  capture(this: Mut<this>, name: string | undefined, tables: Mut<RegexTables>): [RegexNode, boolean] {
+  capture(
+    this: Mut<this>,
+    name: string | undefined,
+    tables: Mut<RegexTables>,
+  ): [RegexNode, boolean] {
     if (name !== undefined) {
-      if (this.alternativeNames.some((s) => s.has(name))) fail("duplicate group specifier name");
+      if (this.alternativeNames.some((s) => s.has(name)))
+        fail("duplicate group specifier name");
       this.alternativeNames[this.alternativeNames.length - 1]!.add(name);
       const prev = this.names.get(name);
       const nextIndex = (this.captures.length + 1) as u32;
@@ -340,13 +513,19 @@ class Parser {
 
   // A group's body, its own scope for the names its alternatives use.
   /** @throws {RegexSyntaxError} */
-  scoped(this: Mut<this>, index: usize | undefined, tables: Mut<RegexTables>): [RegexNode, boolean] {
+  scoped(
+    this: Mut<this>,
+    index: usize | undefined,
+    tables: Mut<RegexTables>,
+  ): [RegexNode, boolean] {
     const outerLen = this.alternativeNames.length;
     this.alternativeNames.push(new Set());
     const body = this.disjunction(tables);
     // What the group's alternatives named is named in the alternative around it too.
     const inner = this.alternativeNames.splice(outerLen as i64);
-    for (const s of inner) for (const n of s) this.alternativeNames[this.alternativeNames.length - 1]!.add(n);
+    for (const s of inner)
+      for (const n of s)
+        this.alternativeNames[this.alternativeNames.length - 1]!.add(n);
     if (!this.eat(")")) fail("missing )");
     return [{ kind: "group", index, body }, true];
   }
@@ -354,7 +533,9 @@ class Parser {
   // `(?ims-ims:...)` turns flags on or off inside the group.
   /** @throws {RegexSyntaxError} */
   modifiers(this: Mut<this>, tables: Mut<RegexTables>): [RegexNode, boolean] {
-    let on = "", off = "", minus = false;
+    let on = "",
+      off = "",
+      minus = false;
     for (;;) {
       const c = this.peek();
       if (c === at("-") && !minus) {
@@ -362,17 +543,24 @@ class Parser {
         this.pos++;
       } else if (c === at("i") || c === at("m") || c === at("s")) {
         const f = String.fromCharCode(c! as u16);
-        if (on.includes(f) || off.includes(f)) fail("invalid regular expression modifier");
+        if (on.includes(f) || off.includes(f))
+          fail("invalid regular expression modifier");
         if (minus) off += f;
         else on += f;
         this.pos++;
       } else break;
     }
-    if (!this.eat(":") || (minus && on + off === "")) fail(this.peek() === undefined ? "missing )" : "invalid regular expression modifier");
+    if (!this.eat(":") || (minus && on + off === ""))
+      fail(
+        this.peek() === undefined
+          ? "missing )"
+          : "invalid regular expression modifier",
+      );
     if (on + off === "") fail("invalid group");
     const saved = [this.fold, this.multiline, this.dotAll] as const;
     if (on.includes("i") || off.includes("i")) this.fold = on.includes("i");
-    if (on.includes("m") || off.includes("m")) this.multiline = on.includes("m");
+    if (on.includes("m") || off.includes("m"))
+      this.multiline = on.includes("m");
     if (on.includes("s") || off.includes("s")) this.dotAll = on.includes("s");
     const result = this.scoped(undefined, tables);
     [this.fold, this.multiline, this.dotAll] = saved;
@@ -389,11 +577,20 @@ class Parser {
       if (c === at("\\")) {
         if (!this.eat("u")) fail("invalid capture group name");
         c = this.unicodeEscape(true) ?? fail("invalid capture group name");
-      } else if (!this.unicode && c >= 0xd800 && c <= 0xdbff && (this.peek() ?? 0) >= 0xdc00 && this.peek()! <= 0xdfff) {
+      } else if (
+        !this.unicode &&
+        c >= 0xd800 &&
+        c <= 0xdbff &&
+        (this.peek() ?? 0) >= 0xdc00 &&
+        this.peek()! <= 0xdfff
+      ) {
         c = 0x10000 + ((c - 0xd800) << 10) + (this.text[this.pos++]! - 0xdc00);
       }
       const ch = String.fromCodePoint(c);
-      if (!(name === "" ? /[\p{ID_Start}$_]/u : /[\p{ID_Continue}$‌‍]/u).test(ch)) fail("invalid capture group name");
+      if (
+        !(name === "" ? /[\p{ID_Start}$_]/u : /[\p{ID_Continue}$‌‍]/u).test(ch)
+      )
+        fail("invalid capture group name");
       name += ch;
     }
     if (name === "") fail("invalid capture group name");
@@ -403,7 +600,9 @@ class Parser {
   fourAt(this: Ref<this>, atPos: usize): i32 {
     let v: i32 = 0;
     for (let k: usize = 0; k < 4; k++) {
-      const h = hexValue(atPos + k < this.text.length ? this.text[atPos + k] : undefined);
+      const h = hexValue(
+        atPos + k < this.text.length ? this.text[atPos + k] : undefined,
+      );
       if (h < 0) return -1;
       v = v * 16 + h;
     }
@@ -416,7 +615,8 @@ class Parser {
   unicodeEscape(this: Mut<this>, braces: boolean): u32 | undefined {
     const start = this.pos;
     if ((this.unicode || braces) && this.eat("{")) {
-      let v: u32 = 0, digits = 0;
+      let v: u32 = 0,
+        digits = 0;
       while (hexValue(this.peek()) >= 0) {
         v = v * 16 + (hexValue(this.text[this.pos++]) as u32);
         digits++;
@@ -435,7 +635,13 @@ class Parser {
       return undefined;
     }
     this.pos += 4;
-    if ((this.unicode || braces) && v >= 0xd800 && v <= 0xdbff && this.peek() === at("\\") && this.peek(1) === at("u")) {
+    if (
+      (this.unicode || braces) &&
+      v >= 0xd800 &&
+      v <= 0xdbff &&
+      this.peek() === at("\\") &&
+      this.peek(1) === at("u")
+    ) {
       const low = this.fourAt(this.pos + 2);
       if (low >= 0xdc00 && low <= 0xdfff) {
         this.pos += 6;
@@ -452,7 +658,8 @@ class Parser {
     if (isDigit(c) && c !== at("0")) {
       const start = this.pos;
       let n: usize = 0;
-      while (isDigit(this.peek())) n = n * 10 + ((this.text[this.pos++]! - 0x30) as usize);
+      while (isDigit(this.peek()))
+        n = n * 10 + ((this.text[this.pos++]! - 0x30) as usize);
       this.backrefs.push({ index: n });
       // Without `u`, a number past the groups is an octal escape, or the digit itself.
       if (!this.unicode && n > this.countGroups()) {
@@ -477,7 +684,10 @@ class Parser {
     const set = this.classEscape(tables);
     // Without `v`, a negated escape like \P{Lu} is its complement before case folding, as
     // JavaScript reads it; under `v`, and in a negated class, folding comes first.
-    if (set !== undefined) return set.negated && !this.sets ? { ...set, ranges: complement(set.ranges, this.top), negated: false } : set;
+    if (set !== undefined)
+      return set.negated && !this.sets
+        ? { ...set, ranges: complement(set.ranges, this.top), negated: false }
+        : set;
     return { kind: "char", c: this.characterEscape(false), fold: this.fold };
   }
 
@@ -497,14 +707,30 @@ class Parser {
   }
 
   countGroups(this: Ref<this>): usize {
-    return this.groupOpenings().filter((i) => this.text[i + 1] !== at("?") || (this.text[i + 2] === at("<") && this.text[i + 3] !== at("=") && this.text[i + 3] !== at("!"))).length;
+    return this.groupOpenings().filter(
+      (i) =>
+        this.text[i + 1] !== at("?") ||
+        (this.text[i + 2] === at("<") &&
+          this.text[i + 3] !== at("=") &&
+          this.text[i + 3] !== at("!")),
+    ).length;
   }
 
   octal(this: Mut<this>): u32 {
     let v = this.text[this.pos++]! - 0x30;
-    if (this.peek() !== undefined && this.peek()! >= 0x30 && this.peek()! <= 0x37) {
+    if (
+      this.peek() !== undefined &&
+      this.peek()! >= 0x30 &&
+      this.peek()! <= 0x37
+    ) {
       v = v * 8 + (this.text[this.pos++]! - 0x30);
-      if (v < 32 && this.peek() !== undefined && this.peek()! >= 0x30 && this.peek()! <= 0x37) v = v * 8 + (this.text[this.pos++]! - 0x30);
+      if (
+        v < 32 &&
+        this.peek() !== undefined &&
+        this.peek()! >= 0x30 &&
+        this.peek()! <= 0x37
+      )
+        v = v * 8 + (this.text[this.pos++]! - 0x30);
     }
     return v;
   }
@@ -512,24 +738,37 @@ class Parser {
   // `\d`, `\w`, `\s`, their negations, and `\p{...}` under `u` or `v`, consumed; undefined for
   // anything else.
   /** @throws {RegexSyntaxError} */
-  classEscape(this: Mut<this>, tables: Mut<RegexTables>): Extract<RegexNode, { kind: "set" }> | undefined {
+  classEscape(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): Extract<RegexNode, { kind: "set" }> | undefined {
     const c = this.peek()!;
     const upper = c >= at("A") && c <= at("Z");
     const base = c | 0x20;
     if (base === at("d") || base === at("s") || base === at("w")) {
       this.pos++;
-      let ranges: Ranges = [...(base === at("d") ? DIGITS : base === at("s") ? SPACE : WORD)];
+      let ranges: Ranges = [
+        ...(base === at("d") ? DIGITS : base === at("s") ? SPACE : WORD),
+      ];
       // Under `i` with `u` or `v`, ſ and the Kelvin sign fold into \w's letters.
-      if (base === at("w") && this.fold && this.unicode) ranges = normalize([...ranges, [0x17f, 0x17f], [0x212a, 0x212a]]);
+      if (base === at("w") && this.fold && this.unicode)
+        ranges = normalize([...ranges, [0x17f, 0x17f], [0x212a, 0x212a]]);
       return { kind: "set", ranges, negated: upper, strings: [], fold: false };
     }
     if (base === at("p") && this.unicode) {
       this.pos++;
       if (!this.eat("{")) fail("invalid property expression");
       let body = "";
-      while (this.pos < this.text.length && this.peek() !== at("}")) body += String.fromCodePoint(this.text[this.pos++]!);
+      while (this.pos < this.text.length && this.peek() !== at("}"))
+        body += String.fromCodePoint(this.text[this.pos++]!);
       if (!this.eat("}")) fail("invalid property expression");
-      return { kind: "set", ranges: [...property(tables, body, this.sets)], negated: upper, strings: [], fold: this.fold };
+      return {
+        kind: "set",
+        ranges: [...property(tables, body, this.sets)],
+        negated: upper,
+        strings: [],
+        fold: this.fold,
+      };
     }
     return undefined;
   }
@@ -539,20 +778,34 @@ class Parser {
   characterEscape(this: Mut<this>, inClass: boolean): u32 {
     const c = this.text[this.pos++]!;
     switch (c) {
-      case at("f"): return 0x0c;
-      case at("n"): return 0x0a;
-      case at("r"): return 0x0d;
-      case at("t"): return 0x09;
-      case at("v"): return 0x0b;
+      case at("f"):
+        return 0x0c;
+      case at("n"):
+        return 0x0a;
+      case at("r"):
+        return 0x0d;
+      case at("t"):
+        return 0x09;
+      case at("v"):
+        return 0x0b;
       case at("c"): {
         const letter = this.peek();
-        if (letter !== undefined && ((letter | 0x20) >= at("a") && (letter | 0x20) <= at("z"))) {
+        if (
+          letter !== undefined &&
+          (letter | 0x20) >= at("a") &&
+          (letter | 0x20) <= at("z")
+        ) {
           this.pos++;
           return letter % 32;
         }
         // Annex B: in a class, `\c` takes a digit or `_` too; elsewhere a lone `\c` is a
         // backslash followed by `c`.
-        if (!this.unicode && inClass && letter !== undefined && (isDigit(letter) || letter === at("_"))) {
+        if (
+          !this.unicode &&
+          inClass &&
+          letter !== undefined &&
+          (isDigit(letter) || letter === at("_"))
+        ) {
           this.pos++;
           return letter % 32;
         }
@@ -584,7 +837,8 @@ class Parser {
         this.pos--;
         return c >= at("8") ? this.text[this.pos++]! : this.octal();
       }
-      if (c === at("k") && this.named) fail("invalid \\k<> named backreference");
+      if (c === at("k") && this.named)
+        fail("invalid \\k<> named backreference");
       return c;
     }
     if (SYNTAX.has(c) || c === at("/") || (inClass && c === at("-"))) return c;
@@ -598,14 +852,20 @@ class Parser {
     const negated = this.eat("^");
     let ranges: Ranges = [];
     for (;;) {
-      if (this.pos >= this.text.length) fail("missing terminating ] for character class");
+      if (this.pos >= this.text.length)
+        fail("missing terminating ] for character class");
       if (this.eat("]")) break;
       const lo = this.classAtom(tables);
-      if (this.peek() === at("-") && this.peek(1) !== undefined && this.peek(1) !== at("]")) {
+      if (
+        this.peek() === at("-") &&
+        this.peek(1) !== undefined &&
+        this.peek(1) !== at("]")
+      ) {
         this.pos++;
         const hi = this.classAtom(tables);
         if (typeof lo !== "number" || typeof hi !== "number") {
-          if (this.unicode) fail("invalid range in character class for Unicode pattern");
+          if (this.unicode)
+            fail("invalid range in character class for Unicode pattern");
           // Annex B: a class escape at either end makes the dash an ordinary character.
           for (const end of [lo, hi]) {
             if (typeof end === "number") ranges.push([end, end]);
@@ -621,15 +881,27 @@ class Parser {
       if (typeof lo === "number") ranges.push([lo, lo]);
       else for (const r of this.setRanges(lo)) ranges.push(r);
     }
-    return { kind: "set", ranges: normalize(ranges), negated, strings: [], fold: this.fold };
+    return {
+      kind: "set",
+      ranges: normalize(ranges),
+      negated,
+      strings: [],
+      fold: this.fold,
+    };
   }
 
-  setRanges(this: Ref<this>, s: Ref<Extract<RegexNode, { kind: "set" }>>): Ranges {
+  setRanges(
+    this: Ref<this>,
+    s: Ref<Extract<RegexNode, { kind: "set" }>>,
+  ): Ranges {
     return s.negated ? complement(s.ranges, this.top) : [...s.ranges];
   }
 
   /** @throws {RegexSyntaxError} */
-  classAtom(this: Mut<this>, tables: Mut<RegexTables>): u32 | Extract<RegexNode, { kind: "set" }> {
+  classAtom(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): u32 | Extract<RegexNode, { kind: "set" }> {
     const c = this.text[this.pos]!;
     if (c !== at("\\")) {
       this.pos++;
@@ -647,10 +919,18 @@ class Parser {
   // A class under `v`: unions, intersections with `&&`, differences with `--`, nested classes
   // and `\q{...}` strings.
   /** @throws {RegexSyntaxError} */
-  classSetOperand(this: Mut<this>, tables: Mut<RegexTables>): { ranges: Ranges; strings: string[] } {
+  classSetOperand(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): { ranges: Ranges; strings: string[] } {
     if (this.peek() === at("[")) {
       const inner = this.classSet(tables);
-      return { ranges: inner.negated ? complement(inner.ranges, this.top) : inner.ranges, strings: inner.strings };
+      return {
+        ranges: inner.negated
+          ? complement(inner.ranges, this.top)
+          : inner.ranges,
+        strings: inner.strings,
+      };
     }
     if (this.peek() === at("\\")) {
       this.pos++;
@@ -663,7 +943,8 @@ class Parser {
         let count: usize = 0;
         let firstCode: u32 = 0;
         for (;;) {
-          if (this.pos >= this.text.length) fail("missing terminating } for \\q");
+          if (this.pos >= this.text.length)
+            fail("missing terminating } for \\q");
           if (this.eat("}")) break;
           if (this.eat("|")) {
             if (count === 1) ranges.push([firstCode, firstCode]);
@@ -672,7 +953,11 @@ class Parser {
             count = 0;
             continue;
           }
-          const cp = this.eat("\\") ? (this.eat("b") ? 0x08 : this.characterEscape(true)) : this.text[this.pos++]!;
+          const cp = this.eat("\\")
+            ? this.eat("b")
+              ? 0x08
+              : this.characterEscape(true)
+            : this.text[this.pos++]!;
           if (count === 0) firstCode = cp;
           current += String.fromCodePoint(cp);
           count++;
@@ -683,7 +968,11 @@ class Parser {
       }
       if (this.eat("b")) return { ranges: [[8, 8]], strings: [] };
       const set = this.classEscape(tables);
-      if (set !== undefined) return { ranges: set.negated ? complement(set.ranges, this.top) : set.ranges, strings: set.strings };
+      if (set !== undefined)
+        return {
+          ranges: set.negated ? complement(set.ranges, this.top) : set.ranges,
+          strings: set.strings,
+        };
       const c = this.peek()!;
       // Under `v`, class punctuation may be escaped.
       if ("&-!#%,:;<=>@`~".includes(String.fromCodePoint(c))) {
@@ -693,26 +982,46 @@ class Parser {
       const v = this.characterEscape(true);
       return { ranges: [[v, v]], strings: [] };
     }
-    if (this.pos >= this.text.length) fail("missing terminating ] for character class");
+    if (this.pos >= this.text.length)
+      fail("missing terminating ] for character class");
     const c = this.text[this.pos]!;
     const ch = String.fromCodePoint(c);
-    if ("()[]{}/-|".includes(ch) || (c === this.peek(1) && "&!#$%*+,.:;<=>?@^`~".includes(ch))) fail("invalid class set character");
+    if (
+      "()[]{}/-|".includes(ch) ||
+      (c === this.peek(1) && "&!#$%*+,.:;<=>?@^`~".includes(ch))
+    )
+      fail("invalid class set character");
     this.pos++;
     return { ranges: [[c, c]], strings: [] };
   }
 
   /** @throws {RegexSyntaxError} */
-  classSetSingle(this: Mut<this>, tables: Mut<RegexTables>): { ranges: Ranges; strings: string[] } {
+  classSetSingle(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): { ranges: Ranges; strings: string[] } {
     const start = this.pos;
     const first = this.classSetOperand(tables);
     // A lone character may start a range.
     const nextCode = start + 1 < this.text.length ? this.text[start + 1]! : 0;
-    const lone = first.strings.length === 0 && first.ranges.length === 1 && first.ranges[0]![0] === first.ranges[0]![1] && this.text[start] !== at("[") && !(this.text[start] === at("\\") && "dDsSwWpPq".includes(String.fromCodePoint(nextCode)));
+    const lone =
+      first.strings.length === 0 &&
+      first.ranges.length === 1 &&
+      first.ranges[0]![0] === first.ranges[0]![1] &&
+      this.text[start] !== at("[") &&
+      !(
+        this.text[start] === at("\\") &&
+        "dDsSwWpPq".includes(String.fromCodePoint(nextCode))
+      );
     if (lone && this.peek() === at("-") && this.peek(1) !== at("-")) {
       this.pos++;
       const hiStart = this.pos;
       const hi = this.classSetOperand(tables);
-      const hiLone = hi.strings.length === 0 && hi.ranges.length === 1 && hi.ranges[0]![0] === hi.ranges[0]![1] && this.text[hiStart] !== at("[");
+      const hiLone =
+        hi.strings.length === 0 &&
+        hi.ranges.length === 1 &&
+        hi.ranges[0]![0] === hi.ranges[0]![1] &&
+        this.text[hiStart] !== at("[");
       if (!hiLone) fail("invalid class set character");
       const [lo, h] = [first.ranges[0]![0], hi.ranges[0]![0]];
       if (lo > h) fail("range out of order in character class");
@@ -722,56 +1031,108 @@ class Parser {
   }
 
   /** @throws {RegexSyntaxError} */
-  classSet(this: Mut<this>, tables: Mut<RegexTables>): Extract<RegexNode, { kind: "set" }> {
+  classSet(
+    this: Mut<this>,
+    tables: Mut<RegexTables>,
+  ): Extract<RegexNode, { kind: "set" }> {
     this.pos++;
     const negated = this.eat("^");
-    let result: { ranges: Ranges; strings: string[] } = { ranges: [], strings: [] };
+    let result: { ranges: Ranges; strings: string[] } = {
+      ranges: [],
+      strings: [],
+    };
     let op: "union" | "and" | "minus" | undefined = undefined;
     let count = 0;
     for (;;) {
-      if (this.pos >= this.text.length) fail("missing terminating ] for character class");
+      if (this.pos >= this.text.length)
+        fail("missing terminating ] for character class");
       if (this.eat("]")) break;
-      const next: "union" | "and" | "minus" = this.peek() === at("&") && this.peek(1) === at("&") ? "and" : this.peek() === at("-") && this.peek(1) === at("-") ? "minus" : "union";
+      const next: "union" | "and" | "minus" =
+        this.peek() === at("&") && this.peek(1) === at("&")
+          ? "and"
+          : this.peek() === at("-") && this.peek(1) === at("-")
+            ? "minus"
+            : "union";
       if (next !== "union") {
-        if (count === 0 || (op !== undefined && op !== next)) fail("invalid operation in class set");
+        if (count === 0 || (op !== undefined && op !== next))
+          fail("invalid operation in class set");
         this.pos += 2;
-        if (this.peek() === at("&") || this.peek() === at("]")) fail("invalid operation in class set");
+        if (this.peek() === at("&") || this.peek() === at("]"))
+          fail("invalid operation in class set");
         op = next;
         const rhs = this.classSetSingle(tables);
-        result = next === "and"
-          ? { ranges: intersect(result.ranges, rhs.ranges), strings: result.strings.filter((s) => rhs.strings.includes(s)) }
-          : { ranges: intersect(result.ranges, complement(rhs.ranges, this.top)), strings: result.strings.filter((s) => !rhs.strings.includes(s)) };
+        result =
+          next === "and"
+            ? {
+                ranges: intersect(result.ranges, rhs.ranges),
+                strings: result.strings.filter((s) => rhs.strings.includes(s)),
+              }
+            : {
+                ranges: intersect(
+                  result.ranges,
+                  complement(rhs.ranges, this.top),
+                ),
+                strings: result.strings.filter((s) => !rhs.strings.includes(s)),
+              };
         count++;
         continue;
       }
-      if (op === "and" || op === "minus") fail("invalid operation in class set");
+      if (op === "and" || op === "minus")
+        fail("invalid operation in class set");
       if (count > 0) op = "union";
       const part = this.classSetSingle(tables);
-      result = { ranges: normalize([...result.ranges, ...part.ranges]), strings: [...new Set([...result.strings, ...part.strings])] };
+      result = {
+        ranges: normalize([...result.ranges, ...part.ranges]),
+        strings: [...new Set([...result.strings, ...part.strings])],
+      };
       count++;
     }
-    if (negated && result.strings.length > 0) fail("negated class set may contain strings");
-    return { kind: "set", ranges: result.ranges, negated, strings: result.strings, fold: this.fold };
+    if (negated && result.strings.length > 0)
+      fail("negated class set may contain strings");
+    return {
+      kind: "set",
+      ranges: result.ranges,
+      negated,
+      strings: result.strings,
+      fold: this.fold,
+    };
   }
 }
 
 /** @throws {RegexSyntaxError} */
-export function parsePattern(source: string, flags: string, tables: Mut<RegexTables>): RegexPattern {
+export function parsePattern(
+  source: string,
+  flags: string,
+  tables: Mut<RegexTables>,
+): RegexPattern {
   const flagChars = [...flags];
   for (const [i, f] of flagChars.entries()) {
-    if (!"dgimsuvy".includes(f) || flags.indexOf(f) !== (i as i64)) fail(`invalid flags supplied to RegExp constructor '${flags}'`);
+    if (!"dgimsuvy".includes(f) || flags.indexOf(f) !== (i as i64))
+      fail(`invalid flags supplied to RegExp constructor '${flags}'`);
   }
-  if (flags.includes("v") && flags.includes("u")) fail(`invalid flags supplied to RegExp constructor '${flags}'`);
+  if (flags.includes("v") && flags.includes("u"))
+    fail(`invalid flags supplied to RegExp constructor '${flags}'`);
   let p = new Parser(source, flags);
   let tree = p.disjunction(tables);
-  if (p.pos < p.text.length) fail(p.peek() === at(")") ? "unmatched parentheses" : "unexpected character");
+  if (p.pos < p.text.length)
+    fail(
+      p.peek() === at(")") ? "unmatched parentheses" : "unexpected character",
+    );
   for (const ref of p.backrefs) {
-    if (ref.name !== undefined && !p.names.has(ref.name)) fail("invalid \\k<> named backreference");
-    if (ref.index !== undefined && p.unicode && ref.index > p.captures.length) fail("invalid backreference for Unicode pattern");
+    if (ref.name !== undefined && !p.names.has(ref.name))
+      fail("invalid \\k<> named backreference");
+    if (ref.index !== undefined && p.unicode && ref.index > p.captures.length)
+      fail("invalid backreference for Unicode pattern");
   }
   tree = resolveNames(tree, p.names);
   markOptional(tree, p.captures, true);
-  return { tree, captures: p.captures, flags, unicode: p.unicode, backtracks: p.backtracks };
+  return {
+    tree,
+    captures: p.captures,
+    flags,
+    unicode: p.unicode,
+    backtracks: p.backtracks,
+  };
 }
 
 // A named backreference points at every group of its name.
@@ -783,10 +1144,12 @@ function resolveNames(n: RegexNode, names: Ref<Map<string, u32[]>>): RegexNode {
   }
   switch (m.kind) {
     case "seq":
-      for (let i = m.items.splice(0); i.length > 0; ) m.items.push(resolveNames(i.shift()!, names));
+      for (let i = m.items.splice(0); i.length > 0;)
+        m.items.push(resolveNames(i.shift()!, names));
       break;
     case "alt":
-      for (let i = m.options.splice(0); i.length > 0; ) m.options.push(resolveNames(i.shift()!, names));
+      for (let i = m.options.splice(0); i.length > 0;)
+        m.options.push(resolveNames(i.shift()!, names));
       break;
     case "group":
       m.body = resolveNames(m.body, names);
@@ -803,9 +1166,21 @@ function resolveNames(n: RegexNode, names: Ref<Map<string, u32[]>>): RegexNode {
 
 // A capture that some match can leave out is optional: inside one of several alternatives, a
 // repeat that may run no times, or a negative lookaround.
-function markOptional(n: Ref<RegexNode>, captures: Mut<Capture[]>, sure: boolean): void {
-  if (n.kind === "group" && n.index !== undefined && !sure) captures[n.index - 1]!.optional = true;
-  const inner = n.kind === "alt" ? false : n.kind === "repeat" ? sure && n.min > 0 : n.kind === "look" ? sure && !n.negated : sure;
+function markOptional(
+  n: Ref<RegexNode>,
+  captures: Mut<Capture[]>,
+  sure: boolean,
+): void {
+  if (n.kind === "group" && n.index !== undefined && !sure)
+    captures[n.index - 1]!.optional = true;
+  const inner =
+    n.kind === "alt"
+      ? false
+      : n.kind === "repeat"
+        ? sure && n.min > 0
+        : n.kind === "look"
+          ? sure && !n.negated
+          : sure;
   switch (n.kind) {
     case "seq":
       for (const child of n.items) markOptional(child, captures, inner);
@@ -831,11 +1206,37 @@ function markOptional(n: Ref<RegexNode>, captures: Mut<Capture[]>, sure: boolean
 // where the instructions end, then instructions of 32-bit words. Positions are UTF-16 code units; with `u` or `v` a character is a code point, and a
 // surrogate pair one step. The layout is shared with `src/runtime/regex.c`.
 export const OP: {
-  match: u32; char: u32; any: u32; anyAll: u32; set: u32; split: u32; jump: u32; save: u32; assert: u32; reset: u32; mark: u32; check: u32;
-  backref: u32; look: u32; lookEnd: u32;
+  match: u32;
+  char: u32;
+  any: u32;
+  anyAll: u32;
+  set: u32;
+  split: u32;
+  jump: u32;
+  save: u32;
+  assert: u32;
+  reset: u32;
+  mark: u32;
+  check: u32;
+  backref: u32;
+  look: u32;
+  lookEnd: u32;
 } = {
-  match: 0, char: 1, any: 2, anyAll: 3, set: 4, split: 5, jump: 6, save: 7, assert: 8, reset: 9, mark: 10, check: 11,
-  backref: 12, look: 13, lookEnd: 14,
+  match: 0,
+  char: 1,
+  any: 2,
+  anyAll: 3,
+  set: 4,
+  split: 5,
+  jump: 6,
+  save: 7,
+  assert: 8,
+  reset: 9,
+  mark: 10,
+  check: 11,
+  backref: 12,
+  look: 13,
+  lookEnd: 14,
 };
 // A matching instruction run backwards, inside a lookbehind, has this bit set.
 export const BACKWARD: u32 = 32;
@@ -873,15 +1274,23 @@ class Compiler {
   }
 
   /** @throws {RegexSyntaxError} */
-  node(this: Mut<this>, n: Ref<RegexNode>, back: boolean, tables: Mut<RegexTables>): void {
+  node(
+    this: Mut<this>,
+    n: Ref<RegexNode>,
+    back: boolean,
+    tables: Mut<RegexTables>,
+  ): void {
     const dir = back ? BACKWARD : 0;
     switch (n.kind) {
       case "empty":
         return;
       case "char": {
         const one: Ranges = [[n.c, n.c]];
-        const ranges: Ranges = n.fold ? foldRanges(tables, one, this.unicode) : one;
-        if (ranges.length === 1 && ranges[0]![0] === ranges[0]![1]) this.emit([OP.char | dir, n.c]);
+        const ranges: Ranges = n.fold
+          ? foldRanges(tables, one, this.unicode)
+          : one;
+        if (ranges.length === 1 && ranges[0]![0] === ranges[0]![1])
+          this.emit([OP.char | dir, n.c]);
         else this.set(ranges, false, dir);
         return;
       }
@@ -889,12 +1298,29 @@ class Compiler {
         this.emit([(n.dotAll ? OP.anyAll : OP.any) | dir]);
         return;
       case "set": {
-        let ranges: Ranges = n.fold ? foldRanges(tables, [...n.ranges], this.unicode) : [...n.ranges];
+        let ranges: Ranges = n.fold
+          ? foldRanges(tables, [...n.ranges], this.unicode)
+          : [...n.ranges];
         if (n.negated) ranges = complement(ranges, this.top);
         // A class under `v` holding strings tries the longest string first, as JavaScript does.
         if (n.strings.length > 0) {
-          let options: RegexNode[] = n.strings.toSorted((a, b) => ([...b].length as i64) - ([...a].length as i64)).map((s): RegexNode => ({ kind: "seq", items: [...s].map((c): RegexNode => ({ kind: "char", c: c.codePointAt(0)!, fold: n.fold })) }));
-          options.push({ kind: "set", ranges, negated: false, strings: [], fold: false });
+          let options: RegexNode[] = n.strings
+            .toSorted((a, b) => ([...b].length as i64) - ([...a].length as i64))
+            .map((s): RegexNode => ({
+              kind: "seq",
+              items: [...s].map((c): RegexNode => ({
+                kind: "char",
+                c: c.codePointAt(0)!,
+                fold: n.fold,
+              })),
+            }));
+          options.push({
+            kind: "set",
+            ranges,
+            negated: false,
+            strings: [],
+            fold: false,
+          });
           this.node({ kind: "alt", options }, back, tables);
           return;
         }
@@ -902,7 +1328,8 @@ class Compiler {
         return;
       }
       case "seq":
-        for (const item of back ? n.items.toReversed() : n.items) this.node(item, back, tables);
+        for (const item of back ? n.items.toReversed() : n.items)
+          this.node(item, back, tables);
         return;
       case "alt": {
         let jumps: usize[] = [];
@@ -928,11 +1355,21 @@ class Compiler {
         this.emit([OP.save, (n.index * 2 + (back ? 0 : 1)) as u32]);
         return;
       case "assert":
-        this.emit([OP.assert, ["start", "end", "word", "notWord"].indexOf(n.which) as u32, n.multiline ? 1 : 0, n.fold && this.unicode ? 1 : 0]);
+        this.emit([
+          OP.assert,
+          ["start", "end", "word", "notWord"].indexOf(n.which) as u32,
+          n.multiline ? 1 : 0,
+          n.fold && this.unicode ? 1 : 0,
+        ]);
         return;
       case "backref":
         this.folds ||= n.fold;
-        this.emit([OP.backref | dir, n.fold ? 1 : 0, n.groups.length as u32, ...n.groups]);
+        this.emit([
+          OP.backref | dir,
+          n.fold ? 1 : 0,
+          n.groups.length as u32,
+          ...n.groups,
+        ]);
         return;
       case "look": {
         const look = this.emit([OP.look, n.negated ? 1 : 0, 0]);
@@ -944,12 +1381,14 @@ class Compiler {
       case "repeat": {
         const [from, to] = n.captures;
         if (n.min > 0 && n.max === 1 && n.min === 1) {
-          if (to > from) this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
+          if (to > from)
+            this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
           this.node(n.body, back, tables);
           return;
         }
         for (let i: usize = 0; i < n.min; i++) {
-          if (to > from) this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
+          if (to > from)
+            this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
           this.node(n.body, back, tables);
         }
         if (n.max === n.min) return;
@@ -967,7 +1406,8 @@ class Compiler {
           const split = this.emit([OP.split, 0, 0]);
           const into = this.code.length;
           this.emit([OP.mark, register]);
-          if (to > from) this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
+          if (to > from)
+            this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
           this.node(n.body, back, tables);
           this.emit([OP.check, register]);
           this.emit([OP.jump, loop as u32]);
@@ -983,7 +1423,8 @@ class Compiler {
           const split = this.emit([OP.split, 0, 0]);
           splits.push([split, this.code.length]);
           this.emit([OP.mark, register]);
-          if (to > from) this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
+          if (to > from)
+            this.emit([OP.reset, (from + 1) as u32, (to + 1) as u32]);
           this.node(n.body, back, tables);
           this.emit([OP.check, register]);
         }
@@ -1060,7 +1501,10 @@ export function compile(p: Ref<RegexPattern>, tables: Mut<RegexTables>): u32[] {
 }
 
 function flagsOf(p: Ref<RegexPattern>): u32 {
-  return ((p.unicode ? 1 : 0) | (p.flags.includes("y") ? 2 : 0) | (p.backtracks ? 4 : 0) | (p.flags.includes("g") ? 32 : 0)) as u32;
+  return ((p.unicode ? 1 : 0) |
+    (p.flags.includes("y") ? 2 : 0) |
+    (p.backtracks ? 4 : 0) |
+    (p.flags.includes("g") ? 32 : 0)) as u32;
 }
 
 function rootOf(parent: Mut<u32[]>, c: u32): u32 {
@@ -1089,7 +1533,14 @@ function classesOf(tables: Mut<RegexTables>, unicode: boolean): u32[][] {
   if (found !== undefined) return found;
   const top: u32 = unicode ? 0x10ffff : 0xffff;
   let parent = Array.from({ length: (top + 1) as usize }, (_, i) => i as u32);
-  const single = (s: string): i32 => (unicode ? ([...s].length === 1 ? (s.codePointAt(0)! as i32) : -1) : s.length === 1 ? (s.charCodeAt(0) as i32) : -1);
+  const single = (s: string): i32 =>
+    unicode
+      ? [...s].length === 1
+        ? (s.codePointAt(0)! as i32)
+        : -1
+      : s.length === 1
+        ? (s.charCodeAt(0) as i32)
+        : -1;
   let longUppers = new Map<string, u32>();
   for (let c: u32 = 0; c <= top; c++) {
     if (c >= 0xd800 && c <= 0xdfff) continue;
@@ -1103,7 +1554,8 @@ function classesOf(tables: Mut<RegexTables>, unicode: boolean): u32[][] {
     // folding does not equate with it; every other single-character case mapping agrees with
     // simple case folding.
     if (c === 0x131) continue;
-    for (const other of [single(ch.toUpperCase()), single(ch.toLowerCase())]) if (other >= 0) joinIn(parent, c, other as u32);
+    for (const other of [single(ch.toUpperCase()), single(ch.toLowerCase())])
+      if (other >= 0) joinIn(parent, c, other as u32);
     // Characters whose upper case is several, like ΐ and ΰ, fold together only when their upper
     // cases match.
     const upper = ch.toUpperCase();
@@ -1143,7 +1595,11 @@ function classesOf(tables: Mut<RegexTables>, unicode: boolean): u32[][] {
 }
 
 // A set closed under case folding: with every character that folds like one in it.
-export function foldRanges(tables: Mut<RegexTables>, ranges: Ref<Ranges>, unicode: boolean): Ranges {
+export function foldRanges(
+  tables: Mut<RegexTables>,
+  ranges: Ref<Ranges>,
+  unicode: boolean,
+): Ranges {
   const has = (c: u32) => {
     let lo: i64 = 0;
     let hi: i64 = (ranges.length as i64) - 1;
@@ -1157,7 +1613,9 @@ export function foldRanges(tables: Mut<RegexTables>, ranges: Ref<Ranges>, unicod
     return false;
   };
   let extra: Ranges = [];
-  for (const members of classesOf(tables, unicode)) if (members.some((c) => has(c))) for (const m of members) extra.push([m, m]);
+  for (const members of classesOf(tables, unicode))
+    if (members.some((c) => has(c)))
+      for (const m of members) extra.push([m, m]);
   return extra.length === 0 ? [...ranges] : normalize([...ranges, ...extra]);
 }
 
@@ -1170,7 +1628,9 @@ export function foldTable(tables: Mut<RegexTables>, unicode: boolean): u32[] {
     for (const m of members) if (m !== key) pairs.push([m, key]);
   }
   let out: u32[] = [];
-  for (const [a, b] of pairs.toSorted((x, y) => (x[0] as i64) - (y[0] as i64))) {
+  for (const [a, b] of pairs.toSorted(
+    (x, y) => (x[0] as i64) - (y[0] as i64),
+  )) {
     out.push(a);
     out.push(b);
   }

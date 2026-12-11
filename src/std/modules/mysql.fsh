@@ -32,13 +32,28 @@ export class RowError extends Error {
 export type RunResult = { affectedRows: i64; insertId: i64 };
 
 // What a URL asks for; ca is PEM certificates to trust in place of the system's, from ssl-ca.
-type Config = { host: string; port: i64; user: string; password: string; database: string; tls: boolean; ca: string; max: i64 };
+type Config = {
+  host: string;
+  port: i64;
+  user: string;
+  password: string;
+  database: string;
+  tls: boolean;
+  ca: string;
+  max: i64;
+};
 
 // What a statement gave back: each row as the JSON it is read through, and the counts of its OK.
 type Outcome = { rows: string[]; affected: i64; insertId: i64 };
 
 // A column as a result set describes it: its name, type, flags, character set and display length.
-type Column = { name: string; type: i64; flags: i64; charset: i64; length: i64 };
+type Column = {
+  name: string;
+  type: i64;
+  flags: i64;
+  charset: i64;
+  length: i64;
+};
 
 // The capability flags Fish asks for, as the server has them: long passwords, matched rather than
 // changed rows (as Postgres counts an UPDATE), long column flags, a database to connect with,
@@ -71,7 +86,8 @@ function putLe(out: Mut<u8[]>, n: i64, bytes: i64) {
 
 function getLe(bytes: Ref<u8[]>, at: i64, count: i64): i64 {
   let n: i64 = 0;
-  for (let i: i64 = count - 1; i >= 0; i--) n = (n << 8) | (bytes[(at + i) as usize] as i64);
+  for (let i: i64 = count - 1; i >= 0; i--)
+    n = (n << 8) | (bytes[(at + i) as usize] as i64);
   return n;
 }
 
@@ -137,9 +153,19 @@ function getCString(bytes: Ref<u8[]>, at: i64): [string, i64] {
 // An ERR packet as the error it reports: its number, then '#' and the SQLSTATE, then the message.
 function serverError(p: Ref<u8[]>): MysqlError {
   const size = p.length as i64;
-  if (size < 3) return new MysqlError("the MySQL server reported an error it didn't describe", 0, "HY000");
+  if (size < 3)
+    return new MysqlError(
+      "the MySQL server reported an error it didn't describe",
+      0,
+      "HY000",
+    );
   const errno = getLe(p, 1, 2);
-  if (size >= 9 && p[3] === 35) return new MysqlError(new TextDecoder().decode(p.slice(9)), errno, new TextDecoder().decode(p.slice(4, 9)));
+  if (size >= 9 && p[3] === 35)
+    return new MysqlError(
+      new TextDecoder().decode(p.slice(9)),
+      errno,
+      new TextDecoder().decode(p.slice(4, 9)),
+    );
   return new MysqlError(new TextDecoder().decode(p.slice(3)), errno, "HY000");
 }
 
@@ -159,7 +185,12 @@ function joined(a: Ref<u8[]>, b: Ref<u8[]>): u8[] {
 // mysql_native_password: SHA1(password) XOR SHA1(scramble + SHA1(SHA1(password))).
 // caching_sha2_password: SHA256(password) XOR SHA256(SHA256(SHA256(password)) + scramble).
 // mysql_clear_password sends it as it is, which Fish does only over TLS.
-function authData(plugin: Ref<string>, password: Ref<string>, scramble: Ref<u8[]>, tls: boolean): u8[] throws IoError {
+function authData(
+  plugin: Ref<string>,
+  password: Ref<string>,
+  scramble: Ref<u8[]>,
+  tls: boolean,
+): u8[] throws IoError {
   if (password.length === 0) return [];
   if (plugin === "mysql_native_password") {
     const stage1 = sha1(password.clone());
@@ -167,15 +198,25 @@ function authData(plugin: Ref<string>, password: Ref<string>, scramble: Ref<u8[]
   }
   if (plugin === "caching_sha2_password") {
     const stage1 = sha256(password.clone());
-    return xor(stage1, sha256(joined(sha256(sha256(stage1.clone())), scramble)));
+    return xor(
+      stage1,
+      sha256(joined(sha256(sha256(stage1.clone())), scramble)),
+    );
   }
   if (plugin === "mysql_clear_password") {
-    if (!tls) throw new IoError("the MySQL server asks for the password in clear text, which Fish sends only over TLS: add ssl-mode=REQUIRED to the URL");
+    if (!tls)
+      throw new IoError(
+        "the MySQL server asks for the password in clear text, which Fish sends only over TLS: add ssl-mode=REQUIRED to the URL",
+      );
     let out = new TextEncoder().encode(password);
     out.push(0);
     return out;
   }
-  throw new IoError("the MySQL server asks for the authentication plugin " + plugin + ", which Fish doesn't support; it supports caching_sha2_password and mysql_native_password");
+  throw new IoError(
+    "the MySQL server asks for the authentication plugin " +
+      plugin +
+      ", which Fish doesn't support; it supports caching_sha2_password and mysql_native_password",
+  );
 }
 
 class Conn {
@@ -193,7 +234,10 @@ class Conn {
   }
 
   // Sends payload as one packet, or as many as its length needs.
-  async send(this: Mut<this>, payload: Ref<u8[]>): Promise<void> throws IoError | AbortError {
+  async send(
+    this: Mut<this>,
+    payload: Ref<u8[]>,
+  ): Promise<void> throws IoError | AbortError {
     let out: u8[] = [];
     let at: i64 = 0;
     const size = payload.length as i64;
@@ -211,7 +255,10 @@ class Conn {
   }
 
   // Starts a command: its packets count from 0.
-  async command(this: Mut<this>, payload: Ref<u8[]>): Promise<void> throws IoError | AbortError {
+  async command(
+    this: Mut<this>,
+    payload: Ref<u8[]>,
+  ): Promise<void> throws IoError | AbortError {
     this.seq = 0;
     await this.send(payload);
   }
@@ -220,18 +267,24 @@ class Conn {
   async packet(this: Mut<this>): Promise<u8[]> throws IoError | AbortError {
     let payload: u8[] = [];
     while (true) {
-      while ((this.buffer.length as i64) - this.start < 4 || (this.buffer.length as i64) - this.start < 4 + getLe(this.buffer, this.start, 3)) {
+      while (
+        (this.buffer.length as i64) - this.start < 4 ||
+        (this.buffer.length as i64) - this.start <
+          4 + getLe(this.buffer, this.start, 3)
+      ) {
         if (this.start > 0) {
           this.buffer.splice(0, this.start);
           this.start = 0;
         }
         const got = await this.stream.read(65536);
-        if (got.length === 0) throw new IoError("the MySQL server closed the connection");
+        if (got.length === 0)
+          throw new IoError("the MySQL server closed the connection");
         for (const b of got) this.buffer.push(b);
       }
       const length = getLe(this.buffer, this.start, 3);
       this.seq = ((this.buffer[(this.start + 3) as usize] as i64) + 1) & 255;
-      for (let i = this.start + 4; i < this.start + 4 + length; i++) payload.push(this.buffer[i as usize]);
+      for (let i = this.start + 4; i < this.start + 4 + length; i++)
+        payload.push(this.buffer[i as usize]);
       this.start += 4 + length;
       if (length < MAX_PAYLOAD) return payload;
     }
@@ -255,13 +308,20 @@ class Conn {
 
   // A connection made and authenticated: the server's greeting read, TLS begun when asked for,
   // then the handshake response, any plugin switch, and the OK.
-  static async open(config: Ref<Config>): Promise<Conn> throws MysqlError | IoError | AbortError {
+  static async open(
+    config: Ref<Config>,
+  ): Promise<Conn> throws MysqlError | IoError | AbortError {
     const stream = await TcpStream.connect(config.host, config.port);
     let conn = new Conn(stream);
     const hello = await conn.packet();
     if (hello.length > 0 && hello[0] === 0xff) throw serverError(hello);
     wellFormed(hello.length > 0);
-    if (hello[0] !== 10) throw new IoError("the MySQL server speaks handshake protocol " + String(hello[0]) + ", and Fish speaks 10");
+    if (hello[0] !== 10)
+      throw new IoError(
+        "the MySQL server speaks handshake protocol " +
+          String(hello[0]) +
+          ", and Fish speaks 10",
+      );
     const [_version, afterVersion] = getCString(hello, 1);
     let at = afterVersion + 4;
     wellFormed(at + 8 + 1 + 2 <= (hello.length as i64));
@@ -286,8 +346,23 @@ class Conn {
         if (name.length > 0) plugin = name;
       }
     }
-    if ((server & PROTOCOL_41) === 0 || (server & SECURE_CONNECTION) === 0) throw new IoError("the MySQL server is older than 4.1, whose protocol Fish needs");
-    let flags = (LONG_PASSWORD | FOUND_ROWS | LONG_FLAG | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION | MULTI_STATEMENTS | MULTI_RESULTS | PS_MULTI_RESULTS | PLUGIN_AUTH | PLUGIN_AUTH_LENENC) & server;
+    if ((server & PROTOCOL_41) === 0 || (server & SECURE_CONNECTION) === 0)
+      throw new IoError(
+        "the MySQL server is older than 4.1, whose protocol Fish needs",
+      );
+    let flags =
+      (LONG_PASSWORD |
+        FOUND_ROWS |
+        LONG_FLAG |
+        PROTOCOL_41 |
+        TRANSACTIONS |
+        SECURE_CONNECTION |
+        MULTI_STATEMENTS |
+        MULTI_RESULTS |
+        PS_MULTI_RESULTS |
+        PLUGIN_AUTH |
+        PLUGIN_AUTH_LENENC) &
+      server;
     if (config.database.length > 0) flags |= CONNECT_WITH_DB;
     if (config.tls) flags |= SSL;
     let response: u8[] = [];
@@ -298,9 +373,17 @@ class Conn {
     for (let i = 0; i < 23; i++) response.push(0);
     if (config.tls) {
       // The SSL request is the response's first 32 bytes; the rest follows over TLS.
-      if ((server & SSL) === 0) throw new IoError("the MySQL server doesn't take TLS connections, which ssl-mode asks for");
+      if ((server & SSL) === 0)
+        throw new IoError(
+          "the MySQL server doesn't take TLS connections, which ssl-mode asks for",
+        );
       await conn.send(response);
-      await __tlsClient(conn.stream, config.host, config.ca, new AbortController().signal);
+      await __tlsClient(
+        conn.stream,
+        config.host,
+        config.ca,
+        new AbortController().signal,
+      );
     }
     putCString(response, config.user);
     const data = authData(plugin, config.password, scramble, config.tls);
@@ -318,7 +401,12 @@ class Conn {
 
   // Reads the server's answers to the handshake response up to its OK, answering a switch of
   // plugin and caching_sha2_password's requests.
-  async authenticated(this: Mut<this>, config: Ref<Config>, first: string, given: u8[]): Promise<void> throws MysqlError | IoError | AbortError {
+  async authenticated(
+    this: Mut<this>,
+    config: Ref<Config>,
+    first: string,
+    given: u8[],
+  ): Promise<void> throws MysqlError | IoError | AbortError {
     let plugin = first;
     let scramble = given;
     while (true) {
@@ -332,19 +420,38 @@ class Conn {
       if (p[0] === 0xfe) {
         const [name, at] = getCString(p, 1);
         plugin = name;
-        const end = (p.length as i64) > at && p[p.length - 1] === 0 ? (p.length as i64) - 1 : p.length as i64;
+        const end =
+          (p.length as i64) > at && p[p.length - 1] === 0
+            ? (p.length as i64) - 1
+            : (p.length as i64);
         scramble = p.slice(at, end);
         const data = authData(plugin, config.password, scramble, config.tls);
         await this.send(data);
-      } else if (p[0] === 0x01 && plugin === "caching_sha2_password" && p.length === 2 && p[1] === 3) {
+      } else if (
+        p[0] === 0x01 &&
+        plugin === "caching_sha2_password" &&
+        p.length === 2 &&
+        p[1] === 3
+      ) {
         // Fast authentication passed; the OK follows.
-      } else if (p[0] === 0x01 && plugin === "caching_sha2_password" && p.length === 2 && p[1] === 4) {
+      } else if (
+        p[0] === 0x01 &&
+        plugin === "caching_sha2_password" &&
+        p.length === 2 &&
+        p[1] === 4
+      ) {
         // The server's cache doesn't hold the password, so it wants the password itself.
-        if (!config.tls) throw new IoError("the MySQL server wants the password itself, as caching_sha2_password does until a login has cached it, and Fish sends it only over TLS: add ssl-mode=REQUIRED to the URL");
+        if (!config.tls)
+          throw new IoError(
+            "the MySQL server wants the password itself, as caching_sha2_password does until a login has cached it, and Fish sends it only over TLS: add ssl-mode=REQUIRED to the URL",
+          );
         let clear = new TextEncoder().encode(config.password);
         clear.push(0);
         await this.send(clear);
-      } else throw new IoError("the MySQL server sent an unexpected packet while authenticating");
+      } else
+        throw new IoError(
+          "the MySQL server sent an unexpected packet while authenticating",
+        );
     }
   }
 
@@ -358,7 +465,10 @@ class Conn {
   }
 
   // A result set's columns after its count, up to the EOF that ends them.
-  async columns(this: Mut<this>, count: i64): Promise<Column[]> throws IoError | AbortError {
+  async columns(
+    this: Mut<this>,
+    count: i64,
+  ): Promise<Column[]> throws IoError | AbortError {
     let out: Column[] = [];
     for (let i: i64 = 0; i < count; i++) {
       const p = await this.packet();
@@ -371,7 +481,13 @@ class Conn {
       const [_original, afterOriginal] = getLenencBytes(p, afterName);
       const [_fixed, fields] = getLenenc(p, afterOriginal);
       wellFormed(fields + 10 <= (p.length as i64));
-      out.push({ name: new TextDecoder().decode(name), charset: getLe(p, fields, 2), length: getLe(p, fields + 2, 4), type: p[(fields + 6) as usize] as i64, flags: getLe(p, fields + 7, 2) });
+      out.push({
+        name: new TextDecoder().decode(name),
+        charset: getLe(p, fields, 2),
+        length: getLe(p, fields + 2, 4),
+        type: p[(fields + 6) as usize] as i64,
+        flags: getLe(p, fields + 7, 2),
+      });
     }
     const end = await this.packet();
     wellFormed(this.eof(end));
@@ -381,7 +497,10 @@ class Conn {
   // Reads every result of a command, from its first packet to the last OK, EOF or ERR, keeping the
   // first result set's rows and the last OK's counts. binary says the rows are a prepared
   // statement's.
-  async results(this: Mut<this>, binary: boolean): Promise<Outcome | MysqlError> throws IoError | AbortError {
+  async results(
+    this: Mut<this>,
+    binary: boolean,
+  ): Promise<Outcome | MysqlError> throws IoError | AbortError {
     let outcome: Outcome = { rows: [], affected: 0, insertId: 0 };
     let kept = false;
     while (true) {
@@ -399,7 +518,10 @@ class Conn {
           const row = await this.packet();
           if (this.eof(row)) break;
           if (row.length > 0 && row[0] === 0xff) return serverError(row);
-          if (!kept) outcome.rows.push(binary ? binaryRow(row, columns) : textRow(row, columns));
+          if (!kept)
+            outcome.rows.push(
+              binary ? binaryRow(row, columns) : textRow(row, columns),
+            );
         }
         kept = true;
       }
@@ -410,7 +532,11 @@ class Conn {
   // Runs sql with params as a prepared statement: COM_STMT_PREPARE, then COM_STMT_EXECUTE with each
   // value sent in its binary form apart from the text, then COM_STMT_CLOSE, which the server
   // doesn't answer.
-  async run(this: Mut<this>, sql: Ref<string>, params: Ref<SqlValue[]>): Promise<Outcome | MysqlError> throws IoError | AbortError {
+  async run(
+    this: Mut<this>,
+    sql: Ref<string>,
+    params: Ref<SqlValue[]>,
+  ): Promise<Outcome | MysqlError> throws IoError | AbortError {
     let prepare: u8[] = [0x16];
     putText(prepare, sql);
     await this.command(prepare);
@@ -425,7 +551,18 @@ class Conn {
     if (columnCount > 0) await this.columns(columnCount);
     let result: Outcome | MysqlError;
     const given = params.length as i64;
-    if (takes !== given) result = new MysqlError("the statement takes " + String(takes) + (takes === 1 ? " parameter" : " parameters") + ", but " + String(given) + (given === 1 ? " was" : " were") + " given", 1210, "HY000");
+    if (takes !== given)
+      result = new MysqlError(
+        "the statement takes " +
+          String(takes) +
+          (takes === 1 ? " parameter" : " parameters") +
+          ", but " +
+          String(given) +
+          (given === 1 ? " was" : " were") +
+          " given",
+        1210,
+        "HY000",
+      );
     else {
       const request = execute(id, params);
       await this.command(request);
@@ -439,7 +576,10 @@ class Conn {
 
   // Runs sql, which may hold many statements, as one COM_QUERY, reading every result. The server
   // stops at the first statement that fails.
-  async simple(this: Mut<this>, sql: string): Promise<Outcome | MysqlError> throws IoError | AbortError {
+  async simple(
+    this: Mut<this>,
+    sql: string,
+  ): Promise<Outcome | MysqlError> throws IoError | AbortError {
     let query: u8[] = [0x03];
     putText(query, sql);
     await this.command(query);
@@ -483,7 +623,9 @@ function execute(id: i64, params: Ref<SqlValue[]>): u8[] {
   putLe(out, 1, 4);
   if (params.length === 0) return out;
   let nulls: u8[] = new Array(((params.length as i64) + 7) / 8).fill(0 as u8);
-  for (let i: usize = 0; i < params.length; i++) if (params[i] === null) nulls[i / 8] = nulls[i / 8] | (((1 as i64) << ((i % 8) as i64)) as u8);
+  for (let i: usize = 0; i < params.length; i++)
+    if (params[i] === null)
+      nulls[i / 8] = nulls[i / 8] | (((1 as i64) << ((i % 8) as i64)) as u8);
   for (const b of nulls) out.push(b);
   out.push(1);
   let values: u8[] = [];
@@ -516,7 +658,12 @@ function valueInto(out: Mut<u8[]>, p: Ref<SqlValue>): i64 {
       return LONGLONG;
     }
     const infinity: f64 = 1e300 * 1e300;
-    const real: f64 = p === infinity ? infinity : p === -infinity ? -infinity : parseFloat(JSON.stringify(p)) ?? 0.0 / 0.0;
+    const real: f64 =
+      p === infinity
+        ? infinity
+        : p === -infinity
+          ? -infinity
+          : (parseFloat(JSON.stringify(p)) ?? 0.0 / 0.0);
     let view = new DataView(new ArrayBuffer(8));
     view.setFloat64(0, real, true);
     for (let i: i64 = 0; i < 8; i++) out.push(view.getUint8(i));
@@ -524,7 +671,10 @@ function valueInto(out: Mut<u8[]>, p: Ref<SqlValue>): i64 {
   }
   if (p instanceof Date) {
     const iso = p.toISOString();
-    putLenencBytes(out, new TextEncoder().encode(iso.slice(0, 10) + " " + iso.slice(11, 23)));
+    putLenencBytes(
+      out,
+      new TextEncoder().encode(iso.slice(0, 10) + " " + iso.slice(11, 23)),
+    );
     return VAR_STRING;
   }
   putLenencBytes(out, p);
@@ -544,9 +694,19 @@ function fraction(micro: i64): string {
 // writes it as text.
 function dateText(v: Ref<u8[]>, at: i64, length: i64, type: i64): string {
   const year = length >= 4 ? getLe(v, at, 2) : 0;
-  const date = String(year).padStart(4, "0") + "-" + two(length >= 4 ? v[(at + 2) as usize] as i64 : 0) + "-" + two(length >= 4 ? v[(at + 3) as usize] as i64 : 0);
+  const date =
+    String(year).padStart(4, "0") +
+    "-" +
+    two(length >= 4 ? (v[(at + 2) as usize] as i64) : 0) +
+    "-" +
+    two(length >= 4 ? (v[(at + 3) as usize] as i64) : 0);
   if (type === DATE || type === NEWDATE) return date;
-  const time = two(length >= 7 ? v[(at + 4) as usize] as i64 : 0) + ":" + two(length >= 7 ? v[(at + 5) as usize] as i64 : 0) + ":" + two(length >= 7 ? v[(at + 6) as usize] as i64 : 0);
+  const time =
+    two(length >= 7 ? (v[(at + 4) as usize] as i64) : 0) +
+    ":" +
+    two(length >= 7 ? (v[(at + 5) as usize] as i64) : 0) +
+    ":" +
+    two(length >= 7 ? (v[(at + 6) as usize] as i64) : 0);
   return date + " " + time + fraction(length >= 11 ? getLe(v, at + 7, 4) : 0);
 }
 
@@ -554,13 +714,27 @@ function dateText(v: Ref<u8[]>, at: i64, length: i64, type: i64): string {
 function timeText(v: Ref<u8[]>, at: i64, length: i64): string {
   if (length < 8) return "00:00:00";
   const hours = getLe(v, at + 1, 4) * 24 + (v[(at + 5) as usize] as i64);
-  return (v[at as usize] === 1 ? "-" : "") + two(hours) + ":" + two(v[(at + 6) as usize] as i64) + ":" + two(v[(at + 7) as usize] as i64) + fraction(length >= 12 ? getLe(v, at + 8, 4) : 0);
+  return (
+    (v[at as usize] === 1 ? "-" : "") +
+    two(hours) +
+    ":" +
+    two(v[(at + 6) as usize] as i64) +
+    ":" +
+    two(v[(at + 7) as usize] as i64) +
+    fraction(length >= 12 ? getLe(v, at + 8, 4) : 0)
+  );
 }
 
 // A whole number's bytes, little-endian, as JSON: signed unless the column is UNSIGNED.
-function integerJson(v: Ref<u8[]>, at: i64, width: i64, unsigned: boolean): string {
+function integerJson(
+  v: Ref<u8[]>,
+  at: i64,
+  width: i64,
+  unsigned: boolean,
+): string {
   let n: u64 = 0;
-  for (let i: i64 = width - 1; i >= 0; i--) n = (n << 8) | (v[(at + i) as usize] as u64);
+  for (let i: i64 = width - 1; i >= 0; i--)
+    n = (n << 8) | (v[(at + i) as usize] as u64);
   if (unsigned) return String(n);
   const bits = (64 - 8 * width) as u64;
   return String(((n << bits) as i64) >> (bits as i64));
@@ -572,37 +746,77 @@ function integerJson(v: Ref<u8[]>, at: i64, width: i64, unsigned: boolean): stri
 function bytesJson(c: Ref<Column>, bytes: Ref<u8[]>): string {
   if (c.type === JSON_TYPE) return new TextDecoder().decode(bytes);
   if (c.type === BIT) {
-    if (c.length === 1) return bytes.length > 0 && bytes[bytes.length - 1] !== 0 ? "true" : "false";
+    if (c.length === 1)
+      return bytes.length > 0 && bytes[bytes.length - 1] !== 0
+        ? "true"
+        : "false";
     let n: u64 = 0;
     for (const b of bytes) n = (n << 8) | (b as u64);
     return String(n);
   }
-  if (c.charset === BINARY_CHARSET && (c.type === VARCHAR || c.type >= TINY_BLOB)) return JSON.stringify(bytes);
+  if (
+    c.charset === BINARY_CHARSET &&
+    (c.type === VARCHAR || c.type >= TINY_BLOB)
+  )
+    return JSON.stringify(bytes);
   return JSON.stringify(new TextDecoder().decode(bytes));
 }
 
 // A column's binary value at an index as JSON, and where the next one starts. TINYINT(1), which is
 // what MySQL's BOOLEAN is, reads as a boolean.
-function binaryValue(c: Ref<Column>, v: Ref<u8[]>, at: i64): [string, i64] throws IoError {
+function binaryValue(
+  c: Ref<Column>,
+  v: Ref<u8[]>,
+  at: i64,
+): [string, i64] throws IoError {
   const size = v.length as i64;
   const unsigned = (c.flags & UNSIGNED) !== 0;
   const t = c.type;
-  const width: i64 = t === TINY ? 1 : t === SHORT || t === YEAR ? 2 : t === LONG || t === INT24 || t === FLOAT ? 4 : t === LONGLONG || t === DOUBLE ? 8 : 0;
+  const width: i64 =
+    t === TINY
+      ? 1
+      : t === SHORT || t === YEAR
+        ? 2
+        : t === LONG || t === INT24 || t === FLOAT
+          ? 4
+          : t === LONGLONG || t === DOUBLE
+            ? 8
+            : 0;
   if (width > 0) {
     wellFormed(at + width <= size);
-    if (t === TINY && c.length === 1) return [v[at as usize] !== 0 ? "true" : "false", at + 1];
+    if (t === TINY && c.length === 1)
+      return [v[at as usize] !== 0 ? "true" : "false", at + 1];
     if (t === FLOAT || t === DOUBLE) {
       let view = new DataView(new ArrayBuffer(8));
-      for (let i: i64 = 0; i < width; i++) view.setUint8(i, v[(at + i) as usize]);
-      return [JSON.stringify(t === FLOAT ? view.getFloat32(0, true) : view.getFloat64(0, true)), at + width];
+      for (let i: i64 = 0; i < width; i++)
+        view.setUint8(i, v[(at + i) as usize]);
+      return [
+        JSON.stringify(
+          t === FLOAT ? view.getFloat32(0, true) : view.getFloat64(0, true),
+        ),
+        at + width,
+      ];
     }
     return [integerJson(v, at, width, unsigned), at + width];
   }
-  if (t === DATE || t === NEWDATE || t === DATETIME || t === TIMESTAMP || t === TIME) {
+  if (
+    t === DATE ||
+    t === NEWDATE ||
+    t === DATETIME ||
+    t === TIMESTAMP ||
+    t === TIME
+  ) {
     wellFormed(at < size);
     const length = v[at as usize] as i64;
     wellFormed(at + 1 + length <= size);
-    return [JSON.stringify(t === TIME ? timeText(v, at + 1, length) : dateText(v, at + 1, length, t)), at + 1 + length];
+    return [
+      JSON.stringify(
+        t === TIME
+          ? timeText(v, at + 1, length)
+          : dateText(v, at + 1, length, t),
+      ),
+      at + 1 + length,
+    ];
   }
   const [bytes, next] = getLenencBytes(v, at);
   return [bytesJson(c, bytes), next];
@@ -610,7 +824,10 @@ function binaryValue(c: Ref<Column>, v: Ref<u8[]>, at: i64): [string, i64] throw
 
 // A binary row, after its 0x00 header: a NULL bitmap offset by two bits, then each value that isn't
 // null, as the JSON object it is read through.
-function binaryRow(row: Ref<u8[]>, columns: Ref<Column[]>): string throws IoError {
+function binaryRow(
+  row: Ref<u8[]>,
+  columns: Ref<Column[]>,
+): string throws IoError {
   const count = columns.length as i64;
   const bitmap = (count + 9) / 8;
   wellFormed((row.length as i64) >= 1 + bitmap && row[0] === 0x00);
@@ -634,7 +851,10 @@ function binaryRow(row: Ref<u8[]>, columns: Ref<Column[]>): string throws IoErro
 }
 
 // A text row, each value length-encoded or 0xfb for NULL, as the JSON object it is read through.
-function textRow(row: Ref<u8[]>, columns: Ref<Column[]>): string throws IoError {
+function textRow(
+  row: Ref<u8[]>,
+  columns: Ref<Column[]>,
+): string throws IoError {
   let at: i64 = 0;
   let json = "{";
   for (const c of columns) {
@@ -651,7 +871,17 @@ function textRow(row: Ref<u8[]>, columns: Ref<Column[]>): string throws IoError 
     const text = new TextDecoder().decode(bytes);
     const t = c.type;
     if (t === TINY && c.length === 1) json += text === "0" ? "false" : "true";
-    else if (t === TINY || t === SHORT || t === LONG || t === INT24 || t === LONGLONG || t === YEAR || t === FLOAT || t === DOUBLE) json += text;
+    else if (
+      t === TINY ||
+      t === SHORT ||
+      t === LONG ||
+      t === INT24 ||
+      t === LONGLONG ||
+      t === YEAR ||
+      t === FLOAT ||
+      t === DOUBLE
+    )
+      json += text;
     else json += bytesJson(c, bytes);
   }
   return json + "}";
@@ -674,12 +904,21 @@ function rowsAs<T>(rows: Ref<string[]>): T[] throws RowError {
 function rowMessage(message: string, json: Ref<string>): string {
   if (message.startsWith("missing field ")) {
     const end = message.lastIndexOf(" at ");
-    return "the row has no column " + message.slice("missing field ".length as i64, end) + ", which the type reads";
+    return (
+      "the row has no column " +
+      message.slice("missing field ".length as i64, end) +
+      ", which the type reads"
+    );
   }
   const at = message.indexOf(" at $.");
   if (at < 0) return "the row can't be read: " + message;
   const column = message.slice(at + 6);
-  if (json.includes(JSON.stringify(column) + ":null")) return "column '" + column + "' is null, which its field can't hold; type it 'T | null'";
+  if (json.includes(JSON.stringify(column) + ":null"))
+    return (
+      "column '" +
+      column +
+      "' is null, which its field can't hold; type it 'T | null'"
+    );
   return "column '" + column + "': " + message.slice(0, at);
 }
 
@@ -699,20 +938,44 @@ function config(url: string): Config throws TypeError | IoError {
     // The URL itself isn't repeated, as it may hold a password.
     throw new TypeError("the MySQL URL can't be read as a URL: " + e.message);
   }
-  if (u.protocol !== "mysql:") throw new TypeError("a MySQL URL starts with mysql://, not " + u.protocol);
-  const port = u.port.length === 0 ? 3306 : parseInt(u.port) ?? 3306;
+  if (u.protocol !== "mysql:")
+    throw new TypeError("a MySQL URL starts with mysql://, not " + u.protocol);
+  const port = u.port.length === 0 ? 3306 : (parseInt(u.port) ?? 3306);
   const user = decoded(u.username);
   const password = decoded(u.password);
-  const database = decoded(u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname);
+  const database = decoded(
+    u.pathname.startsWith("/") ? u.pathname.slice(1) : u.pathname,
+  );
   const mode = (u.searchParams.get("ssl-mode") ?? "DISABLED").toUpperCase();
-  if (mode !== "DISABLED" && mode !== "REQUIRED" && mode !== "VERIFY_IDENTITY") throw new TypeError("ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not '" + mode + "'");
+  if (mode !== "DISABLED" && mode !== "REQUIRED" && mode !== "VERIFY_IDENTITY")
+    throw new TypeError(
+      "ssl-mode is 'DISABLED', 'REQUIRED' or 'VERIFY_IDENTITY', not '" +
+        mode +
+        "'",
+    );
   const root = u.searchParams.get("ssl-ca");
   const ca = root === null ? "" : new TextDecoder().decode(fileReadSync(root));
   const maxText = u.searchParams.get("max") ?? "10";
   const max = parseInt(maxText) ?? 0;
-  if (max < 1) throw new TypeError("max, the pool's size, is a whole number of at least 1, not '" + maxText + "'");
-  const host = u.hostname.startsWith("[") ? u.hostname.slice(1, (u.hostname.length as i64) - 1) : u.hostname;
-  return { host: host.length === 0 ? "localhost" : host, port: port, user: user, password: password, database: database, tls: mode !== "DISABLED", ca: ca, max: max };
+  if (max < 1)
+    throw new TypeError(
+      "max, the pool's size, is a whole number of at least 1, not '" +
+        maxText +
+        "'",
+    );
+  const host = u.hostname.startsWith("[")
+    ? u.hostname.slice(1, (u.hostname.length as i64) - 1)
+    : u.hostname;
+  return {
+    host: host.length === 0 ? "localhost" : host,
+    port: port,
+    user: user,
+    password: password,
+    database: database,
+    tls: mode !== "DISABLED",
+    ca: ca,
+    max: max,
+  };
 }
 
 type Shared = { gate: Semaphore; idle: Lock<Conn[]>; closed: Atomic<boolean> };
@@ -741,12 +1004,21 @@ export class Pool {
 
   // A pool for the server url names, with one connection opened now, so a wrong address or
   // password fails here.
-  static async connect(url: string): Promise<Pool> throws MysqlError | IoError | AbortError | TypeError {
+  static async connect(
+    url: string,
+  ): Promise<Pool> throws MysqlError | IoError | AbortError | TypeError {
     const c = config(url);
     const conn = await Conn.open(c);
     const idle: Conn[] = [conn];
     const gate = new Semaphore(c.max);
-    return new Pool(c, shared<Shared>({ gate: gate, idle: new Lock<Conn[]>(idle), closed: new Atomic(false) }));
+    return new Pool(
+      c,
+      shared<Shared>({
+        gate: gate,
+        idle: new Lock<Conn[]>(idle),
+        closed: new Atomic(false),
+      }),
+    );
   }
 
   // Ends the pool for every clone: its idle connections are told so and closed now, and one busy
@@ -762,33 +1034,52 @@ export class Pool {
   }
 
   // The rows sql gives, each read by column name into a T.
-  async query<T>(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
+  async query<T>(
+    this: Ref<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
     const outcome = await this.exchange(sql, params, false);
     return rowsAs<T>(outcome.rows);
   }
 
   // The first row sql gives as a T, or null when it gives none.
-  async queryOne<T>(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<T | null> throws MysqlError | RowError | IoError | AbortError {
+  async queryOne<T>(
+    this: Ref<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<T | null> throws MysqlError | RowError | IoError | AbortError {
     let rows = await this.query<T>(sql, params);
     let first = rows.splice(0, 1);
     return first.pop();
   }
 
   // How many rows sql inserted, deleted, or for an UPDATE matched.
-  async execute(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<i64> throws MysqlError | IoError | AbortError {
+  async execute(
+    this: Ref<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<i64> throws MysqlError | IoError | AbortError {
     const outcome = await this.exchange(sql, params, false);
     return outcome.affected;
   }
 
   // What sql changed, with the AUTO_INCREMENT id it inserted.
-  async run(this: Ref<this>, sql: string, params: SqlValue[] = []): Promise<RunResult> throws MysqlError | IoError | AbortError {
+  async run(
+    this: Ref<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<RunResult> throws MysqlError | IoError | AbortError {
     const outcome = await this.exchange(sql, params, false);
     return { affectedRows: outcome.affected, insertId: outcome.insertId };
   }
 
   // Runs every statement in sql in order on one connection, as one query with no parameters,
   // stopping at the first that fails.
-  async exec(this: Ref<this>, sql: string): Promise<void> throws MysqlError | IoError | AbortError {
+  async exec(
+    this: Ref<this>,
+    sql: string,
+  ): Promise<void> throws MysqlError | IoError | AbortError {
     const none: SqlValue[] = [];
     await this.exchange(sql, none, true);
   }
@@ -798,7 +1089,11 @@ export class Pool {
     return "mysql";
   }
 
-  async rowsJson(this: Ref<this>, sql: string, params: DbValue[]): Promise<string[] | DatabaseError | IoError> {
+  async rowsJson(
+    this: Ref<this>,
+    sql: string,
+    params: DbValue[],
+  ): Promise<string[] | DatabaseError | IoError> {
     const values = widened(params);
     try {
       const outcome = await this.exchange(sql, values, false);
@@ -808,7 +1103,11 @@ export class Pool {
     }
   }
 
-  async changes(this: Ref<this>, sql: string, params: DbValue[]): Promise<i64 | DatabaseError | IoError> {
+  async changes(
+    this: Ref<this>,
+    sql: string,
+    params: DbValue[],
+  ): Promise<i64 | DatabaseError | IoError> {
     const values = widened(params);
     try {
       const outcome = await this.exchange(sql, values, false);
@@ -818,7 +1117,10 @@ export class Pool {
     }
   }
 
-  async script(this: Ref<this>, sql: string): Promise<DatabaseError | IoError | null> {
+  async script(
+    this: Ref<this>,
+    sql: string,
+  ): Promise<DatabaseError | IoError | null> {
     try {
       await this.exec(sql);
       return null;
@@ -827,7 +1129,12 @@ export class Pool {
     }
   }
 
-  private async exchange(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws MysqlError | IoError | AbortError {
+  private async exchange(
+    this: Ref<this>,
+    sql: string,
+    params: Ref<SqlValue[]>,
+    simple: boolean,
+  ): Promise<Outcome> throws MysqlError | IoError | AbortError {
     let traced = __traceQuery("mysql", sql.clone());
     try {
       const out = await this.onConnection(sql, params, simple);
@@ -839,7 +1146,12 @@ export class Pool {
     }
   }
 
-  private async onConnection(this: Ref<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws MysqlError | IoError | AbortError {
+  private async onConnection(
+    this: Ref<this>,
+    sql: string,
+    params: Ref<SqlValue[]>,
+    simple: boolean,
+  ): Promise<Outcome> throws MysqlError | IoError | AbortError {
     const state = this.state.clone();
     const _permit = await state.gate.acquire();
     if (state.closed.load()) throw new IoError(CLOSED);
@@ -854,7 +1166,9 @@ export class Pool {
 
   // A transaction on a connection of its own, begun now. It holds one of the pool's max
   // connections until it commits or rolls back.
-  async begin(this: Ref<this>): Promise<Transaction> throws MysqlError | IoError | AbortError {
+  async begin(
+    this: Ref<this>,
+  ): Promise<Transaction> throws MysqlError | IoError | AbortError {
     const state = this.state.clone();
     const permit = await state.gate.acquire();
     if (state.closed.load()) throw new IoError(CLOSED);
@@ -879,7 +1193,9 @@ function widened(params: Ref<DbValue[]>): SqlValue[] {
 
 // A failure as std:db's Database gives it: the server's error as a DatabaseError coded by its
 // SQLSTATE, an abort as an IoError coded ABORT_ERR.
-function asDatabaseError(e: MysqlError | IoError | AbortError): DatabaseError | IoError {
+function asDatabaseError(
+  e: MysqlError | IoError | AbortError,
+): DatabaseError | IoError {
   if (e instanceof MysqlError) return new DatabaseError(e.message, e.sqlState);
   if (e instanceof IoError) return e;
   let aborted = new IoError(e.message);
@@ -888,7 +1204,10 @@ function asDatabaseError(e: MysqlError | IoError | AbortError): DatabaseError | 
 }
 
 // An idle connection of the pool's, or a new one.
-async function taken(state: Ref<shared<Shared>>, config: Ref<Config>): Promise<Conn> throws MysqlError | IoError | AbortError {
+async function taken(
+  state: Ref<shared<Shared>>,
+  config: Ref<Config>,
+): Promise<Conn> throws MysqlError | IoError | AbortError {
   const idle = state.idle.update((cs) => cs.pop());
   if (idle === null) return await Conn.open(config);
   return idle;
@@ -896,7 +1215,10 @@ async function taken(state: Ref<shared<Shared>>, config: Ref<Config>): Promise<C
 
 // A connection whose server answered goes back among the idle ones: a transaction left open is
 // rolled back first, since the pool's next statement may run on another connection.
-async function returned(state: Ref<shared<Shared>>, conn: Conn): Promise<void> throws IoError | AbortError {
+async function returned(
+  state: Ref<shared<Shared>>,
+  conn: Conn,
+): Promise<void> throws IoError | AbortError {
   let c = conn;
   if ((c.status & IN_TRANSACTION) !== 0) await c.simple("ROLLBACK");
   if ((c.status & IN_TRANSACTION) !== 0) return;
@@ -907,7 +1229,12 @@ async function returned(state: Ref<shared<Shared>>, conn: Conn): Promise<void> t
 
 // A savepoint's name, which goes into the SQL as it is, so only an identifier's letters are taken.
 function savepointName(name: string): string throws TypeError {
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new TypeError("a savepoint's name is letters, digits and underscores, not starting with a digit, so '" + name + "' can't be one");
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name))
+    throw new TypeError(
+      "a savepoint's name is letters, digits and underscores, not starting with a digit, so '" +
+        name +
+        "' can't be one",
+    );
   return name;
 }
 
@@ -928,58 +1255,90 @@ export class Transaction {
   }
 
   // The rows sql gives, each read by column name into a T.
-  async query<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
+  async query<T>(
+    this: Mut<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<T[]> throws MysqlError | RowError | IoError | AbortError {
     const outcome = await this.exchange(sql, params, false);
     return rowsAs<T>(outcome.rows);
   }
 
   // The first row sql gives as a T, or null when it gives none.
-  async queryOne<T>(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<T | null> throws MysqlError | RowError | IoError | AbortError {
+  async queryOne<T>(
+    this: Mut<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<T | null> throws MysqlError | RowError | IoError | AbortError {
     let rows = await this.query<T>(sql, params);
     let first = rows.splice(0, 1);
     return first.pop();
   }
 
   // How many rows sql inserted, deleted, or for an UPDATE matched.
-  async execute(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<i64> throws MysqlError | IoError | AbortError {
+  async execute(
+    this: Mut<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<i64> throws MysqlError | IoError | AbortError {
     const outcome = await this.exchange(sql, params, false);
     return outcome.affected;
   }
 
   // What sql changed, with the AUTO_INCREMENT id it inserted.
-  async run(this: Mut<this>, sql: string, params: SqlValue[] = []): Promise<RunResult> throws MysqlError | IoError | AbortError {
+  async run(
+    this: Mut<this>,
+    sql: string,
+    params: SqlValue[] = [],
+  ): Promise<RunResult> throws MysqlError | IoError | AbortError {
     const outcome = await this.exchange(sql, params, false);
     return { affectedRows: outcome.affected, insertId: outcome.insertId };
   }
 
   // Runs every statement in sql in order, stopping at the first that fails.
-  async exec(this: Mut<this>, sql: string): Promise<void> throws MysqlError | IoError | AbortError {
+  async exec(
+    this: Mut<this>,
+    sql: string,
+  ): Promise<void> throws MysqlError | IoError | AbortError {
     const none: SqlValue[] = [];
     await this.exchange(sql, none, true);
   }
 
   // Marks a point rollbackTo can undo the transaction back to, keeping what came before it.
-  async savepoint(this: Mut<this>, name: string): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
+  async savepoint(
+    this: Mut<this>,
+    name: string,
+  ): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
     await this.exec("SAVEPOINT " + savepointName(name));
   }
 
   // Undoes what ran since the savepoint, which stays.
-  async rollbackTo(this: Mut<this>, name: string): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
+  async rollbackTo(
+    this: Mut<this>,
+    name: string,
+  ): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
     await this.exec("ROLLBACK TO SAVEPOINT " + savepointName(name));
   }
 
   // Forgets a savepoint and those after it, keeping what ran since.
-  async release(this: Mut<this>, name: string): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
+  async release(
+    this: Mut<this>,
+    name: string,
+  ): Promise<void> throws MysqlError | IoError | AbortError | TypeError {
     await this.exec("RELEASE SAVEPOINT " + savepointName(name));
   }
 
   // Makes what the transaction did last.
-  async commit(this: Mut<this>): Promise<void> throws MysqlError | IoError | AbortError {
+  async commit(
+    this: Mut<this>,
+  ): Promise<void> throws MysqlError | IoError | AbortError {
     await this.finish("COMMIT");
   }
 
   // Undoes everything the transaction did.
-  async rollback(this: Mut<this>): Promise<void> throws MysqlError | IoError | AbortError {
+  async rollback(
+    this: Mut<this>,
+  ): Promise<void> throws MysqlError | IoError | AbortError {
     await this.finish("ROLLBACK");
   }
 
@@ -991,7 +1350,12 @@ export class Transaction {
     } catch (_e) {}
   }
 
-  private async exchange(this: Mut<this>, sql: string, params: Ref<SqlValue[]>, simple: boolean): Promise<Outcome> throws MysqlError | IoError | AbortError {
+  private async exchange(
+    this: Mut<this>,
+    sql: string,
+    params: Ref<SqlValue[]>,
+    simple: boolean,
+  ): Promise<Outcome> throws MysqlError | IoError | AbortError {
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
     let traced = __traceQuery("mysql", sql.clone());
@@ -1013,7 +1377,10 @@ export class Transaction {
   }
 
   // Ends the transaction with sql, giving the connection back to the pool, then the pool's place.
-  private async finish(this: Mut<this>, sql: string): Promise<void> throws MysqlError | IoError | AbortError {
+  private async finish(
+    this: Mut<this>,
+    sql: string,
+  ): Promise<void> throws MysqlError | IoError | AbortError {
     let conn = this.conn.pop();
     if (conn === null) throw new IoError(ENDED);
     let traced = __traceQuery("mysql", sql.clone());

@@ -1,23 +1,50 @@
 // The std `util` module against node's: the same calls, output compared.
 // The node program is the Fish one with its type annotations taken out.
 import { spawnSync } from "std:child_process";
-import { built, ranFor, reference, removed, same, scratch, text } from "./support.fsh";
+import {
+  built,
+  ranFor,
+  reference,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function untyped(s: string): string {
-  return s.replace(/: (i64|f64|string|boolean)(\[\])?( \| (i64|f64|string|null))*/g, "");
+  return s.replace(
+    /: (i64|f64|string|boolean)(\[\])?( \| (i64|f64|string|null))*/g,
+    "",
+  );
 }
 
-function compare(name: string, imports: string, declarations: string, body: string, argv: string[]): void {
+function compare(
+  name: string,
+  imports: string,
+  declarations: string,
+  body: string,
+  argv: string[],
+): void {
   const tmp = scratch("fish-util-");
-  const out = built(tmp, name, `${imports}\n${declarations}\nfunction main() {${body}\n}\n`);
+  const out = built(
+    tmp,
+    name,
+    `${imports}\n${declarations}\nfunction main() {${body}\n}\n`,
+  );
   let fishArgs: string[] = ["FISH_LEAKS=1", out];
   fishArgs = fishArgs.concat(argv);
   const fish = spawnSync("env", fishArgs);
-  const required = imports.replaceAll(/import (.*) from "(.*)";/g, (_m: string, what: string, from: string) => `const ${what.startsWith("* as ") ? what.slice(5) : what} = require("${from}");`);
+  const required = imports.replaceAll(
+    /import (.*) from "(.*)";/g,
+    (_m: string, what: string, from: string) =>
+      `const ${what.startsWith("* as ") ? what.slice(5) : what} = require("${from}");`,
+  );
   const script = `${required}\n${untyped(declarations)}\n${untyped(body)}`;
   let nodeArgs: string[] = ["-e", script, "--"];
   nodeArgs = nodeArgs.concat(argv);
-  const node = reference(`util-${name}`, `${script}\n${argv.join(" ")}`, () => ranFor("node", [...nodeArgs]));
+  const node = reference(`util-${name}`, `${script}\n${argv.join(" ")}`, () =>
+    ranFor("node", [...nodeArgs]),
+  );
   same(text(fish.stderr), node.stderr, `${name}'s stderr`);
   same(text(fish.stdout), node.stdout, `${name}'s output`);
   removed(tmp);
@@ -54,16 +81,45 @@ function cases(): string {
   for (const s of [format("%o", "multi\\nline string that is long enough to break across lines when inspected"), format("%s", "€%s"), format("€%sé", 1)]) console.log(s);`;
 }
 
-test("format with a format string read at run time gives what node's gives", () => {
-  compare("format", imports(), p(), `\n  const fmt: string = "%s|%d|%i|%f|%o|%O|%c|%%|%x|%";${cases()}`, []);
-}, { timeout: 30_000 });
+test(
+  "format with a format string read at run time gives what node's gives",
+  () => {
+    compare(
+      "format",
+      imports(),
+      p(),
+      `\n  const fmt: string = "%s|%d|%i|%f|%o|%O|%c|%%|%x|%";${cases()}`,
+      [],
+    );
+  },
+  { timeout: 30_000 },
+);
 
-test("format with a literal format gives what node's gives", () => {
-  compare("literal", imports(), p(), cases().replaceAll("format(fmt, ", `format("%s|%d|%i|%f|%o|%O|%c|%%|%x|%", `), []);
-}, { timeout: 30_000 });
+test(
+  "format with a literal format gives what node's gives",
+  () => {
+    compare(
+      "literal",
+      imports(),
+      p(),
+      cases().replaceAll(
+        "format(fmt, ",
+        `format("%s|%d|%i|%f|%o|%O|%c|%%|%x|%", `,
+      ),
+      [],
+    );
+  },
+  { timeout: 30_000 },
+);
 
-test("console.log, console.error and print format their first argument as node's console does", () => {
-  compare("console", "", p(), `
+test(
+  "console.log, console.error and print format their first argument as node's console does",
+  () => {
+    compare(
+      "console",
+      "",
+      p(),
+      `
   const fmt: string = "%s-%d";
   const xs = [1, 2, 3];
   console.log("%s has %d items: %o", "xs", xs.length, xs);
@@ -75,18 +131,32 @@ test("console.log, console.error and print format their first argument as node's
   console.log(1, "%s", 2);
   console.log("%c%s", "color: red", "styled");
   console.error("%s to stderr %i", "written", 4.7);
-  console.log(xs.length);`, []);
-}, { timeout: 30_000 });
+  console.log(xs.length);`,
+      [],
+    );
+  },
+  { timeout: 30_000 },
+);
 
-test("inspect and isDeepStrictEqual give what node's give", () => {
-  compare("inspect", `import { inspect, isDeepStrictEqual } from "node:util";`, p(), `
+test(
+  "inspect and isDeepStrictEqual give what node's give",
+  () => {
+    compare(
+      "inspect",
+      `import { inspect, isDeepStrictEqual } from "node:util";`,
+      p(),
+      `
   for (const s of [inspect("a'b"), inspect(1), inspect(-0.0), inspect(true), inspect(null), inspect([1, "a"]), inspect({ a: { b: { c: { d: 1 } } } }), inspect(new P()), inspect(new Map([["k", [1]]])), inspect(new Set(["x"]))]) console.log(s);
   const u: i64 | string = "u";
   console.log(inspect(u));
   const a: string = "a";
   console.log(isDeepStrictEqual(1, 1), isDeepStrictEqual(a, "b"), isDeepStrictEqual({ a: [1, 2] }, { a: [1, 2] }), isDeepStrictEqual({ a: [1, 2] }, { a: [1, 3] }));
-  console.log(isDeepStrictEqual([[1], [2]], [[1], [2]]), isDeepStrictEqual(u, "u"), isDeepStrictEqual([1, 2], [1, 2, 3]));`, []);
-}, { timeout: 30_000 });
+  console.log(isDeepStrictEqual([[1], [2]], [[1], [2]]), isDeepStrictEqual(u, "u"), isDeepStrictEqual([1, 2], [1, 2, 3]));`,
+      [],
+    );
+  },
+  { timeout: 30_000 },
+);
 
 function options(): string {
   return `{ color: { type: "boolean", short: "c" }, name: { type: "string", short: "n" }, tag: { type: "string", multiple: true, short: "t" }, v: { type: "boolean", multiple: true }, "dry-run": { type: "boolean" }, out: { type: "string", default: "x" } }`;
@@ -94,18 +164,53 @@ function options(): string {
 
 function argsTable(): string[][] {
   return [
-  ["--no-color"], ["--no-name"], ["--no-name", "z"], ["--no-zzz"], ["--no-color=1"], ["--color", "--no-color"], ["--no-v", "--v"],
-  ["-cn", "bob"], ["-nc"], ["-cnbob"], ["-ccc"], ["-xc"], ["-cx"], ["--name"], ["--name", "-x"], ["-n", "-x"], ["--name=-x"], ["-n-x"],
-  ["--color=1"], ["-t", "a", "-t", "b", "--tag=c"], ["--v", "--v"], ["--dry-run"], ["a"], ["--", "-a", "--b"], ["--zzz"], ["-z"], ["-"], ["--="], ["--=x"], ["--=a=b"],
-  ["---x"], ["--name", "--"], ["--out", "y"], [], ["--name", "a", "--name", "b"], ["--na\"me"], ["p", "--color", "q"],
+    ["--no-color"],
+    ["--no-name"],
+    ["--no-name", "z"],
+    ["--no-zzz"],
+    ["--no-color=1"],
+    ["--color", "--no-color"],
+    ["--no-v", "--v"],
+    ["-cn", "bob"],
+    ["-nc"],
+    ["-cnbob"],
+    ["-ccc"],
+    ["-xc"],
+    ["-cx"],
+    ["--name"],
+    ["--name", "-x"],
+    ["-n", "-x"],
+    ["--name=-x"],
+    ["-n-x"],
+    ["--color=1"],
+    ["-t", "a", "-t", "b", "--tag=c"],
+    ["--v", "--v"],
+    ["--dry-run"],
+    ["a"],
+    ["--", "-a", "--b"],
+    ["--zzz"],
+    ["-z"],
+    ["-"],
+    ["--="],
+    ["--=x"],
+    ["--=a=b"],
+    ["---x"],
+    ["--name", "--"],
+    ["--out", "y"],
+    [],
+    ["--name", "a", "--name", "b"],
+    ['--na"me'],
+    ["p", "--color", "q"],
   ];
 }
 
-test("parseArgs gives node's values, positionals and errors", () => {
-  let runs: string[] = [];
-  for (const negative of [false, true]) {
-    for (const positionals of [false, true]) {
-      runs.push(`
+test(
+  "parseArgs gives node's values, positionals and errors",
+  () => {
+    let runs: string[] = [];
+    for (const negative of [false, true]) {
+      for (const positionals of [false, true]) {
+        runs.push(`
 function run_${negative}_${positionals}(args: string[]) {
   try {
     const { values, positionals } = parseArgs({ args, options: ${options()}, allowNegative: ${negative}, allowPositionals: ${positionals} });
@@ -114,21 +219,36 @@ function run_${negative}_${positionals}(args: string[]) {
     console.log(e.code, e.message);
   }
 }`);
+      }
     }
-  }
-  let calls: string[] = [];
-  const table = argsTable();
-  for (const a of table) {
-    for (const r of ["false_false", "false_true", "true_false", "true_true"]) calls.push(`run_${r}(${JSON.stringify(a)});`);
-  }
-  const flag = `function flag(x: boolean | null): string {
+    let calls: string[] = [];
+    const table = argsTable();
+    for (const a of table) {
+      for (const r of ["false_false", "false_true", "true_false", "true_true"])
+        calls.push(`run_${r}(${JSON.stringify(a)});`);
+    }
+    const flag = `function flag(x: boolean | null): string {
   return x === true ? "true" : x === false ? "false" : "-";
 }`;
-  compare("parse", `import { parseArgs } from "node:util";`, `${flag}\n${runs.join("\n")}`, `\n  ${calls.join("\n  ")}`, []);
-}, { timeout: 30_000 });
+    compare(
+      "parse",
+      `import { parseArgs } from "node:util";`,
+      `${flag}\n${runs.join("\n")}`,
+      `\n  ${calls.join("\n  ")}`,
+      [],
+    );
+  },
+  { timeout: 30_000 },
+);
 
-test("parseArgs reads the program's arguments when given none, with defaults and the empty config", () => {
-  compare("argv", `import { parseArgs } from "node:util";`, "", `
+test(
+  "parseArgs reads the program's arguments when given none, with defaults and the empty config",
+  () => {
+    compare(
+      "argv",
+      `import { parseArgs } from "node:util";`,
+      "",
+      `
   try {
     const { values, positionals } = parseArgs({ options: { level: { type: "string", short: "l", default: "info" }, tags: { type: "string", multiple: true, default: ["a"] }, quiet: { type: "boolean", default: false } }, allowPositionals: true });
     console.log(values.level, values.tags.join(","), values.quiet, positionals.join(","));
@@ -137,5 +257,9 @@ test("parseArgs reads the program's arguments when given none, with defaults and
     parseArgs();
   } catch (e) {
     console.log(e.code, e.message);
-  }`, ["-l", "debug", "file.txt", "--quiet"]);
-}, { timeout: 30_000 });
+  }`,
+      ["-l", "debug", "file.txt", "--quiet"],
+    );
+  },
+  { timeout: 30_000 },
+);

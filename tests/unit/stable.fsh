@@ -36,9 +36,14 @@ function changed(change: string): string {
   const b = base();
   switch (change) {
     case "a changed string literal":
-      return b.replace('"base"', '"changed text"').replace('"user "', '"/users/:id"');
+      return b
+        .replace('"base"', '"changed text"')
+        .replace('"user "', '"/users/:id"');
     case "an added route":
-      return b.replace("//EXTRA", 'app.get("/items/:n", async (req) => new Response("item " + req.param("n")));');
+      return b.replace(
+        "//EXTRA",
+        'app.get("/items/:n", async (req) => new Response("item " + req.param("n")));',
+      );
     case "a new class used with a std generic":
       return `class Thing {
   n: i64;
@@ -85,7 +90,8 @@ function compiled(src: string, file: string): Compiled {
     for (const i of compiledOf(checked)) {
       const b = bodyOf(checked.tables.arenas, i);
       if (b.foreign === true) continue;
-      if (b.start >= STD_BASE && !programMade(b.name)) out.std.push(quoted(i.symbol));
+      if (b.start >= STD_BASE && !programMade(b.name))
+        out.std.push(quoted(i.symbol));
       else out.own.push(quoted(i.symbol));
     }
     out.ir = compile(cachedSession(), src, file);
@@ -105,7 +111,8 @@ function definitions(ir: string): Map<string, string> {
     if (line.startsWith("define ")) {
       const end = lines.indexOf("}", i as i64);
       const named = /@("[^"]*"|[\w.$-]+)\(/.exec(line);
-      if (named !== null) found.set(named[1], lines.slice(i as i64, end + 1).join("\n"));
+      if (named !== null)
+        found.set(named[1], lines.slice(i as i64, end + 1).join("\n"));
       i = end as usize;
     } else {
       const global = /^@("[^"]*"|[\w.$-]+) = /.exec(line);
@@ -173,8 +180,13 @@ function unchangedBy(change: string): void {
   assert(found.length === 0, found.join("\n"));
 }
 
-test("std's IR is unchanged by a changed string literal", () => unchangedBy("a changed string literal"));
-test("std's IR is unchanged by an added route", () => unchangedBy("an added route"));
-test("std's IR is unchanged by a new class used with a std generic", () => unchangedBy("a new class used with a std generic"));
-test("std's IR is unchanged by a new Dyn of a user class", () => unchangedBy("a new Dyn of a user class"));
-test("std's IR is unchanged by an added console.log of a new object type", () => unchangedBy("an added console.log of a new object type"));
+test("std's IR is unchanged by a changed string literal", () =>
+  unchangedBy("a changed string literal"));
+test("std's IR is unchanged by an added route", () =>
+  unchangedBy("an added route"));
+test("std's IR is unchanged by a new class used with a std generic", () =>
+  unchangedBy("a new class used with a std generic"));
+test("std's IR is unchanged by a new Dyn of a user class", () =>
+  unchangedBy("a new Dyn of a user class"));
+test("std's IR is unchanged by an added console.log of a new object type", () =>
+  unchangedBy("an added console.log of a new object type"));

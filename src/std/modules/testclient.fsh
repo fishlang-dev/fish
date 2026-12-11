@@ -10,7 +10,10 @@ export class TestClient {
 
   // A path is sent to http://localhost; a full URL or a Request is sent as it is.
   async fetch(input: string | Request, init?: RequestInit): Promise<Response> {
-    const req = input instanceof Request ? input : new Request(TestClient.url(input), init);
+    const req =
+      input instanceof Request
+        ? input
+        : new Request(TestClient.url(input), init);
     const res = await this.run(req);
     return res;
   }
@@ -41,7 +44,11 @@ export class TestClient {
   }
 
   // The helper's method wins over one init gives.
-  private async send(method: string, path: string, init?: RequestInit): Promise<Response> {
+  private async send(
+    method: string,
+    path: string,
+    init?: RequestInit,
+  ): Promise<Response> {
     let req = new Request(TestClient.url(path), init);
     req.method = method;
     const res = await this.run(req);
@@ -77,14 +84,28 @@ export function testClient(router: Router): TestClient {
 // A route `fuzzRoutes` found panicking or answering 500 or above: its method and path as the
 // program's OpenAPI document writes them, the request's path and body, and the status, or 0 with
 // the panic's message.
-export type RouteFailure = { method: string; route: string; path: string; body: string; status: i64; panic: string };
-export type RouteFuzzReport = { routes: i64; requests: i64; failures: RouteFailure[] };
+export type RouteFailure = {
+  method: string;
+  route: string;
+  path: string;
+  body: string;
+  status: i64;
+  panic: string;
+};
+export type RouteFuzzReport = {
+  routes: i64;
+  requests: i64;
+  failures: RouteFailure[];
+};
 export type RouteFuzzOptions = { runs?: i64; seed?: i64 };
 
 // Sends `runs` requests (100 unless given) to each of the program's routes, made from their types
 // as its OpenAPI document gives them, each in a task of its own, as `fishc fuzz routes` does. The
 // same seed sends the same requests; the clock seeds it unless one is given.
-export async function fuzzRoutes(router: Router, options?: RouteFuzzOptions): Promise<RouteFuzzReport> {
+export async function fuzzRoutes(
+  router: Router,
+  options?: RouteFuzzOptions,
+): Promise<RouteFuzzReport> {
   const runs = options?.runs ?? 100;
   const seed = (options?.seed ?? Date.now()) as u64;
   const report = await __fuzzRoutes(router.handler(), runs, seed);

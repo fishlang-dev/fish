@@ -5,7 +5,13 @@
 // status's reason phrase by default; detail what went wrong this time; instance a URI naming this
 // occurrence. extensions are members of the problem's own, written after the standard ones; one
 // naming a standard member is left out, so it can't contradict it.
-export type ProblemInit = { type?: string; title?: string; detail?: string; instance?: string; extensions?: Map<string, Json> };
+export type ProblemInit = {
+  type?: string;
+  title?: string;
+  detail?: string;
+  instance?: string;
+  extensions?: Map<string, Json>;
+};
 
 const STANDARD = ["type", "title", "status", "detail", "instance"];
 
@@ -51,12 +57,15 @@ export class Problem {
     if (detail !== null) m.set("detail", detail.clone());
     const instance = this.instance;
     if (instance !== null) m.set("instance", instance.clone());
-    for (const [name, value] of this.extensions) if (!STANDARD.includes(name)) m.set(name.clone(), value.clone());
+    for (const [name, value] of this.extensions)
+      if (!STANDARD.includes(name)) m.set(name.clone(), value.clone());
     return m;
   }
 
   intoResponse(): Response {
-    let res = new Response(JSON.stringify(this.toJSON()), { status: this.status });
+    let res = new Response(JSON.stringify(this.toJSON()), {
+      status: this.status,
+    });
     res.headers.set("content-type", "application/problem+json");
     return res;
   }

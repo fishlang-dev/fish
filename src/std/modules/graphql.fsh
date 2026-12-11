@@ -77,7 +77,8 @@ export class GqlTypes {
 
   // The type's place in types, -1 for one the schema doesn't have.
   at(this: Ref<this>, name: string): i64 {
-    for (let i: usize = 0; i < this.types.length; i++) if (this.types[i].name === name) return i as i64;
+    for (let i: usize = 0; i < this.types.length; i++)
+      if (this.types[i].name === name) return i as i64;
     return -1;
   }
 
@@ -90,10 +91,12 @@ export class GqlTypes {
   }
 
   field(this: Ref<this>, type: string, name: string): GqlFieldDef | null {
-    if (type === this.root && (name === "__schema" || name === "__type")) return gqlMetaRootField(name);
+    if (type === this.root && (name === "__schema" || name === "__type"))
+      return gqlMetaRootField(name);
     const i = this.at(type);
     if (i < 0) return null;
-    for (const f of this.types[i as usize].fields) if (f.name === name) return f.clone();
+    for (const f of this.types[i as usize].fields)
+      if (f.name === name) return f.clone();
     return null;
   }
 
@@ -107,7 +110,9 @@ export class GqlTypes {
     if (t.kind === "OBJECT") out.push(t.name.clone());
     if (t.kind === "UNION") for (const m of t.values) out.push(m.clone());
     if (t.kind === "INTERFACE") {
-      for (const o of this.types) if (o.kind === "OBJECT" && o.interfaces.includes(name)) out.push(o.name.clone());
+      for (const o of this.types)
+        if (o.kind === "OBJECT" && o.interfaces.includes(name))
+          out.push(o.name.clone());
     }
     return out;
   }
@@ -131,7 +136,13 @@ export class GqlTypes {
 
   // An enum with its values, or a union with its member types, given as names apart by spaces,
   // unless the schema has it.
-  listed(this: Mut<this>, name: string, kind: string, description: string, values: string) {
+  listed(
+    this: Mut<this>,
+    name: string,
+    kind: string,
+    description: string,
+    values: string,
+  ) {
     if (this.has(name)) return;
     this.begin(name, kind, description);
     this.types[this.types.length - 1].values = values.split(" ");
@@ -158,7 +169,13 @@ export class GqlTypes {
   }
 
   // A field of the input object begun last; its default given as JSON text, "" for none.
-  input(this: Mut<this>, name: string, type: string, value: string, optional: boolean) {
+  input(
+    this: Mut<this>,
+    name: string,
+    type: string,
+    value: string,
+    optional: boolean,
+  ) {
     let a = gqlArgDef(name, type, value);
     a.optional = optional;
     this.types[this.types.length - 1].inputs.push(a);
@@ -171,7 +188,11 @@ export interface GqlObject {
   __gqlTypes(this: Ref<this>, reg: Mut<GqlTypes>): string;
   __gqlTypename(this: Ref<this>): string;
   __gqlResolve(this: Ref<this>, f: Ref<GqlField>): Promise<GqlOut>;
-  __gqlSubscribe(this: Ref<this>, f: Ref<GqlField>, events: Mut<GqlEvents>): Promise<void>;
+  __gqlSubscribe(
+    this: Ref<this>,
+    f: Ref<GqlField>,
+    events: Mut<GqlEvents>,
+  ): Promise<void>;
 }
 
 // What @objectType and @inputType give a class: its type, and every type it reaches, registered
@@ -275,7 +296,19 @@ class GqlShape {
 }
 
 function gqlScalarOf(name: string): string {
-  if (name === "i8" || name === "i16" || name === "i32" || name === "i64" || name === "u8" || name === "u16" || name === "u32" || name === "u64" || name === "isize" || name === "usize") return "Int";
+  if (
+    name === "i8" ||
+    name === "i16" ||
+    name === "i32" ||
+    name === "i64" ||
+    name === "u8" ||
+    name === "u16" ||
+    name === "u32" ||
+    name === "u64" ||
+    name === "isize" ||
+    name === "usize"
+  )
+    return "Int";
   if (name === "number" || name === "f64" || name === "f32") return "Float";
   if (name === "string") return "String";
   if (name === "boolean") return "Boolean";
@@ -289,7 +322,8 @@ function gqlIsNullType(t: Ref<AstType>): boolean {
   return false;
 }
 
-const GQL_TYPES_HINT = ": fields are sized integers, number, string, boolean, ID, enums of string literals, @objectType classes, unions of them, Dyns of @interfaceType interfaces, arrays of these, or one of these or null";
+const GQL_TYPES_HINT =
+  ": fields are sized integers, number, string, boolean, ID, enums of string literals, @objectType classes, unions of them, Dyns of @interfaceType interfaces, arrays of these, or one of these or null";
 
 function gqlDecorated(ds: Ref<AstExpr[]>, name: string): boolean {
   for (const d of ds) if (d.kind === "ident" && d.name === name) return true;
@@ -306,14 +340,29 @@ function gqlHasMember(ms: Ref<AstClassMember[]>, name: string): boolean {
 // interface, or "".
 function gqlMarked(d: Ref<AstStmt>): string {
   if (d.kind === "class") {
-    if (gqlDecorated(d.decorators, "objectType") || gqlHasMember(d.members, "__gqlResolve")) return "OBJECT";
-    if (gqlDecorated(d.decorators, "inputType") || gqlHasMember(d.members, "__gqlRegister")) return "INPUT_OBJECT";
+    if (
+      gqlDecorated(d.decorators, "objectType") ||
+      gqlHasMember(d.members, "__gqlResolve")
+    )
+      return "OBJECT";
+    if (
+      gqlDecorated(d.decorators, "inputType") ||
+      gqlHasMember(d.members, "__gqlRegister")
+    )
+      return "INPUT_OBJECT";
     return "";
   }
   if (d.kind === "interface") {
     const ds = d.decorators.clone();
-    if (ds !== undefined && gqlDecorated(ds, "interfaceType")) return "INTERFACE";
-    for (const m of d.members) if (m.kind === "method" && typeof m.name === "string" && m.name === "__gqlObject") return "INTERFACE";
+    if (ds !== undefined && gqlDecorated(ds, "interfaceType"))
+      return "INTERFACE";
+    for (const m of d.members)
+      if (
+        m.kind === "method" &&
+        typeof m.name === "string" &&
+        m.name === "__gqlObject"
+      )
+        return "INTERFACE";
   }
   return "";
 }
@@ -327,10 +376,12 @@ function gqlDeclDoc(d: Ref<AstStmt>): string {
 
 // A GraphQL name, which an enum value is written as.
 function gqlIsName(s: string): boolean {
-  if (s.length === 0 || s === "true" || s === "false" || s === "null") return false;
+  if (s.length === 0 || s === "true" || s === "false" || s === "null")
+    return false;
   let first = true;
   for (const c of s) {
-    const letter = (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
+    const letter =
+      (c >= "a" && c <= "z") || (c >= "A" && c <= "Z") || c === "_";
     if (!letter && (first || c < "0" || c > "9")) return false;
     first = false;
   }
@@ -346,7 +397,14 @@ function gqlEnumValues(t: Ref<AstType>, name: string): string[] {
   for (const u of parts) {
     if (u.kind !== "literal" || u.value.kind !== "string") return [];
     const v = gqlText(u.value.value);
-    assert(gqlIsName(v), "'" + name + "' is an enum whose value \"" + v + "\" GraphQL can't name: an enum value is a letter or '_', then letters, digits or '_', and not true, false or null");
+    assert(
+      gqlIsName(v),
+      "'" +
+        name +
+        "' is an enum whose value \"" +
+        v +
+        "\" GraphQL can't name: an enum value is a letter or '_', then letters, digits or '_', and not true, false or null",
+    );
     out.push(v);
   }
   return out;
@@ -361,16 +419,35 @@ function gqlUnionMembers(t: Ref<AstType>, name: string): string[] {
     if (u.kind !== "ref" || u.args.length > 0) return [];
     const member = gqlText(u.name);
     const d = declarationOf(member);
-    assert(d !== null, "'" + member + "', a member of the union '" + name + "', isn't declared or imported in this file; import it here for GraphQL to reach it");
+    assert(
+      d !== null,
+      "'" +
+        member +
+        "', a member of the union '" +
+        name +
+        "', isn't declared or imported in this file; import it here for GraphQL to reach it",
+    );
     if (d === null) return [];
-    assert(gqlMarked(d) === "OBJECT", "'" + member + "', a member of the union '" + name + "', isn't an @objectType class, which a GraphQL union's members are");
+    assert(
+      gqlMarked(d) === "OBJECT",
+      "'" +
+        member +
+        "', a member of the union '" +
+        name +
+        "', isn't an @objectType class, which a GraphQL union's members are",
+    );
     out.push(member);
   }
   return out;
 }
 
 // The GraphQL type of a member's Fish type; input says it is an argument's or an input field's.
-function gqlShapeOf(t: Ref<AstType>, nullable: boolean, where: string, input: boolean): GqlShape {
+function gqlShapeOf(
+  t: Ref<AstType>,
+  nullable: boolean,
+  where: string,
+  input: boolean,
+): GqlShape {
   const bang = nullable ? "" : "!";
   if (t.kind === "union") {
     let inner: AstType | null = null;
@@ -383,18 +460,36 @@ function gqlShapeOf(t: Ref<AstType>, nullable: boolean, where: string, input: bo
         inner = u.clone();
       }
     }
-    assert(others === 1 && nulls > 0 && inner !== null, "'" + where + "' has a type GraphQL can't carry yet" + GQL_TYPES_HINT + "; name a union of classes with a type alias");
+    assert(
+      others === 1 && nulls > 0 && inner !== null,
+      "'" +
+        where +
+        "' has a type GraphQL can't carry yet" +
+        GQL_TYPES_HINT +
+        "; name a union of classes with a type alias",
+    );
     if (inner !== null) return gqlShapeOf(inner, true, where, input);
   }
   let element: AstType | null = null;
   if (t.kind === "array") element = t.element.clone();
-  if (t.kind === "ref" && t.name === "Array" && t.args.length === 1) element = t.args[0].clone();
+  if (t.kind === "ref" && t.name === "Array" && t.args.length === 1)
+    element = t.args[0].clone();
   if (element !== null) {
     let s = gqlShapeOf(element, false, where, input);
     s.type = "[" + s.type + "]" + bang;
     if (s.shape === "leaf") return s;
-    assert(s.shape === "one", "'" + where + "' is a list of lists or of nullable objects, which GraphQL fields here can't give yet");
-    assert(!nullable || s.kind !== "INTERFACE", "'" + where + "' is a nullable list of an interface's values, which GraphQL fields here can't give yet");
+    assert(
+      s.shape === "one",
+      "'" +
+        where +
+        "' is a list of lists or of nullable objects, which GraphQL fields here can't give yet",
+    );
+    assert(
+      !nullable || s.kind !== "INTERFACE",
+      "'" +
+        where +
+        "' is a nullable list of an interface's values, which GraphQL fields here can't give yet",
+    );
     s.shape = nullable ? "manyMaybe" : "many";
     return s;
   }
@@ -403,8 +498,18 @@ function gqlShapeOf(t: Ref<AstType>, nullable: boolean, where: string, input: bo
     const held = t.args[0].clone();
     const name = held.kind === "ref" ? gqlText(held.name) : "";
     const d = name.length > 0 ? declarationOf(name) : null;
-    assert(d !== null && gqlMarked(d) === "INTERFACE", "'" + where + "' holds a Dyn of something other than an @interfaceType interface, which GraphQL can't carry");
-    assert(!input, "'" + where + "' is an interface, which a GraphQL argument can't be: arguments are scalars, enums, @inputType classes, lists of these, or one of these or null");
+    assert(
+      d !== null && gqlMarked(d) === "INTERFACE",
+      "'" +
+        where +
+        "' holds a Dyn of something other than an @interfaceType interface, which GraphQL can't carry",
+    );
+    assert(
+      !input,
+      "'" +
+        where +
+        "' is an interface, which a GraphQL argument can't be: arguments are scalars, enums, @inputType classes, lists of these, or one of these or null",
+    );
     if (d !== null) s.description = gqlDeclDoc(d);
     s.type = name + bang;
     s.shape = nullable ? "maybe" : "one";
@@ -412,7 +517,10 @@ function gqlShapeOf(t: Ref<AstType>, nullable: boolean, where: string, input: bo
     s.kind = "INTERFACE";
     return s;
   }
-  assert(t.kind === "ref" && t.args.length === 0, "'" + where + "' has a type GraphQL can't carry yet" + GQL_TYPES_HINT);
+  assert(
+    t.kind === "ref" && t.args.length === 0,
+    "'" + where + "' has a type GraphQL can't carry yet" + GQL_TYPES_HINT,
+  );
   if (t.kind !== "ref") return s;
   const scalar = gqlScalarOf(t.name);
   if (scalar.length > 0) {
@@ -423,7 +531,14 @@ function gqlShapeOf(t: Ref<AstType>, nullable: boolean, where: string, input: bo
   s.type = name + bang;
   s.object = name;
   const d = declarationOf(name);
-  assert(d !== null, "'" + where + "' names '" + name + "', which this file neither declares nor imports");
+  assert(
+    d !== null,
+    "'" +
+      where +
+      "' names '" +
+      name +
+      "', which this file neither declares nor imports",
+  );
   if (d === null) return s;
   s.description = gqlDeclDoc(d);
   if (d.kind === "typeAlias") {
@@ -434,34 +549,80 @@ function gqlShapeOf(t: Ref<AstType>, nullable: boolean, where: string, input: bo
       return s;
     }
     const members = gqlUnionMembers(d.type, name);
-    assert(members.length > 0, "'" + where + "' names '" + name + "', a type alias GraphQL can't carry: an enum is a union of string literals, and a union one of @objectType classes");
-    assert(!input, "'" + where + "' is the union '" + name + "', which a GraphQL argument can't be: arguments are scalars, enums, @inputType classes, lists of these, or one of these or null");
+    assert(
+      members.length > 0,
+      "'" +
+        where +
+        "' names '" +
+        name +
+        "', a type alias GraphQL can't carry: an enum is a union of string literals, and a union one of @objectType classes",
+    );
+    assert(
+      !input,
+      "'" +
+        where +
+        "' is the union '" +
+        name +
+        "', which a GraphQL argument can't be: arguments are scalars, enums, @inputType classes, lists of these, or one of these or null",
+    );
     s.kind = "UNION";
     s.values = members;
     s.shape = nullable ? "maybe" : "one";
     return s;
   }
   const marked = gqlMarked(d);
-  assert(marked !== "INTERFACE", "'" + where + "' holds the interface '" + name + "' itself; a value of an @interfaceType interface is held as a 'Dyn<" + name + ">'");
-  assert(marked === "OBJECT" || marked === "INPUT_OBJECT", "'" + where + "' names '" + name + "', which isn't an @objectType or @inputType class, an enum of string literals or a union of @objectType classes");
+  assert(
+    marked !== "INTERFACE",
+    "'" +
+      where +
+      "' holds the interface '" +
+      name +
+      "' itself; a value of an @interfaceType interface is held as a 'Dyn<" +
+      name +
+      ">'",
+  );
+  assert(
+    marked === "OBJECT" || marked === "INPUT_OBJECT",
+    "'" +
+      where +
+      "' names '" +
+      name +
+      "', which isn't an @objectType or @inputType class, an enum of string literals or a union of @objectType classes",
+  );
   s.kind = marked;
   if (input) {
-    assert(marked === "INPUT_OBJECT", "'" + where + "' is the object type '" + name + "', which a GraphQL argument can't be: arguments are scalars, enums, @inputType classes, lists of these, or one of these or null");
+    assert(
+      marked === "INPUT_OBJECT",
+      "'" +
+        where +
+        "' is the object type '" +
+        name +
+        "', which a GraphQL argument can't be: arguments are scalars, enums, @inputType classes, lists of these, or one of these or null",
+    );
     return s;
   }
-  assert(marked === "OBJECT", "'" + where + "' gives the @inputType class '" + name + "', which GraphQL takes only as an argument");
+  assert(
+    marked === "OBJECT",
+    "'" +
+      where +
+      "' gives the @inputType class '" +
+      name +
+      "', which GraphQL takes only as an argument",
+  );
   s.shape = nullable ? "maybe" : "one";
   return s;
 }
 
 function gqlUnwrapPromise(t: Ref<AstType>): AstType {
-  if (t.kind === "ref" && t.name === "Promise" && t.args.length === 1) return t.args[0].clone();
+  if (t.kind === "ref" && t.name === "Promise" && t.args.length === 1)
+    return t.args[0].clone();
   return t.clone();
 }
 
 // The events' type of a method giving an AsyncGenerator, a subscription field; null for any other.
 function gqlEventsOf(t: Ref<AstType>): AstType | null {
-  if (t.kind === "ref" && t.name === "AsyncGenerator" && t.args.length >= 1) return t.args[0].clone();
+  if (t.kind === "ref" && t.name === "AsyncGenerator" && t.args.length >= 1)
+    return t.args[0].clone();
   return null;
 }
 
@@ -474,10 +635,16 @@ function gqlDefaultText(e: Ref<AstExpr>, where: string): string {
   if (e.kind === "null") return "null";
   if (e.kind === "unary" && e.op === "-") {
     const inner = e.operand.clone();
-    if (inner.kind === "int" || inner.kind === "float") return "-" + gqlDefaultText(inner, where);
+    if (inner.kind === "int" || inner.kind === "float")
+      return "-" + gqlDefaultText(inner, where);
   }
   if (e.kind === "array" && e.elements.length === 0) return "[]";
-  assert(false, "'" + where + "' has a default GraphQL can't show: a default is a literal number, string, boolean, null or []");
+  assert(
+    false,
+    "'" +
+      where +
+      "' has a default GraphQL can't show: a default is a literal number, string, boolean, null or []",
+  );
   return "";
 }
 
@@ -506,15 +673,15 @@ function gqlText(s: string): string {
 
 // A string as JSON writes it, as comptime code can't call JSON.stringify.
 function gqlQuote(s: string): string {
-  let out = "\"";
+  let out = '"';
   for (const c of s) {
-    if (c === "\"" || c === "\\") out += "\\" + c;
+    if (c === '"' || c === "\\") out += "\\" + c;
     else if (c === "\n") out += "\\n";
     else if (c === "\r") out += "\\r";
     else if (c === "\t") out += "\\t";
     else out += c;
   }
-  return out + "\"";
+  return out + '"';
 }
 
 function gqlString(s: string): AstExpr {
@@ -543,7 +710,11 @@ function gqlDoc(doc: Ref<string | undefined>): string {
 
 // The statement handing a value to the executor, as its shape takes it. A field is read through
 // this, so a value in it is cloned or borrowed; a method's result is its own.
-function gqlGive(shape: Ref<GqlShape>, value: AstExpr, borrowed: boolean): AstStmt {
+function gqlGive(
+  shape: Ref<GqlShape>,
+  value: AstExpr,
+  borrowed: boolean,
+): AstStmt {
   if (shape.shape === "leaf") return quote`return gqlLeaf(${value});`;
   if (shape.kind === "INTERFACE") return gqlGiveDyn(shape, value, borrowed);
   const v = borrowed ? quote`${value}.clone()` : value;
@@ -562,17 +733,24 @@ function gqlGiveUnion(shape: Ref<GqlShape>, value: AstExpr): AstStmt {
   let body: AstStmt[] = [];
   if (!list) {
     body.push(quote`const ${u.clone()} = ${value};`);
-    for (const m of shape.values) body.push(quote`if (${u.clone()} instanceof ${ident(m)}) return gqlOne(${u.clone()});`);
+    for (const m of shape.values)
+      body.push(
+        quote`if (${u.clone()} instanceof ${ident(m)}) return gqlOne(${u.clone()});`,
+      );
     body.push(quote`return new GqlOut();`);
     return gqlBlock(body);
   }
   const l = ident("gqlL");
   body.push(quote`const ${l.clone()} = ${value};`);
-  if (shape.shape === "manyMaybe") body.push(quote`if (${l.clone()} === null) return new GqlOut();`);
+  if (shape.shape === "manyMaybe")
+    body.push(quote`if (${l.clone()} === null) return new GqlOut();`);
   body.push(quote`let ${o.clone()} = new GqlOut();`);
   body.push(quote`${o.clone()}.list = true;`);
   let each: AstStmt[] = [];
-  for (const m of shape.values) each.push(quote`if (${u.clone()} instanceof ${ident(m)}) gqlPush(${o.clone()}, ${u.clone()}.clone());`);
+  for (const m of shape.values)
+    each.push(
+      quote`if (${u.clone()} instanceof ${ident(m)}) gqlPush(${o.clone()}, ${u.clone()}.clone());`,
+    );
   const loop = quote`for (const ${u.clone()} of ${l.clone()}) {}`;
   if (loop.kind === "forOf") {
     let made = loop.clone();
@@ -584,18 +762,30 @@ function gqlGiveUnion(shape: Ref<GqlShape>, value: AstExpr): AstStmt {
 }
 
 // An interface's value, held as a Dyn, given as the object it is through __gqlObject.
-function gqlGiveDyn(shape: Ref<GqlShape>, value: AstExpr, borrowed: boolean): AstStmt {
+function gqlGiveDyn(
+  shape: Ref<GqlShape>,
+  value: AstExpr,
+  borrowed: boolean,
+): AstStmt {
   if (shape.shape === "one") return quote`return ${value}.__gqlObject();`;
   const u = ident("gqlU");
   const o = ident("gqlO");
   if (shape.shape === "maybe") {
     const v = borrowed ? quote`${value}.clone()` : value;
-    let body: AstStmt[] = [quote`const ${u.clone()} = ${v};`, quote`if (${u.clone()} === null) return new GqlOut();`];
+    let body: AstStmt[] = [
+      quote`const ${u.clone()} = ${v};`,
+      quote`if (${u.clone()} === null) return new GqlOut();`,
+    ];
     body.push(quote`return ${u.clone()}.__gqlObject();`);
     return gqlBlock(body);
   }
-  let body: AstStmt[] = [quote`let ${o.clone()} = new GqlOut();`, quote`${o.clone()}.list = true;`];
-  body.push(quote`for (const ${u.clone()} of ${value}) gqlAppend(${o.clone()}, ${u.clone()}.__gqlObject());`);
+  let body: AstStmt[] = [
+    quote`let ${o.clone()} = new GqlOut();`,
+    quote`${o.clone()}.list = true;`,
+  ];
+  body.push(
+    quote`for (const ${u.clone()} of ${value}) gqlAppend(${o.clone()}, ${u.clone()}.__gqlObject());`,
+  );
   body.push(quote`return ${o.clone()};`);
   return gqlBlock(body);
 }
@@ -603,64 +793,125 @@ function gqlGiveDyn(shape: Ref<GqlShape>, value: AstExpr, borrowed: boolean): As
 // The statements registering the type a shape names, unless it is the class registering itself
 // or one already registered from here. An object or input class registers itself; an enum, a
 // union and an interface are registered where they are used, as they hold no code.
-function gqlRegistration(shape: Ref<GqlShape>, self: string, seen: Mut<string[]>): AstStmt[] {
+function gqlRegistration(
+  shape: Ref<GqlShape>,
+  self: string,
+  seen: Mut<string[]>,
+): AstStmt[] {
   let out: AstStmt[] = [];
-  if (shape.object.length === 0 || shape.object === self || gqlSeen(seen, shape.object)) return out;
+  if (
+    shape.object.length === 0 ||
+    shape.object === self ||
+    gqlSeen(seen, shape.object)
+  )
+    return out;
   seen.push(gqlText(shape.object));
   const reg = ident("gqlReg");
   const name = gqlString(shape.object);
   const desc = gqlString(shape.description);
-  if (shape.kind === "OBJECT" || shape.kind === "INPUT_OBJECT") out.push(quote`${ident(shape.object)}.__gqlRegister(${reg.clone()});`);
-  else if (shape.kind === "ENUM") out.push(quote`${reg.clone()}.listed(${name}, "ENUM", ${desc}, ${gqlString(gqlJoined(shape.values))});`);
+  if (shape.kind === "OBJECT" || shape.kind === "INPUT_OBJECT")
+    out.push(quote`${ident(shape.object)}.__gqlRegister(${reg.clone()});`);
+  else if (shape.kind === "ENUM")
+    out.push(
+      quote`${reg.clone()}.listed(${name}, "ENUM", ${desc}, ${gqlString(gqlJoined(shape.values))});`,
+    );
   else if (shape.kind === "UNION") {
-    out.push(quote`${reg.clone()}.listed(${name}, "UNION", ${desc}, ${gqlString(gqlJoined(shape.values))});`);
+    out.push(
+      quote`${reg.clone()}.listed(${name}, "UNION", ${desc}, ${gqlString(gqlJoined(shape.values))});`,
+    );
     for (const m of shape.values) {
       if (m === self || gqlSeen(seen, m)) continue;
       seen.push(gqlText(m));
       out.push(quote`${ident(m)}.__gqlRegister(${reg.clone()});`);
     }
   } else if (shape.kind === "INTERFACE") {
-    for (const s of gqlInterfaceRegistration(shape.object, seen)) out.push(s.clone());
+    for (const s of gqlInterfaceRegistration(shape.object, seen))
+      out.push(s.clone());
   }
   return out;
 }
 
 // A method's parameters registered as the arguments of the field added last, and the JSON.parse
 // of each from the field a request asks for; field reads the request's field.
-function gqlParams(params: Ref<AstParam[]>, where: string, defaults: boolean, registers: Mut<AstStmt[]>, nested: Mut<AstStmt[]>, args: Mut<AstExpr[]>, self: string, seen: Mut<string[]>) {
+function gqlParams(
+  params: Ref<AstParam[]>,
+  where: string,
+  defaults: boolean,
+  registers: Mut<AstStmt[]>,
+  nested: Mut<AstStmt[]>,
+  args: Mut<AstExpr[]>,
+  self: string,
+  seen: Mut<string[]>,
+) {
   const reg = ident("gqlReg");
   const f = ident("gqlF");
   for (const p of params) {
-    assert(p.pattern.kind === "ident" && !p.rest, "'" + where + "' takes a parameter GraphQL can't name: arguments are plain named parameters");
+    assert(
+      p.pattern.kind === "ident" && !p.rest,
+      "'" +
+        where +
+        "' takes a parameter GraphQL can't name: arguments are plain named parameters",
+    );
     if (p.pattern.kind !== "ident") continue;
     const pname = gqlText(p.pattern.name);
     const pt = p.type.clone();
-    assert(pt !== null, "'" + where + "' needs a written type on '" + pname + "' for GraphQL to give it");
+    assert(
+      pt !== null,
+      "'" +
+        where +
+        "' needs a written type on '" +
+        pname +
+        "' for GraphQL to give it",
+    );
     if (pt === null) continue;
     const pshape = gqlShapeOf(pt, p.optional, where + "(" + pname + ")", true);
     const d = p.default.clone();
-    const text = d === null || !defaults ? "" : gqlDefaultText(d, where + "(" + pname + ")");
-    registers.push(quote`${reg.clone()}.arg(${gqlString(pname)}, ${gqlString(pshape.type)}, ${gqlString(text)});`);
+    const text =
+      d === null || !defaults
+        ? ""
+        : gqlDefaultText(d, where + "(" + pname + ")");
+    registers.push(
+      quote`${reg.clone()}.arg(${gqlString(pname)}, ${gqlString(pshape.type)}, ${gqlString(text)});`,
+    );
     for (const s of gqlRegistration(pshape, self, seen)) nested.push(s.clone());
-    const written: AstType = p.optional ? { kind: "union", types: [pt.clone(), { kind: "ref", name: "null", args: [], start: 0, end: 0 }], start: 0, end: 0 } : pt.clone();
-    args.push(quote`JSON.parse<${written}>(JSON.stringify(${f.clone()}.arg(${gqlString(pname)})))`);
+    const written: AstType = p.optional
+      ? {
+          kind: "union",
+          types: [
+            pt.clone(),
+            { kind: "ref", name: "null", args: [], start: 0, end: 0 },
+          ],
+          start: 0,
+          end: 0,
+        }
+      : pt.clone();
+    args.push(
+      quote`JSON.parse<${written}>(JSON.stringify(${f.clone()}.arg(${gqlString(pname)})))`,
+    );
   }
 }
 
 // The statements registering an @interfaceType interface: its fields, as an object type's are,
 // then the types they reach. Written where the interface is used, as an interface holds no code.
-function gqlInterfaceRegistration(name: string, seen: Mut<string[]>): AstStmt[] {
+function gqlInterfaceRegistration(
+  name: string,
+  seen: Mut<string[]>,
+): AstStmt[] {
   let out: AstStmt[] = [];
   const d = declarationOf(name);
   if (d === null || d.kind !== "interface") return out;
   const reg = ident("gqlReg");
-  let body: AstStmt[] = [quote`${reg.clone()}.begin(${gqlString(name)}, "INTERFACE", ${gqlString(gqlDoc(d.doc))});`];
+  let body: AstStmt[] = [
+    quote`${reg.clone()}.begin(${gqlString(name)}, "INTERFACE", ${gqlString(gqlDoc(d.doc))});`,
+  ];
   let nested: AstStmt[] = [];
   for (const m of d.members) {
     if (m.kind !== "property" && m.kind !== "method") continue;
     let field = "";
-    if (m.kind === "property" && typeof m.name === "string") field = gqlText(m.name);
-    if (m.kind === "method" && typeof m.name === "string") field = gqlText(m.name);
+    if (m.kind === "property" && typeof m.name === "string")
+      field = gqlText(m.name);
+    if (m.kind === "method" && typeof m.name === "string")
+      field = gqlText(m.name);
     if (field.length === 0 || field.startsWith("__")) continue;
     const where = name + "." + field;
     let written: AstType | null = null;
@@ -676,10 +927,17 @@ function gqlInterfaceRegistration(name: string, seen: Mut<string[]>): AstStmt[] 
       if (r !== null) written = gqlUnwrapPromise(r);
       doc = gqlDoc(m.doc);
     }
-    assert(written !== null, "'" + where + "' needs a written type for '@interfaceType' to give it a GraphQL type");
+    assert(
+      written !== null,
+      "'" +
+        where +
+        "' needs a written type for '@interfaceType' to give it a GraphQL type",
+    );
     if (written === null) continue;
     const shape = gqlShapeOf(written, nullable, where, false);
-    body.push(quote`${reg.clone()}.add(${gqlString(field)}, ${gqlString(shape.type)}, ${gqlString(doc)});`);
+    body.push(
+      quote`${reg.clone()}.add(${gqlString(field)}, ${gqlString(shape.type)}, ${gqlString(doc)});`,
+    );
     if (m.kind === "method") {
       let unused: AstExpr[] = [];
       gqlParams(m.params, where, false, body, nested, unused, name, seen);
@@ -687,7 +945,14 @@ function gqlInterfaceRegistration(name: string, seen: Mut<string[]>): AstStmt[] 
     for (const s of gqlRegistration(shape, name, seen)) nested.push(s.clone());
   }
   for (const s of nested) body.push(s.clone());
-  out.push({ kind: "if", cond: quote`!${reg.clone()}.has(${gqlString(name)})`, then: body, else: null, start: 0, end: 0 });
+  out.push({
+    kind: "if",
+    cond: quote`!${reg.clone()}.has(${gqlString(name)})`,
+    then: body,
+    else: null,
+    start: 0,
+    end: 0,
+  });
   return out;
 }
 
@@ -704,7 +969,10 @@ function gqlInterfacesOf(c: Ref<AstStmt>): string[] {
 }
 
 // The members a macro adds to a class, from a quoted class holding them, each method's body given.
-function gqlAdded(made: Ref<AstStmt>, bodies: Ref<Map<string, AstStmt[]>>): AstClassMember[] {
+function gqlAdded(
+  made: Ref<AstStmt>,
+  bodies: Ref<Map<string, AstStmt[]>>,
+): AstClassMember[] {
   let out: AstClassMember[] = [];
   if (made.kind !== "class") return out;
   for (const member of made.members) {
@@ -724,7 +992,10 @@ function gqlAdded(made: Ref<AstStmt>, bodies: Ref<Map<string, AstStmt[]>>): AstC
 // method giving an AsyncGenerator is a subscription field, each value it yields an event.
 export macro function objectType(input: AstStmt): AstStmt {
   let c = input;
-  assert(c.kind === "class", "'@objectType' applies to a class, whose fields and methods are the type's");
+  assert(
+    c.kind === "class",
+    "'@objectType' applies to a class, whose fields and methods are the type's",
+  );
   if (c.kind !== "class") return c;
   const className = c.name;
   assert(className !== null, "'@objectType' needs a named class");
@@ -744,14 +1015,20 @@ export macro function objectType(input: AstStmt): AstStmt {
     let shape = new GqlShape();
     shape.object = gqlText(i);
     shape.kind = "INTERFACE";
-    for (const s of gqlRegistration(shape, className, seen)) nested.push(s.clone());
+    for (const s of gqlRegistration(shape, className, seen))
+      nested.push(s.clone());
   }
   for (const m of c.members) {
     if (m.kind !== "field" && m.kind !== "method" && m.kind !== "get") continue;
     const name = gqlMemberName(m);
     if (name.length === 0) continue;
     if (name.startsWith("#") || name.startsWith("__")) continue;
-    if (gqlModifier(m.modifiers, "static") || gqlModifier(m.modifiers, "private") || gqlModifier(m.modifiers, "protected")) continue;
+    if (
+      gqlModifier(m.modifiers, "static") ||
+      gqlModifier(m.modifiers, "private") ||
+      gqlModifier(m.modifiers, "protected")
+    )
+      continue;
     const where = className + "." + name;
     let written: AstType | null = null;
     let nullable = false;
@@ -767,12 +1044,20 @@ export macro function objectType(input: AstStmt): AstStmt {
         written = each !== null ? each : gqlUnwrapPromise(r);
       }
     }
-    assert(written !== null, "'" + where + "' needs a written type for '@objectType' to give it a GraphQL type");
+    assert(
+      written !== null,
+      "'" +
+        where +
+        "' needs a written type for '@objectType' to give it a GraphQL type",
+    );
     if (written === null) continue;
     const shape = gqlShapeOf(written, nullable, where, false);
     const desc = gqlString(gqlDoc(m.doc));
-    registers.push(quote`${reg.clone()}.add(${gqlString(name)}, ${gqlString(shape.type)}, ${desc});`);
-    for (const s of gqlRegistration(shape, className, seen)) nested.push(s.clone());
+    registers.push(
+      quote`${reg.clone()}.add(${gqlString(name)}, ${gqlString(shape.type)}, ${desc});`,
+    );
+    for (const s of gqlRegistration(shape, className, seen))
+      nested.push(s.clone());
     const key = gqlString(name);
     if (m.kind !== "method") {
       const give = gqlGive(shape, quote`this.${ident(name)}`, true);
@@ -781,9 +1066,19 @@ export macro function objectType(input: AstStmt): AstStmt {
     }
     let args: AstExpr[] = [];
     gqlParams(m.params, where, true, registers, nested, args, className, seen);
-    const call: AstExpr = { kind: "call", callee: quote`this.${ident(name)}`, typeArgs: [], args, optional: false, start: 0, end: 0 };
+    const call: AstExpr = {
+      kind: "call",
+      callee: quote`this.${ident(name)}`,
+      typeArgs: [],
+      args,
+      optional: false,
+      start: 0,
+      end: 0,
+    };
     if (stream && m.kind === "method") {
-      resolves.push(quote`if (${f.clone()}.name === ${key.clone()}) return gqlFail(${gqlString("'" + where + "' gives a stream of events, which only a subscription operation reads")});`);
+      resolves.push(
+        quote`if (${f.clone()}.name === ${key.clone()}) return gqlFail(${gqlString("'" + where + "' gives a stream of events, which only a subscription operation reads")});`,
+      );
       const event = "__gqlEvent_" + name;
       const each = ident("gqlV");
       const loop = quote`for await (const ${each.clone()} of ${call}) await ${sink.clone()}.emit(this.${ident(event)}(${each.clone()}));`;
@@ -798,7 +1093,8 @@ export macro function objectType(input: AstStmt): AstStmt {
           }
           return;
         }`);
-      } else subscribes.push(quote`if (${f.clone()}.name === ${key.clone()}) {
+      } else
+        subscribes.push(quote`if (${f.clone()}.name === ${key.clone()}) {
         ${loop}
         return;
       }`);
@@ -817,9 +1113,13 @@ export macro function objectType(input: AstStmt): AstStmt {
       continue;
     }
     const r = m.returnType.clone();
-    const awaited = gqlModifier(m.modifiers, "async") || (r !== null && r.kind === "ref" && r.name === "Promise");
+    const awaited =
+      gqlModifier(m.modifiers, "async") ||
+      (r !== null && r.kind === "ref" && r.name === "Promise");
     const value = ident("gqlV");
-    const got = awaited ? quote`const ${value.clone()} = await ${call};` : quote`const ${value.clone()} = ${call};`;
+    const got = awaited
+      ? quote`const ${value.clone()} = await ${call};`
+      : quote`const ${value.clone()} = ${call};`;
     const give = gqlGive(shape, value.clone(), false);
     // As for subscriptions, only parsed arguments and a declared throws can throw.
     if (m.params.length > 0 || m.throws !== undefined) {
@@ -831,7 +1131,8 @@ export macro function objectType(input: AstStmt): AstStmt {
           return gqlFail(e.message);
         }
       }`);
-    } else resolves.push(quote`if (${f.clone()}.name === ${key}) {
+    } else
+      resolves.push(quote`if (${f.clone()}.name === ${key}) {
       ${got}
       ${give}
     }`);
@@ -839,7 +1140,10 @@ export macro function objectType(input: AstStmt): AstStmt {
   const typeName = gqlString(className);
   const self = ident(className);
   const desc = gqlString(gqlDoc(c.doc));
-  let body: AstStmt[] = [quote`if (${reg.clone()}.has(${typeName.clone()})) return;`, quote`${reg.clone()}.begin(${typeName.clone()}, "OBJECT", ${desc});`];
+  let body: AstStmt[] = [
+    quote`if (${reg.clone()}.has(${typeName.clone()})) return;`,
+    quote`${reg.clone()}.begin(${typeName.clone()}, "OBJECT", ${desc});`,
+  ];
   for (const s of registers) body.push(s.clone());
   for (const s of nested) body.push(s.clone());
   let resolveBody: AstStmt[] = [];
@@ -847,7 +1151,9 @@ export macro function objectType(input: AstStmt): AstStmt {
   resolveBody.push(quote`return gqlFail("no field " + ${f.clone()}.name);`);
   let subscribeBody: AstStmt[] = [];
   for (const s of subscribes) subscribeBody.push(s.clone());
-  subscribeBody.push(quote`${sink.clone()}.fail("no subscription field " + ${f.clone()}.name);`);
+  subscribeBody.push(
+    quote`${sink.clone()}.fail("no subscription field " + ${f.clone()}.name);`,
+  );
   let bodies = new Map<string, AstStmt[]>();
   bodies.set("__gqlRegister", body);
   bodies.set("__gqlResolve", resolveBody);
@@ -875,7 +1181,8 @@ export macro function objectType(input: AstStmt): AstStmt {
         return gqlOne(this.clone());
       }
     }`;
-    for (const m of gqlAdded(own, new Map<string, AstStmt[]>())) members.push(m.clone());
+    for (const m of gqlAdded(own, new Map<string, AstStmt[]>()))
+      members.push(m.clone());
   }
   c.members = members;
   return c;
@@ -887,7 +1194,10 @@ export macro function objectType(input: AstStmt): AstStmt {
 // a request doesn't give it. It is read from JSON, as '@derive(Json)' has it read.
 export macro function inputType(input: AstStmt): AstStmt {
   let c = input;
-  assert(c.kind === "class", "'@inputType' applies to a class, whose fields are the input type's");
+  assert(
+    c.kind === "class",
+    "'@inputType' applies to a class, whose fields are the input type's",
+  );
   if (c.kind !== "class") return c;
   const className = c.name;
   assert(className !== null, "'@inputType' needs a named class");
@@ -899,31 +1209,75 @@ export macro function inputType(input: AstStmt): AstStmt {
   for (const m of c.members) {
     if (m.kind === "constructor") {
       for (const p of m.params) {
-        if (p.modifiers.length === 0 || gqlModifier(p.modifiers, "private") || gqlModifier(p.modifiers, "protected")) continue;
+        if (
+          p.modifiers.length === 0 ||
+          gqlModifier(p.modifiers, "private") ||
+          gqlModifier(p.modifiers, "protected")
+        )
+          continue;
         if (p.pattern.kind !== "ident") continue;
         const t = p.type.clone();
         const name = gqlText(p.pattern.name);
         const where = className + "." + name;
-        assert(t !== null, "'" + where + "' needs a written type for '@inputType' to give it a GraphQL type");
+        assert(
+          t !== null,
+          "'" +
+            where +
+            "' needs a written type for '@inputType' to give it a GraphQL type",
+        );
         if (t === null) continue;
         const d = p.default.clone();
-        gqlInputField(t, p.optional, d === null ? "" : gqlDefaultText(d, where), name, where, registers, nested, className, seen);
+        gqlInputField(
+          t,
+          p.optional,
+          d === null ? "" : gqlDefaultText(d, where),
+          name,
+          where,
+          registers,
+          nested,
+          className,
+          seen,
+        );
       }
       continue;
     }
     if (m.kind !== "field") continue;
     const name = gqlMemberName(m);
-    if (name.length === 0 || name.startsWith("#") || name.startsWith("__")) continue;
-    if (gqlModifier(m.modifiers, "static") || gqlModifier(m.modifiers, "private") || gqlModifier(m.modifiers, "protected")) continue;
+    if (name.length === 0 || name.startsWith("#") || name.startsWith("__"))
+      continue;
+    if (
+      gqlModifier(m.modifiers, "static") ||
+      gqlModifier(m.modifiers, "private") ||
+      gqlModifier(m.modifiers, "protected")
+    )
+      continue;
     const where = className + "." + name;
     const t = m.type.clone();
-    assert(t !== null, "'" + where + "' needs a written type for '@inputType' to give it a GraphQL type");
+    assert(
+      t !== null,
+      "'" +
+        where +
+        "' needs a written type for '@inputType' to give it a GraphQL type",
+    );
     if (t === null) continue;
     const init = m.init.clone();
-    gqlInputField(t, m.optional, init === null ? "" : gqlDefaultText(init, where), name, where, registers, nested, className, seen);
+    gqlInputField(
+      t,
+      m.optional,
+      init === null ? "" : gqlDefaultText(init, where),
+      name,
+      where,
+      registers,
+      nested,
+      className,
+      seen,
+    );
   }
   const typeName = gqlString(className);
-  let body: AstStmt[] = [quote`if (${reg.clone()}.has(${typeName.clone()})) return;`, quote`${reg.clone()}.begin(${typeName.clone()}, "INPUT_OBJECT", ${gqlString(gqlDoc(c.doc))});`];
+  let body: AstStmt[] = [
+    quote`if (${reg.clone()}.has(${typeName.clone()})) return;`,
+    quote`${reg.clone()}.begin(${typeName.clone()}, "INPUT_OBJECT", ${gqlString(gqlDoc(c.doc))});`,
+  ];
   for (const s of registers) body.push(s.clone());
   for (const s of nested) body.push(s.clone());
   let bodies = new Map<string, AstStmt[]>();
@@ -943,9 +1297,21 @@ export macro function inputType(input: AstStmt): AstStmt {
   return c;
 }
 
-function gqlInputField(t: AstType, optional: boolean, text: string, name: string, where: string, registers: Mut<AstStmt[]>, nested: Mut<AstStmt[]>, self: string, seen: Mut<string[]>) {
+function gqlInputField(
+  t: AstType,
+  optional: boolean,
+  text: string,
+  name: string,
+  where: string,
+  registers: Mut<AstStmt[]>,
+  nested: Mut<AstStmt[]>,
+  self: string,
+  seen: Mut<string[]>,
+) {
   const shape = gqlShapeOf(t, optional, where, true);
-  registers.push(quote`${ident("gqlReg")}.input(${gqlString(name)}, ${gqlString(shape.type)}, ${gqlString(text)}, ${gqlBool(optional)});`);
+  registers.push(
+    quote`${ident("gqlReg")}.input(${gqlString(name)}, ${gqlString(shape.type)}, ${gqlString(text)}, ${gqlBool(optional)});`,
+  );
   for (const s of gqlRegistration(shape, self, seen)) nested.push(s.clone());
 }
 
@@ -954,14 +1320,18 @@ function gqlInputField(t: AstType, optional: boolean, text: string, name: string
 // implementing it are the object types it may be.
 export macro function interfaceType(input: AstStmt): AstStmt {
   let d = input;
-  assert(d.kind === "interface", "'@interfaceType' applies to an interface, whose members are the GraphQL interface's fields");
+  assert(
+    d.kind === "interface",
+    "'@interfaceType' applies to an interface, whose members are the GraphQL interface's fields",
+  );
   if (d.kind !== "interface") return d;
   const k = quote`interface X {
     __gqlObject(this: Ref<this>): GqlOut;
   }`;
   let members: AstTypeMember[] = [];
   for (const m of d.members) members.push(m.clone());
-  if (k.kind === "interface") for (const m of k.members) members.push(m.clone());
+  if (k.kind === "interface")
+    for (const m of k.members) members.push(m.clone());
   d.members = members;
   return d;
 }
@@ -980,13 +1350,31 @@ function gqlPrintJson(v: Ref<Json>, bare: boolean): string {
 
 // An argument or input field as SDL writes it, with its default.
 function gqlInputText(a: Ref<GqlArgDef>, types: Ref<GqlTypes>): string {
-  return a.name + ": " + a.type + (a.hasDefault ? " = " + gqlPrintJson(a.value, types.kindOf(gqlNamed(a.type)) === "ENUM") : "");
+  return (
+    a.name +
+    ": " +
+    a.type +
+    (a.hasDefault
+      ? " = " + gqlPrintJson(a.value, types.kindOf(gqlNamed(a.type)) === "ENUM")
+      : "")
+  );
 }
 
 function gqlDescription(d: string, indent: string): string {
   if (d.length === 0) return "";
-  if (!d.includes("\n") && !d.includes("\"")) return indent + "\"" + d + "\"\n";
-  return indent + "\"\"\"\n" + indent + d.replaceAll("\"\"\"", "\\\"\"\"").split("\n").join("\n" + indent) + "\n" + indent + "\"\"\"\n";
+  if (!d.includes("\n") && !d.includes('"')) return indent + '"' + d + '"\n';
+  return (
+    indent +
+    '"""\n' +
+    indent +
+    d
+      .replaceAll('"""', '\\"""')
+      .split("\n")
+      .join("\n" + indent) +
+    "\n" +
+    indent +
+    '"""\n'
+  );
 }
 
 class GqlState {
@@ -999,7 +1387,13 @@ class GqlState {
   queryType: string;
   mutationType: string;
   subscriptionType: string = "";
-  constructor(query: shared<GqlHeld>, mutation: shared<GqlHeld>[], types: GqlTypes, queryType: string, mutationType: string) {
+  constructor(
+    query: shared<GqlHeld>,
+    mutation: shared<GqlHeld>[],
+    types: GqlTypes,
+    queryType: string,
+    mutationType: string,
+  ) {
     this.query = query;
     this.mutation = mutation;
     this.types = types;
@@ -1031,7 +1425,11 @@ function gqlDocumentErrors(source: string, errors: Ref<GqlError[]>): GqlAnswer {
 export class Schema {
   #state: shared<GqlState>;
 
-  constructor(query: Dyn<GqlObject>, mutation?: Dyn<GqlObject>, subscription?: Dyn<GqlObject>) {
+  constructor(
+    query: Dyn<GqlObject>,
+    mutation?: Dyn<GqlObject>,
+    subscription?: Dyn<GqlObject>,
+  ) {
     let types = new GqlTypes();
     const queryType = query.__gqlTypes(types);
     let mutationType = "";
@@ -1048,7 +1446,13 @@ export class Schema {
     }
     types.root = queryType.clone();
     gqlIntrospectionTypes(types);
-    let st = new GqlState(shared(new GqlHeld(query)), roots, types, queryType, mutationType);
+    let st = new GqlState(
+      shared(new GqlHeld(query)),
+      roots,
+      types,
+      queryType,
+      mutationType,
+    );
     st.subscription = streams;
     st.subscriptionType = subscriptionType;
     this.#state = shared(st);
@@ -1064,7 +1468,13 @@ export class Schema {
     for (const m of st.mutation) roots.push(m.clone());
     let streams: shared<GqlHeld>[] = [];
     for (const s of st.subscription) streams.push(s.clone());
-    let next = new GqlState(st.query.clone(), roots, types, st.queryType.clone(), st.mutationType.clone());
+    let next = new GqlState(
+      st.query.clone(),
+      roots,
+      types,
+      st.queryType.clone(),
+      st.mutationType.clone(),
+    );
     next.subscription = streams;
     next.subscriptionType = st.subscriptionType.clone();
     this.#state = shared(next);
@@ -1074,10 +1484,16 @@ export class Schema {
   sdl(this: Ref<this>): string {
     const st = this.#state.clone();
     let out: string[] = [];
-    if (st.queryType !== "Query" || (st.mutationType.length > 0 && st.mutationType !== "Mutation") || (st.subscriptionType.length > 0 && st.subscriptionType !== "Subscription")) {
+    if (
+      st.queryType !== "Query" ||
+      (st.mutationType.length > 0 && st.mutationType !== "Mutation") ||
+      (st.subscriptionType.length > 0 && st.subscriptionType !== "Subscription")
+    ) {
       let roots = "schema {\n  query: " + st.queryType + "\n";
-      if (st.mutationType.length > 0) roots += "  mutation: " + st.mutationType + "\n";
-      if (st.subscriptionType.length > 0) roots += "  subscription: " + st.subscriptionType + "\n";
+      if (st.mutationType.length > 0)
+        roots += "  mutation: " + st.mutationType + "\n";
+      if (st.subscriptionType.length > 0)
+        roots += "  subscription: " + st.subscriptionType + "\n";
       out.push(roots + "}");
     }
     // Copied out of the shared state: a loop straight over st.types.types would walk a
@@ -1103,7 +1519,8 @@ export class Schema {
         continue;
       }
       text += (t.kind === "INTERFACE" ? "interface " : "type ") + t.name;
-      if (t.interfaces.length > 0) text += " implements " + t.interfaces.join(" & ");
+      if (t.interfaces.length > 0)
+        text += " implements " + t.interfaces.join(" & ");
       text += " {\n";
       for (const f of t.fields) {
         text += gqlDescription(f.description, "  ") + "  " + f.name;
@@ -1121,8 +1538,19 @@ export class Schema {
 
   // Runs a request: its document, its variables as a JSON object or null, and the operation to
   // run when the document has several. The response is { errors?, data? } as the spec gives it.
-  async execute(this: Ref<this>, source: string, variables: Json = null, operationName: string = ""): Promise<Json> {
-    const answer = await gqlAnswer(this.#state.clone(), source, variables, operationName, false);
+  async execute(
+    this: Ref<this>,
+    source: string,
+    variables: Json = null,
+    operationName: string = "",
+  ): Promise<Json> {
+    const answer = await gqlAnswer(
+      this.#state.clone(),
+      source,
+      variables,
+      operationName,
+      false,
+    );
     return answer.body;
   }
 
@@ -1173,7 +1601,13 @@ function gqlErrorsJson(source: string, errors: Ref<GqlError[]>): Json[] {
   return out;
 }
 
-async function gqlAnswer(state: shared<GqlState>, source: string, variables: Json, operationName: string, getOnly: boolean): Promise<GqlAnswer> {
+async function gqlAnswer(
+  state: shared<GqlState>,
+  source: string,
+  variables: Json,
+  operationName: string,
+  getOnly: boolean,
+): Promise<GqlAnswer> {
   let doc = new GqlDocument();
   try {
     doc = parseGraphql(source);
@@ -1181,17 +1615,41 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
     const errors: GqlError[] = [e];
     return gqlDocumentErrors(source, errors);
   }
-  const problems = validateGraphql(doc, state.types, state.queryType, state.mutationType, state.subscriptionType);
+  const problems = validateGraphql(
+    doc,
+    state.types,
+    state.queryType,
+    state.mutationType,
+    state.subscriptionType,
+  );
   if (problems.length > 0) return gqlDocumentErrors(source, problems);
   let chosen: i64 = -1;
   for (let i: usize = 0; i < doc.operations.length; i++) {
-    if (operationName.length === 0 ? doc.operations.length === 1 : doc.operations[i].name === operationName) chosen = i as i64;
+    if (
+      operationName.length === 0
+        ? doc.operations.length === 1
+        : doc.operations[i].name === operationName
+    )
+      chosen = i as i64;
   }
-  if (chosen < 0) return gqlRequestError(operationName.length === 0 ? "Must provide operation name if query contains multiple operations." : "Unknown operation named \"" + operationName + "\".", 400);
+  if (chosen < 0)
+    return gqlRequestError(
+      operationName.length === 0
+        ? "Must provide operation name if query contains multiple operations."
+        : 'Unknown operation named "' + operationName + '".',
+      400,
+    );
   const op = doc.operations[chosen as usize].clone();
-  if (getOnly && op.kind !== "query") return gqlRequestError("Can only perform a " + op.kind + " operation from a POST request.", 405);
+  if (getOnly && op.kind !== "query")
+    return gqlRequestError(
+      "Can only perform a " + op.kind + " operation from a POST request.",
+      405,
+    );
   if (op.kind === "subscription") {
-    let refused = gqlRequestError("Subscriptions are not supported over HTTP; serve them over WebSocket with Schema.ws().", 400);
+    let refused = gqlRequestError(
+      "Subscriptions are not supported over HTTP; serve them over WebSocket with Schema.ws().",
+      400,
+    );
     refused.document = true;
     return refused;
   }
@@ -1201,15 +1659,29 @@ async function gqlAnswer(state: shared<GqlState>, source: string, variables: Jso
   let a = new GqlAnswer();
   const mutating = op.kind === "mutation";
   const root = mutating ? state.mutation[0].clone() : state.query.clone();
-  const rootType = mutating ? state.mutationType.clone() : state.queryType.clone();
-  a.body = await gqlLoading(state.clone(), root, rootType, op, doc, state.types.clone(), vars, null);
+  const rootType = mutating
+    ? state.mutationType.clone()
+    : state.queryType.clone();
+  a.body = await gqlLoading(
+    state.clone(),
+    root,
+    rootType,
+    op,
+    doc,
+    state.types.clone(),
+    vars,
+    null,
+  );
   return a;
 }
 
 // GraphQL over HTTP: application/json answers 200 whenever the request was well formed, and
 // application/graphql-response+json, when the client accepts it, answers 400 for a document that
 // fails to parse or validate or variables that don't fit it.
-async function gqlHttp(state: shared<GqlState>, req: Request): Promise<Response> {
+async function gqlHttp(
+  state: shared<GqlState>,
+  req: Request,
+): Promise<Response> {
   const accept = req.headers.get("accept") ?? "";
   const modern = accept.includes("application/graphql-response+json");
   let source = "";
@@ -1229,36 +1701,73 @@ async function gqlHttp(state: shared<GqlState>, req: Request): Promise<Response>
       try {
         variables = JSON.parse(vars);
       } catch (e) {
-        return gqlHttpAnswer(gqlRequestError("Variables are invalid JSON.", 400), modern);
+        return gqlHttpAnswer(
+          gqlRequestError("Variables are invalid JSON.", 400),
+          modern,
+        );
       }
     }
   } else if (req.method === "POST") {
     const kind = req.headers.get("content-type") ?? "";
-    if (!kind.startsWith("application/json") && !kind.startsWith("application/graphql-response+json")) return gqlHttpAnswer(gqlRequestError("A POST's body is JSON, with content-type application/json.", 415), modern);
+    if (
+      !kind.startsWith("application/json") &&
+      !kind.startsWith("application/graphql-response+json")
+    )
+      return gqlHttpAnswer(
+        gqlRequestError(
+          "A POST's body is JSON, with content-type application/json.",
+          415,
+        ),
+        modern,
+      );
     const text = await req.text();
     let body: Json = null;
     try {
       body = JSON.parse(text);
     } catch (e) {
-      return gqlHttpAnswer(gqlRequestError("POST body sent invalid JSON.", 400), modern);
+      return gqlHttpAnswer(
+        gqlRequestError("POST body sent invalid JSON.", 400),
+        modern,
+      );
     }
-    if (!(body instanceof Map)) return gqlHttpAnswer(gqlRequestError("POST body must be a JSON object.", 400), modern);
+    if (!(body instanceof Map))
+      return gqlHttpAnswer(
+        gqlRequestError("POST body must be a JSON object.", 400),
+        modern,
+      );
     const q = body.get("query");
     if (typeof q === "string") source = q.clone();
     const v = body.get("variables");
     if (v !== undefined) {
-      if (v !== null && !(v instanceof Map)) return gqlHttpAnswer(gqlRequestError("Variables must be a JSON object.", 400), modern);
+      if (v !== null && !(v instanceof Map))
+        return gqlHttpAnswer(
+          gqlRequestError("Variables must be a JSON object.", 400),
+          modern,
+        );
       variables = v.clone();
     }
     const o = body.get("operationName");
     if (typeof o === "string") operationName = o.clone();
   } else {
-    let res = gqlHttpAnswer(gqlRequestError("GraphQL only supports GET and POST requests.", 405), modern);
+    let res = gqlHttpAnswer(
+      gqlRequestError("GraphQL only supports GET and POST requests.", 405),
+      modern,
+    );
     res.headers.set("allow", "GET, POST");
     return res;
   }
-  if (source.length === 0) return gqlHttpAnswer(gqlRequestError("Must provide query string.", 400), modern);
-  const answer = await gqlAnswer(state, source, variables, operationName, req.method === "GET");
+  if (source.length === 0)
+    return gqlHttpAnswer(
+      gqlRequestError("Must provide query string.", 400),
+      modern,
+    );
+  const answer = await gqlAnswer(
+    state,
+    source,
+    variables,
+    operationName,
+    req.method === "GET",
+  );
   let res = gqlHttpAnswer(answer, modern);
   if (answer.status === 405) res.headers.set("allow", "POST");
   return res;
@@ -1266,7 +1775,12 @@ async function gqlHttp(state: shared<GqlState>, req: Request): Promise<Response>
 
 function gqlHttpAnswer(answer: Ref<GqlAnswer>, modern: boolean): Response {
   let headers = new Headers();
-  headers.set("content-type", modern ? "application/graphql-response+json; charset=utf-8" : "application/json; charset=utf-8");
+  headers.set(
+    "content-type",
+    modern
+      ? "application/graphql-response+json; charset=utf-8"
+      : "application/json; charset=utf-8",
+  );
   const status = !modern && answer.document ? 200 : answer.status;
   return new Response(JSON.stringify(answer.body), { status, headers });
 }

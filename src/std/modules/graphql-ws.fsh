@@ -26,7 +26,19 @@ export class GqlEvents {
   #start: i64;
   #failed: boolean = false;
 
-  constructor(state: shared<GqlState>, root: shared<GqlHeld>, rootType: string, op: GqlOperation, doc: GqlDocument, vars: Map<string, Json>, id: string, sender: WebSocketSender, stop: AbortSignal, key: string, start: i64) {
+  constructor(
+    state: shared<GqlState>,
+    root: shared<GqlHeld>,
+    rootType: string,
+    op: GqlOperation,
+    doc: GqlDocument,
+    vars: Map<string, Json>,
+    id: string,
+    sender: WebSocketSender,
+    stop: AbortSignal,
+    key: string,
+    start: i64,
+  ) {
     this.#state = state;
     this.#root = root;
     this.#rootType = rootType;
@@ -41,7 +53,16 @@ export class GqlEvents {
   }
 
   async emit(this: Mut<this>, event: GqlOut): Promise<void> {
-    const body = await gqlLoading(this.#state.clone(), this.#root.clone(), this.#rootType.clone(), this.#op.clone(), this.#doc.clone(), this.#state.types.clone(), this.#vars.clone(), event);
+    const body = await gqlLoading(
+      this.#state.clone(),
+      this.#root.clone(),
+      this.#rootType.clone(),
+      this.#op.clone(),
+      this.#doc.clone(),
+      this.#state.types.clone(),
+      this.#vars.clone(),
+      event,
+    );
     // The client may have completed the operation while the event ran.
     if (this.#stop.aborted) return;
     gqlWsSend(this.#sender, this.#id.clone(), "next", body);
@@ -84,7 +105,12 @@ class GqlWsLive {
 
 // A message as graphql-ws writes one: id, type, then payload, the id and payload left out when
 // null.
-function gqlWsSend(sender: Ref<WebSocketSender>, id: string | null, type: string, payload: Json) {
+function gqlWsSend(
+  sender: Ref<WebSocketSender>,
+  id: string | null,
+  type: string,
+  payload: Json,
+) {
   let m = new Map<string, Json>();
   if (id !== null) m.set("id", id);
   m.set("type", type);
@@ -97,7 +123,11 @@ function gqlWsObject(v: Ref<Json>): boolean {
 }
 
 // Whether a member is missing, null or passes the check graphql-ws makes of it.
-function gqlWsOptional(m: Ref<Map<string, Json>>, key: string, kind: string): boolean {
+function gqlWsOptional(
+  m: Ref<Map<string, Json>>,
+  key: string,
+  kind: string,
+): boolean {
   const v = m.get(key);
   if (v === undefined || v === null) return true;
   if (kind === "string") return typeof v === "string";
@@ -115,7 +145,13 @@ function gqlWsType(msg: Ref<Json>): string {
   if (!(msg instanceof Map)) return "";
   const t = msg.get("type");
   if (typeof t !== "string") return "";
-  if (t === "connection_init" || t === "connection_ack" || t === "ping" || t === "pong") return gqlWsOptional(msg, "payload", "object") ? t.clone() : "";
+  if (
+    t === "connection_init" ||
+    t === "connection_ack" ||
+    t === "ping" ||
+    t === "pong"
+  )
+    return gqlWsOptional(msg, "payload", "object") ? t.clone() : "";
   if (gqlWsId(msg) === null) return "";
   if (t === "complete") return t.clone();
   const payload = msg.get("payload");
@@ -125,25 +161,39 @@ function gqlWsType(msg: Ref<Json>): string {
   if (t !== "subscribe" || !(payload instanceof Map)) return "";
   const query = payload.get("query");
   if (typeof query !== "string") return "";
-  if (!gqlWsOptional(payload, "variables", "object") || !gqlWsOptional(payload, "operationName", "string") || !gqlWsOptional(payload, "extensions", "object")) return "";
+  if (
+    !gqlWsOptional(payload, "variables", "object") ||
+    !gqlWsOptional(payload, "operationName", "string") ||
+    !gqlWsOptional(payload, "extensions", "object")
+  )
+    return "";
   return t.clone();
 }
 
 // Whether the client offered graphql-ws's protocol in the handshake.
 function gqlWsOffered(offered: string): boolean {
-  for (const part of offered.split(",")) if (part.trim() === GQL_WS_PROTOCOL) return true;
+  for (const part of offered.split(","))
+    if (part.trim() === GQL_WS_PROTOCOL) return true;
   return false;
 }
 
 // Closes a connection whose client hasn't initialised it in time.
-async function gqlWsInitTimeout(sender: WebSocketSender, live: shared<GqlWsLive>): Promise<void> {
+async function gqlWsInitTimeout(
+  sender: WebSocketSender,
+  live: shared<GqlWsLive>,
+): Promise<void> {
   await sleep(GQL_WS_INIT_WAIT);
-  if (live.acked.load() === 0) sender.close(4408, "Connection initialisation timeout");
+  if (live.acked.load() === 0)
+    sender.close(4408, "Connection initialisation timeout");
 }
 
 // A connection's session: its messages read in order until it closes, every operation still
 // running then stopped.
-async function gqlWsSession(state: shared<GqlState>, ws: ServerWebSocket, req: Request): Promise<void> {
+async function gqlWsSession(
+  state: shared<GqlState>,
+  ws: ServerWebSocket,
+  req: Request,
+): Promise<void> {
   const offered = req.headers.get("sec-websocket-protocol") ?? "";
   if (!gqlWsOffered(offered)) {
     ws.close(4406, "Subprotocol not acceptable");
@@ -194,17 +244,34 @@ async function gqlWsSession(state: shared<GqlState>, ws: ServerWebSocket, req: R
       const taken = live.ops.update((ops) => ops.has(id));
       if (taken) {
         const reason = "Subscriber for " + id + " already exists";
-        ws.close(4409, new TextEncoder().encode(reason).length > 123 ? "Subscriber already exists" : reason);
+        ws.close(
+          4409,
+          new TextEncoder().encode(reason).length > 123
+            ? "Subscriber already exists"
+            : reason,
+        );
         break;
       }
       n++;
       const stop = new AbortController();
       const op = new GqlWsOp(n, stop.clone());
-      live.ops.update((ops) => { ops.set(id.clone(), op); });
+      live.ops.update((ops) => {
+        ops.set(id.clone(), op);
+      });
       let payload: Json = null;
       const given = msg.get("payload");
       if (given !== undefined) payload = given.clone();
-      spawn(gqlWsTask(state.clone(), id, payload, sender.clone(), stop.signal, live.clone(), n));
+      spawn(
+        gqlWsTask(
+          state.clone(),
+          id,
+          payload,
+          sender.clone(),
+          stop.signal,
+          live.clone(),
+          n,
+        ),
+      );
     } else if (type === "complete") {
       const id = gqlWsId(msg) ?? "";
       live.ops.update((ops) => {
@@ -225,8 +292,19 @@ async function gqlWsSession(state: shared<GqlState>, ws: ServerWebSocket, req: R
 
 // Runs one operation until it ends or is stopped, then lets its id go, before complete is sent so
 // the client may reuse the id at once.
-async function gqlWsTask(state: shared<GqlState>, id: string, payload: Json, sender: WebSocketSender, stop: AbortSignal, live: shared<GqlWsLive>, n: i64): Promise<void> {
-  const ended = await Promise.race([gqlWsRun(state, id.clone(), payload, sender.clone(), stop.clone()), gqlWsStopped(stop.clone())]);
+async function gqlWsTask(
+  state: shared<GqlState>,
+  id: string,
+  payload: Json,
+  sender: WebSocketSender,
+  stop: AbortSignal,
+  live: shared<GqlWsLive>,
+  n: i64,
+): Promise<void> {
+  const ended = await Promise.race([
+    gqlWsRun(state, id.clone(), payload, sender.clone(), stop.clone()),
+    gqlWsStopped(stop.clone()),
+  ]);
   live.ops.update((ops) => {
     const op = ops.get(id);
     if (op !== undefined && op.n === n) ops.delete(id);
@@ -243,13 +321,24 @@ async function gqlWsStopped(stop: AbortSignal): Promise<boolean> {
   return false;
 }
 
-function gqlWsErrors(sender: Ref<WebSocketSender>, id: string, source: string, errors: Ref<GqlError[]>) {
+function gqlWsErrors(
+  sender: Ref<WebSocketSender>,
+  id: string,
+  source: string,
+  errors: Ref<GqlError[]>,
+) {
   gqlWsSend(sender, id, "error", gqlErrorsJson(source, errors));
 }
 
 // Runs a subscribe message's operation: true once it ran and complete is owed, false when it
 // ended with an error message.
-async function gqlWsRun(state: shared<GqlState>, id: string, payload: Json, sender: WebSocketSender, stop: AbortSignal): Promise<boolean> {
+async function gqlWsRun(
+  state: shared<GqlState>,
+  id: string,
+  payload: Json,
+  sender: WebSocketSender,
+  stop: AbortSignal,
+): Promise<boolean> {
   if (!(payload instanceof Map)) return false;
   let source = "";
   const q = payload.get("query");
@@ -268,17 +357,30 @@ async function gqlWsRun(state: shared<GqlState>, id: string, payload: Json, send
     gqlWsErrors(sender, id, source, errors);
     return false;
   }
-  const problems = validateGraphql(doc, state.types, state.queryType, state.mutationType, state.subscriptionType);
+  const problems = validateGraphql(
+    doc,
+    state.types,
+    state.queryType,
+    state.mutationType,
+    state.subscriptionType,
+  );
   if (problems.length > 0) {
     gqlWsErrors(sender, id, source, problems);
     return false;
   }
   let chosen: i64 = -1;
   for (let i: usize = 0; i < doc.operations.length; i++) {
-    if (operationName.length === 0 ? doc.operations.length === 1 : doc.operations[i].name === operationName) chosen = i as i64;
+    if (
+      operationName.length === 0
+        ? doc.operations.length === 1
+        : doc.operations[i].name === operationName
+    )
+      chosen = i as i64;
   }
   if (chosen < 0) {
-    const errors: GqlError[] = [new GqlError("Unable to identify operation", -1)];
+    const errors: GqlError[] = [
+      new GqlError("Unable to identify operation", -1),
+    ];
     gqlWsErrors(sender, id, source, errors);
     return false;
   }
@@ -286,26 +388,60 @@ async function gqlWsRun(state: shared<GqlState>, id: string, payload: Json, send
   let wrong: GqlError[] = [];
   const vars = gqlCoerceVariables(op, variables, wrong, state.types);
   if (wrong.length > 0) {
-    gqlWsSend(sender, id, "next", gqlResponse(gqlErrorsJson(source, wrong), null, false));
+    gqlWsSend(
+      sender,
+      id,
+      "next",
+      gqlResponse(gqlErrorsJson(source, wrong), null, false),
+    );
     return true;
   }
   if (op.kind !== "subscription") {
     const mutating = op.kind === "mutation";
     const root = mutating ? state.mutation[0].clone() : state.query.clone();
-    const rootType = mutating ? state.mutationType.clone() : state.queryType.clone();
-    const body = await gqlLoading(state.clone(), root, rootType, op, doc, state.types.clone(), vars, null);
+    const rootType = mutating
+      ? state.mutationType.clone()
+      : state.queryType.clone();
+    const body = await gqlLoading(
+      state.clone(),
+      root,
+      rootType,
+      op,
+      doc,
+      state.types.clone(),
+      vars,
+      null,
+    );
     if (!stop.aborted) gqlWsSend(sender, id, "next", body);
     return true;
   }
   const root = state.subscription[0].clone();
   const rootType = state.subscriptionType.clone();
-  const run = new GqlRun(state.clone(), doc.clone(), state.types.clone(), vars.clone());
+  const run = new GqlRun(
+    state.clone(),
+    doc.clone(),
+    state.types.clone(),
+    vars.clone(),
+  );
   const fields = run.collect(rootType, [op.set]);
   if (fields.length === 0) return true;
-  const sel = doc.sets[fields[0].refs[0] as usize][fields[0].refs[1] as usize].clone();
+  const sel =
+    doc.sets[fields[0].refs[0] as usize][fields[0].refs[1] as usize].clone();
   const def = state.types.field(rootType, sel.name);
   if (def === null) return true;
-  let events = new GqlEvents(state.clone(), root.clone(), rootType.clone(), op, doc, vars.clone(), id, sender, stop, sel.key.clone(), sel.start);
+  let events = new GqlEvents(
+    state.clone(),
+    root.clone(),
+    rootType.clone(),
+    op,
+    doc,
+    vars.clone(),
+    id,
+    sender,
+    stop,
+    sel.key.clone(),
+    sel.start,
+  );
   let args = new Map<string, Json>();
   try {
     args = gqlCoerceArgs(sel, def, vars, state.types);

@@ -1,7 +1,13 @@
 // Where `fishc <file.fsh>` keeps a script's binary between runs, and how a run knows the binary it
 // finds was built from the script as it is now, by this fishc.
 import { createHash } from "std:crypto";
-import { existsSync, readFileSync, realpathSync, renameSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  writeFileSync,
+} from "std:fs";
 import { dirname, join } from "std:path";
 import { compilerDigest } from "./checkcache.fsh";
 import { LOCKFILE } from "./dependencies.fsh";
@@ -76,7 +82,11 @@ export function cachedScript(script: string): string | undefined {
 // Puts a binary built at `built` in place for `script` with its record, each through a rename, so a
 // run reading the cache never sees half of either. Gives where the binary now is.
 /** @throws {IoError} */
-export function keepScript(script: string, built: string, looked: Ref<string[]>): string {
+export function keepScript(
+  script: string,
+  built: string,
+  looked: Ref<string[]>,
+): string {
   const dir = scriptDir(script);
   const binary = join(dir, "program");
   const record = join(dir, "record");

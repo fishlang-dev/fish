@@ -27,9 +27,11 @@ function sh(script: string): string {
 // directory, by the pid it printed.
 function leftOver(stdout: string, runtime: string): string {
   let pid = "";
-  for (const line of stdout.split("\n")) if (line.startsWith("pid ")) pid = line.slice(4);
+  for (const line of stdout.split("\n"))
+    if (line.startsWith("pid ")) pid = line.slice(4);
   if (pid === "") return "no pid printed";
-  if (runtime === "docker") return sh(`docker ps -aq --filter label=fish.services=${pid}`);
+  if (runtime === "docker")
+    return sh(`docker ps -aq --filter label=fish.services=${pid}`);
   return sh("pgrep -f 'postgres -D .*fish-services' || true");
 }
 
@@ -48,20 +50,51 @@ function check(runtime: string): void {
   const binary = built(tmp, "svc", PROGRAM);
   const dropped = spawnSync(binary, [runtime, "drop"]);
   const out = text(dropped.stdout);
-  same(out.split("\n").filter((l) => !l.startsWith("pid ")).join("\n"), "n 2\n", "the program's output");
+  same(
+    out
+      .split("\n")
+      .filter((l) => !l.startsWith("pid "))
+      .join("\n"),
+    "n 2\n",
+    "the program's output",
+  );
   same(leftOver(out, runtime), "", "what the dropped service left running");
   const panicked = spawnSync(binary, [runtime, "panic"]);
   removed(tmp);
-  assert(panicked.status === 101, `the panicking program exited ${panicked.status ?? -1}`);
-  same(settled(text(panicked.stdout), runtime), "", "what the panicked program's service left running");
+  assert(
+    panicked.status === 101,
+    `the panicking program exited ${panicked.status ?? -1}`,
+  );
+  same(
+    settled(text(panicked.stdout), runtime),
+    "",
+    "what the panicked program's service left running",
+  );
 }
 
-test("a Docker Postgres answers, and is gone once dropped and after a panic", () => {
-  if (spawnSync("sh", ["-c", "docker info >/dev/null 2>&1 && docker image inspect postgres:18-alpine >/dev/null 2>&1"]).status !== 0) skip("Docker isn't reachable, or postgres:18-alpine isn't present to run without pulling");
-  check("docker");
-}, { timeout: 180_000 });
+test(
+  "a Docker Postgres answers, and is gone once dropped and after a panic",
+  () => {
+    if (
+      spawnSync("sh", [
+        "-c",
+        "docker info >/dev/null 2>&1 && docker image inspect postgres:18-alpine >/dev/null 2>&1",
+      ]).status !== 0
+    )
+      skip(
+        "Docker isn't reachable, or postgres:18-alpine isn't present to run without pulling",
+      );
+    check("docker");
+  },
+  { timeout: 180_000 },
+);
 
-test("a local Postgres answers, and is gone once dropped and after a panic", () => {
-  if (spawnSync("sh", ["-c", "command -v initdb"]).status !== 0) skip("no initdb on PATH");
-  check("local");
-}, { timeout: 180_000 });
+test(
+  "a local Postgres answers, and is gone once dropped and after a panic",
+  () => {
+    if (spawnSync("sh", ["-c", "command -v initdb"]).status !== 0)
+      skip("no initdb on PATH");
+    check("local");
+  },
+  { timeout: 180_000 },
+);

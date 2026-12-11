@@ -1,4 +1,3 @@
-
 // When 'supervise' starts its task again: "on-failure" after a run panicked, "always" after a run
 // ended either way, "never" not at all.
 type SupervisePolicy = "always" | "on-failure" | "never";
@@ -6,12 +5,20 @@ type SupervisePolicy = "always" | "on-failure" | "never";
 // '{ initial, max }' doubles from 'initial' up to 'max'. 'maxRestarts' counts over the
 // supervisor's whole life. 'signal' stops it starting runs; a run that should stop too takes the
 // signal itself.
-type SuperviseOptions = { restart?: SupervisePolicy; maxRestarts?: i64; backoff?: i64 | { initial: i64; max: i64 }; signal?: AbortSignal };
+type SuperviseOptions = {
+  restart?: SupervisePolicy;
+  maxRestarts?: i64;
+  backoff?: i64 | { initial: i64; max: i64 };
+  signal?: AbortSignal;
+};
 // Runs what 'task' makes, each run a task of its own so a panic ends only that run, and makes a
 // fresh run to restart it. A run keeps nothing from the last: what survives lives in a shared<T>
 // the closure clones into each run. A failed run it won't restart is thrown as its TaskPanic,
 // unless the signal stopped it.
-async function supervise(task: () => Promise<void>, given?: SuperviseOptions): Promise<void> throws TaskPanic {
+async function supervise(
+  task: () => Promise<void>,
+  given?: SuperviseOptions,
+): Promise<void> throws TaskPanic {
   let options: SuperviseOptions = {};
   if (given !== null) options = given;
   let restart: SupervisePolicy = "on-failure";

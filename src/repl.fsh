@@ -14,14 +14,25 @@ import type { Value } from "./compilation.fsh";
 // What a session keeps: the declarations that stand at the top level; the `let` and `const` lines
 // that run again, in order, inside `main` before each later line; whether one of those awaits;
 // and the errors `main` has had to declare so far.
-export type ReplState = { top: string[]; bindings: string[]; awaits: boolean; throws: string[] };
+export type ReplState = {
+  top: string[];
+  bindings: string[];
+  awaits: boolean;
+  throws: string[];
+};
 
 // One statement of a line: a declaration, kept at the top level; a binding, kept and run again; an
 // expression, whose value is printed; or any other statement, run once.
 // `names`: what a binding binds when every declarator is a plain name, which is when a `const` may
 // stand at the top level, or what a function with a body, class, type, interface or enum declares;
 // a later line declaring them all again replaces it.
-export type Entry = { kind: "declaration" | "binding" | "expression" | "statement"; text: string; constant: boolean; awaits: boolean; names: string[] };
+export type Entry = {
+  kind: "declaration" | "binding" | "expression" | "statement";
+  text: string;
+  constant: boolean;
+  awaits: boolean;
+  names: string[];
+};
 
 // The name a line's expression is given as a top-level const, so the checker computes it, and as
 // the binding whose type `.type` prints.
@@ -29,28 +40,43 @@ export const REPL_VALUE = "__replValue";
 
 // The repl's own commands, as `.help` lists them.
 export const COMMANDS: { usage: string; does: string }[] = [
-  { usage: ".type <expr>", does: "print an expression's type without running it" },
+  {
+    usage: ".type <expr>",
+    does: "print an expression's type without running it",
+  },
   { usage: ".state", does: "print the kept declarations and bindings" },
   { usage: ".reset", does: "forget every kept declaration and binding" },
-  { usage: ".load <file>", does: "answer a .fsh file's statements as if typed, leaving out its main" },
-  { usage: ".save <file>", does: "write the session out as a runnable .fsh file" },
+  {
+    usage: ".load <file>",
+    does: "answer a .fsh file's statements as if typed, leaving out its main",
+  },
+  {
+    usage: ".save <file>",
+    does: "write the session out as a runnable .fsh file",
+  },
   { usage: ".help", does: "list these commands" },
   { usage: ".exit", does: "leave the repl" },
 ];
 
 // A line naming one of the repl's own commands, split into the name and what follows it, or
 // nothing when the line is Fish. A `.` before a digit starts a number, as in `.5 + 1`.
-export function command(text: string): { name: string; argument: string } | undefined {
+export function command(
+  text: string,
+): { name: string; argument: string } | undefined {
   const t = text.trim();
   if (!/^\.[A-Za-z]/.test(t)) return undefined;
   let end: i64 = 1;
-  while (end < (t.length as i64) && /[A-Za-z]/.test(t.slice(end, end + 1))) end++;
+  while (end < (t.length as i64) && /[A-Za-z]/.test(t.slice(end, end + 1)))
+    end++;
   return { name: t.slice(1, end), argument: t.slice(end).trim() };
 }
 
 // Whether a loaded file's statement is its `main`, which the session's own `main` would clash with.
 export function isMain(entry: Ref<Entry>): boolean {
-  return entry.kind === "declaration" && /^(export\s+)?(async\s+)?function\s+main\s*[(<]/.test(entry.text);
+  return (
+    entry.kind === "declaration" &&
+    /^(export\s+)?(async\s+)?function\s+main\s*[(<]/.test(entry.text)
+  );
 }
 
 // Whether what was typed can be a whole line: no bracket, string, template or comment is left
@@ -93,7 +119,22 @@ export function complete(text: string): boolean {
   return open.length === 0;
 }
 
-const DECLARATIONS = ["function", "class", "typeAlias", "interface", "enum", "namespace", "declare", "import", "importEquals", "export", "exportDefault", "exportFrom", "exportAll", "exportAssign"];
+const DECLARATIONS = [
+  "function",
+  "class",
+  "typeAlias",
+  "interface",
+  "enum",
+  "namespace",
+  "declare",
+  "import",
+  "importEquals",
+  "export",
+  "exportDefault",
+  "exportFrom",
+  "exportAll",
+  "exportAssign",
+];
 
 // A line's statements, each as its own text.
 /** @throws {CompileError} */
@@ -103,20 +144,69 @@ export function entries(text: string): Entry[] {
   for (let k: usize = 0; k < list.length; k++) {
     const s: Ref<Stmt> = list[k];
     // A statement's own span can leave out the brackets around it, so its text runs to the next.
-    let piece = text.slice(s.start as i64, k + 1 < list.length ? (list[k + 1].start as i64) : (text.length as i64)).trim();
-    while (piece.endsWith(";")) piece = piece.slice(0, (piece.length as i64) - 1).trim();
-    const awaits = someNode({ of: "stmts", node: parse(piece, { last: 0 }) }, (n) => (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") || (n.of === "stmt" && (n.node.kind === "forOf" || n.node.kind === "forIn") && n.node.await));
+    let piece = text
+      .slice(
+        s.start as i64,
+        k + 1 < list.length ? (list[k + 1].start as i64) : (text.length as i64),
+      )
+      .trim();
+    while (piece.endsWith(";"))
+      piece = piece.slice(0, (piece.length as i64) - 1).trim();
+    const awaits = someNode(
+      { of: "stmts", node: parse(piece, { last: 0 }) },
+      (n) =>
+        (n.of === "expr" && n.node.kind === "unary" && n.node.op === "await") ||
+        (n.of === "stmt" &&
+          (n.node.kind === "forOf" || n.node.kind === "forIn") &&
+          n.node.await),
+    );
     // The next kept line may begin with a bracket, so each ends in a `;` unless a block ends it.
     const ended = piece.endsWith("}") ? piece : piece + ";";
-    if (DECLARATIONS.includes(s.kind)) out.push({ kind: "declaration", text: ended, constant: false, awaits, names: declaredName(s) });
-    else if (s.kind === "let" && (s.keyword === "let" || s.keyword === "const")) {
+    if (DECLARATIONS.includes(s.kind))
+      out.push({
+        kind: "declaration",
+        text: ended,
+        constant: false,
+        awaits,
+        names: declaredName(s),
+      });
+    else if (
+      s.kind === "let" &&
+      (s.keyword === "let" || s.keyword === "const")
+    ) {
       let names: string[] = [];
-      for (const d of s.declarations) if (d.target.kind === "ident") names.push(d.target.name);
-      const plain: string[] = names.length === s.declarations.length ? names : [];
-      out.push({ kind: "binding", text: ended, constant: s.keyword === "const", awaits, names: plain });
-    } else if (s.kind === "expr" && s.expr.kind !== "assign" && s.expr.kind !== "update" && s.expr.kind !== "destructure") {
-      out.push({ kind: "expression", text: piece, constant: false, awaits, names: [] });
-    } else out.push({ kind: "statement", text: ended, constant: false, awaits, names: [] });
+      for (const d of s.declarations)
+        if (d.target.kind === "ident") names.push(d.target.name);
+      const plain: string[] =
+        names.length === s.declarations.length ? names : [];
+      out.push({
+        kind: "binding",
+        text: ended,
+        constant: s.keyword === "const",
+        awaits,
+        names: plain,
+      });
+    } else if (
+      s.kind === "expr" &&
+      s.expr.kind !== "assign" &&
+      s.expr.kind !== "update" &&
+      s.expr.kind !== "destructure"
+    ) {
+      out.push({
+        kind: "expression",
+        text: piece,
+        constant: false,
+        awaits,
+        names: [],
+      });
+    } else
+      out.push({
+        kind: "statement",
+        text: ended,
+        constant: false,
+        awaits,
+        names: [],
+      });
   }
   return out;
 }
@@ -126,7 +216,8 @@ export function entries(text: string): Entry[] {
 function declaredName(s: Ref<Stmt>): string[] {
   if (s.kind === "function") return s.body === undefined ? [] : [s.name];
   if (s.kind === "class") return s.name === undefined ? [] : [s.name!];
-  if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum") return [s.name];
+  if (s.kind === "typeAlias" || s.kind === "interface" || s.kind === "enum")
+    return [s.name];
   return [];
 }
 
@@ -141,20 +232,34 @@ export function without(kept: Ref<ReplState>, names: Ref<string[]>): ReplState {
     } catch (_e) {}
     return declared.length === 0 || !declared.every((n) => names.includes(n));
   };
-  return { top: kept.top.filter((t) => stays(t)), bindings: kept.bindings.filter((t) => stays(t)), awaits: kept.awaits, throws: [...kept.throws] };
+  return {
+    top: kept.top.filter((t) => stays(t)),
+    bindings: kept.bindings.filter((t) => stays(t)),
+    awaits: kept.awaits,
+    throws: [...kept.throws],
+  };
 }
 
 // The program a line is checked or run as: the kept declarations and `above`, then a `main`
 // running the kept bindings, when `bound`, and `body`. `at` is where the line's own text starts
 // in it, `above` when there is one and `body` otherwise, for placing an error in the line.
-export function program(kept: Ref<ReplState>, above: string, body: string, bound: boolean, awaits: boolean): { source: string; at: usize } {
+export function program(
+  kept: Ref<ReplState>,
+  above: string,
+  body: string,
+  bound: boolean,
+  awaits: boolean,
+): { source: string; at: usize } {
   let source = "";
   for (const t of kept.top) source += t + "\n";
   let at = source.length as usize;
   if (above !== "") source += above + "\n";
   const async = awaits || (bound && kept.awaits);
-  const throws = kept.throws.length === 0 ? "" : ` throws ${kept.throws.join(" | ")}`;
-  source += async ? `async function main(): Promise<void>${throws} {\n` : `function main(): void${throws} {\n`;
+  const throws =
+    kept.throws.length === 0 ? "" : ` throws ${kept.throws.join(" | ")}`;
+  source += async
+    ? `async function main(): Promise<void>${throws} {\n`
+    : `function main(): void${throws} {\n`;
   if (bound) for (const b of kept.bindings) source += b + "\n";
   if (above === "") at = source.length as usize;
   source += body + "\n}\n";
@@ -176,7 +281,13 @@ export function evalProgram(code: string): string {
     else body.push(e.kind === "expression" ? e.text + ";" : e.text);
     if (e.awaits) awaits = true;
   }
-  return program({ top, bindings: [], awaits: false, throws: [] }, "", body.join("\n"), false, awaits).source;
+  return program(
+    { top, bindings: [], awaits: false, throws: [] },
+    "",
+    body.join("\n"),
+    false,
+    awaits,
+  ).source;
 }
 
 // The errors a check asks `main` to declare, from its message, or none when it asks for nothing.
@@ -189,19 +300,43 @@ export function thrownBy(message: string): string[] {
 
 // A string as it prints inside an array or an object, when quoting it needs no thought.
 function quoted(s: string): string | undefined {
-  for (const c of s) if (c < " " || c > "~" || c === "'" || c === "\\") return undefined;
+  for (const c of s)
+    if (c < " " || c > "~" || c === "'" || c === "\\") return undefined;
   return `'${s}'`;
 }
 
 // A value computed while compiling as `console.log` prints it, or nothing when that isn't certain:
 // the line is then built and run, which prints it as any program does. Numbers, booleans and
 // strings are certain, and so are short arrays and plain objects of them on one line.
-export function shown(typing: Ref<Typing>, v: Ref<Value>, t: Type, nested: boolean): string | undefined {
-  const of: Type = typeof t !== "string" && typing.kindOf(t) === "literal" ? (typeof v === "string" ? "string" : typeof v === "boolean" ? "boolean" : "i64") : t;
-  if (typeof v === "string") return of !== "string" ? undefined : nested ? quoted(v) : v;
+export function shown(
+  typing: Ref<Typing>,
+  v: Ref<Value>,
+  t: Type,
+  nested: boolean,
+): string | undefined {
+  const of: Type =
+    typeof t !== "string" && typing.kindOf(t) === "literal"
+      ? typeof v === "string"
+        ? "string"
+        : typeof v === "boolean"
+          ? "boolean"
+          : "i64"
+      : t;
+  if (typeof v === "string")
+    return of !== "string" ? undefined : nested ? quoted(v) : v;
   if (typeof v === "boolean") return of === "boolean" ? String(v) : undefined;
-  if (typeof v === "bigint") return of === "bigint" ? `${v}n` : typeof of === "string" && /^[iu](8|16|32|64|128|size)$/.test(of) ? `${v}` : undefined;
-  if (typeof v === "number") return of !== "f64" && of !== "f32" ? undefined : v === 0.0 && 1.0 / v < 0.0 ? "-0" : `${v}`;
+  if (typeof v === "bigint")
+    return of === "bigint"
+      ? `${v}n`
+      : typeof of === "string" && /^[iu](8|16|32|64|128|size)$/.test(of)
+        ? `${v}`
+        : undefined;
+  if (typeof v === "number")
+    return of !== "f64" && of !== "f32"
+      ? undefined
+      : v === 0.0 && 1.0 / v < 0.0
+        ? "-0"
+        : `${v}`;
   if (typeof of === "string") return undefined;
   const r = typing.rec(of);
   if (isItems(v) && r.kind === "array") {
@@ -220,7 +355,12 @@ export function shown(typing: Ref<Typing>, v: Ref<Value>, t: Type, nested: boole
     let parts: string[] = [];
     for (const f of r.fields) {
       const held = v.fields.get(f.name);
-      if (held === undefined || f.optional !== undefined || !/^[A-Za-z_$][\w$]*$/.test(f.name)) return undefined;
+      if (
+        held === undefined ||
+        f.optional !== undefined ||
+        !/^[A-Za-z_$][\w$]*$/.test(f.name)
+      )
+        return undefined;
       const part = shown(typing, held, f.type, true);
       if (part === undefined) return undefined;
       parts.push(`${f.name}: ${part}`);
@@ -237,34 +377,53 @@ export function shown(typing: Ref<Typing>, v: Ref<Value>, t: Type, nested: boole
 // class instances as a table, its columns' names then a line per row, each a JSON array of the
 // fields whose values print as text. Empty when the type has no richer form.
 export function richCode(checked: Mut<Checked>, t: Type, mark: string): string {
-  const head = (kind: string): string => `console.log(${JSON.stringify(mark + kind)});\n`;
+  const head = (kind: string): string =>
+    `console.log(${JSON.stringify(mark + kind)});\n`;
   if (typeof t === "string") return "";
   const kind = checked.tables.typing.kindOf(t);
   if (kind === "class") {
-    if (checked.tables.typing.show(t) !== "Html" || !membersOf(checked, t, 0).some((m) => m.kind === "method" && m.name === "toString")) return "";
+    if (
+      checked.tables.typing.show(t) !== "Html" ||
+      !membersOf(checked, t, 0).some(
+        (m) => m.kind === "method" && m.name === "toString",
+      )
+    )
+      return "";
     return head("html") + `console.log(${REPL_VALUE}.toString());`;
   }
   const r = checked.tables.typing.rec(t);
   if (r.kind !== "array") return "";
   const element: Type = r.element;
-  if (element === "u8") return head("image") + `console.log(${REPL_VALUE}.toBase64());`;
+  if (element === "u8")
+    return head("image") + `console.log(${REPL_VALUE}.toBase64());`;
   if (typeof element === "string") return "";
   const of = checked.tables.typing.rec(element);
-  if (of.kind !== "class" && (of.kind !== "object" || of.tuple === true)) return "";
+  if (of.kind !== "class" && (of.kind !== "object" || of.tuple === true))
+    return "";
   let columns: string[] = [];
   let cells: string[] = [];
   for (const m of membersOf(checked, element, 0)) {
-    if (m.kind !== "field" || m.type === undefined || !/^[A-Za-z_$][\w$]*$/.test(m.name) || !printable(checked.tables.typing, m.type!)) continue;
+    if (
+      m.kind !== "field" ||
+      m.type === undefined ||
+      !/^[A-Za-z_$][\w$]*$/.test(m.name) ||
+      !printable(checked.tables.typing, m.type!)
+    )
+      continue;
     columns.push(m.name);
     cells.push("`${__replRow." + m.name + "}`");
   }
   if (columns.length === 0) return "";
-  return head("table") + `console.log(${JSON.stringify(JSON.stringify(columns))});\nfor (const __replRow of ${REPL_VALUE}) console.log(JSON.stringify([${cells.join(", ")}]));`;
+  return (
+    head("table") +
+    `console.log(${JSON.stringify(JSON.stringify(columns))});\nfor (const __replRow of ${REPL_VALUE}) console.log(JSON.stringify([${cells.join(", ")}]));`
+  );
 }
 
 // Whether a template literal prints a value of type `t` as text: a number, string, boolean or
 // bigint, or a literal of one.
 function printable(typing: Ref<Typing>, t: Type): boolean {
-  if (typeof t === "string") return t !== "void" && t !== "null" && t !== "never";
+  if (typeof t === "string")
+    return t !== "void" && t !== "null" && t !== "never";
   return typing.kindOf(t) === "literal";
 }

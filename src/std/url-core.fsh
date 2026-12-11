@@ -1,11 +1,36 @@
-
 // The URL Standard's URL record, as the parser builds it. A part that may be missing has a flag
 // saying whether it is there; a port of -1 is none.
-type __urlRecord = { scheme: string; username: string; password: string; host: string; hasHost: boolean; port: i64; path: string[]; opaque: boolean; query: string; hasQuery: boolean; fragment: string; hasFragment: boolean };
+type __urlRecord = {
+  scheme: string;
+  username: string;
+  password: string;
+  host: string;
+  hasHost: boolean;
+  port: i64;
+  path: string[];
+  opaque: boolean;
+  query: string;
+  hasQuery: boolean;
+  fragment: string;
+  hasFragment: boolean;
+};
 
 function __urlEmpty(): __urlRecord {
   const path: string[] = [];
-  return { scheme: "", username: "", password: "", host: "", hasHost: false, port: -1, path: path, opaque: false, query: "", hasQuery: false, fragment: "", hasFragment: false };
+  return {
+    scheme: "",
+    username: "",
+    password: "",
+    host: "",
+    hasHost: false,
+    port: -1,
+    path: path,
+    opaque: false,
+    query: "",
+    hasQuery: false,
+    fragment: "",
+    hasFragment: false,
+  };
 }
 
 // A string's code points, read from its bytes in one pass, a lone surrogate as U+FFFD, as a URL
@@ -20,17 +45,24 @@ function __urlPoints(s: string): i64[] {
     const b = bytes[i] as i64;
     let c = b;
     let k: usize = 1;
-    if (b >= 0xF0 && i + 3 < n) {
-      c = ((b & 7) << 18) | (((bytes[i + 1] as i64) & 63) << 12) | (((bytes[i + 2] as i64) & 63) << 6) | ((bytes[i + 3] as i64) & 63);
+    if (b >= 0xf0 && i + 3 < n) {
+      c =
+        ((b & 7) << 18) |
+        (((bytes[i + 1] as i64) & 63) << 12) |
+        (((bytes[i + 2] as i64) & 63) << 6) |
+        ((bytes[i + 3] as i64) & 63);
       k = 4;
-    } else if (b >= 0xE0 && i + 2 < n) {
-      c = ((b & 15) << 12) | (((bytes[i + 1] as i64) & 63) << 6) | ((bytes[i + 2] as i64) & 63);
+    } else if (b >= 0xe0 && i + 2 < n) {
+      c =
+        ((b & 15) << 12) |
+        (((bytes[i + 1] as i64) & 63) << 6) |
+        ((bytes[i + 2] as i64) & 63);
       k = 3;
-    } else if (b >= 0xC0 && i + 1 < n) {
+    } else if (b >= 0xc0 && i + 1 < n) {
       c = ((b & 31) << 6) | ((bytes[i + 1] as i64) & 63);
       k = 2;
     }
-    out.push(c >= 0xD800 && c <= 0xDFFF ? 0xFFFD : c);
+    out.push(c >= 0xd800 && c <= 0xdfff ? 0xfffd : c);
     i += k;
   }
   return out;
@@ -68,7 +100,8 @@ function __urlInSet(c: i64, set: string): boolean {
   if (set === "form") return true;
   if (c < 32 || c > 126) return true;
   if (set === "c0") return false;
-  if (set === "fragment") return c === 32 || c === 34 || c === 60 || c === 62 || c === 96;
+  if (set === "fragment")
+    return c === 32 || c === 34 || c === 60 || c === 62 || c === 96;
   // The query set, then those adding to it.
   if (c === 32 || c === 34 || c === 35 || c === 60 || c === 62) return true;
   if (set === "query") return false;
@@ -76,8 +109,20 @@ function __urlInSet(c: i64, set: string): boolean {
   if (c === 63 || c === 94 || c === 96 || c === 123 || c === 125) return true;
   if (set === "path") return false;
   // The component set, encodeURIComponent's, adds $ % & + , to the userinfo set.
-  if (set === "component" && (c === 36 || c === 37 || c === 38 || c === 43 || c === 44)) return true;
-  return c === 47 || c === 58 || c === 59 || c === 61 || c === 64 || (c >= 91 && c <= 93) || c === 124;
+  if (
+    set === "component" &&
+    (c === 36 || c === 37 || c === 38 || c === 43 || c === 44)
+  )
+    return true;
+  return (
+    c === 47 ||
+    c === 58 ||
+    c === 59 ||
+    c === 61 ||
+    c === 64 ||
+    (c >= 91 && c <= 93) ||
+    c === 124
+  );
 }
 
 // Appends a code point to UTF-8 bytes, percent-encoded when the set holds it. Output is built
@@ -86,14 +131,14 @@ function __urlPut(out: Mut<u8[]>, c: i64, set: string) {
   const escape = __urlInSet(c, set);
   if (c < 0x80) __urlPutByte(out, c, escape);
   else if (c < 0x800) {
-    __urlPutByte(out, 0xC0 | (c >> 6), escape);
+    __urlPutByte(out, 0xc0 | (c >> 6), escape);
     __urlPutByte(out, 0x80 | (c & 63), escape);
   } else if (c < 0x10000) {
-    __urlPutByte(out, 0xE0 | (c >> 12), escape);
+    __urlPutByte(out, 0xe0 | (c >> 12), escape);
     __urlPutByte(out, 0x80 | ((c >> 6) & 63), escape);
     __urlPutByte(out, 0x80 | (c & 63), escape);
   } else {
-    __urlPutByte(out, 0xF0 | (c >> 18), escape);
+    __urlPutByte(out, 0xf0 | (c >> 18), escape);
     __urlPutByte(out, 0x80 | ((c >> 12) & 63), escape);
     __urlPutByte(out, 0x80 | ((c >> 6) & 63), escape);
     __urlPutByte(out, 0x80 | (c & 63), escape);
@@ -118,8 +163,16 @@ function __urlPercentDecode(bytes: Ref<u8[]>): u8[] {
   let i: usize = 0;
   while (i < bytes.length) {
     const b = bytes[i];
-    if (b === 37 && i + 2 < bytes.length + 0 && __urlHexValue(bytes[i + 1] as i64) >= 0 && __urlHexValue(bytes[i + 2] as i64) >= 0) {
-      out.push((__urlHexValue(bytes[i + 1] as i64) * 16 + __urlHexValue(bytes[i + 2] as i64)) as u8);
+    if (
+      b === 37 &&
+      i + 2 < bytes.length + 0 &&
+      __urlHexValue(bytes[i + 1] as i64) >= 0 &&
+      __urlHexValue(bytes[i + 2] as i64) >= 0
+    ) {
+      out.push(
+        (__urlHexValue(bytes[i + 1] as i64) * 16 +
+          __urlHexValue(bytes[i + 2] as i64)) as u8,
+      );
       i += 3;
     } else {
       out.push(b);
@@ -131,7 +184,11 @@ function __urlPercentDecode(bytes: Ref<u8[]>): u8[] {
 
 // UTF-8 bytes as text, each malformed sequence as U+FFFD, and a leading byte order mark kept.
 function __urlText(bytes: Ref<u8[]>): string {
-  const bom = bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF;
+  const bom =
+    bytes.length >= 3 &&
+    bytes[0] === 0xef &&
+    bytes[1] === 0xbb &&
+    bytes[2] === 0xbf;
   const text = new TextDecoder().decode(bytes);
   return bom ? "\u{FEFF}" + text : text;
 }
@@ -145,7 +202,12 @@ function __urlDrive(s: string, normalized: boolean): boolean {
 
 // Drops a path's last segment, except a file URL's drive letter.
 function __urlShorten(url: Mut<__urlRecord>) {
-  if (url.scheme === "file" && url.path.length === 1 && __urlDrive(url.path[0], true)) return;
+  if (
+    url.scheme === "file" &&
+    url.path.length === 1 &&
+    __urlDrive(url.path[0], true)
+  )
+    return;
   url.path.pop();
 }
 
@@ -181,7 +243,8 @@ function __urlHostOf(points: Ref<i64[]>, special: boolean): __urlHost {
   if (idna === null || idna.length === 0) return failed;
   const ascii = idna;
   for (const c of __urlPoints(ascii)) {
-    if (__urlForbiddenHost(c) || c <= 31 || c === 37 || c === 127) return failed;
+    if (__urlForbiddenHost(c) || c <= 31 || c === 37 || c === 127)
+      return failed;
   }
   if (__urlEndsInNumber(ascii)) {
     const v4 = __urlIpv4(ascii);
@@ -199,10 +262,12 @@ function __urlDomainToAscii(domain: string): string | null {
   let ascii = true;
   for (const c of __urlPoints(domain)) if (c > 127) ascii = false;
   const lower = domain.toLowerCase();
-  if (ascii && !lower.startsWith("xn--") && !lower.includes(".xn--")) return lower;
+  if (ascii && !lower.startsWith("xn--") && !lower.includes(".xn--"))
+    return lower;
   for (const c of __urlPoints(domain)) if (__urlIdnaDisallowed(c)) return null;
   const mapped = __urlIdnaMap(domain);
-  for (const c of __urlPoints(mapped)) if (__urlIdnaDisallowed(c) || __urlForbiddenHost(c)) return null;
+  for (const c of __urlPoints(mapped))
+    if (__urlIdnaDisallowed(c) || __urlForbiddenHost(c)) return null;
   let out: string[] = [];
   for (const label of mapped.split(".")) {
     let plain = true;
@@ -230,14 +295,33 @@ function __urlDomainToAscii(domain: string): string | null {
 // Code points UTS #46 disallows: controls, the no-break space it maps to a space, U+FFFD and
 // noncharacters.
 function __urlIdnaDisallowed(c: i64): boolean {
-  return c < 0x20 || (c >= 0x7F && c <= 0xA0) || c === 0xFFFD || (c >= 0xFDD0 && c <= 0xFDEF) || (c & 0xFFFE) === 0xFFFE;
+  return (
+    c < 0x20 ||
+    (c >= 0x7f && c <= 0xa0) ||
+    c === 0xfffd ||
+    (c >= 0xfdd0 && c <= 0xfdef) ||
+    (c & 0xfffe) === 0xfffe
+  );
 }
 
 function __urlIdnaMap(domain: string): string {
   let kept: u8[] = [];
   for (const c of __urlPoints(domain)) {
-    if (c === 0xAD || c === 0x34F || c === 0x200B || c === 0x2060 || c === 0xFEFF || (c >= 0x180B && c <= 0x180D) || (c >= 0xFE00 && c <= 0xFE0F)) continue;
-    __urlPut(kept, c === 0x3002 || c === 0xFF0E || c === 0xFF61 ? 46 : c, "none");
+    if (
+      c === 0xad ||
+      c === 0x34f ||
+      c === 0x200b ||
+      c === 0x2060 ||
+      c === 0xfeff ||
+      (c >= 0x180b && c <= 0x180d) ||
+      (c >= 0xfe00 && c <= 0xfe0f)
+    )
+      continue;
+    __urlPut(
+      kept,
+      c === 0x3002 || c === 0xff0e || c === 0xff61 ? 46 : c,
+      "none",
+    );
   }
   return __urlText(kept).normalize("NFKC").toLowerCase().normalize("NFC");
 }
@@ -277,7 +361,7 @@ function __urlPunycode(input: Ref<i64[]>): string {
   let delta = 0;
   let bias = 72;
   while (h < total) {
-    let m = 0x10FFFF + 1;
+    let m = 0x10ffff + 1;
     for (const c of input) if (c >= n && c < m) m = c;
     delta += (m - n) * (h + 1);
     n = m;
@@ -289,7 +373,7 @@ function __urlPunycode(input: Ref<i64[]>): string {
       while (true) {
         const t = __urlPunyThreshold(k, bias);
         if (q < t) break;
-        const digit = t + (q - t) % (36 - t);
+        const digit = t + ((q - t) % (36 - t));
         out.push((digit < 26 ? digit + 97 : digit + 22) as u8);
         q = (q - t) / (36 - t);
         k += 36;
@@ -328,11 +412,18 @@ function __urlUnpunycode(input: string): i64[] | null {
       if (pos >= len) return null;
       const c = points[pos as usize];
       pos += 1;
-      const digit = c >= 48 && c <= 57 ? c - 22 : c >= 65 && c <= 90 ? c - 65 : c >= 97 && c <= 122 ? c - 97 : -1;
+      const digit =
+        c >= 48 && c <= 57
+          ? c - 22
+          : c >= 65 && c <= 90
+            ? c - 65
+            : c >= 97 && c <= 122
+              ? c - 97
+              : -1;
       if (digit < 0) return null;
       i += digit * w;
       // Far past the largest code point, so the arithmetic can't overflow.
-      if (i > 0xFFFFFFFF || w > 0xFFFFFFFF) return null;
+      if (i > 0xffffffff || w > 0xffffffff) return null;
       const t = __urlPunyThreshold(k, bias);
       if (digit < t) break;
       w *= 36 - t;
@@ -342,9 +433,10 @@ function __urlUnpunycode(input: string): i64[] | null {
     bias = __urlPunyAdapt(i - old, count, old === 0);
     n += i / count;
     i = i % count;
-    if (n > 0x10FFFF || (n >= 0xD800 && n <= 0xDFFF)) return null;
+    if (n > 0x10ffff || (n >= 0xd800 && n <= 0xdfff)) return null;
     out.push(0);
-    for (let j = (out.length as i64) - 1; j > i; j--) out[j as usize] = out[(j - 1) as usize];
+    for (let j = (out.length as i64) - 1; j > i; j--)
+      out[j as usize] = out[(j - 1) as usize];
     out[i as usize] = n;
     i += 1;
   }
@@ -362,14 +454,34 @@ function __idnToUnicode(domain: string): string {
   const ascii = __idnToAscii(domain);
   let out: string[] = [];
   for (const label of ascii.split(".")) {
-    const decoded = label.startsWith("xn--") ? __urlUnpunycode(label.slice(4)) : null;
+    const decoded = label.startsWith("xn--")
+      ? __urlUnpunycode(label.slice(4))
+      : null;
     out.push(decoded === null ? label : __urlPointsText(decoded));
   }
   return out.join(".");
 }
 
 function __urlForbiddenHost(c: i64): boolean {
-  return c === 0 || c === 9 || c === 10 || c === 13 || c === 32 || c === 35 || c === 47 || c === 58 || c === 60 || c === 62 || c === 63 || c === 64 || c === 91 || c === 92 || c === 93 || c === 94 || c === 124;
+  return (
+    c === 0 ||
+    c === 9 ||
+    c === 10 ||
+    c === 13 ||
+    c === 32 ||
+    c === 35 ||
+    c === 47 ||
+    c === 58 ||
+    c === 60 ||
+    c === 62 ||
+    c === 63 ||
+    c === 64 ||
+    c === 91 ||
+    c === 92 ||
+    c === 93 ||
+    c === 94 ||
+    c === 124
+  );
 }
 
 // Whether a domain's last label is a number, which makes the domain an IPv4 address.
@@ -439,7 +551,15 @@ function __urlIpv4(text: string): i64 {
 }
 
 function __urlIpv4Text(address: i64): string {
-  return String(address >> 24) + "." + String((address >> 16) & 255) + "." + String((address >> 8) & 255) + "." + String(address & 255);
+  return (
+    String(address >> 24) +
+    "." +
+    String((address >> 16) & 255) +
+    "." +
+    String((address >> 8) & 255) +
+    "." +
+    String(address & 255)
+  );
 }
 
 // An IPv6 address's eight pieces, or none when the text isn't one.
@@ -569,8 +689,16 @@ function __urlDecodeStrict(text: string): string | null {
       i += 1;
       continue;
     }
-    if (i + 2 >= bytes.length + 0 || __urlHexValue(bytes[i + 1] as i64) < 0 || __urlHexValue(bytes[i + 2] as i64) < 0) return null;
-    out.push((__urlHexValue(bytes[i + 1] as i64) * 16 + __urlHexValue(bytes[i + 2] as i64)) as u8);
+    if (
+      i + 2 >= bytes.length + 0 ||
+      __urlHexValue(bytes[i + 1] as i64) < 0 ||
+      __urlHexValue(bytes[i + 2] as i64) < 0
+    )
+      return null;
+    out.push(
+      (__urlHexValue(bytes[i + 1] as i64) * 16 +
+        __urlHexValue(bytes[i + 2] as i64)) as u8,
+    );
     i += 3;
   }
   if (!__urlUtf8Valid(out)) return null;
@@ -585,20 +713,29 @@ function __urlUtf8Valid(bytes: Ref<u8[]>): boolean {
     const b = bytes[i as usize] as i64;
     let need: i64 = 0;
     let low: i64 = 0x80;
-    let high: i64 = 0xBF;
+    let high: i64 = 0xbf;
     if (b < 0x80) need = 0;
-    else if (b >= 0xC2 && b <= 0xDF) need = 1;
-    else if (b === 0xE0) { need = 2; low = 0xA0; }
-    else if (b === 0xED) { need = 2; high = 0x9F; }
-    else if (b >= 0xE1 && b <= 0xEF) need = 2;
-    else if (b === 0xF0) { need = 3; low = 0x90; }
-    else if (b === 0xF4) { need = 3; high = 0x8F; }
-    else if (b >= 0xF1 && b <= 0xF3) need = 3;
+    else if (b >= 0xc2 && b <= 0xdf) need = 1;
+    else if (b === 0xe0) {
+      need = 2;
+      low = 0xa0;
+    } else if (b === 0xed) {
+      need = 2;
+      high = 0x9f;
+    } else if (b >= 0xe1 && b <= 0xef) need = 2;
+    else if (b === 0xf0) {
+      need = 3;
+      low = 0x90;
+    } else if (b === 0xf4) {
+      need = 3;
+      high = 0x8f;
+    } else if (b >= 0xf1 && b <= 0xf3) need = 3;
     else return false;
     if (i + need >= n) return false;
     for (let k: i64 = 1; k <= need; k++) {
       const c = bytes[(i + k) as usize] as i64;
-      if (c < (k === 1 ? low : 0x80) || c > (k === 1 ? high : 0xBF)) return false;
+      if (c < (k === 1 ? low : 0x80) || c > (k === 1 ? high : 0xbf))
+        return false;
     }
     i += need + 1;
   }
@@ -631,7 +768,13 @@ function __urlInput(raw: string): i64[] {
 
 // The parser's path state: reads segments into url from p, the first begun in segment, up to the
 // '?', '#' or end that ends the path, and gives where that is.
-function __urlReadPath(input: Ref<i64[]>, start: i64, url: Mut<__urlRecord>, begun: u8[], special: boolean): i64 {
+function __urlReadPath(
+  input: Ref<i64[]>,
+  start: i64,
+  url: Mut<__urlRecord>,
+  begun: u8[],
+  special: boolean,
+): i64 {
   let segment = begun;
   let p = start;
   while (true) {
@@ -646,7 +789,12 @@ function __urlReadPath(input: Ref<i64[]>, start: i64, url: Mut<__urlRecord>, beg
         if (!slash) url.path.push("");
       } else if (__urlSingleDot(text) && !slash) url.path.push("");
       else if (!__urlSingleDot(text)) {
-        if (url.scheme === "file" && url.path.length === 0 && __urlDrive(text, false)) text = text.slice(0, 1) + ":";
+        if (
+          url.scheme === "file" &&
+          url.path.length === 0 &&
+          __urlDrive(text, false)
+        )
+          text = text.slice(0, 1) + ":";
         url.path.push(text);
       }
       if (!slash) return p;
@@ -657,7 +805,11 @@ function __urlReadPath(input: Ref<i64[]>, start: i64, url: Mut<__urlRecord>, beg
 
 // The parser's host and port states over the code points between an authority's user info and
 // its end: the URL's host and port set, or the message of the failure.
-function __urlHostPort(points: Ref<i64[]>, url: Mut<__urlRecord>, special: boolean): string {
+function __urlHostPort(
+  points: Ref<i64[]>,
+  url: Mut<__urlRecord>,
+  special: boolean,
+): string {
   const failure = "Invalid URL";
   const n = points.length as i64;
   // The host ends at the first ':' outside brackets.
@@ -708,7 +860,19 @@ function __urlFormPairs(text: string): string[] {
 function __urlFormPut(out: Mut<u8[]>, text: string) {
   for (const c of __urlPoints(text)) {
     if (c === 32) out.push(43);
-    else __urlPut(out, c, __urlAlpha(c) || __urlDigit(c) || c === 42 || c === 45 || c === 46 || c === 95 ? "none" : "form");
+    else
+      __urlPut(
+        out,
+        c,
+        __urlAlpha(c) ||
+          __urlDigit(c) ||
+          c === 42 ||
+          c === 45 ||
+          c === 46 ||
+          c === 95
+          ? "none"
+          : "form",
+      );
   }
 }
 
@@ -731,10 +895,14 @@ class URLSearchParams {
   // Whether the pairs have changed, which makes them the query of the URL they belong to.
   __urlChanged: Cell<boolean> = new Cell<boolean>(false);
 
-  constructor(init?: string | [string, string][] | URLSearchParams | Record<string, string>) {
+  constructor(
+    init?:
+      string | [string, string][] | URLSearchParams | Record<string, string>,
+  ) {
     let pairs: string[] = [];
     if (init !== null) {
-      if (typeof init === "string") pairs = __urlFormPairs(init.startsWith("?") ? init.slice(1) : init);
+      if (typeof init === "string")
+        pairs = __urlFormPairs(init.startsWith("?") ? init.slice(1) : init);
       else if (init instanceof URLSearchParams) {
         for (const [name, value] of init.entries()) {
           pairs.push(name);
@@ -784,7 +952,8 @@ class URLSearchParams {
     const pairs = this.pairs.replace([]);
     let kept: string[] = [];
     for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] === name && (value === null || pairs[i + 1] === value)) continue;
+      if (pairs[i] === name && (value === null || pairs[i + 1] === value))
+        continue;
       kept.push(pairs[i]);
       kept.push(pairs[i + 1]);
     }
@@ -818,7 +987,8 @@ class URLSearchParams {
     const pairs = this.pairs.replace([]);
     let found = false;
     for (let i: usize = 0; i + 1 < pairs.length; i += 2) {
-      if (pairs[i] === name && (value === null || pairs[i + 1] === value)) found = true;
+      if (pairs[i] === name && (value === null || pairs[i + 1] === value))
+        found = true;
     }
     this.pairs.set(pairs);
     return found;
@@ -853,7 +1023,14 @@ class URLSearchParams {
     let order: i64[] = [];
     for (let i: i64 = 0; i < count; i++) {
       let j = i;
-      while (j > 0 && __urlBefore(pairs[(2 * i) as usize], pairs[(2 * order[(j - 1) as usize]) as usize])) j--;
+      while (
+        j > 0 &&
+        __urlBefore(
+          pairs[(2 * i) as usize],
+          pairs[(2 * order[(j - 1) as usize]) as usize],
+        )
+      )
+        j--;
       order.splice(j, 0, i);
     }
     let sorted: string[] = [];
@@ -896,13 +1073,18 @@ class URLSearchParams {
   entries(): [string, string][] {
     const pairs = this.pairs.replace([]);
     let out: [string, string][] = [];
-    for (let i: usize = 0; i + 1 < pairs.length; i += 2) out.push([pairs[i], pairs[i + 1]]);
+    for (let i: usize = 0; i + 1 < pairs.length; i += 2)
+      out.push([pairs[i], pairs[i + 1]]);
     this.pairs.set(pairs);
     return out;
   }
 
-  keys(): string[] { return this.every(0); }
-  values(): string[] { return this.every(1); }
+  keys(): string[] {
+    return this.every(0);
+  }
+  values(): string[] {
+    return this.every(1);
+  }
 
   // Every name, or every value.
   private every(at: usize): string[] {

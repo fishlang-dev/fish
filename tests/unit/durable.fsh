@@ -40,18 +40,26 @@ function ran(binary: string, args: string[]): Ran {
   return { code: r.status ?? -1, out: text(r.stdout) };
 }
 
-test("a durable run resumes after a crash from what it recorded, and its id starts afresh once it finished", () => {
-  const dir = scratch("fish-durable-");
-  const binary = built(dir, "job", PROGRAM);
-  const db = join(dir, "runs.db");
-  const crashed = ran(binary, [db, "crash"]);
-  same(crashed.out, "ran a\n", "the run the crash stopped");
-  assert(crashed.code === 3, `the crashed run exited with ${crashed.code}`);
-  // Its label comes back from the record, and only the steps after the crash run.
-  const resumed = ran(binary, [db, "second"]);
-  same(resumed.out, "ran b\ncrash a!b!\n", "the resumed run");
-  assert(resumed.code === 0, `the resumed run exited with ${resumed.code}`);
-  const again = ran(binary, [db, "third"]);
-  same(again.out, "ran a\nran b\nthird a!b!\n", "a new run under the finished one's id");
-  removed(dir);
-}, { timeout: 300_000 });
+test(
+  "a durable run resumes after a crash from what it recorded, and its id starts afresh once it finished",
+  () => {
+    const dir = scratch("fish-durable-");
+    const binary = built(dir, "job", PROGRAM);
+    const db = join(dir, "runs.db");
+    const crashed = ran(binary, [db, "crash"]);
+    same(crashed.out, "ran a\n", "the run the crash stopped");
+    assert(crashed.code === 3, `the crashed run exited with ${crashed.code}`);
+    // Its label comes back from the record, and only the steps after the crash run.
+    const resumed = ran(binary, [db, "second"]);
+    same(resumed.out, "ran b\ncrash a!b!\n", "the resumed run");
+    assert(resumed.code === 0, `the resumed run exited with ${resumed.code}`);
+    const again = ran(binary, [db, "third"]);
+    same(
+      again.out,
+      "ran a\nran b\nthird a!b!\n",
+      "a new run under the finished one's id",
+    );
+    removed(dir);
+  },
+  { timeout: 300_000 },
+);

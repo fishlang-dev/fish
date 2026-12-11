@@ -1,4 +1,3 @@
-
 declare function fsh_rt_sim_enabled(): i32;
 declare function fsh_rt_sim_seed(): u64;
 declare function fsh_rt_sim_now(): i64;
@@ -26,30 +25,42 @@ export function now(): i64 {
 
 // Advances the virtual clock by ms milliseconds and fires any newly due timers and network events.
 export function advance(ms: i64): void {
-  unsafe { fsh_rt_sim_advance(ms) };
+  unsafe {
+    fsh_rt_sim_advance(ms);
+  }
 }
 
 // Injects a symmetric network partition between endpoints a and b (host, host:port, or "*").
 export function partition(a: string, b: string): void {
-  unsafe { fsh_rt_sim_partition(cString(a), cString(b)) };
+  unsafe {
+    fsh_rt_sim_partition(cString(a), cString(b));
+  }
 }
 
 // Removes a symmetric network partition between endpoints a and b.
 export function heal(a: string, b: string): void {
-  unsafe { fsh_rt_sim_heal(cString(a), cString(b)) };
+  unsafe {
+    fsh_rt_sim_heal(cString(a), cString(b));
+  }
 }
 
 // Sets simulated network latency range in milliseconds for virtual TCP delivery.
 export function setDelay(minMs: i64, maxMs: i64 = minMs): void {
-  unsafe { fsh_rt_sim_set_delay(minMs, maxMs) };
+  unsafe {
+    fsh_rt_sim_set_delay(minMs, maxMs);
+  }
 }
 
 // Sets simulated network drop/reset probability in [0.0, 1.0] for virtual TCP operations.
 export function setDropRate(rate: f64): void {
-  unsafe { fsh_rt_sim_set_drop_rate(rate) };
+  unsafe {
+    fsh_rt_sim_set_drop_rate(rate);
+  }
 }
 
 // Clears all partitions, delays, and drop-rate faults.
 export function resetFaults(): void {
-  unsafe { fsh_rt_sim_reset_faults() };
+  unsafe {
+    fsh_rt_sim_reset_faults();
+  }
 }

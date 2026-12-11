@@ -1,13 +1,55 @@
-import { bodyOf, type Arenas, type InstanceId, type LocalId, type Instance, type Local, type Body } from "./arenas.fsh";
+import {
+  bodyOf,
+  type Arenas,
+  type InstanceId,
+  type LocalId,
+  type Instance,
+  type Local,
+  type Body,
+} from "./arenas.fsh";
 import { type Checked } from "./check.fsh";
 import { crossed as rustCrossing, trusted, type Crossing } from "./rust.fsh";
 import { CompileError, type Source } from "./diag.fsh";
 import { isMember } from "./comptime.fsh";
 import { RUNTIME, type PrintHost } from "./runtime.fsh";
-import type { AssignOp, BinaryOp, Expr, ObjectProp, Param, Pattern, Span, Stmt } from "./parser.fsh";
+import type {
+  AssignOp,
+  BinaryOp,
+  Expr,
+  ObjectProp,
+  Param,
+  Pattern,
+  Span,
+  Stmt,
+} from "./parser.fsh";
 import { ARRAY, atNamesIn, llvmOf, nameAt } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { idOf, type RecordOf, type Typing, TypeMap, TypeSet, type FixedType, type MapType, type FutureType, type HandleType, type GeneratorType, type DynType, type Field, digest, type ClassType, type Numeric, type ObjectType, type UnionType, type Refinement, type Type, type TypeRecord, type LiteralType, literalText, integerInfo, isInteger } from "./typing.fsh";
+import {
+  idOf,
+  type RecordOf,
+  type Typing,
+  TypeMap,
+  TypeSet,
+  type FixedType,
+  type MapType,
+  type FutureType,
+  type HandleType,
+  type GeneratorType,
+  type DynType,
+  type Field,
+  digest,
+  type ClassType,
+  type Numeric,
+  type ObjectType,
+  type UnionType,
+  type Refinement,
+  type Type,
+  type TypeRecord,
+  type LiteralType,
+  literalText,
+  integerInfo,
+  isInteger,
+} from "./typing.fsh";
 import { placedParts, sizeOf } from "./sizes.fsh";
 import { NodeMap } from "./nodes.fsh";
 import type { Hir } from "./hir.fsh";
@@ -60,17 +102,25 @@ export interface CodegenHost extends PrintHost {
   recording: Map<usize, Recording>;
   handlers: { label: string; slot: string; depth: usize; floor: usize }[];
   finallies: Region[];
-  exits: NodeMap<Stmt, { exit: string; next?: string; depth: usize; }>;
+  exits: NodeMap<Stmt, { exit: string; next?: string; depth: usize }>;
   pending: { v: string; type: Type; slot?: string; home?: boolean }[];
   floor: usize;
   reserved: NodeMap<Expr, string>;
-  resuming: { type: GeneratorType | FutureType; frame: string; resumes: string[]; start: string; done: string } | undefined;
+  resuming:
+    | {
+        type: GeneratorType | FutureType;
+        frame: string;
+        resumes: string[];
+        start: string;
+        done: string;
+      }
+    | undefined;
   framed: Set<string>;
   pointed: Map<InstanceId, Pointers>;
   wanted: Set<InstanceId>;
   unsteady: Set<string>;
   lentMarks: boolean[];
-  arms: NodeMap<Stmt, { slot: string; type: Type; } | undefined>;
+  arms: NodeMap<Stmt, { slot: string; type: Type } | undefined>;
   scopes: Scope[];
   spills: { slot: string; type: Type; v: string }[];
   padding: boolean;
@@ -87,14 +137,14 @@ export interface CodegenHost extends PrintHost {
   bigConstants: Map<string, string>;
   cStrings: Map<string, string>;
   emittedTables: Set<string>;
-  glue: { drop: TypeMap<Type, string>; copy: TypeMap<Type, string>; };
+  glue: { drop: TypeMap<Type, string>; copy: TypeMap<Type, string> };
   glueByShape: Map<string, string>;
   comparers: TypeMap<Type, string>;
   sameComparers: TypeMap<Type, string>;
   jsonWriters: TypeMap<Type, string>;
   jsonReaders: TypeMap<Type, string>;
   inspectors: TypeMap<Type, string>;
-  awaitsOf: Map<InstanceId, { state: usize; field: usize; type: Type; }[]>;
+  awaitsOf: Map<InstanceId, { state: usize; field: usize; type: Type }[]>;
   wheres: Map<InstanceId, Placed[]>;
   reads: Map<InstanceId, InstanceId[]>;
   ranComptime: Set<InstanceId>;
@@ -152,7 +202,10 @@ export interface CodegenHost extends PrintHost {
   bodyAt(id: InstanceId): Ref<Body>;
   cur(): Ref<Instance>;
   resumeAt(label: string): void;
-  comptimeAt(instance: InstanceId, s: Ref<Extract<Stmt, { kind: "comptime" }>>): void throws CompileError;
+  comptimeAt(
+    instance: InstanceId,
+    s: Ref<Extract<Stmt, { kind: "comptime" }>>,
+  ): void throws CompileError;
   loc(id: LocalId): Ref<Local>;
   llvm(t: Type): string;
   // Instances made while compiling, as comptime makes, are named once they are met.
@@ -163,7 +216,9 @@ export interface CodegenHost extends PrintHost {
   // What of a function goes through pointers: nothing for C and Rust functions, generators and
   // futures, comptime parameters or closures a shared body is given as pairs.
   pointers(this: Mut<this>, i: InstanceId): Pointers;
-  recOf<T extends Type>(t: T | undefined): RecordOf<Exclude<T, string>> | undefined;
+  recOf<T extends Type>(
+    t: T | undefined,
+  ): RecordOf<Exclude<T, string>> | undefined;
   kindOf(t: Type | undefined): TypeRecord["kind"] | undefined;
   isRef(t: Type): boolean;
   // Whether indexing a value reads an element: an array's, or a fixed array's, through a
@@ -207,7 +262,12 @@ export interface CodegenHost extends PrintHost {
   // The part of a generated symbol telling `owner` apart in its family: all 64 bits of a hash of its
   // description rather than a count, so it is the same in every program making it, whatever order
   // its parts are made in. Owners described alike get numbered suffixes, in the order they come.
-  stableId(this: Mut<this>, family: string, description: string, owner: string): string;
+  stableId(
+    this: Mut<this>,
+    family: string,
+    description: string,
+    owner: string,
+  ): string;
   // A top-level const holding an aggregate lives in a global, filled once before main runs (or
   // as a library loads) and only ever read; its arrays and strings are never freed.
   constantGlobal(this: Mut<this>, c: InstanceId): string;
@@ -264,7 +324,10 @@ export interface CodegenHost extends PrintHost {
   // The class `written` spells where `lowered` is a class, or `lowered` itself.
   classShape(written: Type, lowered: Exclude<Type, string>): ClassType;
   // The record of `written` where it has the same shape as `lowered`.
-  writtenShape(written: Type, lowered: Exclude<Type, string>): Exclude<Type, string> | undefined;
+  writtenShape(
+    written: Type,
+    lowered: Exclude<Type, string>,
+  ): Exclude<Type, string> | undefined;
   // A class's fields JSON writes, a base's first, each with where it sits in the instance.
   // An object's fields as JSON writes them, typed and marked optional as the object was written.
   objectJsonFields(object: ObjectType, as: Ref<Field[]>): JsonField[];
@@ -283,7 +346,9 @@ export interface CodegenHost extends PrintHost {
   // `file:line:col` of `at`.
   placeOf(at: Ref<Span>): string;
   // A tuple's fixed elements in order, with where each is in its fields, and its rest array's.
-  tupleOrder(t: ObjectType): [{ f: Field; i: usize }[], { f: Field; i: usize } | undefined];
+  tupleOrder(
+    t: ObjectType,
+  ): [{ f: Field; i: usize }[], { f: Field; i: usize } | undefined];
   tupleTailOrder(t: ObjectType): { f: Field; i: usize }[];
   // Whether an expression is an Option a link of an optional chain reads through.
   unwraps(object: Ref<Expr>): boolean;
@@ -326,9 +391,16 @@ export interface CodegenHost extends PrintHost {
   // Whether an 'as' widens to a type that isn't a number, rather than converting a number or
   // checking a union's tag.
   // Whether an `as` picks members out of a union, checking its tag.
-  narrowsUnion(this: Mut<this>, e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>): boolean;
+  narrowsUnion(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "as" | "satisfies" }>>,
+  ): boolean;
   // A SIMD constructor or method the checker recorded, by its operation.
-  simdCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, op: string): string;
+  simdCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    op: string,
+  ): string;
   // A new lock's word, free: 0, or in a debug build minus the id lock-order checking gives a
   // Lock or shared value made at `at`.
   lockWord(this: Mut<this>, checked: boolean, at: Ref<Span>): string;
@@ -336,25 +408,58 @@ export interface CodegenHost extends PrintHost {
   // if a task panicked holding it, which leaves it held over a value it may have half changed.
   takeLock(this: Mut<this>, word: string, at: Ref<Span>, take: string): void;
   // Marks an Rc's value read or changed for a callback, panicking where the two would overlap.
-  borrowRc(this: Mut<this>, word: string, at: Ref<Span>, reading: boolean): void;
+  borrowRc(
+    this: Mut<this>,
+    word: string,
+    at: Ref<Span>,
+    reading: boolean,
+  ): void;
   // A wait's frame given an AbortSignal, its last argument: a count on it goes in the frame.
-  signalled(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, future: FutureType, frame: string): string;
+  signalled(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    future: FutureType,
+    frame: string,
+  ): string;
   // A new `AbortError`, its message a literal.
   abortError(this: Mut<this>, type: Type): string;
   // `for...of` over a Map's entries or a Set's members, in insertion order. The table's pointer
   // and the entry reached live in slots, so a generator's loop may stop at a `yield`; the loop
   // owns the table only when it was made for it.
-  mapLoop(this: Mut<this>, s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>, t: MapType): void;
+  mapLoop(
+    this: Mut<this>,
+    s: Ref<Extract<Stmt, { kind: "forIn" | "forOf" }>>,
+    t: MapType,
+  ): void;
   // A method of a JS object called with it as `this`, its result read as `gives` says, or
   // dropped when the call's value goes unused.
-  jsMethod(this: Mut<this>, object: string, name: string, args: Ref<Expr[]>, gives: Type | undefined, what: string, at: Ref<Expr>): string | undefined;
+  jsMethod(
+    this: Mut<this>,
+    object: string,
+    name: string,
+    args: Ref<Expr[]>,
+    gives: Type | undefined,
+    what: string,
+    at: Ref<Expr>,
+  ): string | undefined;
   // A JsValue read as the type its declaration gives it, checked, giving up its box: `what` says
   // what gave it, as "'f' from 'pkg' gave". A union takes the first member the JS value is.
-  fromJs(this: Mut<this>, box: string, type: Type, what: string, at: Ref<Span>): string;
+  fromJs(
+    this: Mut<this>,
+    box: string,
+    type: Type,
+    what: string,
+    at: Ref<Span>,
+  ): string;
   // A value moved into a new Dyn's block, with the vtable of its type for the Dyn's interface.
   box(this: Mut<this>, v: string, type: Type, to: DynType): string;
   // A slot of a socket task's frame, and a name for what is read from it.
-  taskField(this: Mut<this>, inner: Type, at: string, i: usize): [string, string];
+  taskField(
+    this: Mut<this>,
+    inner: Type,
+    at: string,
+    i: usize,
+  ): [string, string];
   // A receiver whose method is known present or absent still runs, as JavaScript reads it, unless
   // it is a place, whose reading does nothing; a value it makes is dropped.
   ranFor(this: Mut<this>, object: Ref<Expr>): void;
@@ -369,24 +474,55 @@ export interface CodegenHost extends PrintHost {
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.
-  helper(this: Mut<this>, kind: "drop" | "copy", type: Exclude<Type, string>): string;
+  helper(
+    this: Mut<this>,
+    kind: "drop" | "copy",
+    type: Exclude<Type, string>,
+  ): string;
   // An argument's description: its kind and value, and for a value with parts its String(x) when
   // `need.text` and its inspect tree, cut at `need.depth`, when that isn't -1. A union is
   // described by its member.
-  describe(this: Mut<this>, at: string, v: string, type: Type, need: Ref<{ text: boolean; depth: i64 }>): void;
+  describe(
+    this: Mut<this>,
+    at: string,
+    v: string,
+    type: Type,
+    need: Ref<{ text: boolean; depth: i64 }>,
+  ): void;
   // A value's tree for the runtime's layout, through the function made for its type when it
   // has parts. The type as written is kept beside the lowered one, for how fields were spelled.
   // `depth` is how deep in the printed value this one sits, as Node counts it.
   inspectTree(this: Mut<this>, v: string, type: Type, depth: string): string;
   // An i1 telling whether `v`, of a refinement's base, holds to it.
-  refinementHolds(this: Mut<this>, v: string, base: Type, refine: Ref<Refinement>): string;
+  refinementHolds(
+    this: Mut<this>,
+    v: string,
+    base: Type,
+    refine: Ref<Refinement>,
+  ): string;
   // A string-keyed Map's live entries, in the order they went in, as an object's fields.
-  jsonEntries(this: Mut<this>, w: string, map: string, t: MapType, written: Type): void;
+  jsonEntries(
+    this: Mut<this>,
+    w: string,
+    map: string,
+    t: MapType,
+    written: Type,
+  ): void;
   // A union's value, written as the member its tag says it holds.
-  jsonMember(this: Mut<this>, w: string, v: string, t: UnionType, written: Ref<Type[]>): void;
+  jsonMember(
+    this: Mut<this>,
+    w: string,
+    v: string,
+    t: UnionType,
+    written: Ref<Type[]>,
+  ): void;
   // `FixedArray.filled<T, N>(v)`: a copy of `v` in each slot but the last, which takes `v`
   // itself, filled in a loop so a large one stays small.
-  fixedFilled(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, type: FixedType): string;
+  fixedFilled(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    type: FixedType,
+  ): string;
   fromFixed(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string;
   fixedFrom(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string;
   // Whether an expression makes a value of its own, rather than reading one that lives somewhere.
@@ -394,28 +530,64 @@ export interface CodegenHost extends PrintHost {
   fresh(this: Mut<this>, eGiven: Ref<Expr>): boolean;
   // Each element of the array at `from` cloned onto the array at `out`; with `inner`, each element
   // is an array whose elements, of type `inner`, are cloned instead, as `flat` does.
-  cloneAll(this: Mut<this>, out: string, from: string, element: Type, inner: Type | undefined): void;
+  cloneAll(
+    this: Mut<this>,
+    out: string,
+    from: string,
+    element: Type,
+    inner: Type | undefined,
+  ): void;
   // `String.fromCharCode` and `String.fromCodePoint` over their gathered array, a temporary the
   // statement releases.
-  stringBuilt(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, kind: "units" | "points"): string;
-  run(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string | undefined;
+  stringBuilt(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    kind: "units" | "points",
+  ): string;
+  run(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): string | undefined;
   // The "panicked at" line for a panic the runtime raises at an expression.
   panicAt(this: Mut<this>, at: Ref<Span>): string;
   units(this: Mut<this>, s: string): string;
   // Panics, as Rust's indexing does, unless a `usize` index is below a length. A rest tuple's
   // array is named as the tuple, its `before` fixed elements counted in.
-  bounds(this: Mut<this>, length: string, index: string, at: Ref<Span>, before: i64): void;
+  bounds(
+    this: Mut<this>,
+    length: string,
+    index: string,
+    at: Ref<Span>,
+    before: i64,
+  ): void;
   // The arguments `passed` gives the parameters a function's body borrows, with their types.
-  lentArgs(this: Mut<this>, target: InstanceId, passed: Ref<string[]>, given: usize): [string, Type, usize][];
+  lentArgs(
+    this: Mut<this>,
+    target: InstanceId,
+    passed: Ref<string[]>,
+    given: usize,
+  ): [string, Type, usize][];
   // A call of a function's body taking its large values through pointers: each such argument
   // stored in a slot of its own, which the callee takes over, and a slot for its result. None when
   // the function takes every value as one, or when the arguments don't read as its parameters.
-  byPointers(this: Mut<this>, target: InstanceId, passed: Ref<string[]>, given: usize): { call: string; sret: string | undefined } | undefined;
+  byPointers(
+    this: Mut<this>,
+    target: InstanceId,
+    passed: Ref<string[]>,
+    given: usize,
+  ): { call: string; sret: string | undefined } | undefined;
   // A value loaded from a slot.
   loaded(this: Mut<this>, from: string, type: string): string;
   // An argument as it crosses to a Rust shim, noting in `given` what is given up once Rust has
   // made its own of it. `lent`: an array read from where it is spilled, as a lent one is.
-  rustPass(this: Mut<this>, c: Ref<Crossing>, t: Type, v: string, given: Mut<RustGiven[]>, lent: boolean): string[];
+  rustPass(
+    this: Mut<this>,
+    c: Ref<Crossing>,
+    t: Type,
+    v: string,
+    given: Mut<RustGiven[]>,
+    lent: boolean,
+  ): string[];
   // What an argument gave Rust is given up once the shim returns: an owned string dropped, and
   // an owned array given up once Rust has its elements, which leaves only the buffer when they
   // are Rust values Rust took.
@@ -426,7 +598,13 @@ export interface CodegenHost extends PrintHost {
   lazyRead(this: Mut<this>, c: InstanceId): string;
   stylesheet(this: Mut<this>): string;
   cParams(this: Mut<this>, i: InstanceId): string;
-  answer(this: Mut<this>, v: string | undefined, yields: Type, returns?: Type, returned?: string): string;
+  answer(
+    this: Mut<this>,
+    v: string | undefined,
+    yields: Type,
+    returns?: Type,
+    returned?: string,
+  ): string;
   // An error raised by a `throw` or a failed call, which goes to the innermost catch, or else
   // leaves the function with it.
   raised(this: Mut<this>, at: Ref<Expr | Stmt>, error: string): void;
@@ -460,26 +638,46 @@ export interface CodegenHost extends PrintHost {
 // Every instance to compile, as records.
 export function compiledOf(checked: Ref<Checked>): Ref<Instance>[] {
   let out: Ref<Instance>[] = [];
-  for (const i of checked.instances) out.push(checked.tables.arenas.instanceOf(i));
+  for (const i of checked.instances)
+    out.push(checked.tables.arenas.instanceOf(i));
   return out;
 }
 
 export const HEX_DIGITS = "0123456789ABCDEF";
 
 // A byte as two hexadecimal digits.
-export const hexByte = (b: usize): string => `${HEX_DIGITS[b >> 4]!}${HEX_DIGITS[b & 15]!}`;
+export const hexByte = (b: usize): string =>
+  `${HEX_DIGITS[b >> 4]!}${HEX_DIGITS[b & 15]!}`;
 
 export const COMPARISON = new Map<BinaryOp, string>([
-  ["===", "eq"], ["!==", "ne"], ["<", "slt"], ["<=", "sle"], [">", "sgt"], [">=", "sge"],
+  ["===", "eq"],
+  ["!==", "ne"],
+  ["<", "slt"],
+  ["<=", "sle"],
+  [">", "sgt"],
+  [">=", "sge"],
 ]);
 
 // Float comparisons are false for NaN, except `!==`, as in JavaScript.
 export const FLOAT_COMPARISON = new Map<BinaryOp, string>([
-  ["===", "oeq"], ["!==", "une"], ["<", "olt"], ["<=", "ole"], [">", "ogt"], [">=", "oge"],
+  ["===", "oeq"],
+  ["!==", "une"],
+  ["<", "olt"],
+  ["<=", "ole"],
+  [">", "ogt"],
+  [">=", "oge"],
 ]);
 
 export function floatArithmetic(op: BinaryOp): string {
-  return op === "+" ? "fadd" : op === "-" ? "fsub" : op === "*" ? "fmul" : op === "/" ? "fdiv" : "frem";
+  return op === "+"
+    ? "fadd"
+    : op === "-"
+      ? "fsub"
+      : op === "*"
+        ? "fmul"
+        : op === "/"
+          ? "fdiv"
+          : "frem";
 }
 
 // Every function has unwind tables, and when panics unwind, the C personality, whose cleanups
@@ -490,7 +688,27 @@ export const UNWINDS = "uwtable personality ptr @__gcc_personality_v0";
 // boolean's value, a float's, a string or String(x), and an inspect tree.
 export const FARG = "{ i32, i64, double, ptr, ptr }";
 
-export const FARG_KINDS: { string: i32; int: i32; uint: i32; float: i32; boolean: i32; null: i32; parts: i32; digits: i32; bigint: i32 } = { string: 0, int: 1, uint: 2, float: 3, boolean: 4, null: 5, parts: 6, digits: 7, bigint: 8 };
+export const FARG_KINDS: {
+  string: i32;
+  int: i32;
+  uint: i32;
+  float: i32;
+  boolean: i32;
+  null: i32;
+  parts: i32;
+  digits: i32;
+  bigint: i32;
+} = {
+  string: 0,
+  int: 1,
+  uint: 2,
+  float: 3,
+  boolean: 4,
+  null: 5,
+  parts: 6,
+  digits: 7,
+  bigint: 8,
+};
 
 // Whether a socket future's address is a path rather than a host and port: a Unix socket's, or
 // std's own TCP-typed socket on a path, whose leaf gives the socket type where TCP's gives void.
@@ -528,7 +746,8 @@ export function calleeOf(line: string): string | undefined {
   else if (line.startsWith("invoke ", at)) at += 7;
   else return undefined;
   const [sign, percent] = [line.indexOf("@", at), line.indexOf("%", at)];
-  const start = sign < 0 ? percent : percent < 0 || sign < percent ? sign : percent;
+  const start =
+    sign < 0 ? percent : percent < 0 || sign < percent ? sign : percent;
   if (start < 0) return undefined;
   const open = line.indexOf("(", start + 1);
   return open < 0 ? undefined : line.slice(start, open);
@@ -541,10 +760,29 @@ export const BUILT_IN = /^std:/;
 
 // The callees a frame's site needn't be stored before, besides `@llvm.*` intrinsics: printing and
 // reference counts, none of which panics or calls back into Fish.
-export const QUIET = new Set<string>(["@printf", "@dprintf", "@fflush", "@fsh_rt_str_retain", "@fsh_rt_str_release", "@fsh_rt_preempt"]);
+export const QUIET = new Set<string>([
+  "@printf",
+  "@dprintf",
+  "@fflush",
+  "@fsh_rt_str_retain",
+  "@fsh_rt_str_release",
+  "@fsh_rt_preempt",
+]);
 
 // The helper families made for one type, which `fishc demangle` names by that type.
-export const TYPED_HELPERS = new Set<string>(["drop", "copy", "element.drop", "eq", "json", "json.read", "text", "insp", "sort.order", "hash", "key.hash"]);
+export const TYPED_HELPERS = new Set<string>([
+  "drop",
+  "copy",
+  "element.drop",
+  "eq",
+  "json",
+  "json.read",
+  "text",
+  "insp",
+  "sort.order",
+  "hash",
+  "key.hash",
+]);
 
 // A name inside LLVM's quotes. A generic class's instance is named by its type arguments, and a
 // test or member by its name, which may hold quotes, backslashes, control bytes, or non-ASCII
@@ -570,13 +808,19 @@ export function debugType(typing: Ref<Typing>, t: Type, depth: usize): string {
   const name = `"${quoted(typing.show(t))}"`;
   // A scalar is a typedef of its base type: lldb names a C unit's base types by their encoding and
   // size, as `long` or `bool`, but shows a typedef's own name.
-  if (isInteger(t)) return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"}))`;
-  if (t === "f32" || t === "f64") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float))`;
-  if (t === "boolean") return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
+  if (isInteger(t))
+    return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: ${integerInfo(t).signed ? "DW_ATE_signed" : "DW_ATE_unsigned"}))`;
+  if (t === "f32" || t === "f64")
+    return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: ${bytes * 8}, encoding: DW_ATE_float))`;
+  if (t === "boolean")
+    return `!DIDerivedType(tag: DW_TAG_typedef, name: ${name}, baseType: !DIBasicType(name: ${name}, size: 8, encoding: DW_ATE_boolean))`;
   const kind = typeof t === "string" ? undefined : typing.kindOf(t);
   let members: string[] = [];
   if ((kind === "object" || kind === "class") && depth < 3) {
-    for (const p of placedParts(typing, t)) members.push(`!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`);
+    for (const p of placedParts(typing, t))
+      members.push(
+        `!DIDerivedType(tag: DW_TAG_member, name: "${quoted(p.name)}", baseType: ${debugType(typing, p.type, depth + 1)}, size: ${p.size * 8}, offset: ${p.offset * 8})`,
+      );
   }
   return `!DICompositeType(tag: DW_TAG_structure_type, name: ${name}, size: ${bytes * 8}, align: ${align * 8}, elements: !{${members.join(", ")}})`;
 }
@@ -587,7 +831,9 @@ export function escaped(bytes: Ref<u8[]>): string {
   let parts: string[] = [];
   for (const b of bytes) {
     const plain = b >= 0x20 && b < 0x7f && b !== 0x22 && b !== 0x5c;
-    parts.push(plain ? String.fromCharCode(b as u16) : "\\" + hexByte(b as usize));
+    parts.push(
+      plain ? String.fromCharCode(b as u16) : "\\" + hexByte(b as usize),
+    );
   }
   return parts.join("");
 }
@@ -631,7 +877,9 @@ export function shortened(name: string): string {
 // A type as a panic message names it: shortened, then cut off past a line's worth.
 export function brief(shown: string): string {
   const short = shortened(shown);
-  return short.length <= 2 * LONGEST_ARGUMENTS ? short : `${short.slice(0, (2 * LONGEST_ARGUMENTS) as i64)}...`;
+  return short.length <= 2 * LONGEST_ARGUMENTS
+    ? short
+    : `${short.slice(0, (2 * LONGEST_ARGUMENTS) as i64)}...`;
 }
 
 // Each instance's name in the IR: instances whose shortened symbols read alike, as two classes made
@@ -639,7 +887,10 @@ export function brief(shown: string): string {
 // name doesn't depend on the order instances were made in. Whole symbols alike, as instances of
 // one value shape spelled two ways, are numbered in the order of their type arguments' keys, last
 // first, and in the order they were made only where those are alike too.
-export function symbolNames(arenas: Ref<Arenas>, typing: Ref<Typing>): Map<InstanceId, string> {
+export function symbolNames(
+  arenas: Ref<Arenas>,
+  typing: Ref<Typing>,
+): Map<InstanceId, string> {
   let alike = new Map<string, usize>();
   let whole = new Map<string, usize>();
   // Each live instance's shortened symbol, made once.
@@ -659,16 +910,24 @@ export function symbolNames(arenas: Ref<Arenas>, typing: Ref<Typing>): Map<Insta
   for (let id: usize = 1; id <= arenas.instanceCount(); id++) {
     const x = arenas.instanceOf(id as InstanceId);
     if (x.retired === true) continue;
-    order.push({ id: x.id, key: (whole.get(x.symbol) ?? 0) > 1 ? argumentKeys(typing, x.bindings) : "" });
+    order.push({
+      id: x.id,
+      key:
+        (whole.get(x.symbol) ?? 0) > 1 ? argumentKeys(typing, x.bindings) : "",
+    });
   }
-  order.sort((a, b) => (a.key > b.key ? -1 : a.key < b.key ? 1 : a.id < b.id ? -1 : 1));
+  order.sort((a, b) =>
+    a.key > b.key ? -1 : a.key < b.key ? 1 : a.id < b.id ? -1 : 1,
+  );
   let known = new Map<InstanceId, string>();
   let taken = new Set<string>();
   for (const { id } of order) {
     const x = arenas.instanceOf(id);
     const name = short[id as usize]!;
-    let chosen = (alike.get(name) ?? 0) > 1 ? `${name}~${digest(x.symbol)}` : name;
-    for (let n: usize = 2; taken.has(chosen); n++) chosen = `${name}~${digest(x.symbol)}.${n}`;
+    let chosen =
+      (alike.get(name) ?? 0) > 1 ? `${name}~${digest(x.symbol)}` : name;
+    for (let n: usize = 2; taken.has(chosen); n++)
+      chosen = `${name}~${digest(x.symbol)}.${n}`;
     taken.add(chosen);
     known.set(x.id, chosen);
   }
@@ -676,7 +935,10 @@ export function symbolNames(arenas: Ref<Arenas>, typing: Ref<Typing>): Map<Insta
 }
 
 // An instance's type arguments as their keys, which are the same exactly when the arguments are.
-export function argumentKeys(typing: Ref<Typing>, bindings: Ref<Map<string, Type>>): string {
+export function argumentKeys(
+  typing: Ref<Typing>,
+  bindings: Ref<Map<string, Type>>,
+): string {
   let parts: string[] = [];
   for (const [k, t] of bindings) parts.push(`${k}=${typing.keyOf(t)}`);
   parts.sort();
@@ -684,19 +946,36 @@ export function argumentKeys(typing: Ref<Typing>, bindings: Ref<Map<string, Type
 }
 
 // An instance's name in the IR, from the names `symbolNames` gave the compilation's instances.
-export const symbolIn = (arenas: Ref<Arenas>, i: Ref<Instance>, names: Ref<Map<InstanceId, string>>) => {
+export const symbolIn = (
+  arenas: Ref<Arenas>,
+  i: Ref<Instance>,
+  names: Ref<Map<InstanceId, string>>,
+) => {
   const b = bodyOf(arenas, i);
-  return b.rust !== undefined ? `@"${trusted(b.rust).symbol}"` : b.foreign === true ? `@"${quoted(b.name)}"` : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;
+  return b.rust !== undefined
+    ? `@"${trusted(b.rust).symbol}"`
+    : b.foreign === true
+      ? `@"${quoted(b.name)}"`
+      : `@"fsh.${quoted(names.get(i.id) ?? shortened(i.symbol))}"`;
 };
 
 // A field as JSON reads and writes it: where it sits, and whether an empty one is left out.
 // `skip`: read as `fallback`, or empty, whatever the JSON holds. `fallback`: the JSON text a
 // missing field reads as.
-export type JsonField = { name: string; type: Type; path: usize[]; omit?: boolean; skip?: boolean; fallback?: string };
+export type JsonField = {
+  name: string;
+  type: Type;
+  path: usize[];
+  omit?: boolean;
+  skip?: boolean;
+  fallback?: string;
+};
 
 // A node standing for another as a key of a table, which reads only its id.
 
-export function consumeChild<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+export function consumeChild<A extends Lifetime>(
+  e: Ref<Expr, A>,
+): Ref<Expr, A> {
   if (e.kind === "as") return e.expr;
   if (e.kind === "satisfies") return e.expr;
   if (e.kind === "unsafe") return e.expr;
@@ -704,7 +983,9 @@ export function consumeChild<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> 
   return e;
 }
 
-export function unwrappedConsume<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr, A> {
+export function unwrappedConsume<A extends Lifetime>(
+  e: Ref<Expr, A>,
+): Ref<Expr, A> {
   if (e.kind === "as") return unwrappedConsume(e.expr);
   if (e.kind === "satisfies") return unwrappedConsume(e.expr);
   if (e.kind === "unsafe") return unwrappedConsume(e.expr);
@@ -713,11 +994,35 @@ export function unwrappedConsume<A extends Lifetime>(e: Ref<Expr, A>): Ref<Expr,
 }
 
 // The runtime function releasing each kind of handle block.
-export const RELEASES = new Map<string, string>([["Semaphore", "fsh_rt_semaphore_release"], ["Permit", "fsh_rt_permit_drop"], ["Channel", "fsh_rt_channel_release"], ["AbortController", "fsh_rt_signal_release"], ["AbortSignal", "fsh_rt_signal_release"], ["TcpListener", "fsh_rt_socket_release"], ["TcpStream", "fsh_rt_socket_release"], ["UnixListener", "fsh_rt_socket_release"], ["UnixStream", "fsh_rt_socket_release"], ["UdpSocket", "fsh_rt_socket_release"], ["FileJob", "fsh_rt_file_job_release"], ["JsValue", "fsh_rt_js_release"], ["FileDescriptor", "fsh_rt_fd_release"], ["TaskGroup", "fsh_rt_group_release"], ["TaskScope", "fsh_rt_group_drop"]]);
+export const RELEASES = new Map<string, string>([
+  ["Semaphore", "fsh_rt_semaphore_release"],
+  ["Permit", "fsh_rt_permit_drop"],
+  ["Channel", "fsh_rt_channel_release"],
+  ["AbortController", "fsh_rt_signal_release"],
+  ["AbortSignal", "fsh_rt_signal_release"],
+  ["TcpListener", "fsh_rt_socket_release"],
+  ["TcpStream", "fsh_rt_socket_release"],
+  ["UnixListener", "fsh_rt_socket_release"],
+  ["UnixStream", "fsh_rt_socket_release"],
+  ["UdpSocket", "fsh_rt_socket_release"],
+  ["FileJob", "fsh_rt_file_job_release"],
+  ["JsValue", "fsh_rt_js_release"],
+  ["FileDescriptor", "fsh_rt_fd_release"],
+  ["TaskGroup", "fsh_rt_group_release"],
+  ["TaskScope", "fsh_rt_group_drop"],
+]);
 
 // What a Rust call's argument leaves to give up once the call returns: an owned value dropped,
 // an owned array given up, or an Option's array given up when there is one.
-export type RustGiven = { kind: "dispose" | "array" | "optionArray"; v: string; t: Type; handles: boolean; none: string; inner: string; innerType: Type };
+export type RustGiven = {
+  kind: "dispose" | "array" | "optionArray";
+  v: string;
+  t: Type;
+  handles: boolean;
+  none: string;
+  inner: string;
+  innerType: Type;
+};
 
 // What runs around a call: `after` once it is over, however it ended, and `unwound` only when it
 // panicked or raised.
@@ -725,7 +1030,10 @@ export class Hooks<H> {
   after: ((cg: Mut<H>) => void) | undefined;
   unwound: ((cg: Mut<H>) => void) | undefined;
 
-  constructor(after: ((cg: Mut<H>) => void) | undefined, unwound: ((cg: Mut<H>) => void) | undefined) {
+  constructor(
+    after: ((cg: Mut<H>) => void) | undefined,
+    unwound: ((cg: Mut<H>) => void) | undefined,
+  ) {
     this.after = after;
     this.unwound = unwound;
   }
@@ -734,21 +1042,36 @@ export class Hooks<H> {
 // The operator an assignment applies, or `=` for a plain one.
 export function assignedWith(op: AssignOp): BinaryOp | "=" {
   switch (op) {
-    case "+=": return "+";
-    case "-=": return "-";
-    case "*=": return "*";
-    case "/=": return "/";
-    case "%=": return "%";
-    case "&=": return "&";
-    case "|=": return "|";
-    case "^=": return "^";
-    case "<<=": return "<<";
-    case ">>=": return ">>";
-    case ">>>=": return ">>>";
-    case "&&=": return "&&";
-    case "||=": return "||";
-    case "**=": return "**";
-    default: return "=";
+    case "+=":
+      return "+";
+    case "-=":
+      return "-";
+    case "*=":
+      return "*";
+    case "/=":
+      return "/";
+    case "%=":
+      return "%";
+    case "&=":
+      return "&";
+    case "|=":
+      return "|";
+    case "^=":
+      return "^";
+    case "<<=":
+      return "<<";
+    case ">>=":
+      return ">>";
+    case ">>>=":
+      return ">>>";
+    case "&&=":
+      return "&&";
+    case "||=":
+      return "||";
+    case "**=":
+      return "**";
+    default:
+      return "=";
   }
 }
 
@@ -782,7 +1105,11 @@ export function keyAt(id: usize, start: usize, end: usize): Expr {
 
 // Whether an expression names a place: a variable, `this`, or a field read off one.
 export function isPlace(x: Ref<Expr>): boolean {
-  return x.kind === "ident" || x.kind === "this" || (x.kind === "member" && !x.optional && isPlace(x.object));
+  return (
+    x.kind === "ident" ||
+    x.kind === "this" ||
+    (x.kind === "member" && !x.optional && isPlace(x.object))
+  );
 }
 
 // Function definitions and declarations, each with the lines after it, in order of the symbols
@@ -790,7 +1117,8 @@ export function isPlace(x: Ref<Expr>): boolean {
 export function byName(lines: Ref<string[]>): string[] {
   let chunks: string[][] = [];
   for (const line of lines) {
-    if (line.startsWith("define ") || line.startsWith("declare ")) chunks.push([line]);
+    if (line.startsWith("define ") || line.startsWith("declare "))
+      chunks.push([line]);
     else chunks[chunks.length - 1]!.push(line);
   }
   let names: string[] = [];
@@ -799,10 +1127,14 @@ export function byName(lines: Ref<string[]>): string[] {
     // A packed function is one string: only its first line is read.
     const first = chunks[i]![0]!;
     const end = first.indexOf("\n");
-    names.push(/@("[^"]*"|[\w.$-]+)\(/.exec(end < 0 ? first : first.slice(0, end))![1]!);
+    names.push(
+      /@("[^"]*"|[\w.$-]+)\(/.exec(end < 0 ? first : first.slice(0, end))![1]!,
+    );
     order.push(i);
   }
-  const sorted = order.toSorted((a, b) => (names[a]! < names[b]! ? -1 : names[a]! > names[b]! ? 1 : 0));
+  const sorted = order.toSorted((a, b) =>
+    names[a]! < names[b]! ? -1 : names[a]! > names[b]! ? 1 : 0,
+  );
   let out: string[] = [];
   for (const i of sorted) for (const line of chunks[i]!) out.push(line);
   return out;
@@ -824,7 +1156,8 @@ export function declared(): Set<string> {
     const open = line.indexOf("(", at);
     if (at < 0 || open < 0) continue;
     const name = line.slice(at + 1, open);
-    if (name.length > 0 && !name.includes(" ") && !name.includes("\"")) out.add(name);
+    if (name.length > 0 && !name.includes(" ") && !name.includes('"'))
+      out.add(name);
   }
   return out;
 }
@@ -838,14 +1171,26 @@ export function lazyState(name: string): string {
 
 // How a narrow value crosses to C, which expects it widened by its caller: a boolean, a byte
 // holding 0 or 1, and unsigned integers zero-extended, signed ones sign-extended.
-export const extension = (type: Type) => (type === "boolean" || type === "u8" || type === "u16" ? "zeroext" : type === "i8" || type === "i16" ? "signext" : "");
+export const extension = (type: Type) =>
+  type === "boolean" || type === "u8" || type === "u16"
+    ? "zeroext"
+    : type === "i8" || type === "i16"
+      ? "signext"
+      : "";
 
 // A C function pointer crosses as the address of the C function made for what it names.
-export const cLlvm = (typing: Ref<Typing>, type: Type) => (typing.kindOf(type) === "function" ? "ptr" : llvmOf(typing, type));
+export const cLlvm = (typing: Ref<Typing>, type: Type) =>
+  typing.kindOf(type) === "function" ? "ptr" : llvmOf(typing, type);
 
-export const crossing = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? cLlvm(typing, type) : `${cLlvm(typing, type)} ${extension(type)}`);
+export const crossing = (typing: Ref<Typing>, type: Type) =>
+  extension(type) === ""
+    ? cLlvm(typing, type)
+    : `${cLlvm(typing, type)} ${extension(type)}`;
 
-export const crossed = (typing: Ref<Typing>, type: Type) => (extension(type) === "" ? llvmOf(typing, type) : `${extension(type)} ${llvmOf(typing, type)}`);
+export const crossed = (typing: Ref<Typing>, type: Type) =>
+  extension(type) === ""
+    ? llvmOf(typing, type)
+    : `${extension(type)} ${llvmOf(typing, type)}`;
 
 // A C-like enum member's value, as IR writes it.
 export function enumValue(typing: Ref<Typing>, m: LiteralType): string {
@@ -863,19 +1208,37 @@ export function cStructOf(typing: Ref<Typing>, t: Type): boolean {
 // Whether a C function takes or gives a `@c` struct, so it is called through a shim in C: how a
 // struct is passed by value is the target's C ABI, which clang knows and LLVM IR leaves to it.
 export function shimmed(typing: Ref<Typing>, i: Ref<Instance>): boolean {
-  return cStructOf(typing, i.returns) || i.signature!.some((t) => cStructOf(typing, t));
+  return (
+    cStructOf(typing, i.returns) ||
+    i.signature!.some((t) => cStructOf(typing, t))
+  );
 }
 
 // How C spells each number and boolean crossing to it.
 export const C_TYPES = new Map<string, string>([
-  ["i8", "int8_t"], ["i16", "int16_t"], ["i32", "int32_t"], ["i64", "int64_t"], ["i128", "__int128"],
-  ["u8", "uint8_t"], ["u16", "uint16_t"], ["u32", "uint32_t"], ["u64", "uint64_t"], ["u128", "unsigned __int128"],
-  ["isize", "intptr_t"], ["usize", "size_t"], ["f32", "float"], ["f64", "double"], ["boolean", "_Bool"],
+  ["i8", "int8_t"],
+  ["i16", "int16_t"],
+  ["i32", "int32_t"],
+  ["i64", "int64_t"],
+  ["i128", "__int128"],
+  ["u8", "uint8_t"],
+  ["u16", "uint16_t"],
+  ["u32", "uint32_t"],
+  ["u64", "uint64_t"],
+  ["u128", "unsigned __int128"],
+  ["isize", "intptr_t"],
+  ["usize", "size_t"],
+  ["f32", "float"],
+  ["f64", "double"],
+  ["boolean", "_Bool"],
 ]);
 
 // The shims' C, carried in the module as comments a build gathers into a unit of its own: the
 // structs first, as they were defined, then each function's shim by its name.
-export function cShimText(structs: Ref<string[]>, shims: Ref<Map<string, string[]>>): string[] {
+export function cShimText(
+  structs: Ref<string[]>,
+  shims: Ref<Map<string, string[]>>,
+): string[] {
   let out: string[] = [];
   for (const line of structs) out.push(`; fsh.c ${line}`);
   const names = [...shims.keys()].toSorted();
@@ -892,23 +1255,38 @@ export function cShimText(structs: Ref<string[]>, shims: Ref<Map<string, string[
 export function shimParams(typing: Ref<Typing>, c: Ref<Crossing>): string[] {
   if (c.kind === "plain") return [crossing(typing, c.type)];
   if (c.kind === "array") return ["ptr", "i64"];
-  if (c.kind === "option" && (c.of.kind === "plain" || c.of.kind === "array")) return ["i1 zeroext", ...shimParams(typing, c.of)];
+  if (c.kind === "option" && (c.of.kind === "plain" || c.of.kind === "array"))
+    return ["i1 zeroext", ...shimParams(typing, c.of)];
   return ["ptr"];
 }
 
 // What a Rust shim returns for what its function gives, and the type of the slot it writes the
 // rest of it into: an array, or what an Option of a number, a boolean or an array holds.
-export function shimGives(typing: Ref<Typing>, c: Ref<Crossing | undefined>): { returns: string; out?: string } {
+export function shimGives(
+  typing: Ref<Typing>,
+  c: Ref<Crossing | undefined>,
+): { returns: string; out?: string } {
   if (c === undefined) return { returns: "void" };
   if (c.kind === "plain") return { returns: crossed(typing, c.type) };
   if (c.kind === "array") return { returns: "void", out: ARRAY };
-  if (c.kind === "option" && c.of.kind === "plain") return { returns: "zeroext i1", out: llvmOf(typing, c.inner) };
-  if (c.kind === "option" && c.of.kind === "array") return { returns: "zeroext i1", out: ARRAY };
+  if (c.kind === "option" && c.of.kind === "plain")
+    return { returns: "zeroext i1", out: llvmOf(typing, c.inner) };
+  if (c.kind === "option" && c.of.kind === "array")
+    return { returns: "zeroext i1", out: ARRAY };
   return { returns: "ptr" };
 }
 
 // What a Rust function gives, as it crosses: a constructor gives its handle.
-export const rustGiven = (typing: Ref<Typing>, arenas: Ref<Arenas>, i: Ref<Instance>): Crossing | undefined => (bodyOf(arenas, i).self?.constructor === true ? rustCrossing(typing, bodyOf(arenas, i).owner!, true) : i.returns === "void" ? undefined : rustCrossing(typing, i.returns, true));
+export const rustGiven = (
+  typing: Ref<Typing>,
+  arenas: Ref<Arenas>,
+  i: Ref<Instance>,
+): Crossing | undefined =>
+  bodyOf(arenas, i).self?.constructor === true
+    ? rustCrossing(typing, bodyOf(arenas, i).owner!, true)
+    : i.returns === "void"
+      ? undefined
+      : rustCrossing(typing, i.returns, true);
 
 // A library has no C `main`; each export gets a C function under its own name instead.
 // `sources` holds the program's files other than the entry, for panic locations.
@@ -918,7 +1296,11 @@ export const rustGiven = (typing: Ref<Typing>, arenas: Ref<Arenas>, i: Ref<Insta
 // or with `coverage`, the marks `withCoverage` turns into counters, outside codegen.
 // A group of instances compiled as one: `template`'s code, the parameters it takes as a closure's
 // address and code, and the closure body each of this instance's calls of them runs.
-export type Share = { template: InstanceId; at: Set<usize>; code: Map<usize, InstanceId | undefined> };
+export type Share = {
+  template: InstanceId;
+  at: Set<usize>;
+  code: Map<usize, InstanceId | undefined>;
+};
 
 export const PAIR = "{ ptr, ptr }";
 
@@ -932,26 +1314,64 @@ export const BY_POINTER: usize = 128;
 // Which parameters of a function, by place among its body's, and whether its result, go through
 // pointers, as the LLVM types they have as values; "" for a parameter passed as a value. `lent`:
 // the parameters the body borrows rather than owns, by the same places.
-export type Pointers = { params: string[]; result: string | undefined; any: boolean; lent: boolean[] };
+export type Pointers = {
+  params: string[];
+  result: string | undefined;
+  any: boolean;
+  lent: boolean[];
+};
 
 // The name of a function's body taking its large values through pointers; its symbol names the
 // entry taking them as values, for callers reaching it through a pointer.
-export const pointerSymbol = (symbol: string): string => `${symbol.slice(0, -1)}:ptr"`;
+export const pointerSymbol = (symbol: string): string =>
+  `${symbol.slice(0, -1)}:ptr"`;
 
 // `prior` is what the last build's codegen made, and `rechecked` the instances checked again since,
 // which `fishc watch` gives so a function nothing changed takes its last define; `keep` asks for
 // what this build made, for the next.
-export type Options = { src: string; file: string; release: boolean; panic: "unwind" | "abort"; library?: boolean; fuzz?: boolean; sources?: Source[]; harness?: boolean; leaks?: boolean; profile?: boolean | "heap" | "trace"; debug?: boolean; coverage?: boolean; failed?: string[]; prior?: Emitted; rechecked?: Set<InstanceId>; keep?: boolean };
+export type Options = {
+  src: string;
+  file: string;
+  release: boolean;
+  panic: "unwind" | "abort";
+  library?: boolean;
+  fuzz?: boolean;
+  sources?: Source[];
+  harness?: boolean;
+  leaks?: boolean;
+  profile?: boolean | "heap" | "trace";
+  debug?: boolean;
+  coverage?: boolean;
+  failed?: string[];
+  prior?: Emitted;
+  rechecked?: Set<InstanceId>;
+  keep?: boolean;
+};
 
 // The owner a generated symbol is made for, when that is a type.
 export const typeOwner = (t: Type): string => `type ${idOf(t)}`;
 
 // The function being emitted, set aside while another is emitted inside it.
-export type Emission = { allocas: string[]; body: string[]; temps: usize; labels: usize; block: string; pending: { v: string; type: Type; slot?: string; home?: boolean }[]; scopes: Scope[]; framingOn: boolean; debuggingOn: boolean; padding: boolean; pads: Map<string, Pad> };
+export type Emission = {
+  allocas: string[];
+  body: string[];
+  temps: usize;
+  labels: usize;
+  block: string;
+  pending: { v: string; type: Type; slot?: string; home?: boolean }[];
+  scopes: Scope[];
+  framingOn: boolean;
+  debuggingOn: boolean;
+  padding: boolean;
+  pads: Map<string, Pad>;
+};
 
 // What a block owns and drops at its end. A scope a match or a pipe opens for itself, which
 // ends with the expression, is transient: a C string's buffer goes to the block around it.
-export type Scope = { transient: boolean; held: { slot: string; type: Type }[] };
+export type Scope = {
+  transient: boolean;
+  held: { slot: string; type: Type }[];
+};
 
 // A cleanup block landing pads share, and the slot each stores what it caught to.
 // Where a part of an assertion's condition keeps its value for the assertion's failure, and the
@@ -969,29 +1389,65 @@ export type Pad = { label: string; caught: string };
 export const CLOSING = 536870912;
 // The bit it carries while `throw()` resumes it, below CLOSING and above every resume point.
 export const THROWING = 268435456;
-export type Resume = { how: "branch" | "jump" | "return" | "error"; to: string; depth: usize; slot: string; type: Type };
+export type Resume = {
+  how: "branch" | "jump" | "return" | "error";
+  to: string;
+  depth: usize;
+  slot: string;
+  type: Type;
+};
 
-export type Region = { label: string; chosen: string; exits: { key: string; resume: Resume }[]; start: usize; handlers: usize; depth: usize; floor: usize; slots: Map<string, { slot: string; type: Type }> };
+export type Region = {
+  label: string;
+  chosen: string;
+  exits: { key: string; resume: Resume }[];
+  start: usize;
+  handlers: usize;
+  depth: usize;
+  floor: usize;
+  slots: Map<string, { slot: string; type: Type }>;
+};
 
 // A place a function's code names: its offset, and how it read.
 export type Placed = { at: usize; shown: string };
 
 // What emitting one instance asked of the module, besides its define: what a later build needs to
 // take the define instead of emitting it again.
-export type Made = { symbol: string; face: string; places: Placed[]; reads: InstanceId[]; comptime: boolean; shared: string; awaits: { state: usize; field: usize; type: Type }[] };
+export type Made = {
+  symbol: string;
+  face: string;
+  places: Placed[];
+  reads: InstanceId[];
+  comptime: boolean;
+  shared: string;
+  awaits: { state: usize; field: usize; type: Type }[];
+};
 
 // What a build's codegen made, kept for `fishc watch`'s next build: each define by its symbol, the
 // module's globals and declarations by name, what each instance asked for, and how many
 // instances there were.
-export type Emitted = { defines: Map<string, string>; uses: Map<string, string[]>; items: Map<string, Item>; made: Map<InstanceId, Made>; count: usize; reemitted: usize; refusals: Map<string, usize>; helpers: Map<string, string> };
+export type Emitted = {
+  defines: Map<string, string>;
+  uses: Map<string, string[]>;
+  items: Map<string, Item>;
+  made: Map<InstanceId, Made>;
+  count: usize;
+  reemitted: usize;
+  refusals: Map<string, usize>;
+  helpers: Map<string, string>;
+};
 
 // A global or a declaration, and which part of the module it goes in.
-export type Item = { line: string; place: "global" | "intrinsic" | "rust" | "declared" };
+export type Item = {
+  line: string;
+  place: "global" | "intrinsic" | "rust" | "declared";
+};
 
 // The offsets of a text's newlines, in order.
 export function newlinesOf(text: string): usize[] {
   let out: usize[] = [];
-  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1)) out.push(at as usize);
+  for (let at = text.indexOf("\n"); at >= 0; at = text.indexOf("\n", at + 1))
+    out.push(at as usize);
   return out;
 }
 
@@ -1007,14 +1463,26 @@ export function namesIn(text: string): string[] {
 export function itemName(line: string): string | undefined {
   if (line.startsWith("@")) {
     const name = nameAt(line, 0);
-    return name !== undefined && line.startsWith(" =", (1 + name.length) as i64) ? `@${name}` : undefined;
+    return name !== undefined && line.startsWith(" =", (1 + name.length) as i64)
+      ? `@${name}`
+      : undefined;
   }
-  if (!line.startsWith("define ") && !line.startsWith("declare ")) return undefined;
+  if (!line.startsWith("define ") && !line.startsWith("declare "))
+    return undefined;
   // A function's name is the first `@` name followed by its parameters.
-  for (let sign = line.indexOf("@"); sign >= 0; sign = line.indexOf("@", sign + 1)) {
+  for (
+    let sign = line.indexOf("@");
+    sign >= 0;
+    sign = line.indexOf("@", sign + 1)
+  ) {
     const name = nameAt(line, sign);
     const after = sign + 1 + (name !== undefined ? (name.length as i64) : 0);
-    if (name !== undefined && after < (line.length as i64) && line.charCodeAt(after as usize) === 40) return `@${name}`;
+    if (
+      name !== undefined &&
+      after < (line.length as i64) &&
+      line.charCodeAt(after as usize) === 40
+    )
+      return `@${name}`;
   }
   return undefined;
 }
@@ -1032,7 +1500,11 @@ export function definesIn(lines: Ref<string[]>): Map<string, string> {
     const name = /@("(?:[^"\\]|\\.)*"|[\w.$-]+)\(/.exec(line);
     let end = at;
     while (end < lines.length && lines[end]! !== "}") end++;
-    if (name !== null) out.set(`@${name[1]!}`, lines.slice(at as i64, (end + 1) as i64).join("\n"));
+    if (name !== null)
+      out.set(
+        `@${name[1]!}`,
+        lines.slice(at as i64, (end + 1) as i64).join("\n"),
+      );
     at = end + 1;
   }
   return out;
@@ -1048,9 +1520,19 @@ export function breadcrumbs(text: string): usize[] {
   let at = 0;
   for (let unit = 0; unit < text.length; unit++) {
     const c = text.charCodeAt(unit);
-    const second = c >= 0xdc00 && c < 0xe000 && unit > 0 && text.charCodeAt(unit - 1) >= 0xd800 && text.charCodeAt(unit - 1) < 0xdc00;
+    const second =
+      c >= 0xdc00 &&
+      c < 0xe000 &&
+      unit > 0 &&
+      text.charCodeAt(unit - 1) >= 0xd800 &&
+      text.charCodeAt(unit - 1) < 0xdc00;
     if (unit % STRIDE === 0) crumbs.push((at * 2 + (second ? 1 : 0)) as usize);
-    const paired = c >= 0xd800 && c < 0xdc00 && unit + 1 < text.length && text.charCodeAt(unit + 1) >= 0xdc00 && text.charCodeAt(unit + 1) < 0xe000;
+    const paired =
+      c >= 0xd800 &&
+      c < 0xdc00 &&
+      unit + 1 < text.length &&
+      text.charCodeAt(unit + 1) >= 0xdc00 &&
+      text.charCodeAt(unit + 1) < 0xe000;
     if (!paired) at += second ? 4 : c < 0x80 ? 1 : c < 0x800 ? 2 : 3;
   }
   return crumbs;
@@ -1087,7 +1569,8 @@ export function wtf8(text: string): u8[] {
 
 // The strings a pattern of string literals tests, or undefined for any other pattern.
 export function literalTexts(p: Ref<Pattern>): string[] | undefined {
-  if (p.kind === "literal") return p.value.kind === "string" ? [p.value.value] : undefined;
+  if (p.kind === "literal")
+    return p.value.kind === "string" ? [p.value.value] : undefined;
   if (p.kind !== "or") return undefined;
   let out: string[] = [];
   for (const q of p.patterns) {

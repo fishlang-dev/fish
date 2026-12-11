@@ -6,22 +6,41 @@ export type ResponseCacheOptions = { ttl: i64; max?: i64 };
 
 // One stored response for a URL: the request header values its Vary names, and until when, in
 // milliseconds, it is fresh and then may be served stale while it is fetched again.
-type CachedResponse = { vary: string[]; values: string[]; status: i64; statusText: string; headers: Headers; body: u8[]; at: i64; fresh: i64; stale: i64 };
-type ResponseCacheState = { entries: Cache<string, CachedResponse[]>; flights: Lock<Map<string, Channel<boolean>>> };
+type CachedResponse = {
+  vary: string[];
+  values: string[];
+  status: i64;
+  statusText: string;
+  headers: Headers;
+  body: u8[];
+  at: i64;
+  fresh: i64;
+  stale: i64;
+};
+type ResponseCacheState = {
+  entries: Cache<string, CachedResponse[]>;
+  flights: Lock<Map<string, Channel<boolean>>>;
+};
 
 // Ends a URL's fetch, finished or dropped: forgets it and wakes the requests waiting on it.
 class ResponseFlight {
   private state: shared<ResponseCacheState>;
   private key: string;
   private done: Channel<boolean>;
-  constructor(state: shared<ResponseCacheState>, key: string, done: Channel<boolean>) {
+  constructor(
+    state: shared<ResponseCacheState>,
+    key: string,
+    done: Channel<boolean>,
+  ) {
     this.state = state;
     this.key = key;
     this.done = done;
   }
   [Symbol.dispose](): void {
     const key = this.key.clone();
-    this.state.flights.update((f) => { f.delete(key); });
+    this.state.flights.update((f) => {
+      f.delete(key);
+    });
     this.done.close();
   }
 }
@@ -35,7 +54,8 @@ function directives(header: string | null): Map<string, string> {
     const name = (eq < 0 ? part : part.slice(0, eq)).trim().toLowerCase();
     if (name.length === 0) continue;
     let value = eq < 0 ? "" : part.slice(eq + 1).trim();
-    if (value.startsWith("\"") && value.endsWith("\"") && value.length >= 2) value = value.slice(1, -1);
+    if (value.startsWith('"') && value.endsWith('"') && value.length >= 2)
+      value = value.slice(1, -1);
     out.set(name, value);
   }
   return out;
@@ -68,13 +88,31 @@ function varyValues(req: Ref<Request>, names: Ref<string[]>): string[] {
 // The response as stored, or null when a shared cache mustn't keep it: not a whole 2xx body, one
 // setting a cookie, marked private, no-store or no-cache, varying on * or on who is asking, or
 // with no freshness and no stale window. A shared cache reads s-maxage before max-age.
-function storable(req: Ref<Request>, res: Ref<Response>, ttl: i64, now: i64): CachedResponse | null {
-  if (res.status < 200 || res.status >= 300 || res.status === 206 || res.__streamed()) return null;
-  if (res.headers.get("set-cookie") !== null || res.cookies.toSetCookieHeaders().length > 0) return null;
+function storable(
+  req: Ref<Request>,
+  res: Ref<Response>,
+  ttl: i64,
+  now: i64,
+): CachedResponse | null {
+  if (
+    res.status < 200 ||
+    res.status >= 300 ||
+    res.status === 206 ||
+    res.__streamed()
+  )
+    return null;
+  if (
+    res.headers.get("set-cookie") !== null ||
+    res.cookies.toSetCookieHeaders().length > 0
+  )
+    return null;
   const cc = directives(res.headers.get("cache-control"));
-  if (cc.has("private") || cc.has("no-store") || cc.has("no-cache")) return null;
+  if (cc.has("private") || cc.has("no-store") || cc.has("no-cache"))
+    return null;
   const vary = varyNames(res.headers.get("vary"));
-  for (const name of vary) if (name === "*" || name === "cookie" || name === "authorization") return null;
+  for (const name of vary)
+    if (name === "*" || name === "cookie" || name === "authorization")
+      return null;
   const shared = seconds(cc, "s-maxage");
   const own = seconds(cc, "max-age");
   const fresh = shared >= 0 ? shared * 1000 : own >= 0 ? own * 1000 : ttl;
@@ -82,17 +120,37 @@ function storable(req: Ref<Request>, res: Ref<Response>, ttl: i64, now: i64): Ca
   const stale = window > 0 ? window * 1000 : 0;
   if (fresh <= 0 && stale <= 0) return null;
   const values = varyValues(req, vary);
-  return { vary, values, status: res.status, statusText: res.statusText.clone(), headers: res.headers.clone(), body: res.__bytes().clone(), at: now, fresh: now + fresh, stale: now + fresh + stale };
+  return {
+    vary,
+    values,
+    status: res.status,
+    statusText: res.statusText.clone(),
+    headers: res.headers.clone(),
+    body: res.__bytes().clone(),
+    at: now,
+    fresh: now + fresh,
+    stale: now + fresh + stale,
+  };
 }
 
 // Keeps a response for its URL in place of the one stored for the same Vary values.
-function keep(state: Ref<shared<ResponseCacheState>>, key: string, stored: CachedResponse, now: i64): void {
+function keep(
+  state: Ref<shared<ResponseCacheState>>,
+  key: string,
+  stored: CachedResponse,
+  now: i64,
+): void {
   // ponytail: read then write, so two stores of one URL at once may lose one variant; it is only fetched again.
   let variants: CachedResponse[] = [];
   const had = state.entries.get(key.clone());
   if (had !== undefined) {
     for (const v of had) {
-      if (v.stale > now && (v.vary.join("\n") !== stored.vary.join("\n") || v.values.join("\n") !== stored.values.join("\n"))) variants.push(v.clone());
+      if (
+        v.stale > now &&
+        (v.vary.join("\n") !== stored.vary.join("\n") ||
+          v.values.join("\n") !== stored.values.join("\n"))
+      )
+        variants.push(v.clone());
     }
   }
   let until = stored.stale;
@@ -102,12 +160,21 @@ function keep(state: Ref<shared<ResponseCacheState>>, key: string, stored: Cache
 }
 
 // The stored response for the request's Vary values that may still be served, if any.
-function lookup(state: Ref<shared<ResponseCacheState>>, key: string, req: Ref<Request>, now: i64): CachedResponse | undefined {
+function lookup(
+  state: Ref<shared<ResponseCacheState>>,
+  key: string,
+  req: Ref<Request>,
+  now: i64,
+): CachedResponse | undefined {
   // ponytail: a hit clones every variant of its URL; keep them apart if a URL varies widely.
   const variants = state.entries.get(key);
   if (variants === undefined) return undefined;
   for (const v of variants) {
-    if (v.stale > now && varyValues(req, v.vary).join("\n") === v.values.join("\n")) return v.clone();
+    if (
+      v.stale > now &&
+      varyValues(req, v.vary).join("\n") === v.values.join("\n")
+    )
+      return v.clone();
   }
   return undefined;
 }
@@ -116,11 +183,18 @@ function replay(stored: CachedResponse, now: i64): Response {
   let headers = stored.headers;
   const age = (now - stored.at) / 1000;
   headers.set("age", (age < 0 ? 0 : age).toString());
-  return new Response(stored.body, { status: stored.status, statusText: stored.statusText, headers });
+  return new Response(stored.body, {
+    status: stored.status,
+    statusText: stored.statusText,
+    headers,
+  });
 }
 
 // Starts the URL's fetch, unless one is running: the flight to hold until it ends, or null.
-function lead(state: Ref<shared<ResponseCacheState>>, key: string): ResponseFlight | null {
+function lead(
+  state: Ref<shared<ResponseCacheState>>,
+  key: string,
+): ResponseFlight | null {
   const owner = state.clone();
   const k = key.clone();
   return state.flights.update((f): ResponseFlight | null => {
@@ -132,7 +206,10 @@ function lead(state: Ref<shared<ResponseCacheState>>, key: string): ResponseFlig
 }
 
 // The channel closing when the URL's running fetch ends, or null when none runs.
-function running(state: Ref<shared<ResponseCacheState>>, key: string): Channel<boolean> | null {
+function running(
+  state: Ref<shared<ResponseCacheState>>,
+  key: string,
+): Channel<boolean> | null {
   return state.flights.update((f): Channel<boolean> | null => {
     const done = f.get(key);
     return done === undefined ? null : done.clone();
@@ -140,7 +217,12 @@ function running(state: Ref<shared<ResponseCacheState>>, key: string): Channel<b
 }
 
 // The route's response, kept for its URL when a shared cache may keep it.
-async function fetchKeep(state: shared<ResponseCacheState>, req: Request, next: (req: Request) => Promise<Response>, ttl: i64): Promise<Response> {
+async function fetchKeep(
+  state: shared<ResponseCacheState>,
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+  ttl: i64,
+): Promise<Response> {
   const copy = req.clone();
   const res = await next(req);
   const now = Date.now();
@@ -149,7 +231,13 @@ async function fetchKeep(state: shared<ResponseCacheState>, req: Request, next: 
   return res;
 }
 
-async function revalidate(state: shared<ResponseCacheState>, flight: ResponseFlight, req: Request, next: (req: Request) => Promise<Response>, ttl: i64): Promise<void> {
+async function revalidate(
+  state: shared<ResponseCacheState>,
+  flight: ResponseFlight,
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+  ttl: i64,
+): Promise<void> {
   using _flight = flight;
   await fetchKeep(state, req, next, ttl);
 }
@@ -163,12 +251,26 @@ async function revalidate(state: shared<ResponseCacheState>, flight: ResponseFli
 // with Authorization or Cache-Control: no-store pass straight through, no-cache or max-age=0 skips
 // the stored response, and a response setting a cookie, marked private, no-store or no-cache, or
 // varying on Cookie or Authorization is never kept, so nothing one user is sent reaches another.
-export function cache(options: ResponseCacheOptions): (req: Request, next: (req: Request) => Promise<Response>) => Promise<Response> {
-  const state = shared<ResponseCacheState>({ entries: new Cache<string, CachedResponse[]>({ max: options.max ?? 0 }), flights: new Lock<Map<string, Channel<boolean>>>(new Map<string, Channel<boolean>>()) });
+export function cache(
+  options: ResponseCacheOptions,
+): (
+  req: Request,
+  next: (req: Request) => Promise<Response>,
+) => Promise<Response> {
+  const state = shared<ResponseCacheState>({
+    entries: new Cache<string, CachedResponse[]>({ max: options.max ?? 0 }),
+    flights: new Lock<Map<string, Channel<boolean>>>(
+      new Map<string, Channel<boolean>>(),
+    ),
+  });
   const ttl = options.ttl < 0 ? 0 : options.ttl;
   return async (req, next) => {
     const method = req.method.clone();
-    if ((method !== "GET" && method !== "HEAD") || req.headers.get("authorization") !== null) return await next(req);
+    if (
+      (method !== "GET" && method !== "HEAD") ||
+      req.headers.get("authorization") !== null
+    )
+      return await next(req);
     const asked = directives(req.headers.get("cache-control"));
     if (asked.has("no-store")) return await next(req);
     const key = req.url.clone();
@@ -179,7 +281,8 @@ export function cache(options: ResponseCacheOptions): (req: Request, next: (req:
       if (hit !== undefined) {
         if (hit.fresh <= now) {
           const flight = lead(state, key.clone());
-          if (flight !== null) spawn(revalidate(state.clone(), flight, req.clone(), next, ttl));
+          if (flight !== null)
+            spawn(revalidate(state.clone(), flight, req.clone(), next, ttl));
         }
         return replay(hit, now);
       }

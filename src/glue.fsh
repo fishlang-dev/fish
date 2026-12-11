@@ -2,10 +2,36 @@ import assert from "std:assert";
 import type { Expr } from "./parser.fsh";
 import { ARRAY, DYN, compound, Conversions, textOf } from "./layout.fsh";
 import { made } from "./match.fsh";
-import { EMBEDDED, literalText, type FixedType, type GeneratorType, integerInfo, type ArrayType, type MapType, type SharedType, isFloat, isInteger, bare, type ClassType, type Integer, type ObjectType, type UnionType, type RecursiveType, type Type } from "./typing.fsh";
+import {
+  EMBEDDED,
+  literalText,
+  type FixedType,
+  type GeneratorType,
+  integerInfo,
+  type ArrayType,
+  type MapType,
+  type SharedType,
+  isFloat,
+  isInteger,
+  bare,
+  type ClassType,
+  type Integer,
+  type ObjectType,
+  type UnionType,
+  type RecursiveType,
+  type Type,
+} from "./typing.fsh";
 import { formatPlan, printStream } from "./context.fsh";
 import { Printer } from "./runtime.fsh";
-import { type CodegenHost, FARG, FLOAT_COMPARISON, JsonField, RELEASES, sharedPrefix, typeOwner } from "./emit.fsh";
+import {
+  type CodegenHost,
+  FARG,
+  FLOAT_COMPARISON,
+  JsonField,
+  RELEASES,
+  sharedPrefix,
+  typeOwner,
+} from "./emit.fsh";
 import { Transfers } from "./transfers.fsh";
 import { Numbers } from "./numbers.fsh";
 import { Statements } from "./statements.fsh";
@@ -48,19 +74,36 @@ export class Glue<H extends CodegenHost> {
   // The function that drops what a value of an aggregate type owns, or returns a copy of it,
   // part by part, or for a union, in the member it holds. It is named before it is made, so a
   // type holding itself calls it.
-  helper(this: Mut<this>, kind: "drop" | "copy", type: Exclude<Type, string>): string {
+  helper(
+    this: Mut<this>,
+    kind: "drop" | "copy",
+    type: Exclude<Type, string>,
+  ): string {
     const r = this.host.tables.typing.rec(type);
-    if (kind === "copy" && this.host.moveOnly(type)) assert(false, `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`);
-    const made = kind === "copy" ? this.host.glue.copy.get(type) : this.host.glue.drop.get(type);
-    if ((made !== undefined && made !== "")) return made;
+    if (kind === "copy" && this.host.moveOnly(type))
+      assert(
+        false,
+        `internal error: a '${this.host.tables.typing.show(type)}' holds a Rust handle or an instance with a disposer, which is moved, never copied`,
+      );
+    const made =
+      kind === "copy"
+        ? this.host.glue.copy.get(type)
+        : this.host.glue.drop.get(type);
+    if (made !== undefined && made !== "") return made;
     const described2 = this.host.tables.typing.described(type);
     const t = this.host.llvm(type);
     // Types described alike and laid out alike are dropped and copied alike, so they share one
     // helper, named by what they are rather than by which of them came first. A drop that runs
     // disposers is told apart by which it runs.
     // A drop that closes a generator first is told apart by the generator it resumes.
-    const closes = kind === "drop" && r.kind === "generator" && r.async !== true && r.finalizes === true;
-    const resumed = closes ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}` : "";
+    const closes =
+      kind === "drop" &&
+      r.kind === "generator" &&
+      r.async !== true &&
+      r.finalizes === true;
+    const resumed = closes
+      ? ` ${this.host.symbol(this.host.generatorOf.get(type as GeneratorType)!)}`
+      : "";
     const shape = `${kind} ${described2} ${t}${kind === "drop" && r.kind === "class" ? this.statements().disposerNames(type as ClassType) : ""}${resumed}`;
     const shared = this.host.glueByShape.get(shape);
     if (shared !== undefined) {
@@ -85,7 +128,10 @@ export class Glue<H extends CodegenHost> {
     };
     let result = "%v";
     if (r.kind === "array") {
-      result = kind === "drop" ? this.arrays().dropArray(type as ArrayType) : this.arrays().copyArray(type as ArrayType);
+      result =
+        kind === "drop"
+          ? this.arrays().dropArray(type as ArrayType)
+          : this.arrays().copyArray(type as ArrayType);
     } else if (r.kind === "map") {
       // A map moved out of its place left it empty, which the runtime's free skips.
       if (kind === "drop") this.host.emit("call void @fsh_rt_map_free(ptr %v)");
@@ -95,7 +141,11 @@ export class Glue<H extends CodegenHost> {
       const [slot, index] = [this.host.alloca(t), this.host.alloca("i64")];
       this.host.emit(`store ${t} %v, ptr ${slot}`);
       this.host.emit(`store i64 0, ptr ${index}`);
-      const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+      const [head, body, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
       this.host.emit(`br label %${head}`);
       this.host.startBlock(head);
       const [i, more] = [this.host.temp(), this.host.temp()];
@@ -103,11 +153,18 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`${more} = icmp ult i64 ${i}, ${r.size}`);
       this.host.emit(`br i1 ${more}, label %${body}, label %${done}`);
       this.host.startBlock(body);
-      const [at, v, after] = [this.host.temp(), this.host.temp(), this.host.temp()];
-      this.host.emit(`${at} = getelementptr ${t}, ptr ${slot}, i64 0, i64 ${i}`);
+      const [at, v, after] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
+      this.host.emit(
+        `${at} = getelementptr ${t}, ptr ${slot}, i64 0, i64 ${i}`,
+      );
       this.host.emit(`${v} = load ${this.host.llvm(r.element)}, ptr ${at}`);
       const made = each(this.host, v, r.element, false);
-      if (kind === "copy") this.host.emit(`store ${this.host.llvm(r.element)} ${made}, ptr ${at}`);
+      if (kind === "copy")
+        this.host.emit(`store ${this.host.llvm(r.element)} ${made}, ptr ${at}`);
       this.host.emit(`${after} = add i64 ${i}, 1`);
       this.host.emit(`store i64 ${after}, ptr ${index}`);
       this.host.emit(`br label %${head}`);
@@ -117,20 +174,36 @@ export class Glue<H extends CodegenHost> {
         this.host.emit(`${result} = load ${t}, ptr ${slot}`);
       }
     } else if (r.kind === "recursive") {
-      result = kind === "drop" ? this.arrays().dropBlock(type as RecursiveType) : this.arrays().copyBlock(type as RecursiveType);
+      result =
+        kind === "drop"
+          ? this.arrays().dropBlock(type as RecursiveType)
+          : this.arrays().copyBlock(type as RecursiveType);
     } else if (r.kind === "shared") {
-      if (kind === "copy") this.host.emit(`call void @fsh_rt_${sharedPrefix(this.host.tables.typing.rec(type as SharedType).which)}_retain(ptr %v)`);
+      if (kind === "copy")
+        this.host.emit(
+          `call void @fsh_rt_${sharedPrefix(this.host.tables.typing.rec(type as SharedType).which)}_retain(ptr %v)`,
+        );
       else this.cells().dropShared(type as SharedType);
     } else if (r.kind === "dyn") {
       // Through the vtable: its drop frees the block; its copy gives a new block. A Dyn moved
       // out of its place left it empty, with nothing to drop or copy.
-      const [data, table, empty, at, fn, full, done] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.label(), this.host.label()];
+      const [data, table, empty, at, fn, full, done] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.label(),
+        this.host.label(),
+      ];
       this.host.emit(`${data} = extractvalue ${DYN} %v, 0`);
       this.host.emit(`${table} = extractvalue ${DYN} %v, 1`);
       this.host.emit(`${empty} = icmp eq ptr ${data}, null`);
       this.host.emit(`br i1 ${empty}, label %${done}, label %${full}`);
       this.host.startBlock(full);
-      this.host.emit(`${at} = getelementptr ptr, ptr ${table}, i64 ${kind === "drop" ? 0 : 1}`);
+      this.host.emit(
+        `${at} = getelementptr ptr, ptr ${table}, i64 ${kind === "drop" ? 0 : 1}`,
+      );
       this.host.emit(`${fn} = load ptr, ptr ${at}`);
       let copy: string | undefined = undefined;
       if (kind === "drop") this.host.emit(`call void ${fn}(ptr ${data})`);
@@ -143,23 +216,31 @@ export class Glue<H extends CodegenHost> {
       const from = this.host.block;
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
-      if ((copy !== undefined && copy !== "")) {
+      if (copy !== undefined && copy !== "") {
         result = this.host.temp();
-        this.host.emit(`${result} = phi ${DYN} [ %v, %entry ], [ ${copy}, %${from} ]`);
+        this.host.emit(
+          `${result} = phi ${DYN} [ %v, %entry ], [ ${copy}, %${from} ]`,
+        );
       }
     } else if (r.kind === "block") {
       const release = RELEASES.get(r.which)!;
-      this.host.emit(kind === "copy" ? "call void @fsh_rt_block_retain(ptr %v)" : `call void @${release}(ptr %v)`);
+      this.host.emit(
+        kind === "copy"
+          ? "call void @fsh_rt_block_retain(ptr %v)"
+          : `call void @${release}(ptr %v)`,
+      );
     } else if (r.kind === "union") {
       // The copy starts as the value itself, which is right for members owning nothing.
       const copy = kind === "copy" ? this.host.alloca(t) : "";
       if (copy !== "") this.host.emit(`store ${t} %v, ptr ${copy}`);
       const tag = this.host.temp();
       this.host.emit(`${tag} = extractvalue ${t} %v, 0`);
-      const owners = r.members.filter(((type) => this.host.needsDrop(type)));
+      const owners = r.members.filter((type) => this.host.needsDrop(type));
       const cases = owners.map(() => this.host.label());
       const end = this.host.label();
-      this.host.emit(`switch i32 ${tag}, label %${end} [ ${owners.map((m, i) => `i32 ${r.members.indexOf(m)}, label %${cases[i as usize]!}`).join(" ")} ]`);
+      this.host.emit(
+        `switch i32 ${tag}, label %${end} [ ${owners.map((m, i) => `i32 ${r.members.indexOf(m)}, label %${cases[i as usize]!}`).join(" ")} ]`,
+      );
       let iAt: usize = 0;
       for (const m of owners) {
         const i = iAt;
@@ -180,7 +261,12 @@ export class Glue<H extends CodegenHost> {
         this.host.emit(`${result} = load ${t}, ptr ${copy}`);
       }
     } else {
-      const whole = kind === "drop" && r.kind === "class" ? this.statements().disposed(type as ClassType) : closes ? this.statements().closeDropped(type as GeneratorType) : "%v";
+      const whole =
+        kind === "drop" && r.kind === "class"
+          ? this.statements().disposed(type as ClassType)
+          : closes
+            ? this.statements().closeDropped(type as GeneratorType)
+            : "%v";
       for (const [part, i] of this.host.parts(type)) {
         if (!this.host.needsDrop(part)) continue;
         const v = this.host.temp();
@@ -188,13 +274,17 @@ export class Glue<H extends CodegenHost> {
         const made = each(this.host, v, part);
         if (kind === "drop") continue;
         const next = this.host.temp();
-        this.host.emit(`${next} = insertvalue ${t} ${result}, ${this.host.llvm(part)} ${made}, ${i}`);
+        this.host.emit(
+          `${next} = insertvalue ${t} ${result}, ${this.host.llvm(part)} ${made}, ${i}`,
+        );
         result = next;
       }
     }
     this.host.emit(kind === "drop" ? "ret void" : `ret ${t} ${result}`);
     const indirect = this.host.byPointerGlue(type);
-    this.host.out.push(`define internal ${kind === "drop" ? "void" : t} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`);
+    this.host.out.push(
+      `define internal ${kind === "drop" ? "void" : t} ${name}(${indirect ? "ptr %v.at" : `${t} %v`}) ${this.host.unwinds} {`,
+    );
     this.host.out.push("entry:");
     if (indirect) this.host.out.push(`  %v = load ${t}, ptr %v.at`);
     for (const pushed of this.host.allocas) this.host.out.push(pushed);
@@ -206,12 +296,26 @@ export class Glue<H extends CodegenHost> {
   }
 
   // A binary operator's result from its operands' values: a comparison, or arithmetic.
-  compareOperands(this: Mut<this>, e: Ref<Extract<Expr, { kind: "binary" }>>, condition: string | undefined, a: string, b: string): string {
+  compareOperands(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "binary" }>>,
+    condition: string | undefined,
+    a: string,
+    b: string,
+  ): string {
     // A literal, as a literal type argument is, compares by value, and two types of different
     // bases, as an instance's argument and a value of its bound may have, are never equal.
-    const [lt, rt] = [this.host.tables.typing.lower(this.host.valueType(e.left)), this.host.tables.typing.lower(this.host.valueType(e.right))];
-    if ((e.op === "===" || e.op === "!==") && (lt !== rt || this.host.kindOf(lt) === "literal")) {
-      const same = this.numbers().mixedNumbers(a, lt, b, rt) ?? new Conversions(this.host).equals(a, lt, b, rt);
+    const [lt, rt] = [
+      this.host.tables.typing.lower(this.host.valueType(e.left)),
+      this.host.tables.typing.lower(this.host.valueType(e.right)),
+    ];
+    if (
+      (e.op === "===" || e.op === "!==") &&
+      (lt !== rt || this.host.kindOf(lt) === "literal")
+    ) {
+      const same =
+        this.numbers().mixedNumbers(a, lt, b, rt) ??
+        new Conversions(this.host).equals(a, lt, b, rt);
       if (e.op === "===") return same;
       const differ = this.host.temp();
       this.host.emit(`${differ} = xor i1 ${same}, true`);
@@ -219,7 +323,14 @@ export class Glue<H extends CodegenHost> {
     }
     // An operand keeps a literal type only when both are the same string literal.
     const type = this.host.coercionAt(e.left) ?? this.host.typeAt(e.left)!;
-    if ((condition === undefined || condition === "")) return this.numbers().numeric(e.op, a, b, { start: e.start, end: e.end }, type);
+    if (condition === undefined || condition === "")
+      return this.numbers().numeric(
+        e.op,
+        a,
+        b,
+        { start: e.start, end: e.end },
+        type,
+      );
     // Empty values are always equal.
     if (type === "null") return String(e.op === "===");
     // Raw pointers compare by address.
@@ -237,34 +348,47 @@ export class Glue<H extends CodegenHost> {
       return differ;
     }
     const result = this.host.temp();
-    if (isFloat(type) && this.host.sameValue && (e.op === "===" || e.op === "!==")) {
+    if (
+      isFloat(type) &&
+      this.host.sameValue &&
+      (e.op === "===" || e.op === "!==")
+    ) {
       const same = new Conversions(this.host).sameFloat(a, b, type);
       if (e.op === "===") return same;
       this.host.emit(`${result} = xor i1 ${same}, true`);
       return result;
     }
     if (isFloat(type)) {
-      this.host.emit(`${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.host.llvm(type)} ${a}, ${b}`);
+      this.host.emit(
+        `${result} = fcmp ${FLOAT_COMPARISON.get(e.op)!} ${this.host.llvm(type)} ${a}, ${b}`,
+      );
       return result;
     }
     // Strings and bigints compare by the runtime's order: below, equal or above zero.
     if (type === "string" || type === "bigint") {
       const order = this.host.temp();
-      this.host.emit(`${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`);
+      this.host.emit(
+        `${order} = call i32 @fsh_rt_${type === "string" ? "str" : "big"}_compare(ptr ${a}, ptr ${b})`,
+      );
       this.host.emit(`${result} = icmp ${condition} i32 ${order}, 0`);
       return result;
     }
     // An ordering of unsigned numbers compares them as unsigned.
-    const unsigned = isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
-    this.host.emit(`${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.host.llvm(type)} ${a}, ${b}`);
+    const unsigned =
+      isInteger(type) && !integerInfo(type).signed && condition.startsWith("s");
+    this.host.emit(
+      `${result} = icmp ${unsigned ? `u${condition.slice(1)}` : condition} ${this.host.llvm(type)} ${a}, ${b}`,
+    );
     return result;
   }
 
   // Whether two values of one compound type are equal, part by part, through the function made
   // for the type, which a type holding itself calls again.
   deepEquals(this: Mut<this>, a: string, b: string, type: Type): string {
-    let name = this.host.sameValue ? this.host.sameComparers.get(type) : this.host.comparers.get(type);
-    if ((name === undefined || name === "")) {
+    let name = this.host.sameValue
+      ? this.host.sameComparers.get(type)
+      : this.host.comparers.get(type);
+    if (name === undefined || name === "") {
       const described2 = this.host.tables.typing.described(type);
       const kind = this.host.sameValue ? "same" : "eq";
       name = `@fsh.${kind}.${this.host.stableId(kind, described2, typeOwner(type))}`;
@@ -283,20 +407,29 @@ export class Glue<H extends CodegenHost> {
       this.host.takeUp(saved);
     }
     const result = this.host.temp();
-    this.host.emit(`${result} = call i1 ${name}(${this.host.llvm(type)} ${a}, ${this.host.llvm(type)} ${b})`);
+    this.host.emit(
+      `${result} = call i1 ${name}(${this.host.llvm(type)} ${a}, ${this.host.llvm(type)} ${b})`,
+    );
     return result;
   }
 
   // Whether every part of two values of a compound type is equal.
-  compareParts(this: Mut<this>, a: string, b: string, type: Exclude<Type, string>): string {
+  compareParts(
+    this: Mut<this>,
+    a: string,
+    b: string,
+    type: Exclude<Type, string>,
+  ): string {
     const r = this.host.tables.typing.rec(type);
-    const both = (cg: Mut<H>, x: string, y: string, t: Type) => new Conversions(cg).equals(x, t, y, t);
-    const all = (cg: Mut<H>, results: string[]) => results.reduce((acc, r) => {
-      if (acc === "true") return r;
-      const next = cg.temp();
-      cg.emit(`${next} = and i1 ${acc}, ${r}`);
-      return next;
-    }, "true");
+    const both = (cg: Mut<H>, x: string, y: string, t: Type) =>
+      new Conversions(cg).equals(x, t, y, t);
+    const all = (cg: Mut<H>, results: string[]) =>
+      results.reduce((acc, r) => {
+        if (acc === "true") return r;
+        const next = cg.temp();
+        cg.emit(`${next} = and i1 ${acc}, ${r}`);
+        return next;
+      }, "true");
     if (r.kind === "recursive") {
       const [x, y] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${x} = load ${this.host.llvm(r.of)}, ptr ${a}`);
@@ -308,26 +441,43 @@ export class Glue<H extends CodegenHost> {
       const element = this.host.llvm(r.element);
       const result = this.host.alloca("i1");
       this.host.emit(`store i1 true, ptr ${result}`);
-      const [length, other, data, otherData] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      const [length, other, data, otherData] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       if (r.kind === "array") {
         this.host.emit(`${length} = extractvalue ${ARRAY} ${a}, 1`);
         this.host.emit(`${other} = extractvalue ${ARRAY} ${b}, 1`);
         this.host.emit(`${data} = extractvalue ${ARRAY} ${a}, 0`);
         this.host.emit(`${otherData} = extractvalue ${ARRAY} ${b}, 0`);
       } else {
-        const [sa, sb] = [this.host.alloca(this.host.llvm(type)), this.host.alloca(this.host.llvm(type))];
+        const [sa, sb] = [
+          this.host.alloca(this.host.llvm(type)),
+          this.host.alloca(this.host.llvm(type)),
+        ];
         this.host.emit(`store ${this.host.llvm(type)} ${a}, ptr ${sa}`);
         this.host.emit(`store ${this.host.llvm(type)} ${b}, ptr ${sb}`);
         this.host.emit(`${length} = add i64 0, ${r.size}`);
         this.host.emit(`${other} = add i64 0, ${r.size}`);
-        this.host.emit(`${data} = getelementptr ${this.host.llvm(type)}, ptr ${sa}, i32 0, i32 0`);
-        this.host.emit(`${otherData} = getelementptr ${this.host.llvm(type)}, ptr ${sb}, i32 0, i32 0`);
+        this.host.emit(
+          `${data} = getelementptr ${this.host.llvm(type)}, ptr ${sa}, i32 0, i32 0`,
+        );
+        this.host.emit(
+          `${otherData} = getelementptr ${this.host.llvm(type)}, ptr ${sb}, i32 0, i32 0`,
+        );
       }
       const same = this.host.temp();
       this.host.emit(`${same} = icmp eq i64 ${length}, ${other}`);
       const index = this.host.alloca("i64");
       this.host.emit(`store i64 0, ptr ${index}`);
-      const [head, loop, differ, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+      const [head, loop, differ, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
       this.host.emit(`br i1 ${same}, label %${head}, label %${differ}`);
       this.host.startBlock(head);
       const [i, more] = [this.host.temp(), this.host.temp()];
@@ -335,9 +485,17 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`${more} = icmp ult i64 ${i}, ${length}`);
       this.host.emit(`br i1 ${more}, label %${loop}, label %${done}`);
       this.host.startBlock(loop);
-      const [at, bt, x, y, next] = [this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp(), this.host.temp()];
+      const [at, bt, x, y, next] = [
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+        this.host.temp(),
+      ];
       this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
-      this.host.emit(`${bt} = getelementptr ${element}, ptr ${otherData}, i64 ${i}`);
+      this.host.emit(
+        `${bt} = getelementptr ${element}, ptr ${otherData}, i64 ${i}`,
+      );
       this.host.emit(`${x} = load ${element}, ptr ${at}`);
       this.host.emit(`${y} = load ${element}, ptr ${bt}`);
       const equal = both(this.host, x, y, r.element);
@@ -353,9 +511,15 @@ export class Glue<H extends CodegenHost> {
       return out;
     }
     // An instance compares through its class's `equals`, which takes the other by reference.
-    const own = r.kind === "class" ? this.host.tables.equalities.get(type as ClassType) : undefined;
+    const own =
+      r.kind === "class"
+        ? this.host.tables.equalities.get(type as ClassType)
+        : undefined;
     if (own !== undefined) {
-      const [x, y] = [this.host.alloca(this.host.llvm(type)), this.host.alloca(this.host.llvm(type))];
+      const [x, y] = [
+        this.host.alloca(this.host.llvm(type)),
+        this.host.alloca(this.host.llvm(type)),
+      ];
       this.host.emit(`store ${this.host.llvm(type)} ${a}, ptr ${x}`);
       this.host.emit(`store ${this.host.llvm(type)} ${b}, ptr ${y}`);
       const part = this.host.bodyAt(own).owner!;
@@ -365,7 +529,13 @@ export class Glue<H extends CodegenHost> {
       return this.transfers().invoke(own, upcast2, list)!;
     }
     // An object, an instance or an enum's member: its fields, a base first.
-    const parts = r.kind === "class" && r.base !== undefined ? [[r.base, 0] as const, ...r.fields.map((f, i) => [f.type, i + 1] as const)] : r.fields.map((f, i) => [f.type, i] as const);
+    const parts =
+      r.kind === "class" && r.base !== undefined
+        ? [
+            [r.base, 0] as const,
+            ...r.fields.map((f, i) => [f.type, i + 1] as const),
+          ]
+        : r.fields.map((f, i) => [f.type, i] as const);
     const map2 = parts.map(([t, i]) => {
       const [x, y] = [this.host.temp(), this.host.temp()];
       this.host.emit(`${x} = extractvalue ${this.host.llvm(type)} ${a}, ${i}`);
@@ -376,26 +546,43 @@ export class Glue<H extends CodegenHost> {
   }
 
   // `JSON.stringify(x)`: x written into a new writer, whose text becomes the string.
-  stringifyCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>): string {
+  stringifyCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+  ): string {
     const x: Ref<Expr> = e.args[0]!;
     const v = this.host.value(x, false);
     const w = this.host.temp();
     this.host.emit(`${w} = call ptr @fsh_rt_json_new()`);
-    const part = this.host.cur().spelled?.get(x) ?? this.host.coercionAt(x) ?? this.host.typeAt(x)!;
+    const part =
+      this.host.cur().spelled?.get(x) ??
+      this.host.coercionAt(x) ??
+      this.host.typeAt(x)!;
     this.jsonWrite(w, v, part);
     const result = this.host.temp();
-    if (e.args.length === 1) this.host.emit(`${result} = call ptr @fsh_rt_json_done(ptr ${w})`);
+    if (e.args.length === 1)
+      this.host.emit(`${result} = call ptr @fsh_rt_json_done(ptr ${w})`);
     else {
-      const shaped = this.jsonShape(e.args[1]!, e.args.length > 2 ? e.args[2]! : undefined, w);
+      const shaped = this.jsonShape(
+        e.args[1]!,
+        e.args.length > 2 ? e.args[2]! : undefined,
+        w,
+      );
       this.host.emit(`${result} = call ptr ${shaped}`);
     }
-    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
   // `JSON.stringify`'s list of keys and indent: the runtime function shaping the text w holds,
   // with its arguments. A literal indent has no value at run time, so its gap is written here.
-  jsonShape(this: Mut<this>, list: Ref<Expr>, indent: Ref<Expr> | undefined, w: string): string {
+  jsonShape(
+    this: Mut<this>,
+    list: Ref<Expr>,
+    indent: Ref<Expr> | undefined,
+    w: string,
+  ): string {
     let keys = "ptr null, i64 0, i64 0";
     if (this.host.typeAt(list) !== "null") {
       const array = this.host.value(list, false);
@@ -409,12 +596,14 @@ export class Glue<H extends CodegenHost> {
     if (type === "null" || literal?.kind === "literal") {
       const value = literal?.kind === "literal" ? literal.value : "";
       let gap = typeof value === "string" ? value : "";
-      if (typeof value === "bigint") for (let i = 0n; i < value && i < 10n; i++) gap += " ";
+      if (typeof value === "bigint")
+        for (let i = 0n; i < value && i < 10n; i++) gap += " ";
       const bytes = new TextEncoder().encode(gap).length;
       return `@fsh_rt_json_shape(ptr ${w}, ${keys}, ptr ${bytes === 0 ? "null" : this.host.cString(gap)}, i64 ${bytes})`;
     }
     const v = this.host.value(indent!, false);
-    if (type === "string") return `@fsh_rt_json_shape_gap(ptr ${w}, ${keys}, ptr ${v})`;
+    if (type === "string")
+      return `@fsh_rt_json_shape_gap(ptr ${w}, ${keys}, ptr ${v})`;
     let wide = v;
     if (type === "f32") {
       wide = this.host.temp();
@@ -422,7 +611,9 @@ export class Glue<H extends CodegenHost> {
     } else if (isInteger(type)) {
       const { bits, signed } = integerInfo(type);
       wide = this.host.temp();
-      this.host.emit(`${wide} = ${signed ? "sitofp" : "uitofp"} i${bits} ${v} to double`);
+      this.host.emit(
+        `${wide} = ${signed ? "sitofp" : "uitofp"} i${bits} ${v} to double`,
+      );
     }
     return `@fsh_rt_json_shape_spaces(ptr ${w}, ${keys}, double ${wide})`;
   }
@@ -432,20 +623,25 @@ export class Glue<H extends CodegenHost> {
   // spelled: an empty `x?: T` is left out, as JavaScript leaves out an undefined field.
   jsonWrite(this: Mut<this>, w: string, v: string, type: Type): void {
     const t = this.host.tables.typing.lower(type);
-    if (typeof t === "string" || this.host.tables.typing.kindOf(t) === "literal") {
+    if (
+      typeof t === "string" ||
+      this.host.tables.typing.kindOf(t) === "literal"
+    ) {
       this.jsonScalar(w, v, t);
       return;
     }
     const written = this.host.asWritten(type);
     let name = this.host.jsonWriters.get(written);
-    if ((name === undefined || name === "")) {
+    if (name === undefined || name === "") {
       const described2 = this.host.tables.typing.described(written);
       name = `@fsh.json.${this.host.stableId("json", described2, typeOwner(written))}`;
       this.host.jsonWriters.set(written, name);
       const saved = this.host.setAside();
       this.jsonParts("%w", "%v", t, written);
       this.host.emit("ret void");
-      this.host.out.push(`define internal void ${name}(ptr %w, ${this.host.llvm(t)} %v) {`);
+      this.host.out.push(
+        `define internal void ${name}(ptr %w, ${this.host.llvm(t)} %v) {`,
+      );
       this.host.out.push("entry:");
       for (const pushed of this.host.allocas) this.host.out.push(pushed);
       for (const pushed of this.host.body) this.host.out.push(pushed);
@@ -464,7 +660,12 @@ export class Glue<H extends CodegenHost> {
   jsonScalar(this: Mut<this>, w: string, v: string, t: Type) {
     const literal = this.host.recOf(t);
     if (literal?.kind === "literal") {
-      this.jsonRaw(w, typeof literal.value === "string" ? JSON.stringify(literal.value) : literalText(literal.value));
+      this.jsonRaw(
+        w,
+        typeof literal.value === "string"
+          ? JSON.stringify(literal.value)
+          : literalText(literal.value),
+      );
       return;
     }
     if (t === "null" || t === "never") {
@@ -476,7 +677,11 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (t === "boolean") {
-      const [yes, no, done] = [this.host.label(), this.host.label(), this.host.label()];
+      const [yes, no, done] = [
+        this.host.label(),
+        this.host.label(),
+        this.host.label(),
+      ];
       this.host.emit(`br i1 ${v}, label %${yes}, label %${no}`);
       this.host.startBlock(yes);
       this.jsonRaw(w, "true");
@@ -493,25 +698,42 @@ export class Glue<H extends CodegenHost> {
         wide = this.host.temp();
         this.host.emit(`${wide} = fpext float ${v} to double`);
       }
-      this.host.emit(`call void @fsh_rt_json_f64(ptr ${w}, double ${wide}, i32 ${t === "f32" ? 1 : 0})`);
+      this.host.emit(
+        `call void @fsh_rt_json_f64(ptr ${w}, double ${wide}, i32 ${t === "f32" ? 1 : 0})`,
+      );
       return;
     }
     const { bits, signed } = integerInfo(t as Integer);
     if (bits === 128) {
-      this.host.emit(`call void @fsh_rt_json_${signed ? "i" : "u"}128(ptr ${w}, i128 ${v})`);
+      this.host.emit(
+        `call void @fsh_rt_json_${signed ? "i" : "u"}128(ptr ${w}, i128 ${v})`,
+      );
       return;
     }
     let wide = v;
     if (bits < 64) {
       wide = this.host.temp();
-      this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i64`);
+      this.host.emit(
+        `${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i64`,
+      );
     }
-    this.host.emit(`call void @fsh_rt_json_${signed ? "i64" : "u64"}(ptr ${w}, i64 ${wide})`);
+    this.host.emit(
+      `call void @fsh_rt_json_${signed ? "i64" : "u64"}(ptr ${w}, i64 ${wide})`,
+    );
   }
 
   // A part of `written` where `lowered` has the same shape, so its spelling can be read.
-  writtenPart(this: Mut<this>, written: Type, lowered: Exclude<Type, string>, part: (cg: Mut<H>, t: Exclude<Type, string>) => Type | undefined): Type | undefined {
-    return typeof written !== "string" && this.host.tables.typing.kindOf(written) === this.host.tables.typing.kindOf(lowered) ? part(this.host, written) : undefined;
+  writtenPart(
+    this: Mut<this>,
+    written: Type,
+    lowered: Exclude<Type, string>,
+    part: (cg: Mut<H>, t: Exclude<Type, string>) => Type | undefined,
+  ): Type | undefined {
+    return typeof written !== "string" &&
+      this.host.tables.typing.kindOf(written) ===
+        this.host.tables.typing.kindOf(lowered)
+      ? part(this.host, written)
+      : undefined;
   }
 
   // A union's members as written, each beside the lowered member it lowers to: members sort by
@@ -527,13 +749,21 @@ export class Glue<H extends CodegenHost> {
     const lowered = this.host.tables.typing.rec(t).members;
     for (const m of lowered) {
       let found: Type | undefined = undefined;
-      for (const s of as) if (found === undefined && this.host.tables.typing.lower(s) === m) found = s;
+      for (const s of as)
+        if (found === undefined && this.host.tables.typing.lower(s) === m)
+          found = s;
       out.push(found !== undefined ? found : m);
     }
     return out;
   }
 
-  jsonParts(this: Mut<this>, w: string, v: string, t: Exclude<Type, string>, written: Type = t) {
+  jsonParts(
+    this: Mut<this>,
+    w: string,
+    v: string,
+    t: Exclude<Type, string>,
+    written: Type = t,
+  ) {
     const r = this.host.tables.typing.rec(t);
     if (r.kind === "ref" || r.kind === "recursive") {
       const to = r.kind === "ref" ? r.to : r.of;
@@ -541,17 +771,31 @@ export class Glue<H extends CodegenHost> {
       const lower2 = this.host.tables.typing.lower(to);
       const line = `${held} = load ${this.host.llvm(lower2)}, ptr ${v}`;
       this.host.emit(line);
-      const part = this.writtenPart(written, t, (cg, x) => { const held = cg.tables.typing.rec(x); return held.kind === "ref" ? held.to : undefined; }) ?? to;
+      const part =
+        this.writtenPart(written, t, (cg, x) => {
+          const held = cg.tables.typing.rec(x);
+          return held.kind === "ref" ? held.to : undefined;
+        }) ?? to;
       this.jsonWrite(w, held, part);
       return;
     }
     if (r.kind === "array" || r.kind === "fixed") {
-      const part2 = this.writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as ArrayType).element) ?? r.element;
+      const part2 =
+        this.writtenPart(
+          written,
+          t,
+          (cg, x) => cg.tables.typing.rec(x as ArrayType).element,
+        ) ?? r.element;
       this.jsonElements(w, v, t as ArrayType | FixedType, part2);
       return;
     }
     if (r.kind === "map") {
-      const part3 = this.writtenPart(written, t, (cg, x) => cg.tables.typing.rec(x as MapType).value) ?? r.value;
+      const part3 =
+        this.writtenPart(
+          written,
+          t,
+          (cg, x) => cg.tables.typing.rec(x as MapType).value,
+        ) ?? r.value;
       this.host.jsonEntries(w, v, t as MapType, part3);
       return;
     }
@@ -580,14 +824,22 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     if (r.kind === "class") {
-      this.jsonObject(w, v, t as ClassType, this.host.jsonFields(this.host.classShape(written, t), false, true));
+      this.jsonObject(
+        w,
+        v,
+        t as ClassType,
+        this.host.jsonFields(this.host.classShape(written, t), false, true),
+      );
       return;
     }
     const object = t as ObjectType;
     const as = this.host.spelledFields(written, object);
     if (this.host.tables.typing.isTuple(object)) {
       const [order, rest] = this.host.tupleOrder(object);
-      const length = this.host.tables.typing.rec(object).required === undefined ? undefined : this.invocation().tupleLength(v, object);
+      const length =
+        this.host.tables.typing.rec(object).required === undefined
+          ? undefined
+          : this.invocation().tupleLength(v, object);
       const many = (cg: Mut<H>) => {
         const x = cg.temp();
         cg.emit(`${x} = extractvalue ${cg.llvm(t)} ${v}, ${rest!.i}`);
@@ -596,7 +848,12 @@ export class Glue<H extends CodegenHost> {
       const tail = this.host.tupleTailOrder(object);
       if (rest !== undefined && order.length === 0 && tail.length === 0) {
         const many2 = many(this.host);
-        this.jsonElements(w, many2, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element);
+        this.jsonElements(
+          w,
+          many2,
+          rest.f.type as ArrayType,
+          this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element,
+        );
         return;
       }
       this.jsonRaw(w, "[");
@@ -613,12 +870,24 @@ export class Glue<H extends CodegenHost> {
       }
       if (rest !== undefined) {
         const many3 = many(this.host);
-        this.jsonElements(w, many3, rest.f.type as ArrayType, this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element, true, order.length > 0);
+        this.jsonElements(
+          w,
+          many3,
+          rest.f.type as ArrayType,
+          this.host.tables.typing.rec(as[rest.i]!.type as ArrayType).element,
+          true,
+          order.length > 0,
+        );
         for (let k: usize = 0; k < tail.length; k++) {
-          if (k === 0) this.invocation().afterRest(many3, order.length, (cg) => new Glue(cg).jsonRaw(w, ","));
+          if (k === 0)
+            this.invocation().afterRest(many3, order.length, (cg) =>
+              new Glue(cg).jsonRaw(w, ","),
+            );
           else this.jsonRaw(w, ",");
           const x = this.host.temp();
-          this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`);
+          this.host.emit(
+            `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${tail[k]!.i}`,
+          );
           this.jsonWrite(w, x, as[tail[k]!.i]!.type);
         }
       }
@@ -626,25 +895,53 @@ export class Glue<H extends CodegenHost> {
       return;
     }
     // Keys go in the order the type declares them, though the object is laid out sorted by name.
-    const order = this.host.tables.typing.declaredOrder(written) ?? this.host.tables.typing.declaredOrder(object);
+    const order =
+      this.host.tables.typing.declaredOrder(written) ??
+      this.host.tables.typing.declaredOrder(object);
     const fields = this.host.objectJsonFields(object, as);
-    this.jsonObject(w, v, t, order === undefined ? fields : fields.toSorted((a, b) => order.indexOf(a.name) - order.indexOf(b.name)));
+    this.jsonObject(
+      w,
+      v,
+      t,
+      order === undefined
+        ? fields
+        : fields.toSorted(
+            (a, b) => order.indexOf(a.name) - order.indexOf(b.name),
+          ),
+    );
   }
 
   // Where an instance of a class extending Map or Set, itself or through its bases, holds the
   // collection, which it prints as.
-  embeddedField(this: Mut<this>, c: ClassType): { path: usize[]; type: MapType } | undefined {
+  embeddedField(
+    this: Mut<this>,
+    c: ClassType,
+  ): { path: usize[]; type: MapType } | undefined {
     const r = this.host.tables.typing.rec(c);
     const offset = r.base !== undefined ? 1 : 0;
     const i = r.fields.findIndex((f) => f.name === EMBEDDED);
-    if (i >= 0) return { path: [(offset + i) as usize], type: this.host.tables.typing.lower(r.fields[i as usize]!.type) as MapType };
-    const inner = (r.base !== undefined ? this.embeddedField(r.base) : undefined);
-    return (inner !== undefined ? { ...inner, path: [0, ...inner.path] } : undefined);
+    if (i >= 0)
+      return {
+        path: [(offset + i) as usize],
+        type: this.host.tables.typing.lower(
+          r.fields[i as usize]!.type,
+        ) as MapType,
+      };
+    const inner = r.base !== undefined ? this.embeddedField(r.base) : undefined;
+    return inner !== undefined
+      ? { ...inner, path: [0, ...inner.path] }
+      : undefined;
   }
 
   // An object's fields; one spelled `x?: T` is left out while empty, so whether a comma is
   // needed is known only as the fields are written.
-  jsonObject(this: Mut<this>, w: string, v: string, t: Type, fields: Ref<JsonField[]>) {
+  jsonObject(
+    this: Mut<this>,
+    w: string,
+    v: string,
+    t: Type,
+    fields: Ref<JsonField[]>,
+  ) {
     this.jsonRaw(w, "{");
     const dynamic = fields.some((f) => f.omit === true);
     const wrote = dynamic ? this.host.alloca("i1") : "";
@@ -654,20 +951,31 @@ export class Glue<H extends CodegenHost> {
       const n = nAt;
       nAt++;
       const x = this.host.temp();
-      this.host.emit(`${x} = extractvalue ${this.host.llvm(t)} ${v}, ${f.path.join(", ")}`);
+      this.host.emit(
+        `${x} = extractvalue ${this.host.llvm(t)} ${v}, ${f.path.join(", ")}`,
+      );
       const after = this.host.label();
       if (f.omit === true) {
         const lower2 = this.host.tables.typing.lower(f.type) as UnionType;
         const lower3 = this.host.tables.typing.lower(f.type) as UnionType;
-        const filter2 = this.host.tables.typing.rec(lower3).members.filter((m) => m !== "null");
-        const [present, write] = [new Conversions(this.host).holds(x, lower2, filter2), this.host.label()];
+        const filter2 = this.host.tables.typing
+          .rec(lower3)
+          .members.filter((m) => m !== "null");
+        const [present, write] = [
+          new Conversions(this.host).holds(x, lower2, filter2),
+          this.host.label(),
+        ];
         this.host.emit(`br i1 ${present}, label %${write}, label %${after}`);
         this.host.startBlock(write);
       }
       const key = `${JSON.stringify(f.name)}:`;
       if (!dynamic) this.jsonRaw(w, `${n > 0 ? "," : ""}${key}`);
       else {
-        const [was, comma, bare] = [this.host.temp(), this.host.label(), this.host.label()];
+        const [was, comma, bare] = [
+          this.host.temp(),
+          this.host.label(),
+          this.host.label(),
+        ];
         this.host.emit(`${was} = load i1, ptr ${wrote}`);
         this.host.emit(`br i1 ${was}, label %${comma}, label %${bare}`);
         this.host.startBlock(comma);
@@ -687,8 +995,18 @@ export class Glue<H extends CodegenHost> {
   // `bare` writes the elements alone, each after a comma, as a rest tuple's follow its fixed ones.
   // `bare` writes the elements without brackets, each after a comma unless `leading` is false,
   // when the first has none.
-  jsonElements(this: Mut<this>, w: string, v: string, t: ArrayType | FixedType, written: Type, bare = false, leading = true) {
-    const lower2 = this.host.tables.typing.lower(this.host.tables.typing.rec(t).element);
+  jsonElements(
+    this: Mut<this>,
+    w: string,
+    v: string,
+    t: ArrayType | FixedType,
+    written: Type,
+    bare = false,
+    leading = true,
+  ) {
+    const lower2 = this.host.tables.typing.lower(
+      this.host.tables.typing.rec(t).element,
+    );
     const element = this.host.llvm(lower2);
     const [length, data] = [this.host.temp(), this.host.temp()];
     if (this.host.tables.typing.kindOf(t) === "array") {
@@ -697,13 +1015,23 @@ export class Glue<H extends CodegenHost> {
     } else {
       const slot = this.host.alloca(this.host.llvm(t));
       this.host.emit(`store ${this.host.llvm(t)} ${v}, ptr ${slot}`);
-      this.host.emit(`${length} = add i64 0, ${this.host.tables.typing.rec(t as FixedType).size}`);
-      this.host.emit(`${data} = getelementptr ${this.host.llvm(t)}, ptr ${slot}, i32 0, i32 0`);
+      this.host.emit(
+        `${length} = add i64 0, ${this.host.tables.typing.rec(t as FixedType).size}`,
+      );
+      this.host.emit(
+        `${data} = getelementptr ${this.host.llvm(t)}, ptr ${slot}, i32 0, i32 0`,
+      );
     }
     if (!bare) this.jsonRaw(w, "[");
     const index = this.host.alloca("i64");
     this.host.emit(`store i64 0, ptr ${index}`);
-    const [head, loop, comma, item, done] = [this.host.label(), this.host.label(), this.host.label(), this.host.label(), this.host.label()];
+    const [head, loop, comma, item, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${head}`);
     this.host.startBlock(head);
     const [i, more] = [this.host.temp(), this.host.temp()];
@@ -718,7 +1046,11 @@ export class Glue<H extends CodegenHost> {
     this.jsonRaw(w, ",");
     this.host.emit(`br label %${item}`);
     this.host.startBlock(item);
-    const [at, x, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [at, x, next] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${at} = getelementptr ${element}, ptr ${data}, i64 ${i}`);
     this.host.emit(`${x} = load ${element}, ptr ${at}`);
     this.jsonWrite(w, x, written);
@@ -738,21 +1070,31 @@ export class Glue<H extends CodegenHost> {
   }
 
   // util.format's call: each argument described for the runtime's routine, which formats them.
-  formatted(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, from: usize = 0): string {
+  formatted(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    from: usize = 0,
+  ): string {
     const n = e.args.length - from;
     const slots = this.host.alloca(`[${n} x ${FARG}]`);
     const needs = this.formatNeeds(e.args, from);
     for (let i: usize = 0; i < n; i++) {
       const a: Ref<Expr> = e.args[from + i]!;
-      const v = a.kind === "string" ? this.host.text(a.value) : this.transfers().operand(a, e.args, from + i + 1);
+      const v =
+        a.kind === "string"
+          ? this.host.text(a.value)
+          : this.transfers().operand(a, e.args, from + i + 1);
       const at = this.host.temp();
-      this.host.emit(`${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`);
+      this.host.emit(
+        `${at} = getelementptr [${n} x ${FARG}], ptr ${slots}, i32 0, i32 ${i}`,
+      );
       this.host.describe(at, v, this.host.printedType(a), needs[i]!);
     }
     const result = this.host.temp();
     const line = `call ptr @fsh_rt_format(ptr ${slots}, i64 ${n}, ptr ${this.host.panicAt({ start: e.start, end: e.end })})`;
     this.transfers().unwinding(line, result);
-    if (!this.host.typed(e)) this.host.pending.push({ v: result, type: "string" });
+    if (!this.host.typed(e))
+      this.host.pending.push({ v: result, type: "string" });
     return result;
   }
 
@@ -765,21 +1107,34 @@ export class Glue<H extends CodegenHost> {
     const t = this.host.tables.typing.lower(this.host.printedType(first));
     const text = (cg: Mut<H>, m: Type) => {
       const r = cg.recOf(m);
-      return m === "string" || (r?.kind === "literal" && typeof r.value === "string");
+      return (
+        m === "string" || (r?.kind === "literal" && typeof r.value === "string")
+      );
     };
     const r = this.host.recOf(t);
-    return text(this.host, t) || (r?.kind === "union" && r.members.some((m) => text(this.host, m)));
+    return (
+      text(this.host, t) ||
+      (r?.kind === "union" && r.members.some((m) => text(this.host, m)))
+    );
   }
 
   // What each argument's description needs: a literal format says which specifier takes each,
   // so only that is built; one read at run time may ask anything of any.
-  formatNeeds(this: Mut<this>, args: Ref<Expr[]>, from: usize = 0): { text: boolean; depth: i64 }[] {
+  formatNeeds(
+    this: Mut<this>,
+    args: Ref<Expr[]>,
+    from: usize = 0,
+  ): { text: boolean; depth: i64 }[] {
     const n = args.length - from;
-    const format = n >= 2 && args[from]!.kind === "string" ? textOf(args[from]!) : undefined;
+    const format =
+      n >= 2 && args[from]!.kind === "string" ? textOf(args[from]!) : undefined;
     let needs: { text: boolean; depth: i64 }[] = [];
     if (format === undefined) {
       const inspected = !this.formats(args, from);
-      for (let i: usize = 0; i < n; i++) needs.push(inspected ? { text: false, depth: 2 } : { text: true, depth: 4 });
+      for (let i: usize = 0; i < n; i++)
+        needs.push(
+          inspected ? { text: false, depth: 2 } : { text: true, depth: 4 },
+        );
       return needs;
     }
     const { specs, rest } = formatPlan(format, n);
@@ -811,7 +1166,11 @@ export class Glue<H extends CodegenHost> {
       const piece: [string, Type] = [this.formatted(e, from), "string"];
       pieces.push(piece);
     } else {
-      const evaluated = e.args.map((a, i) => ((i as usize) < from || a.kind === "string" ? "" : this.transfers().operand(a, e.args, (i as usize) + 1)));
+      const evaluated = e.args.map((a, i) =>
+        (i as usize) < from || a.kind === "string"
+          ? ""
+          : this.transfers().operand(a, e.args, (i as usize) + 1),
+      );
       for (let i = from; i < e.args.length; i++) {
         const a: Ref<Expr> = e.args[i]!;
         if (a.kind === "string") pieces.push(a.value);
@@ -820,7 +1179,10 @@ export class Glue<H extends CodegenHost> {
           const piece: [string, Type] = [evaluated[i]!, this.host.valueType(a)];
           pieces.push(piece);
         } else {
-          const piece: [string, Type] = [evaluated[i]!, this.host.cur().spelled?.get(a) ?? this.host.valueType(a)];
+          const piece: [string, Type] = [
+            evaluated[i]!,
+            this.host.cur().spelled?.get(a) ?? this.host.valueType(a),
+          ];
           pieces.push(piece);
         }
       }
@@ -830,9 +1192,16 @@ export class Glue<H extends CodegenHost> {
     const text = (cg: Mut<H>, a: Ref<Expr>) => {
       const t = cg.tables.typing.lower(cg.printedType(a));
       const r = cg.recOf(t);
-      return t === "string" || (r?.kind === "literal" && typeof r.value === "string");
+      return (
+        t === "string" || (r?.kind === "literal" && typeof r.value === "string")
+      );
     };
-    if (name === "assert") pieces.unshift(said && text(this.host, e.args[from]!) ? "Assertion failed:" : "Assertion failed");
+    if (name === "assert")
+      pieces.unshift(
+        said && text(this.host, e.args[from]!)
+          ? "Assertion failed:"
+          : "Assertion failed",
+      );
     if (name === "trace") pieces.unshift(said ? "Trace:" : "Trace");
     let done = "";
     if (name === "assert") {
@@ -841,24 +1210,42 @@ export class Glue<H extends CodegenHost> {
       this.host.emit(`br i1 ${condition}, label %${done}, label %${fail}`);
       this.host.startBlock(fail);
     }
-    const suffix = name === "trace" ? `\n    at ${this.host.where({ start: e.start, end: e.end })}` : "";
+    const suffix =
+      name === "trace"
+        ? `\n    at ${this.host.where({ start: e.start, end: e.end })}`
+        : "";
     // Node's group prints a line only when given something to print.
     const grouped = this.host.tables.consoleGroups.size > 0;
-    if (name !== "group" || said) new Printer(this.host, printStream(e.callee), grouped).write(pieces, suffix, spreads);
+    if (name !== "group" || said)
+      new Printer(this.host, printStream(e.callee), grouped).write(
+        pieces,
+        suffix,
+        spreads,
+      );
     if (done !== "") {
       this.host.emit(`br label %${done}`);
       this.host.startBlock(done);
     }
-    if (name === "group") this.host.emit("call void @fsh_rt_console_group(i32 1)");
+    if (name === "group")
+      this.host.emit("call void @fsh_rt_console_group(i32 1)");
   }
 
   // `console.time`, `timeEnd`, `count` and `groupEnd`, which the runtime keeps and prints.
-  consoleCall(this: Mut<this>, e: Ref<Extract<Expr, { kind: "call" }>>, name: string): void {
+  consoleCall(
+    this: Mut<this>,
+    e: Ref<Extract<Expr, { kind: "call" }>>,
+    name: string,
+  ): void {
     if (name === "groupEnd") {
       this.host.emit("call void @fsh_rt_console_group(i32 -1)");
       return;
     }
-    const label = e.args.length > 0 ? this.transfers().operand(e.args[0]!, e.args, 1) : this.host.text("default");
-    this.host.emit(`call void @fsh_rt_console_${name === "timeEnd" ? "time_end" : name}(ptr ${label})`);
+    const label =
+      e.args.length > 0
+        ? this.transfers().operand(e.args[0]!, e.args, 1)
+        : this.host.text("default");
+    this.host.emit(
+      `call void @fsh_rt_console_${name === "timeEnd" ? "time_end" : name}(ptr ${label})`,
+    );
   }
 }

@@ -77,7 +77,8 @@ test(
 test(
   "a typed channel becomes a method opening a Channel of its message types at its version",
   () => {
-    const made = clientText(`type Up = { kind: "say"; text: string } | { kind: "leave" };
+    const made =
+      clientText(`type Up = { kind: "say"; text: string } | { kind: "leave" };
 type Down = { kind: "said"; text: string; at: i64 };
 async function main(): Promise<void> {
   let app = new Router();
@@ -92,7 +93,10 @@ async function main(): Promise<void> {
       '(this.baseUrl.replace(/^http/, "ws").replace(/\\/$/, "") + `/rooms/${encodeURIComponent(id)}`, "fish.v3");\n',
     ])
       assert(made.code.includes(part), `${part}\nin:\n${made.code}`);
-    assert(made.code.includes("export class Channel<Send, Receive> {"), made.code);
+    assert(
+      made.code.includes("export class Channel<Send, Receive> {"),
+      made.code,
+    );
     same(made.left.join("\n"), "", "nothing left out");
   },
   { timeout: 60_000 },

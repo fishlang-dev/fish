@@ -24,10 +24,14 @@ async function main(): Promise<void> throws IoError | AbortError {
 }
 `;
 
-test("std:httpcache answers a repeated GET from the cache", () => {
-  const dir = scratch("fish-httpcache-");
-  const out = built(dir, "main", PROGRAM);
-  const ran = spawnSync(out, []);
-  same(text(ran.stdout), "null hit 0\n0 hit 0\n1\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "std:httpcache answers a repeated GET from the cache",
+  () => {
+    const dir = scratch("fish-httpcache-");
+    const out = built(dir, "main", PROGRAM);
+    const ran = spawnSync(out, []);
+    same(text(ran.stdout), "null hit 0\n0 hit 0\n1\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

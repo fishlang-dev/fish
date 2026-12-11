@@ -13,10 +13,17 @@ const GRACE_MS = 2000;
 // The files a rebuild depends on: those a build read or looked for, and the package's manifest,
 // once each, real paths where they exist. A missing one stays, so its coming back is seen.
 /** @throws {IoError} */
-export function watchedFiles(loaded: Ref<string[]>, manifest?: string): string[] {
+export function watchedFiles(
+  loaded: Ref<string[]>,
+  manifest?: string,
+): string[] {
   let files: string[] = [];
-  for (const f of loaded) files.push(existsSync(f) ? realpathSync(f) : resolve(f));
-  if (manifest !== undefined) files.push(existsSync(manifest) ? realpathSync(manifest) : resolve(manifest));
+  for (const f of loaded)
+    files.push(existsSync(f) ? realpathSync(f) : resolve(f));
+  if (manifest !== undefined)
+    files.push(
+      existsSync(manifest) ? realpathSync(manifest) : resolve(manifest),
+    );
   // What comptime may read, in the package of every file loaded, changes the program as a source does.
   let paths = [...loaded];
   if (manifest !== undefined) paths.push(manifest!);
@@ -48,7 +55,9 @@ export function contentsOf(f: string): string | undefined {
 // Each file's contents, missing ones as undefined, so a restart follows a change to what a build
 // would read rather than any event: editors touch files, and macOS reports one save more than once.
 /** @throws {IoError} */
-export function snapshot(files: Ref<string[]>): Map<string, string | undefined> {
+export function snapshot(
+  files: Ref<string[]>,
+): Map<string, string | undefined> {
   let contents = new Map<string, string | undefined>();
   for (const f of files) contents.set(f, contentsOf(f));
   return contents;
@@ -56,7 +65,9 @@ export function snapshot(files: Ref<string[]>): Map<string, string | undefined> 
 
 // The first file whose contents differ from those in `before`.
 /** @throws {IoError} */
-export function changed(before: Ref<Map<string, string | undefined>>): string | undefined {
+export function changed(
+  before: Ref<Map<string, string | undefined>>,
+): string | undefined {
   for (const [f, text] of before) if (contentsOf(f) !== text) return f;
   return undefined;
 }
@@ -72,7 +83,10 @@ async function late(ms: i64): Promise<boolean> {
 }
 
 // Stops `child` with SIGTERM, killing it if it hasn't exited within `grace` milliseconds.
-export async function stop(child: Ref<Subprocess>, grace: i64 = GRACE_MS): Promise<void> {
+export async function stop(
+  child: Ref<Subprocess>,
+  grace: i64 = GRACE_MS,
+): Promise<void> {
   if (child.exitCode !== null || child.signalCode !== null) return;
   child.kill("SIGTERM");
   const exited = await Promise.race([exitOf(child), late(grace)]);
@@ -84,14 +98,33 @@ export async function stop(child: Ref<Subprocess>, grace: i64 = GRACE_MS): Promi
 // `build` builds the program into `binary`, printing its warnings or error as `fishc run` does,
 // and gives whether it built and the files it read. `done` runs once before exiting.
 // One build: whether it built, the files it read or looked for, and what it keeps for the next.
-export type Rebuilt = { built: boolean; loaded: string[]; kept: Kept | undefined };
+export type Rebuilt = {
+  built: boolean;
+  loaded: string[];
+  kept: Kept | undefined;
+};
 // `extra` are files the program doesn't import that restart it too, `settle` the settle delay, and
 // `clear` clears the terminal before each rebuild.
-export type Watching = { entry: string; binary: string; args: string[]; manifest?: string; extra: string[]; settle: i64; clear: boolean; build: (kept: Kept | undefined) => Rebuilt; done: () => void };
+export type Watching = {
+  entry: string;
+  binary: string;
+  args: string[];
+  manifest?: string;
+  extra: string[];
+  settle: i64;
+  clear: boolean;
+  build: (kept: Kept | undefined) => Rebuilt;
+  done: () => void;
+};
 
 // Each signal the watcher was sent, a second of the same kind apart from the first. Controllers
 // rather than counters, since a listener owns what it captures and can't change it.
-export type Signals = { interrupt: AbortSignal; interruptAgain: AbortSignal; terminate: AbortSignal; terminateAgain: AbortSignal };
+export type Signals = {
+  interrupt: AbortSignal;
+  interruptAgain: AbortSignal;
+  terminate: AbortSignal;
+  terminateAgain: AbortSignal;
+};
 
 export function received(s: Ref<Signals>): i64 {
   let n = 0;
@@ -108,24 +141,41 @@ export function shown(f: string): string {
 }
 
 // What ends one wait of the watcher's loop.
-export type Event = { kind: "change" } | { kind: "settled" } | { kind: "exited"; code: i64 } | { kind: "signal" } | { kind: "stopped" };
+export type Event =
+  | { kind: "change" }
+  | { kind: "settled" }
+  | { kind: "exited"; code: i64 }
+  | { kind: "signal" }
+  | { kind: "stopped" };
 
 // Until `count` signals have arrived, or `round` ends this wait, which also stands in for a source
 // with nothing to wait for.
 // ponytail: polled every 10 ms, as process.on's handler only counts; await the signal itself once
 // std can
-export async function signalled(s: Ref<Signals>, count: i64, round: Ref<AbortSignal>): Promise<Event> {
+export async function signalled(
+  s: Ref<Signals>,
+  count: i64,
+  round: Ref<AbortSignal>,
+): Promise<Event> {
   while (received(s) < count && !round.aborted) await sleep(10);
   return { kind: "signal" };
 }
 
-export async function settled(due: i64 | undefined, s: Ref<Signals>, round: Ref<AbortSignal>): Promise<Event> {
+export async function settled(
+  due: i64 | undefined,
+  s: Ref<Signals>,
+  round: Ref<AbortSignal>,
+): Promise<Event> {
   if (due === undefined) return await signalled(s, 1, round);
   await sleep(Math.max(0, due - Date.now()));
   return { kind: "settled" };
 }
 
-export async function exited(child: Ref<Subprocess | undefined>, s: Ref<Signals>, round: Ref<AbortSignal>): Promise<Event> {
+export async function exited(
+  child: Ref<Subprocess | undefined>,
+  s: Ref<Signals>,
+  round: Ref<AbortSignal>,
+): Promise<Event> {
   if (child === undefined) return await signalled(s, 1, round);
   const code = await child.exited;
   return { kind: "exited", code };
@@ -144,11 +194,16 @@ const RETRY_MS = 1000;
 // descriptors) is said once, then counts as a change every RETRY_MS, so the settle's comparison of
 // contents polls that directory instead of the loop spinning on it.
 // ponytail: fixed one-second poll, back off if many directories fail at once
-async function changeIn(dir: string, names: string[], signal: AbortSignal): Promise<Event> {
+async function changeIn(
+  dir: string,
+  names: string[],
+  signal: AbortSignal,
+): Promise<Event> {
   try {
     for await (const e of watch(dir, { signal })) {
       const name = e.filename;
-      if (name === null || names.includes(basename(name))) return { kind: "change" };
+      if (name === null || names.includes(basename(name)))
+        return { kind: "change" };
     }
   } catch (e) {
     const first = UNWATCHABLE.update((d): boolean => {
@@ -156,7 +211,10 @@ async function changeIn(dir: string, names: string[], signal: AbortSignal): Prom
       d.push(dir);
       return true;
     });
-    if (first) console.error(`[fishc] can't watch ${shown(dir)}: ${e.message}; checking it every second instead`);
+    if (first)
+      console.error(
+        `[fishc] can't watch ${shown(dir)}: ${e.message}; checking it every second instead`,
+      );
     await sleep(RETRY_MS);
   }
   return { kind: "change" };
@@ -164,19 +222,34 @@ async function changeIn(dir: string, names: string[], signal: AbortSignal): Prom
 
 // A change to any of `files`. A directory that doesn't exist can't be watched; a later build
 // watches it once it does.
-export async function changes(files: Ref<string[]>, s: Ref<Signals>, round: Ref<AbortController>): Promise<Event> {
+export async function changes(
+  files: Ref<string[]>,
+  s: Ref<Signals>,
+  round: Ref<AbortController>,
+): Promise<Event> {
   let waits: Promise<Event>[] = [];
-  for (const [dir, names] of directories(files)) if (existsSync(dir)) waits.push(changeIn(dir, [...names], round.signal));
+  for (const [dir, names] of directories(files))
+    if (existsSync(dir)) waits.push(changeIn(dir, [...names], round.signal));
   const ending = round.signal;
   if (waits.length === 0) return await signalled(s, 1, ending);
   return await Promise.race(waits);
 }
 
-type Started = { files: string[]; contents: Map<string, string | undefined>; child: Subprocess | undefined; kept: Kept | undefined };
+type Started = {
+  files: string[];
+  contents: Map<string, string | undefined>;
+  child: Subprocess | undefined;
+  kept: Kept | undefined;
+};
 
 // Builds and starts the program, giving the files to watch from now on and their contents.
 /** @throws {IoError} */
-async function start(w: Ref<Watching>, files: string[], note: (text: string) => void, kept: Kept | undefined): Promise<Started> {
+async function start(
+  w: Ref<Watching>,
+  files: string[],
+  note: (text: string) => void,
+  kept: Kept | undefined,
+): Promise<Started> {
   // Read before building, so a save during the build still differs afterwards.
   const before = snapshot(files);
   let result = w.build(kept);
@@ -187,18 +260,26 @@ async function start(w: Ref<Watching>, files: string[], note: (text: string) => 
   wanted.push(w.entry);
   const watched = watchedFiles(wanted, w.manifest);
   let contents = new Map<string, string | undefined>();
-  for (const f of watched) contents.set(f, before.has(f) ? before.get(f) : contentsOf(f));
+  for (const f of watched)
+    contents.set(f, before.has(f) ? before.get(f) : contentsOf(f));
   if (!result.built) {
     note("waiting for changes");
     return { files: watched, contents, child: undefined, kept: result.kept };
   }
-  const child = Bun.spawn([w.binary, ...w.args], { stdio: ["inherit", "inherit", "inherit"] });
+  const child = Bun.spawn([w.binary, ...w.args], {
+    stdio: ["inherit", "inherit", "inherit"],
+  });
   return { files: watched, contents, child, kept: result.kept };
 }
 
 // A program already sent SIGTERM is killed, as is every program on a second signal, so none
 // outlives the watcher.
-async function quit(w: Ref<Watching>, s: Ref<Signals>, child: Ref<Subprocess | undefined>, stopping: boolean): Promise<void> {
+async function quit(
+  w: Ref<Watching>,
+  s: Ref<Signals>,
+  child: Ref<Subprocess | undefined>,
+  stopping: boolean,
+): Promise<void> {
   const code: i64 = s.interrupt.aborted ? 130 : 143;
   if (child !== undefined) {
     if (stopping) child.kill("SIGKILL");
@@ -221,7 +302,12 @@ export function listening(): Signals {
   const interruptAgain = new AbortController();
   const terminate = new AbortController();
   const terminateAgain = new AbortController();
-  const s: Signals = { interrupt: interrupt.signal, interruptAgain: interruptAgain.signal, terminate: terminate.signal, terminateAgain: terminateAgain.signal };
+  const s: Signals = {
+    interrupt: interrupt.signal,
+    interruptAgain: interruptAgain.signal,
+    terminate: terminate.signal,
+    terminateAgain: terminateAgain.signal,
+  };
   process.on("SIGINT", () => {
     if (interrupt.signal.aborted) interruptAgain.abort();
     interrupt.abort();
@@ -235,7 +321,9 @@ export function listening(): Signals {
 
 // Every file whose contents differ from those in `before`.
 /** @throws {IoError} */
-export function allChanged(before: Ref<Map<string, string | undefined>>): string[] {
+export function allChanged(
+  before: Ref<Map<string, string | undefined>>,
+): string[] {
   let found: string[] = [];
   for (const [f, text] of before) if (contentsOf(f) !== text) found.push(f);
   return found;
@@ -245,7 +333,10 @@ export function allChanged(before: Ref<Map<string, string | undefined>>): string
 // signal arrives first.
 // ponytail: one settle per burst, so saves spread over more than SETTLE_MS can make two runs
 /** @throws {IoError} */
-export async function nextChanges(before: Ref<Map<string, string | undefined>>, s: Ref<Signals>): Promise<string[] | undefined> {
+export async function nextChanges(
+  before: Ref<Map<string, string | undefined>>,
+  s: Ref<Signals>,
+): Promise<string[] | undefined> {
   let files: string[] = [];
   for (const f of before.keys()) files.push(f);
   while (received(s) === 0) {
@@ -256,7 +347,10 @@ export async function nextChanges(before: Ref<Map<string, string | undefined>>, 
     }
     const round = new AbortController();
     const ending = round.signal;
-    const event = await Promise.race([changes(files, s, round), signalled(s, 1, ending)]);
+    const event = await Promise.race([
+      changes(files, s, round),
+      signalled(s, 1, ending),
+    ]);
     round.abort();
     if (event.kind === "signal") return undefined;
   }
@@ -269,7 +363,12 @@ export async function nextChanges(before: Ref<Map<string, string | undefined>>, 
 export async function watchProgram(w: Watching): Promise<never> {
   const s = listening();
   const note = (text: string) => console.error(`[fishc] ${text}`);
-  let first = await start(w, watchedFiles([w.entry, ...w.extra], w.manifest), note, undefined);
+  let first = await start(
+    w,
+    watchedFiles([w.entry, ...w.extra], w.manifest),
+    note,
+    undefined,
+  );
   let files = first.files;
   let contents = first.contents;
   let child = first.child;
@@ -279,15 +378,23 @@ export async function watchProgram(w: Watching): Promise<never> {
   while (true) {
     // Fish drops the waits that lose a race, so each round watches afresh, and nothing is watched
     // while a program stops or builds; a save made meanwhile is found here.
-    if (due === undefined && changed(contents) !== undefined) due = Date.now() + w.settle;
+    if (due === undefined && changed(contents) !== undefined)
+      due = Date.now() + w.settle;
     const round = new AbortController();
     const ending = round.signal;
-    const event = await Promise.race([changes(files, s, round), settled(due, s, ending), exited(child, s, ending), signalled(s, 1, ending)]);
+    const event = await Promise.race([
+      changes(files, s, round),
+      settled(due, s, ending),
+      exited(child, s, ending),
+      signalled(s, 1, ending),
+    ]);
     round.abort();
     if (event.kind === "signal") await quit(w, s, child, false);
     if (event.kind === "change") due = Date.now() + w.settle;
     if (event.kind === "exited") {
-      note(`${shown(w.entry)} exited with code ${event.code}; waiting for changes`);
+      note(
+        `${shown(w.entry)} exited with code ${event.code}; waiting for changes`,
+      );
       child = undefined;
     }
     if (event.kind !== "settled") continue;
@@ -301,7 +408,10 @@ export async function watchProgram(w: Watching): Promise<never> {
     if (child !== undefined) {
       const stopping = new AbortController();
       const ending = stopping.signal;
-      const ended = await Promise.race([stopped(child), signalled(s, 1, ending)]);
+      const ended = await Promise.race([
+        stopped(child),
+        signalled(s, 1, ending),
+      ]);
       stopping.abort();
       interrupted = ended.kind === "signal";
     }

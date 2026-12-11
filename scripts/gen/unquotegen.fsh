@@ -3,7 +3,16 @@
 // the `Ast` types mirror them field for field, so each record reads as a node of its kind.
 // `tests/unit/walk.fsh` fails when the file is stale.
 import { type CompileError } from "../../src/diag.fsh";
-import { append, hasWord, indented, nodeTypes, ref, type NodeTypes, type Shape, type Ty } from "./ast.fsh";
+import {
+  append,
+  hasWord,
+  indented,
+  nodeTypes,
+  ref,
+  type NodeTypes,
+  type Shape,
+  type Ty,
+} from "./ast.fsh";
 
 // The fields the compiler sets on nodes for its own passes, which no `Ast` type has.
 const INTERNAL = ["narrows"];
@@ -125,7 +134,8 @@ class Unquoter {
       for (const m of t.types) append(out, this.literals(m));
       return out;
     }
-    if (t.kind === "ref" && this.nt.has(t.name)) return this.literals(this.nt.types[this.nt.at(t.name)]!);
+    if (t.kind === "ref" && this.nt.has(t.name))
+      return this.literals(this.nt.types[this.nt.at(t.name)]!);
     return [];
   }
 
@@ -156,7 +166,12 @@ class Unquoter {
 
   // An expression giving the value `v`, of type `t`, as the tree has it. `field` writes the type
   // of the node's field it fills, when it fills one.
-  value(this: Mut<this>, t: Ref<Ty>, v: string, field: string | undefined): string throws Error {
+  value(
+    this: Mut<this>,
+    t: Ref<Ty>,
+    v: string,
+    field: string | undefined,
+  ): string throws Error {
     const f = this.nt.formOf(t);
     switch (f.kind) {
       case "json":
@@ -178,7 +193,10 @@ class Unquoter {
         // A list whose elements may be absent is typed by its field, as the checker reads a
         // recursive type's absent elements only through the field's own type.
         const optional = this.nt.formOf(f.element).kind === "option";
-        const element = optional && field !== undefined ? `${field}[usize]` : this.nt.show(f.element);
+        const element =
+          optional && field !== undefined
+            ? `${field}[usize]`
+            : this.nt.show(f.element);
         const inner = this.value(f.element, x, undefined);
         return `itemsOf(${v}).map((${x}): ${element} => ${inner})`;
       }
@@ -187,13 +205,27 @@ class Unquoter {
         return `absent(${v}) ? undefined : ${inner}`;
       }
       case "object":
-        return this.build({ kind: undefined, kindType: undefined, owner: undefined, fields: f.fields.clone() }, v, undefined);
+        return this.build(
+          {
+            kind: undefined,
+            kindType: undefined,
+            owner: undefined,
+            fields: f.fields.clone(),
+          },
+          v,
+          undefined,
+        );
     }
     throw new Error("unreachable");
   }
 
   // A node of shape `s` made from the record `v`: its fields in order, then its id.
-  build(this: Mut<this>, s: Ref<Shape>, v: string, type: string | undefined): string throws Error {
+  build(
+    this: Mut<this>,
+    s: Ref<Shape>,
+    v: string,
+    type: string | undefined,
+  ): string throws Error {
     let parts: string[] = [];
     const kind = s.kind;
     if (kind !== undefined) parts.push(`kind: ${JSON.stringify(kind)}`);
@@ -202,7 +234,10 @@ class Unquoter {
       if (f.name === "id") id = true;
       if (f.name === "id" || INTERNAL.includes(f.name)) continue;
       const x = `field(${v}, ${JSON.stringify(f.name)})`;
-      const typed = type !== undefined && !f.optional ? `${type}[${JSON.stringify(f.name)}]` : undefined;
+      const typed =
+        type !== undefined && !f.optional
+          ? `${type}[${JSON.stringify(f.name)}]`
+          : undefined;
       let part = "";
       if (f.name === "start" || f.name === "end") part = `count(${x})`;
       else if (f.optional) {
@@ -226,7 +261,8 @@ class Unquoter {
     for (const s of all) {
       const kind = s.kind;
       const owner = s.owner ?? "undefined";
-      if (kind === undefined) throw new Error(`unquotegen can't tell apart the nodes of ${owner}`);
+      if (kind === undefined)
+        throw new Error(`unquotegen can't tell apart the nodes of ${owner}`);
       if (seen.has(kind)) continue;
       seen.add(kind);
       const name = `unquote${owner}_${kind}`;
@@ -238,9 +274,18 @@ class Unquoter {
         const made = this.build(s, "v", type);
         this.kindLines[at] = fn(name, type, [`return ${made};`], false);
       }
-      append(out, [`  case ${JSON.stringify(kind)}:`, `    return ${name}(ids, v);`]);
+      append(out, [
+        `  case ${JSON.stringify(kind)}:`,
+        `    return ${name}(ids, v);`,
+      ]);
     }
-    return [`const kind = kindOf(v);`, `switch (kind) {`, ...out, `}`, `throw new Error(\`internal error: an Ast value of kind '\${kind}', which no node here has\`);`];
+    return [
+      `const kind = kindOf(v);`,
+      `switch (kind) {`,
+      ...out,
+      `}`,
+      `throw new Error(\`internal error: an Ast value of kind '\${kind}', which no node here has\`);`,
+    ];
   }
 
   source(this: Mut<this>): string throws Error {
@@ -248,7 +293,12 @@ class Unquoter {
     for (let i: usize = 0; i < this.nt.names.length; i++) {
       const name = this.nt.names[i]!;
       if (!this.nt.isNode(name)) continue;
-      const all = this.nt.shapes(this.nt.types[i]!).map((s): Shape => ({ kind: s.kind, kindType: s.kindType, owner: s.owner ?? name, fields: s.fields.clone() }));
+      const all = this.nt.shapes(this.nt.types[i]!).map((s): Shape => ({
+        kind: s.kind,
+        kindType: s.kindType,
+        owner: s.owner ?? name,
+        fields: s.fields.clone(),
+      }));
       append(out, fn(`unquote${name}`, name, this.cases(all), true));
     }
     // Unions found while writing the node makers, and those found while writing these.
@@ -283,14 +333,34 @@ class Unquoter {
     for (const lines of this.kindLines) append(out, lines);
     for (let i: usize = 0; i < this.wordNames.length; i++) {
       const values: Ref<string[]> = this.wordValues[i]!;
-      append(out, [`/** @throws {Error} */`, `function ${this.wordNames[i]!}(v: Ref<Value>): ${this.wordTypes[i]!} {`, `  const s = text(v);`]);
-      for (const x of values) out.push(`  if (s === ${JSON.stringify(x)}) return ${JSON.stringify(x)};`);
-      const named = values.map((x) => `'${x}'`).join(", ").replaceAll("`", "\\`");
-      append(out, [`  throw new Error(\`internal error: '\${s}' where an Ast value names one of ${named}\`);`, `}`, ``]);
+      append(out, [
+        `/** @throws {Error} */`,
+        `function ${this.wordNames[i]!}(v: Ref<Value>): ${this.wordTypes[i]!} {`,
+        `  const s = text(v);`,
+      ]);
+      for (const x of values)
+        out.push(
+          `  if (s === ${JSON.stringify(x)}) return ${JSON.stringify(x)};`,
+        );
+      const named = values
+        .map((x) => `'${x}'`)
+        .join(", ")
+        .replaceAll("`", "\\`");
+      append(out, [
+        `  throw new Error(\`internal error: '\${s}' where an Ast value names one of ${named}\`);`,
+        `}`,
+        ``,
+      ]);
     }
     let imports: string[] = [];
-    for (const name of this.nt.names) if (out.some((l) => hasWord(l, name))) imports.push(name);
-    const all = [HEADER.trimEnd(), `import type { ${imports.join(", ")} } from "./parser.fsh";`, HELPERS, ...out];
+    for (const name of this.nt.names)
+      if (out.some((l) => hasWord(l, name))) imports.push(name);
+    const all = [
+      HEADER.trimEnd(),
+      `import type { ${imports.join(", ")} } from "./parser.fsh";`,
+      HELPERS,
+      ...out,
+    ];
     return all.join("\n").trimEnd() + "\n";
   }
 
@@ -299,11 +369,24 @@ class Unquoter {
   }
 }
 
-function fn(name: string, type: string, body: Ref<string[]>, exported: boolean): string[] {
-  return [`/** @throws {Error} */`, `${exported ? "export " : ""}function ${name}(ids: Mut<Ids>, v: Ref<Value>): ${type} {`, ...indented(body, "  "), `}`, ``];
+function fn(
+  name: string,
+  type: string,
+  body: Ref<string[]>,
+  exported: boolean,
+): string[] {
+  return [
+    `/** @throws {Error} */`,
+    `${exported ? "export " : ""}function ${name}(ids: Mut<Ids>, v: Ref<Value>): ${type} {`,
+    ...indented(body, "  "),
+    `}`,
+    ``,
+  ];
 }
 
-export function unquoteSource(source: string): string throws Error | CompileError {
+export function unquoteSource(
+  source: string,
+): string throws Error | CompileError {
   let u = new Unquoter(nodeTypes(source));
   return u.source();
 }

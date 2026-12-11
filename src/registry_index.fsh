@@ -1,17 +1,45 @@
 import { spawnSync } from "std:child_process";
 import { createHash, randomUUID } from "std:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+} from "std:fs";
 import { basename, dirname, join } from "std:path";
 import { firstLine, git } from "./git.fsh";
 import { validName, type Manifest } from "./manifest.fsh";
-import { compare, formatVersion, parseRange, parseVersion, satisfies, type Range, type Version } from "./semver.fsh";
+import {
+  compare,
+  formatVersion,
+  parseRange,
+  parseVersion,
+  satisfies,
+  type Range,
+  type Version,
+} from "./semver.fsh";
 import { cacheDir } from "./target.fsh";
 
 // The registry's index when nothing names another.
 export const DEFAULT_REGISTRY = "https://github.com/fishlang-dev/registry";
 
 // One version of a package as the index lists it.
-export type IndexEntry = { name: string; version: Version; text: string; dependencies: Map<string, string>; sha256: string; yanked: boolean; unsafe: boolean };
+export type IndexEntry = {
+  name: string;
+  version: Version;
+  text: string;
+  dependencies: Map<string, string>;
+  sha256: string;
+  yanked: boolean;
+  unsafe: boolean;
+};
 
 // A registry's index, cloned into the cache: where its archives are, and each package's versions.
 export class Index {
@@ -35,7 +63,8 @@ export class Index {
   /** @throws {Error | IoError} */
   listed(name: string): IndexEntry[] {
     this.fetch(name);
-    if (validName(name) && !existsSync(join(this.dir, name.slice(0, 2), name))) return [];
+    if (validName(name) && !existsSync(join(this.dir, name.slice(0, 2), name)))
+      return [];
     return versions(this.url, this.dir, name);
   }
 
@@ -60,13 +89,17 @@ export class Index {
 const CHOSEN = new Lock<string[]>([]);
 
 export function useRegistry(url: string): void {
-  CHOSEN.update((c) => { c.push(url); });
+  CHOSEN.update((c) => {
+    c.push(url);
+  });
 }
 
 // The index a program uses: --registry, then FISH_REGISTRY, else its own package's [registry],
 // else Fish's.
 export function registryUrl(root: Ref<Manifest>): string {
-  const chosen = CHOSEN.update((c): string => c.length > 0 ? c[c.length - 1]! : "");
+  const chosen = CHOSEN.update((c): string =>
+    c.length > 0 ? c[c.length - 1]! : "",
+  );
   if (chosen !== "") return chosen;
   const env = process.env.FISH_REGISTRY;
   if (env !== undefined && env !== "") return env;
@@ -80,15 +113,19 @@ export function registryUrl(root: Ref<Manifest>): string {
 // build reads one whole clone however many others are fetching at the same moment.
 /** @throws {Error | IoError} */
 export function openIndex(url: string, refresh: boolean = false): Index {
-  if (url.startsWith("-")) throw new Error(`the registry '${url}' can't start with '-'`);
+  if (url.startsWith("-"))
+    throw new Error(`the registry '${url}' can't start with '-'`);
   const base = indexBase(url);
   const current = join(base, "current");
   const sparse = sparseBase(url) !== undefined;
   if (sparse) {
     mkdirSync(current, { recursive: true });
-    if (refresh || !existsSync(join(current, "config.json"))) fetchSparse(url, current, "config.json");
-    if (!existsSync(join(current, "config.json"))) throw new Error(`the registry '${url}' has no config.json`);
-  } else if (refresh || !existsSync(join(current, "config.json"))) clone(url, base);
+    if (refresh || !existsSync(join(current, "config.json")))
+      fetchSparse(url, current, "config.json");
+    if (!existsSync(join(current, "config.json")))
+      throw new Error(`the registry '${url}' has no config.json`);
+  } else if (refresh || !existsSync(join(current, "config.json")))
+    clone(url, base);
   const dir = realpathSync(current);
   // A clone in use is kept fresh, so another build's cleanup of hour-old clones leaves it alone.
   utimesSync(dir, new Date(), new Date());
@@ -97,7 +134,16 @@ export function openIndex(url: string, refresh: boolean = false): Index {
 
 // Where the cache keeps the index at `url`.
 function indexBase(url: string): string {
-  return join(cacheDir(), "index", `${url.replace(/^[a-z+]+:\/\//, "").replace(/[^A-Za-z0-9._-]+/g, "-").slice(-60)}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`);
+  return join(
+    cacheDir(),
+    "index",
+    `${url
+      .replace(/^[a-z+]+:\/\//, "")
+      .replace(/[^A-Za-z0-9._-]+/g, "-")
+      .slice(
+        -60,
+      )}-${createHash("sha256").update(url).digest("hex").slice(0, 12)}`,
+  );
 }
 
 // The index at `url` as the cache last held it, read without the network; undefined when the
@@ -113,18 +159,28 @@ export function cachedIndex(url: string): Index | undefined {
 function readIndex(url: string, dir: string): Index {
   let dl: unknown = undefined;
   try {
-    dl = JSON.parse<{ dl?: string }>(readFileSync(join(dir, "config.json"), "utf8")).dl;
+    dl = JSON.parse<{ dl?: string }>(
+      readFileSync(join(dir, "config.json"), "utf8"),
+    ).dl;
   } catch (_e) {
     throw new Error(`the registry '${url}' has no readable config.json`);
   }
-  if (typeof dl !== "string" || !dl.includes("{name}") || !dl.includes("{version}")) throw new Error(`the registry '${url}' has a config.json without a "dl" naming {name} and {version}`);
+  if (
+    typeof dl !== "string" ||
+    !dl.includes("{name}") ||
+    !dl.includes("{version}")
+  )
+    throw new Error(
+      `the registry '${url}' has a config.json without a "dl" naming {name} and {version}`,
+    );
   return new Index(url, dl, dir);
 }
 
 // The HTTP base of an index served over HTTP rather than git, written `sparse+<url>` as Cargo
 // writes one, when `url` is one.
 export function sparseBase(url: string): string | undefined {
-  if (!url.startsWith("sparse+http://") && !url.startsWith("sparse+https://")) return undefined;
+  if (!url.startsWith("sparse+http://") && !url.startsWith("sparse+https://"))
+    return undefined;
   return url.slice(7).replace(/\/+$/, "");
 }
 
@@ -132,16 +188,43 @@ export function sparseBase(url: string): string | undefined {
 // doesn't have is removed, so a package unpublished there is no longer found.
 /** @throws {Error | IoError} */
 function fetchSparse(url: string, dir: string, path: string): void {
-  if (Bun.which("curl") === null) throw new Error(`reading the registry '${url}' needs the curl command, which isn't on PATH; install curl`);
+  if (Bun.which("curl") === null)
+    throw new Error(
+      `reading the registry '${url}' needs the curl command, which isn't on PATH; install curl`,
+    );
   const file = join(dir, path);
   mkdirSync(dirname(file), { recursive: true });
   const part = `${file}.${randomUUID()}`;
-  const got = spawnSync("curl", ["-q", "--silent", "--show-error", "--location", "--proto", "=https,http", "--proto-redir", "=https,http", "--max-filesize", "16777216", "--max-time", "60", "-o", part, "-w", "%{http_code}", "--", `${sparseBase(url)!}/${path}`]);
+  const got = spawnSync("curl", [
+    "-q",
+    "--silent",
+    "--show-error",
+    "--location",
+    "--proto",
+    "=https,http",
+    "--proto-redir",
+    "=https,http",
+    "--max-filesize",
+    "16777216",
+    "--max-time",
+    "60",
+    "-o",
+    part,
+    "-w",
+    "%{http_code}",
+    "--",
+    `${sparseBase(url)!}/${path}`,
+  ]);
   const status = new TextDecoder().decode(got.stdout).trim();
   if (got.status !== 0 || (status !== "200" && status !== "404")) {
     rmSync(part, { force: true });
-    const said = new TextDecoder().decode(got.stderr).trim().replace(/^curl: \(\d+\) /, "");
-    throw new Error(`can't read the registry '${url}': ${said !== "" ? said : `it answered ${status}`}`);
+    const said = new TextDecoder()
+      .decode(got.stderr)
+      .trim()
+      .replace(/^curl: \(\d+\) /, "");
+    throw new Error(
+      `can't read the registry '${url}': ${said !== "" ? said : `it answered ${status}`}`,
+    );
   }
   if (status === "404") {
     rmSync(part, { force: true });
@@ -154,13 +237,18 @@ function fetchSparse(url: string, dir: string, path: string): void {
 // A fresh clone beside the others, then `current` pointed at it; clones an hour old are removed.
 /** @throws {Error | IoError} */
 function clone(url: string, base: string) {
-  if (Bun.which("git") === null) throw new Error(`reading the registry '${url}' needs the git command, which isn't on PATH; install git`);
+  if (Bun.which("git") === null)
+    throw new Error(
+      `reading the registry '${url}' needs the git command, which isn't on PATH; install git`,
+    );
   mkdirSync(base, { recursive: true });
   const work = mkdtempSync(join(base, "clone-"));
   const done = git(work, "clone", "--quiet", "--depth", "1", "--", url, ".");
   if (done.exitCode !== 0) {
     rmSync(work, { recursive: true, force: true });
-    throw new Error(`can't read the registry '${url}': ${firstLine(new TextDecoder().decode(done.stderr))}`);
+    throw new Error(
+      `can't read the registry '${url}': ${firstLine(new TextDecoder().decode(done.stderr))}`,
+    );
   }
   const link = join(base, `current.${randomUUID()}`);
   rmSync(link, { force: true });
@@ -170,7 +258,13 @@ function clone(url: string, base: string) {
   for (const e of readdirSync(base)) {
     const old = join(base, e);
     try {
-      if (e.startsWith("clone-") && old !== work && realpathSync(old) !== keep && (Date.now() as f64) - statSync(old).mtimeMs > 3_600_000) rmSync(old, { recursive: true, force: true });
+      if (
+        e.startsWith("clone-") &&
+        old !== work &&
+        realpathSync(old) !== keep &&
+        (Date.now() as f64) - statSync(old).mtimeMs > 3_600_000
+      )
+        rmSync(old, { recursive: true, force: true });
     } catch (_e) {
       // Removed by another build meanwhile.
     }
@@ -179,12 +273,20 @@ function clone(url: string, base: string) {
 
 // An index file's line as JSON says it; what it holds is checked by `versions`, since TypeScript
 // takes JSON.parse's word for the types and Fish doesn't.
-type IndexLine = { name?: string; version?: string; sha256?: string; dependencies?: { [name: string]: string }; yanked?: boolean; unsafe?: boolean };
+type IndexLine = {
+  name?: string;
+  version?: string;
+  sha256?: string;
+  dependencies?: { [name: string]: string };
+  yanked?: boolean;
+  unsafe?: boolean;
+};
 
 const isString = (v: Ref<unknown>): boolean => typeof v === "string";
 // JSON's null is a value here, not a field left out, under TypeScript.
 const present = (v: Ref<unknown>): boolean => v !== undefined && v !== null;
-const isObject = (v: Ref<unknown>): boolean => typeof v === "object" && v !== null && !Array.isArray(v);
+const isObject = (v: Ref<unknown>): boolean =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** @throws {Error} */
 function indexLine(line: string, at: string): IndexLine {
@@ -193,7 +295,8 @@ function indexLine(line: string, at: string): IndexLine {
   } catch (_e) {
     throw new Error(`${at}: it isn't JSON`);
   }
-  if (!line.trimStart().startsWith("{")) throw new Error(`${at}: it names 'undefined'`);
+  if (!line.trimStart().startsWith("{"))
+    throw new Error(`${at}: it names 'undefined'`);
   try {
     return JSON.parse<IndexLine>(line);
   } catch (_e) {
@@ -202,7 +305,8 @@ function indexLine(line: string, at: string): IndexLine {
 }
 
 // A semantic version as fish.toml has one written: no leading zeros, no `v`, no build metadata.
-const PLAIN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
+const PLAIN =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9]\d*|\d*[A-Za-z-][0-9A-Za-z-]*))*)?$/;
 
 // A package's versions from its index file, two letters deep as crates.io keeps it, each line one
 // version; a line that isn't one is refused naming where it is.
@@ -210,7 +314,8 @@ const PLAIN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(0|[1-9]\d*|\d*[A-Za-z
 export function versions(url: string, dir: string, name: string): IndexEntry[] {
   if (!validName(name)) throw new Error(`'${name}' isn't a package name`);
   const file = join(dir, name.slice(0, 2), name);
-  if (!existsSync(file)) throw new Error(`the registry has no package '${name}'`);
+  if (!existsSync(file))
+    throw new Error(`the registry has no package '${name}'`);
   let seen = new Set<string>();
   let entries: IndexEntry[] = [];
   const lines = readFileSync(file, "utf8").split("\n");
@@ -220,7 +325,10 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     const at = `the registry's entry for '${name}' is malformed at line ${i + 1}`;
     const raw = indexLine(line, at);
     const named = raw.name;
-    if (named !== name) throw new Error(`${at}: it names '${named === undefined ? "undefined" : named}'`);
+    if (named !== name)
+      throw new Error(
+        `${at}: it names '${named === undefined ? "undefined" : named}'`,
+      );
     const written = raw.version;
     const text = written !== undefined && isString(written) ? written : "";
     const version = text !== "" ? parseVersion(text) : undefined;
@@ -228,24 +336,46 @@ export function versions(url: string, dir: string, name: string): IndexEntry[] {
     // a fishc that didn't check could publish; it leaves out that version alone, not the package.
     if (version === undefined && PLAIN.test(text)) continue;
     // Written exactly as it's printed, since it goes into URLs, cache paths and the lock.
-    if (version === undefined || formatVersion(version) !== text) throw new Error(`${at}: its version isn't a semantic version written plainly, as in "1.2.0"`);
-    if (seen.has(text)) throw new Error(`${at}: version ${text} is listed twice`);
+    if (version === undefined || formatVersion(version) !== text)
+      throw new Error(
+        `${at}: its version isn't a semantic version written plainly, as in "1.2.0"`,
+      );
+    if (seen.has(text))
+      throw new Error(`${at}: version ${text} is listed twice`);
     seen.add(text);
     const sum = raw.sha256;
-    if (sum === undefined || !isString(sum) || !/^[0-9a-f]{64}$/.test(sum)) throw new Error(`${at}: its sha256 isn't 64 hex digits`);
+    if (sum === undefined || !isString(sum) || !/^[0-9a-f]{64}$/.test(sum))
+      throw new Error(`${at}: its sha256 isn't 64 hex digits`);
     const deps = raw.dependencies;
     const listed = present(deps);
-    if (listed && !isObject(deps)) throw new Error(`${at}: its dependencies aren't an object`);
+    if (listed && !isObject(deps))
+      throw new Error(`${at}: its dependencies aren't an object`);
     let dependencies = new Map<string, string>();
     if (deps !== undefined && listed) {
       for (const [dep, range] of Object.entries(deps)) {
-        if (!validName(dep) || !isString(range) || parseRange(range) === undefined) throw new Error(`${at}: its dependency '${dep}' isn't a name with a version range`);
+        if (
+          !validName(dep) ||
+          !isString(range) ||
+          parseRange(range) === undefined
+        )
+          throw new Error(
+            `${at}: its dependency '${dep}' isn't a name with a version range`,
+          );
         dependencies.set(dep, range);
       }
     }
     const unsafe = raw.unsafe;
-    if (unsafe !== undefined && typeof (unsafe as unknown) !== "boolean") throw new Error(`${at}: its unsafe isn't true or false`);
-    entries.push({ name, version, text, dependencies, sha256: sum, yanked: raw.yanked === true, unsafe: unsafe === true });
+    if (unsafe !== undefined && typeof (unsafe as unknown) !== "boolean")
+      throw new Error(`${at}: its unsafe isn't true or false`);
+    entries.push({
+      name,
+      version,
+      text,
+      dependencies,
+      sha256: sum,
+      yanked: raw.yanked === true,
+      unsafe: unsafe === true,
+    });
   }
   return entries;
 }
@@ -255,9 +385,21 @@ export const SEVERITIES = ["low", "moderate", "high", "critical"];
 
 // A security advisory on a package: its id, how bad it is, the version range it affects, what it
 // is, and where to read more.
-export type Advisory = { id: string; severity: string; affected: string; title: string; url: string | undefined };
+export type Advisory = {
+  id: string;
+  severity: string;
+  affected: string;
+  title: string;
+  url: string | undefined;
+};
 
-type AdvisoryLine = { id?: string; severity?: string; affected?: string; title?: string; url?: string };
+type AdvisoryLine = {
+  id?: string;
+  severity?: string;
+  affected?: string;
+  title?: string;
+  url?: string;
+};
 
 // Where an index keeps a package's advisories: under advisories/, two letters deep as its versions are.
 export function advisoryPath(name: string): string {
@@ -278,25 +420,55 @@ export function advisoriesIn(dir: string, name: string): Advisory[] {
     const line = lines[i]!;
     if (line.trim() === "") continue;
     const at = `the registry's advisories for '${name}' are malformed at line ${i + 1}`;
-    if (!line.trimStart().startsWith("{")) throw new Error(`${at}: it isn't a JSON object`);
+    if (!line.trimStart().startsWith("{"))
+      throw new Error(`${at}: it isn't a JSON object`);
     let raw: AdvisoryLine = {};
     try {
       raw = JSON.parse<AdvisoryLine>(line);
     } catch (_e) {
-      throw new Error(`${at}: it isn't JSON, or its fields aren't the types an advisory's are`);
+      throw new Error(
+        `${at}: it isn't JSON, or its fields aren't the types an advisory's are`,
+      );
     }
     const id = raw.id;
-    if (id === undefined || !isString(id) || !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id)) throw new Error(`${at}: its id isn't letters, digits and . _ : -`);
+    if (
+      id === undefined ||
+      !isString(id) ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(id)
+    )
+      throw new Error(`${at}: its id isn't letters, digits and . _ : -`);
     if (seen.has(id)) throw new Error(`${at}: ${id} is listed twice`);
     seen.add(id);
     const severity = raw.severity;
-    if (severity === undefined || !isString(severity) || !SEVERITIES.includes(severity)) throw new Error(`${at}: its severity isn't ${SEVERITIES.join(", ")}`);
+    if (
+      severity === undefined ||
+      !isString(severity) ||
+      !SEVERITIES.includes(severity)
+    )
+      throw new Error(`${at}: its severity isn't ${SEVERITIES.join(", ")}`);
     const affected = raw.affected;
-    if (affected === undefined || !isString(affected) || parseRange(affected) === undefined) throw new Error(`${at}: its affected versions aren't a version range, as in ">=1.0.0 <1.4.2"`);
+    if (
+      affected === undefined ||
+      !isString(affected) ||
+      parseRange(affected) === undefined
+    )
+      throw new Error(
+        `${at}: its affected versions aren't a version range, as in ">=1.0.0 <1.4.2"`,
+      );
     const title = raw.title;
-    if (title === undefined || !isString(title) || title.trim() === "" || /[\n\r]/.test(title)) throw new Error(`${at}: its title isn't one line of text`);
+    if (
+      title === undefined ||
+      !isString(title) ||
+      title.trim() === "" ||
+      /[\n\r]/.test(title)
+    )
+      throw new Error(`${at}: its title isn't one line of text`);
     const link = raw.url;
-    if (present(link) && (link === undefined || !isString(link) || !/^https?:\/\/\S+$/.test(link))) throw new Error(`${at}: its url isn't an http or https address`);
+    if (
+      present(link) &&
+      (link === undefined || !isString(link) || !/^https?:\/\/\S+$/.test(link))
+    )
+      throw new Error(`${at}: its url isn't an http or https address`);
     found.push({ id, severity, affected, title, url: link });
   }
   return found;
@@ -307,7 +479,8 @@ export function affecting(all: Ref<Advisory[]>, version: string): Advisory[] {
   const v = parseVersion(version);
   if (v === undefined) return [];
   let hit: Advisory[] = [];
-  for (const a of all) if (satisfies(v, parseRange(a.affected)!)) hit.push(a.clone());
+  for (const a of all)
+    if (satisfies(v, parseRange(a.affected)!)) hit.push(a.clone());
   return hit;
 }
 
@@ -337,16 +510,24 @@ function fitsAll(e: Ref<IndexEntry>, ranges: Ref<Range[]>): boolean {
 }
 
 function messageOf(e: unknown): string {
-  return e instanceof Error ? e.message : e instanceof IoError ? e.message : "it failed";
+  return e instanceof Error
+    ? e.message
+    : e instanceof IoError
+      ? e.message
+      : "it failed";
 }
 
 /** @throws {Error | IoError | Unresolved} */
-export function resolveVersions(index: Ref<Index>, roots: Ref<Map<string, Request[]>>, locked: Map<string, string> = new Map<string, string>()): Map<string, IndexEntry> {
+export function resolveVersions(
+  index: Ref<Index>,
+  roots: Ref<Map<string, Request[]>>,
+  locked: Map<string, string> = new Map<string, string>(),
+): Map<string, IndexEntry> {
   let chosen = new Map<string, IndexEntry>();
   let read = new Map<string, IndexEntry[]>();
   // Only a round that changes a choice already made counts toward the limit, so a long chain of
   // new packages always settles.
-  for (let changes = 0; changes < 100; ) {
+  for (let changes = 0; changes < 100;) {
     let requests = new Map<string, Request[]>();
     for (const [name, rs] of roots) requests.set(name, [...rs]);
     for (const entry of chosen.values()) {
@@ -372,7 +553,11 @@ export function resolveVersions(index: Ref<Index>, roots: Ref<Map<string, Reques
       const all = read.get(name)!;
       const want = locked.get(name);
       // The index leaves such a version out, so resolving again would move off it without a word.
-      if (want !== undefined && parseVersion(want) === undefined) throw new Unresolved(`the lock pins '${name}' at ${want}, a version with a part past 9007199254740991 that npm can't read and the registry's versions leave out; run 'fishc update ${name}' to move to one that fits`, name);
+      if (want !== undefined && parseVersion(want) === undefined)
+        throw new Unresolved(
+          `the lock pins '${name}' at ${want}, a version with a part past 9007199254740991 that npm can't read and the registry's versions leave out; run 'fishc update ${name}' to move to one that fits`,
+          name,
+        );
       let best = all.find((e) => e.text === want && fitsAll(e, ranges));
       if (best === undefined) {
         let fitting = all.filter((e) => !e.yanked && fitsAll(e, ranges));
@@ -388,7 +573,11 @@ export function resolveVersions(index: Ref<Index>, roots: Ref<Map<string, Reques
       if (was === undefined || was.text !== e.text) settled = false;
     }
     if (settled) {
-      for (const [name, rs] of unfit) throw new Unresolved(`no version of '${name}' fits every range on it: ${rs.map((r) => `'${r.range}' from ${r.by}`).join(", ")}`, name);
+      for (const [name, rs] of unfit)
+        throw new Unresolved(
+          `no version of '${name}' fits every range on it: ${rs.map((r) => `'${r.range}' from ${r.by}`).join(", ")}`,
+          name,
+        );
       return next;
     }
     let moved = false;
@@ -399,5 +588,7 @@ export function resolveVersions(index: Ref<Index>, roots: Ref<Map<string, Reques
     if (moved) changes++;
     chosen = next;
   }
-  throw new Error("the registry's versions keep changing which others fit; pin one of them to a narrower range");
+  throw new Error(
+    "the registry's versions keep changing which others fit; pin one of them to a narrower range",
+  );
 }

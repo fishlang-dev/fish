@@ -1,5 +1,14 @@
 import { ARRAY, llvmOf, type Slots } from "./layout.fsh";
-import { integerInfo, isInteger, literalText, type ArrayType, type LiteralType, type Type, type Typing, type UnionType } from "./typing.fsh";
+import {
+  integerInfo,
+  isInteger,
+  literalText,
+  type ArrayType,
+  type LiteralType,
+  type Type,
+  type Typing,
+  type UnionType,
+} from "./typing.fsh";
 
 // What compiled programs call into: libc's printf, and the C runtime. A panic is the runtime's
 // `fsh_rt_panic`, which prints its message, then aborts or unwinds, as the build chose.
@@ -435,7 +444,12 @@ export class Printer<H extends PrintHost> {
 
   // `suffix` is text after the last part, before the newline. A part whose value `spreads` holds
   // is an array whose elements print as parts of their own.
-  write(this: Mut<this>, parts: (string | [string, Type])[], suffix = "", spreads: Set<string> = new Set<string>()): void {
+  write(
+    this: Mut<this>,
+    parts: (string | [string, Type])[],
+    suffix = "",
+    spreads: Set<string> = new Set<string>(),
+  ): void {
     this.host.emit(`call void @fsh_rt_print_begin(i32 ${this.stream})`);
     // Whether a part has printed, known while compiling until a spread that may print nothing;
     // after one, a flag the spread sets says so while running.
@@ -465,15 +479,28 @@ export class Printer<H extends PrintHost> {
 
   // An array's elements in turn, each after a space unless nothing has printed: never when
   // `some` is undefined, or as the flag it names says, which an element sets.
-  private spread(this: Mut<this>, array: string, type: Type, some: string | undefined): void {
+  private spread(
+    this: Mut<this>,
+    array: string,
+    type: Type,
+    some: string | undefined,
+  ): void {
     const element = this.host.tables.typing.rec(type as ArrayType).element;
     const t = llvmOf(this.host.tables.typing, element);
     this.flush();
-    const [data, length, index] = [this.host.temp(), this.host.temp(), this.host.alloca("i64")];
+    const [data, length, index] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.alloca("i64"),
+    ];
     this.host.emit(`${data} = extractvalue ${ARRAY} ${array}, 0`);
     this.host.emit(`${length} = extractvalue ${ARRAY} ${array}, 1`);
     this.host.emit(`store i64 0, ptr ${index}`);
-    const [head, body, done] = [this.host.label(), this.host.label(), this.host.label()];
+    const [head, body, done] = [
+      this.host.label(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`br label %${head}`);
     this.host.startBlock(head);
     const [i, more] = [this.host.temp(), this.host.temp()];
@@ -483,7 +510,11 @@ export class Printer<H extends PrintHost> {
     this.host.startBlock(body);
     if (some === undefined) this.format += " ";
     else this.space(some);
-    const [slot, v, next] = [this.host.temp(), this.host.temp(), this.host.temp()];
+    const [slot, v, next] = [
+      this.host.temp(),
+      this.host.temp(),
+      this.host.temp(),
+    ];
     this.host.emit(`${slot} = getelementptr ${t}, ptr ${data}, i64 ${i}`);
     this.host.emit(`${v} = load ${t}, ptr ${slot}`);
     this.piece(v, element);
@@ -498,7 +529,11 @@ export class Printer<H extends PrintHost> {
   // A space when the flag `some` names says a part has printed.
   private space(this: Mut<this>, some: string): void {
     this.flush();
-    const [was, yes, no] = [this.host.temp(), this.host.label(), this.host.label()];
+    const [was, yes, no] = [
+      this.host.temp(),
+      this.host.label(),
+      this.host.label(),
+    ];
     this.host.emit(`${was} = load i1, ptr ${some}`);
     this.host.emit(`br i1 ${was}, label %${yes}, label %${no}`);
     this.host.startBlock(yes);
@@ -509,25 +544,34 @@ export class Printer<H extends PrintHost> {
   }
 
   piece(this: Mut<this>, v: string, type: Type): void {
-    const kind = typeof type === "string" ? "" : this.host.tables.typing.kindOf(type);
+    const kind =
+      typeof type === "string" ? "" : this.host.tables.typing.kindOf(type);
     // Objects, arrays, Maps, Sets and unions holding them print as Node's util.inspect would.
     if (!plain(this.host.tables.typing, type)) {
       this.flush();
       const text = this.host.inspect(v, type);
-      this.host.emit(`call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${text})`);
+      this.host.emit(
+        `call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${text})`,
+      );
       this.host.emit(`call void @fsh_rt_str_release(ptr ${text})`);
     } else if (kind === "literal") {
-      this.literal(literalText(this.host.tables.typing.rec(type as LiteralType).value));
+      this.literal(
+        literalText(this.host.tables.typing.rec(type as LiteralType).value),
+      );
     } else if (type === "string") {
       // Written by the runtime, since its bytes may hold anything printf would read as format.
       this.flush();
-      this.host.emit(`call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${v})`);
+      this.host.emit(
+        `call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${v})`,
+      );
     } else if (type === "bigint") {
       // Written as console.log writes one, with its 'n'.
       this.flush();
       const digits = this.host.temp();
       this.host.emit(`${digits} = call ptr @fsh_rt_big_text(ptr ${v}, i64 10)`);
-      this.host.emit(`call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${digits})`);
+      this.host.emit(
+        `call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${digits})`,
+      );
       this.host.emit(`call void @fsh_rt_str_release(ptr ${digits})`);
       this.format += "n";
     } else if (type === "never") {
@@ -544,14 +588,19 @@ export class Printer<H extends PrintHost> {
     } else if (kind === "union") {
       this.flush();
       const tag = this.host.temp();
-      this.host.emit(`${tag} = extractvalue ${llvmOf(this.host.tables.typing, type)} ${v}, 0`);
+      this.host.emit(
+        `${tag} = extractvalue ${llvmOf(this.host.tables.typing, type)} ${v}, 0`,
+      );
       let members: Type[] = [];
       const union = this.host.tables.typing.rec(type as UnionType);
       for (const m of union.members) members.push(m);
       let cases: string[] = [];
-      for (let i: usize = 0; i < members.length; i++) cases.push(this.host.label());
+      for (let i: usize = 0; i < members.length; i++)
+        cases.push(this.host.label());
       const end = this.host.label();
-      this.host.emit(`switch i32 ${tag}, label %${end} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`);
+      this.host.emit(
+        `switch i32 ${tag}, label %${end} [ ${cases.map((c, i) => `i32 ${i}, label %${c}`).join(" ")} ]`,
+      );
       for (let i: usize = 0; i < members.length; i++) {
         const member = members[i]!;
         this.host.startBlock(cases[i]!);
@@ -565,7 +614,9 @@ export class Printer<H extends PrintHost> {
       // A float is written out by the runtime, as JavaScript would.
       const text = this.host.temp();
       const buffer = this.host.alloca("[32 x i8]");
-      this.host.emit(`${text} = call ptr @fsh_rt_format_${type}(${llvmOf(this.host.tables.typing, type)} ${v}, ptr ${buffer})`);
+      this.host.emit(
+        `${text} = call ptr @fsh_rt_format_${type}(${llvmOf(this.host.tables.typing, type)} ${v}, ptr ${buffer})`,
+      );
       this.format += "%s";
       this.values.push(`, ptr ${text}`);
     } else {
@@ -576,7 +627,9 @@ export class Printer<H extends PrintHost> {
       if (bits === 128) {
         const text = this.host.temp();
         const buffer = this.host.alloca("[41 x i8]");
-        this.host.emit(`${text} = call ptr @fsh_rt_format_${signed ? "i" : "u"}128(i128 ${v}, ptr ${buffer})`);
+        this.host.emit(
+          `${text} = call ptr @fsh_rt_format_${signed ? "i" : "u"}128(i128 ${v}, ptr ${buffer})`,
+        );
         this.format += "%s";
         this.values.push(`, ptr ${text}`);
         return;
@@ -584,7 +637,9 @@ export class Printer<H extends PrintHost> {
       let wide = v;
       if (bits < 64) {
         wide = this.host.temp();
-        this.host.emit(`${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i64`);
+        this.host.emit(
+          `${wide} = ${signed ? "sext" : "zext"} i${bits} ${v} to i64`,
+        );
       }
       this.format += signed ? "%lld" : "%llu";
       this.values.push(`, i64 ${wide}`);
@@ -599,14 +654,24 @@ export class Printer<H extends PrintHost> {
     }
     this.flush();
     const bytes = this.host.text(text);
-    this.host.emit(`call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${bytes})`);
+    this.host.emit(
+      `call void @fsh_rt_str_print(i32 ${this.stream}, ptr ${bytes})`,
+    );
   }
 
   flush(this: Mut<this>): void {
     if (this.format === "") return;
     const format = this.host.cString(this.format);
-    if (this.held) this.host.emit(`call i32 (i32, ptr, ...) @fsh_rt_print_f(i32 ${this.stream}, ptr ${format}${this.values.join("")})`);
-    else this.host.emit(this.stream === 1 ? `call i32 (ptr, ...) @printf(ptr ${format}${this.values.join("")})` : `call i32 (i32, ptr, ...) @dprintf(i32 2, ptr ${format}${this.values.join("")})`);
+    if (this.held)
+      this.host.emit(
+        `call i32 (i32, ptr, ...) @fsh_rt_print_f(i32 ${this.stream}, ptr ${format}${this.values.join("")})`,
+      );
+    else
+      this.host.emit(
+        this.stream === 1
+          ? `call i32 (ptr, ...) @printf(ptr ${format}${this.values.join("")})`
+          : `call i32 (i32, ptr, ...) @dprintf(i32 2, ptr ${format}${this.values.join("")})`,
+      );
     this.format = "";
     this.values = [];
   }
@@ -624,4 +689,3 @@ function plain(typing: Ref<Typing>, t: Type): boolean {
   for (const m of r.members) if (!plain(typing, m)) return false;
   return true;
 }
-

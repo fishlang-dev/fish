@@ -45,18 +45,26 @@ async function main(): Promise<void> throws IoError | AbortError | TypeError | P
 
 // Where Postgres's binaries are: Homebrew's postgresql@17, else the directory of initdb on PATH.
 function pgBin(): string {
-  if (existsSync("/opt/homebrew/opt/postgresql@17/bin/initdb")) return "/opt/homebrew/opt/postgresql@17/bin";
-  const found = text(spawnSync("sh", ["-c", "command -v initdb"]).stdout).trim();
+  if (existsSync("/opt/homebrew/opt/postgresql@17/bin/initdb"))
+    return "/opt/homebrew/opt/postgresql@17/bin";
+  const found = text(
+    spawnSync("sh", ["-c", "command -v initdb"]).stdout,
+  ).trim();
   return found === "" ? "" : found.slice(0, found.lastIndexOf("/") as i64);
 }
 
-test("a real Postgres: committed changes as typed rows, acked ones not resent, the slot dropped", () => {
-  const bin = pgBin();
-  if (bin === "") skip("no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH");
-  const tmp = scratch("fish-cdc-");
-  const binary = built(tmp, "cdc", PROGRAM);
-  const port = freePort();
-  const script = `tmp=$1 bin=$2 port=$3 app=$4
+test(
+  "a real Postgres: committed changes as typed rows, acked ones not resent, the slot dropped",
+  () => {
+    const bin = pgBin();
+    if (bin === "")
+      skip(
+        "no initdb found, in /opt/homebrew/opt/postgresql@17/bin or on PATH",
+      );
+    const tmp = scratch("fish-cdc-");
+    const binary = built(tmp, "cdc", PROGRAM);
+    const port = freePort();
+    const script = `tmp=$1 bin=$2 port=$3 app=$4
 dir="$tmp/cluster"
 "$bin/initdb" -D "$dir" -U fish --auth=trust -E UTF8 --no-locale > "$tmp/initdb.log" 2>&1 || { echo "initdb failed: $(cat "$tmp/initdb.log")"; exit 1; }
 LC_ALL=\${LC_ALL:-C} "$bin/pg_ctl" -D "$dir" -o "-p $port -k $tmp -c listen_addresses=127.0.0.1 -c wal_level=logical" -l "$tmp/postgres.log" -w start > /dev/null 2>&1 || { echo "pg_ctl start failed: $(cat "$tmp/postgres.log")"; exit 1; }
@@ -73,15 +81,29 @@ sql "TRUNCATE items"
 "$app" "$url" one 2>&1
 "$app" "$url" drop 2>&1
 sql "SELECT count(*) FROM pg_replication_slots"`;
-  const run = spawnSync("sh", ["-c", script, "sh", tmp, bin, `${port}`, binary]);
-  removed(tmp);
-  same(text(run.stdout), [
-    "slot ready",
-    "tx insert items 1 pen 1.5; insert items 2 cup null",
-    "tx update items 2 mug null was cup; delete items 1 pen 1.5",
-    "tx truncate items",
-    "dropped",
-    "0",
-    "",
-  ].join("\n"), "the program's output");
-}, { timeout: 120_000 });
+    const run = spawnSync("sh", [
+      "-c",
+      script,
+      "sh",
+      tmp,
+      bin,
+      `${port}`,
+      binary,
+    ]);
+    removed(tmp);
+    same(
+      text(run.stdout),
+      [
+        "slot ready",
+        "tx insert items 1 pen 1.5; insert items 2 cup null",
+        "tx update items 2 mug null was cup; delete items 1 pen 1.5",
+        "tx truncate items",
+        "dropped",
+        "0",
+        "",
+      ].join("\n"),
+      "the program's output",
+    );
+  },
+  { timeout: 120_000 },
+);

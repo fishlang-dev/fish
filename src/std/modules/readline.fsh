@@ -4,7 +4,11 @@ import { lines } from "stdin";
 // What createInterface takes, as Node's options are written: `input` is process.stdin, which is
 // all an interface reads, and `output`, when given, is where a question is written. crlfDelay
 // changes nothing, as every line already loses its "\r\n" or "\n".
-export type ReadLineOptions<I> = { input: I; output?: WriteStream; crlfDelay?: f64 };
+export type ReadLineOptions<I> = {
+  input: I;
+  output?: WriteStream;
+  crlfDelay?: f64;
+};
 
 // Node's readline.Interface over standard input, with its lines read through readLine's buffer,
 // so other readers of standard input can be mixed with it.
@@ -21,7 +25,10 @@ export class Interface {
   // thread as prompt() does, so the callback can close the interface it was asked through. Input
   // that has ended never calls back.
   question(query: string, callback: (answer: string) => void): void {
-    assert(this.closed.load() === 0, "this readline interface was closed, so it can't ask a question; ask before calling close()");
+    assert(
+      this.closed.load() === 0,
+      "this readline interface was closed, so it can't ask a question; ask before calling close()",
+    );
     if (this.output !== null) this.output.write(query);
     const line = __stdinTake(0);
     if (line === null) return;

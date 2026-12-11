@@ -20,11 +20,18 @@ function fixes(src: string, call: string): string[] {
   assert(at >= 0, `'${call}' isn't in the source`);
   let out: string[] = [];
   try {
-    for (const fix of throwFixes(file, src, new Map<string, string>(), at as usize, at as usize)) {
+    for (const fix of throwFixes(
+      file,
+      src,
+      new Map<string, string>(),
+      at as usize,
+      at as usize,
+    )) {
       let made = src;
       for (let i = fix.edits.length; i > 0; i--) {
         const d = fix.edits[i - 1]!;
-        made = made.slice(0, d.start as i64) + d.text + made.slice(d.end as i64);
+        made =
+          made.slice(0, d.start as i64) + d.text + made.slice(d.end as i64);
       }
       out.push(`${fix.title}\n${fix.disabled ?? made}`);
     }
@@ -40,7 +47,8 @@ function has(got: string, want: string) {
 }
 
 test("a call nothing handles gets the clause, and the try/catch around its statement", () => {
-  const got = fixes(`${PARSE}
+  const got = fixes(
+    `${PARSE}
 function total(): i64 {
   const n = parsePrice("3");
   return n;
@@ -49,7 +57,9 @@ function total(): i64 {
 function main() throws Error {
   console.log(total());
 }
-`, `parsePrice("3")`);
+`,
+    `parsePrice("3")`,
+  );
   same(got.length, 2, "two fixes");
   has(got[0]!, "Add 'throws Error' to 'total'\n");
   has(got[0]!, "function total(): i64 throws Error {");
@@ -58,7 +68,8 @@ function main() throws Error {
 });
 
 test("the clause names the callers it makes fail, and a statement on its own is wrapped", () => {
-  const got = fixes(`${PARSE}
+  const got = fixes(
+    `${PARSE}
 function report(s: string) {
   parsePrice(s);
 }
@@ -66,31 +77,49 @@ function report(s: string) {
 function main() {
   report("3");
 }
-`, `parsePrice(s)`);
+`,
+    `parsePrice(s)`,
+  );
   same(got.length, 2, "two fixes");
-  has(got[0]!, "Add 'throws Error' to 'report', though 'main' then fails to handle it\n");
+  has(
+    got[0]!,
+    "Add 'throws Error' to 'report', though 'main' then fails to handle it\n",
+  );
   has(got[0]!, "function report(s: string) throws Error {");
   has(got[1]!, "Wrap the call in try/catch\n");
-  has(got[1]!, "  try {\n    parsePrice(s);\n  } catch (e) {\n    // handle the 'Error' it throws\n  }\n");
+  has(
+    got[1]!,
+    "  try {\n    parsePrice(s);\n  } catch (e) {\n    // handle the 'Error' it throws\n  }\n",
+  );
 });
 
 test("a closure's clause goes after its parameters", () => {
-  const got = fixes(`${PARSE}
+  const got = fixes(
+    `${PARSE}
 function main() {
   const f = (s: string) => {
     parsePrice(s);
   };
   f("1");
 }
-`, `parsePrice(s)`);
+`,
+    `parsePrice(s)`,
+  );
   has(got[0]!, "Add 'throws Error' to this closure");
   has(got[0]!, "const f = (s: string) throws Error => {");
 });
 
 test("a call whose error is handled has no fixes", () => {
-  same(fixes(`${PARSE}
+  same(
+    fixes(
+      `${PARSE}
 function main() throws Error {
   console.log(parsePrice("3"));
 }
-`, `parsePrice("3")`).length, 0, "no fixes");
+`,
+      `parsePrice("3")`,
+    ).length,
+    0,
+    "no fixes",
+  );
 });

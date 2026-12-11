@@ -8,5 +8,8 @@ import { parserSource } from "./gen/ast.fsh";
 import { unquoteSource } from "./gen/unquotegen.fsh";
 
 function main(): void throws Error | CompileError | IoError {
-  writeFileSync(join(import.meta.dir, "..", "src", "unquote.fsh"), unquoteSource(parserSource()));
+  writeFileSync(
+    join(import.meta.dir, "..", "src", "unquote.fsh"),
+    unquoteSource(parserSource()),
+  );
 }

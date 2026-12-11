@@ -20,9 +20,13 @@ export class TomlDoc {
   }
 
   // The value at `at`, null when it is missing and may be.
-  present(at: Ref<TomlStep[]>, optional: boolean): SpannedValue | null throws TomlError {
+  present(
+    at: Ref<TomlStep[]>,
+    optional: boolean,
+  ): SpannedValue | null throws TomlError {
     const v = this.find(at);
-    if (v === null && !optional) throw new TomlError(`${shownPath(at)}: missing`, 0);
+    if (v === null && !optional)
+      throw new TomlError(`${shownPath(at)}: missing`, 0);
     return v;
   }
 
@@ -35,7 +39,12 @@ export class TomlDoc {
     throw mismatch(at, "a string", held);
   }
 
-  integer(at: Ref<TomlStep[]>, optional: boolean, min: i64, max: i64): i64 | null throws TomlError {
+  integer(
+    at: Ref<TomlStep[]>,
+    optional: boolean,
+    min: i64,
+    max: i64,
+  ): i64 | null throws TomlError {
     const v = this.present(at, optional);
     if (v === null) return null;
     const held: Ref<TomlValue> = v!.value;
@@ -52,7 +61,10 @@ export class TomlDoc {
     throw mismatch(at, "a number", held);
   }
 
-  flag(at: Ref<TomlStep[]>, optional: boolean): boolean | null throws TomlError {
+  flag(
+    at: Ref<TomlStep[]>,
+    optional: boolean,
+  ): boolean | null throws TomlError {
     const v = this.present(at, optional);
     if (v === null) return null;
     const held: Ref<TomlValue> = v!.value;
@@ -61,7 +73,11 @@ export class TomlDoc {
   }
 
   // A table read by `read`, given the table's path.
-  table<X>(at: Ref<TomlStep[]>, optional: boolean, read: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => X throws TomlError): X | null throws TomlError {
+  table<X>(
+    at: Ref<TomlStep[]>,
+    optional: boolean,
+    read: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => X throws TomlError,
+  ): X | null throws TomlError {
     const v = this.present(at, optional);
     if (v === null) return null;
     const held: Ref<TomlValue> = v!.value;
@@ -70,18 +86,27 @@ export class TomlDoc {
   }
 
   // An array, each element read by `read`, given the element's path.
-  each<X>(at: Ref<TomlStep[]>, optional: boolean, read: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => X throws TomlError): X[] | null throws TomlError {
+  each<X>(
+    at: Ref<TomlStep[]>,
+    optional: boolean,
+    read: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => X throws TomlError,
+  ): X[] | null throws TomlError {
     const v = this.present(at, optional);
     if (v === null) return null;
     const held: Ref<TomlValue> = v!.value;
     if (!Array.isArray(held)) throw mismatch(at, "an array", held);
     let out: X[] = [];
-    for (let i: i64 = 0; i < (held.length as i64); i++) out.push(read(this, [...at, i]));
+    for (let i: i64 = 0; i < (held.length as i64); i++)
+      out.push(read(this, [...at, i]));
     return out;
   }
 
   // A table as a Map, each value read by `read`, given its key's path, in the order written.
-  entries<X>(at: Ref<TomlStep[]>, optional: boolean, read: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => X throws TomlError): Map<string, X> | null throws TomlError {
+  entries<X>(
+    at: Ref<TomlStep[]>,
+    optional: boolean,
+    read: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => X throws TomlError,
+  ): Map<string, X> | null throws TomlError {
     const v = this.present(at, optional);
     if (v === null) return null;
     const held: Ref<TomlValue> = v!.value;
@@ -92,22 +117,33 @@ export class TomlDoc {
   }
 }
 
-function found(v: Ref<SpannedValue>, at: Ref<TomlStep[]>, i: usize): SpannedValue | null throws TomlError {
+function found(
+  v: Ref<SpannedValue>,
+  at: Ref<TomlStep[]>,
+  i: usize,
+): SpannedValue | null throws TomlError {
   if (i === at.length) return v.clone();
   const step = at[i]!;
   const held: Ref<TomlValue> = v.value;
   if (typeof step === "string") {
-    if (!(held instanceof Map)) throw mismatch(at.slice(0, i as i64), "a table", held);
+    if (!(held instanceof Map))
+      throw mismatch(at.slice(0, i as i64), "a table", held);
     const e = held.get(step);
     return e === undefined ? null : found(e.value, at, i + 1);
   }
-  if (!Array.isArray(held)) throw mismatch(at.slice(0, i as i64), "an array", held);
-  return step < (held.length as i64) ? found(held[step as usize]!, at, i + 1) : null;
+  if (!Array.isArray(held))
+    throw mismatch(at.slice(0, i as i64), "an array", held);
+  return step < (held.length as i64)
+    ? found(held[step as usize]!, at, i + 1)
+    : null;
 }
 
 // What parseToml<T>(text) is rewritten to when the text is known only as the program runs: the
 // document parsed, then T built from it, a syntax error naming its line and column.
-function __parseToml<R>(text: string, build: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => R throws TomlError): R throws TomlError {
+function __parseToml<R>(
+  text: string,
+  build: (v: Ref<TomlDoc>, at: Ref<TomlStep[]>) => R throws TomlError,
+): R throws TomlError {
   let root: Entries = new Map();
   try {
     root = tomlDocument(text);

@@ -15,7 +15,11 @@ type PoolState<T> = { gate: Semaphore; idle: PoolIdle<T>[]; idleTimeout: i64 };
 
 // Takes the idle values older than the timeout out of the pool, oldest first, for the caller to
 // drop outside the lock.
-function poolExpired<T>(idle: Mut<PoolIdle<T>[]>, timeout: i64, now: i64): PoolIdle<T>[] {
+function poolExpired<T>(
+  idle: Mut<PoolIdle<T>[]>,
+  timeout: i64,
+  now: i64,
+): PoolIdle<T>[] {
   let n = 0;
   if (timeout > 0) {
     while (n < idle.length && now - idle[n].since > timeout) n++;
@@ -71,12 +75,20 @@ export class Pool<T> {
   readonly max: i64;
 
   constructor(factory: Dyn<PoolFactory<T>>, options?: PoolOptions) {
-    const max = options === undefined || options.max === undefined ? 10 : options.max;
-    const idleTimeout = options === undefined || options.idleTimeout === undefined ? 0 : options.idleTimeout;
+    const max =
+      options === undefined || options.max === undefined ? 10 : options.max;
+    const idleTimeout =
+      options === undefined || options.idleTimeout === undefined
+        ? 0
+        : options.idleTimeout;
     const most = max < 1 ? 1 : max;
     this.max = most;
     this.factory = factory;
-    this.state = shared<PoolState<T>>({ gate: new Semaphore(most), idle: [], idleTimeout: idleTimeout < 0 ? 0 : idleTimeout });
+    this.state = shared<PoolState<T>>({
+      gate: new Semaphore(most),
+      idle: [],
+      idleTimeout: idleTimeout < 0 ? 0 : idleTimeout,
+    });
   }
 
   // A value to use, waiting for a turn when max are out: the most recently returned idle one that
@@ -86,11 +98,14 @@ export class Pool<T> {
     const permit = await state.gate.acquire();
     while (true) {
       const now = Date.now();
-      const _stale = state.update((s): PoolIdle<T>[] => poolExpired(s.idle, s.idleTimeout, now));
+      const _stale = state.update((s): PoolIdle<T>[] =>
+        poolExpired(s.idle, s.idleTimeout, now),
+      );
       const idle = state.update((s) => s.idle.pop());
       if (idle === null) break;
       let ok = true;
-      if (this.factory.validate !== undefined) ok = await this.factory.validate(idle.value);
+      if (this.factory.validate !== undefined)
+        ok = await this.factory.validate(idle.value);
       if (ok) return new PoolGuard<T>(idle.value, state, permit);
     }
     const created = await this.factory.create();

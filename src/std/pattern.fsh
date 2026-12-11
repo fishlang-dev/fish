@@ -1,8 +1,11 @@
-
 // What 's matches T' and 'parsePattern<T>(s)' become calls of. Each alternative of T is its pieces in
 // quasis and its holes in holes, ended by an empty one; a hole is string, number, or an integer
 // type's least and greatest values.
-function __patternMatches(s: string, quasis: string[], holes: string[]): boolean {
+function __patternMatches(
+  s: string,
+  quasis: string[],
+  holes: string[],
+): boolean {
   let q: usize = 0;
   let h: usize = 0;
   while (h < holes.length) {
@@ -18,19 +21,33 @@ function __patternMatches(s: string, quasis: string[], holes: string[]): boolean
   return false;
 }
 
-function __patternParse(s: string, quasis: string[], holes: string[]): string | null {
+function __patternParse(
+  s: string,
+  quasis: string[],
+  holes: string[],
+): string | null {
   return __patternMatches(s, quasis, holes) ? s : null;
 }
 
 // Whether s is one alternative's string, its pieces from quasis[q], matched as TypeScript does:
 // each hole but the last takes text up to the next piece's first occurrence (one character before
 // another hole), the last what is left before the final piece.
-function __patternFits(s: string, quasis: Ref<string[]>, q: usize, kinds: Ref<string[]>): boolean {
+function __patternFits(
+  s: string,
+  quasis: Ref<string[]>,
+  q: usize,
+  kinds: Ref<string[]>,
+): boolean {
   const last = kinds.length;
   const head = quasis[q];
   if (last === 0) return s === head;
   const tail = quasis[q + last];
-  if (!s.startsWith(head) || !s.endsWith(tail) || s.length < head.length + tail.length) return false;
+  if (
+    !s.startsWith(head) ||
+    !s.endsWith(tail) ||
+    s.length < head.length + tail.length
+  )
+    return false;
   const end = (s.length - tail.length) as i64;
   let pos = head.length as i64;
   for (let i: usize = 0; i < last; i++) {
@@ -57,7 +74,10 @@ function __patternHole(text: string, hole: string): boolean {
   }
   if (!/^-?(0|[1-9][0-9]*)$/.test(text) || text === "-0") return false;
   const space = hole.indexOf(" ");
-  return __patternAtMost(hole.slice(0, space), text) && __patternAtMost(text, hole.slice(space + 1));
+  return (
+    __patternAtMost(hole.slice(0, space), text) &&
+    __patternAtMost(text, hole.slice(space + 1))
+  );
 }
 
 // Whether the integer a is at most b, both written as an integer prints: with no leading zeros, a
@@ -68,6 +88,7 @@ function __patternAtMost(a: string, b: string): boolean {
   if (an !== bn) return an;
   const x = an ? a.slice(1) : a;
   const y = bn ? b.slice(1) : b;
-  if (x.length !== y.length) return an ? x.length > y.length : x.length < y.length;
+  if (x.length !== y.length)
+    return an ? x.length > y.length : x.length < y.length;
   return an ? x >= y : x <= y;
 }

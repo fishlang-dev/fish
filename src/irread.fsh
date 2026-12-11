@@ -165,13 +165,23 @@ export class ByteMap {
     while (true) {
       const k = this.keyStart[at]!;
       if (k < 0) return -1;
-      if ((this.keyLen[at]! as usize) === len && same(src, k as usize, start, len)) return this.vals[at]!;
+      if (
+        (this.keyLen[at]! as usize) === len &&
+        same(src, k as usize, start, len)
+      )
+        return this.vals[at]!;
       at = (at + 1) & this.mask;
     }
     return -1;
   }
 
-  set(this: Mut<this>, src: Ref<u8[]>, start: usize, len: usize, value: i64): void {
+  set(
+    this: Mut<this>,
+    src: Ref<u8[]>,
+    start: usize,
+    len: usize,
+    value: i64,
+  ): void {
     if ((this.used + 1) * 2 > this.mask + 1) this.grow(src);
     let at = hashOf(src, start, len) & this.mask;
     while (true) {
@@ -183,7 +193,10 @@ export class ByteMap {
         this.used++;
         return;
       }
-      if ((this.keyLen[at]! as usize) === len && same(src, k as usize, start, len)) {
+      if (
+        (this.keyLen[at]! as usize) === len &&
+        same(src, k as usize, start, len)
+      ) {
         this.vals[at] = value;
         return;
       }
@@ -201,18 +214,22 @@ export class ByteMap {
     this.vals = new Array(size).fill(0 as i64);
     this.mask = size - 1;
     this.used = 0;
-    for (let i: usize = 0; i < starts.length; i++) if (starts[i]! >= 0) this.set(src, starts[i]! as usize, lens[i]! as usize, vals[i]!);
+    for (let i: usize = 0; i < starts.length; i++)
+      if (starts[i]! >= 0)
+        this.set(src, starts[i]! as usize, lens[i]! as usize, vals[i]!);
   }
 }
 
 function hashOf(src: Ref<u8[]>, start: usize, len: usize): usize {
   let h: u64 = 1469598103934665603;
-  for (let i = start; i < start + len; i++) h = (h ^ (src[i]! as u64)).wrappingMul(1099511628211);
+  for (let i = start; i < start + len; i++)
+    h = (h ^ (src[i]! as u64)).wrappingMul(1099511628211);
   return (h >> 7) as usize;
 }
 
 function same(src: Ref<u8[]>, a: usize, b: usize, len: usize): boolean {
-  for (let i: usize = 0; i < len; i++) if (src[a + i]! !== src[b + i]!) return false;
+  for (let i: usize = 0; i < len; i++)
+    if (src[a + i]! !== src[b + i]!) return false;
   return true;
 }
 
@@ -315,7 +332,19 @@ export class Ir {
     this.locals = new ByteMap(64);
     this.labels = new ByteMap(64);
     const sizes: i64[] = [0, 1, 1, 2, 4, 8, 16, 4, 8, 8, 0];
-    const kinds: i64[] = [K_VOID, K_INT, K_INT, K_INT, K_INT, K_INT, K_INT, K_FLOAT, K_DOUBLE, K_PTR, K_LABEL];
+    const kinds: i64[] = [
+      K_VOID,
+      K_INT,
+      K_INT,
+      K_INT,
+      K_INT,
+      K_INT,
+      K_INT,
+      K_FLOAT,
+      K_DOUBLE,
+      K_PTR,
+      K_LABEL,
+    ];
     const bits: i64[] = [0, 1, 8, 16, 32, 64, 128, 32, 64, 64, 0];
     for (let i: usize = 0; i < sizes.length; i++) {
       this.tk.push(kinds[i]!);
@@ -335,7 +364,8 @@ export class Ir {
   }
 
   spaces(this: Mut<this>): void {
-    while (this.pos < this.src.length && this.src[this.pos]! === SPACE) this.pos++;
+    while (this.pos < this.src.length && this.src[this.pos]! === SPACE)
+      this.pos++;
   }
 
   // Whether the text at the cursor is `word` followed by a non-word byte; consumes it if so.
@@ -343,7 +373,11 @@ export class Ir {
     this.spaces();
     const n = word.length;
     for (let i: usize = 0; i < n; i++) {
-      if (this.pos + i >= this.src.length || (this.src[this.pos + i]! as i64) !== (word.charCodeAt(i) as i64)) return false;
+      if (
+        this.pos + i >= this.src.length ||
+        (this.src[this.pos + i]! as i64) !== (word.charCodeAt(i) as i64)
+      )
+        return false;
     }
     const next = this.pos + n < this.src.length ? this.src[this.pos + n]! : 0;
     if (isWord(next) && isWord(word.charCodeAt(n - 1) as u8)) return false;
@@ -357,17 +391,26 @@ export class Ir {
 
   fail(message: string): never {
     let end = this.pos;
-    while (end < this.src.length && this.src[end]! !== NL && end < this.pos + 80) end++;
+    while (
+      end < this.src.length &&
+      this.src[end]! !== NL &&
+      end < this.pos + 80
+    )
+      end++;
     let start = this.pos;
-    while (start > 0 && this.src[start - 1]! !== NL && this.pos - start < 80) start--;
-    return refuse(`${message} at '${new TextDecoder().decode(this.src.slice(start as i64, end as i64))}'`);
+    while (start > 0 && this.src[start - 1]! !== NL && this.pos - start < 80)
+      start--;
+    return refuse(
+      `${message} at '${new TextDecoder().decode(this.src.slice(start as i64, end as i64))}'`,
+    );
   }
 
   // A word: letters, digits, `.`, `_`, `$`, `-`.
   word(this: Mut<this>): usize {
     this.spaces();
     const start = this.pos;
-    while (this.pos < this.src.length && isWord(this.src[this.pos]!)) this.pos++;
+    while (this.pos < this.src.length && isWord(this.src[this.pos]!))
+      this.pos++;
     return this.pos - start;
   }
 
@@ -376,10 +419,12 @@ export class Ir {
     const start = this.pos;
     if (this.at() === QUOTE) {
       this.pos++;
-      while (this.pos < this.src.length && this.src[this.pos]! !== QUOTE) this.pos++;
+      while (this.pos < this.src.length && this.src[this.pos]! !== QUOTE)
+        this.pos++;
       this.pos++;
     } else {
-      while (this.pos < this.src.length && isWord(this.src[this.pos]!)) this.pos++;
+      while (this.pos < this.src.length && isWord(this.src[this.pos]!))
+        this.pos++;
     }
     return start;
   }
@@ -393,7 +438,11 @@ export class Ir {
     }
     let v: u64 = 0;
     let any = false;
-    while (this.pos < this.src.length && this.src[this.pos]! >= 48 && this.src[this.pos]! <= 57) {
+    while (
+      this.pos < this.src.length &&
+      this.src[this.pos]! >= 48 &&
+      this.src[this.pos]! <= 57
+    ) {
       v = v * 10 + ((this.src[this.pos]! - 48) as u64);
       this.pos++;
       any = true;
@@ -413,7 +462,11 @@ export class Ir {
     }
     let lo: u64 = 0;
     let hi: u64 = 0;
-    while (this.pos < this.src.length && this.src[this.pos]! >= 48 && this.src[this.pos]! <= 57) {
+    while (
+      this.pos < this.src.length &&
+      this.src[this.pos]! >= 48 &&
+      this.src[this.pos]! <= 57
+    ) {
       const d = (this.src[this.pos]! - 48) as u64;
       // (hi:lo) * 10 + d, in 32-bit pieces so nothing overflows.
       const l0 = lo & 0xffffffff;
@@ -457,7 +510,12 @@ export class Ir {
     const start = this.pos;
     if (c === 123 || c === 91 || c === 60) {
       const marks = [this.tk.length, this.tfields.length];
-      const t = c === 123 ? this.structType(false) : c === 91 ? this.arrayType() : this.packedType();
+      const t =
+        c === 123
+          ? this.structType(false)
+          : c === 91
+            ? this.arrayType()
+            : this.packedType();
       const known = this.typeText.get(this.src, start, this.pos - start);
       if (known >= 0) {
         while (this.tk.length > marks[0]!) {
@@ -485,10 +543,17 @@ export class Ir {
     }
     const n = this.word();
     const w: Ref<u8[]> = this.src;
-    if (n === 3 && w[start]! === 112 && w[start + 1]! === 116 && w[start + 2]! === 114) return T_PTR;
+    if (
+      n === 3 &&
+      w[start]! === 112 &&
+      w[start + 1]! === 116 &&
+      w[start + 2]! === 114
+    )
+      return T_PTR;
     if (w[start]! === 105 && n >= 2) {
       let bits: i64 = 0;
-      for (let i = start + 1; i < start + n; i++) bits = bits * 10 + ((w[i]! - 48) as i64);
+      for (let i = start + 1; i < start + n; i++)
+        bits = bits * 10 + ((w[i]! - 48) as i64);
       if (bits === 1) return T_I1;
       if (bits === 8) return T_I8;
       if (bits === 16) return T_I16;
@@ -543,12 +608,12 @@ export class Ir {
     let offs: i64[] = [];
     for (const m of members) {
       const a = packed ? 1 : this.talign[m as usize]!;
-      offset = (offset + a - 1) / a * a;
+      offset = ((offset + a - 1) / a) * a;
       offs.push(offset);
       offset += this.tsize[m as usize]!;
       if (a > align) align = a;
     }
-    const size = (offset + align - 1) / align * align;
+    const size = ((offset + align - 1) / align) * align;
     const t = this.newType(K_STRUCT, size, align);
     this.tfirst[t as usize] = this.tfields.length as i64;
     this.tcount[t as usize] = members.length as i64;
@@ -567,7 +632,11 @@ export class Ir {
     this.spaces();
     if (this.at() !== 93) this.fail("expected ']'");
     this.pos++;
-    const t = this.newType(K_ARRAY, n * this.tsize[elem as usize]!, this.talign[elem as usize]!);
+    const t = this.newType(
+      K_ARRAY,
+      n * this.tsize[elem as usize]!,
+      this.talign[elem as usize]!,
+    );
     this.tbits[t as usize] = n;
     this.telem[t as usize] = elem;
     return t;
@@ -595,7 +664,8 @@ export class Ir {
   }
 
   fieldOffset(t: i64, i: i64): i64 {
-    if (this.tk[t as usize]! === K_ARRAY) return i * this.tsize[this.telem[t as usize]! as usize]!;
+    if (this.tk[t as usize]! === K_ARRAY)
+      return i * this.tsize[this.telem[t as usize]! as usize]!;
     return this.toffs[(this.tfirst[t as usize]! + i) as usize]!;
   }
 
@@ -672,7 +742,16 @@ export class Ir {
             this.symLocal[s as usize] = true;
             this.symPrivate[s as usize] = true;
           } else if (this.eat("thread_local")) this.symTls[s as usize] = true;
-          else if (this.eat("unnamed_addr") || this.eat("local_unnamed_addr") || this.eat("appending") || this.eat("dso_local") || this.eat("hidden") || this.eat("weak") || this.eat("linkonce_odr")) continue;
+          else if (
+            this.eat("unnamed_addr") ||
+            this.eat("local_unnamed_addr") ||
+            this.eat("appending") ||
+            this.eat("dso_local") ||
+            this.eat("hidden") ||
+            this.eat("weak") ||
+            this.eat("linkonce_odr")
+          )
+            continue;
           else break;
         }
         if (!external) this.symDefined[s as usize] = true;
@@ -699,7 +778,16 @@ export class Ir {
     let local = false;
     while (true) {
       if (this.eat("internal") || this.eat("private")) local = true;
-      else if (this.eat("dso_local") || this.eat("hidden") || this.eat("noundef") || this.eat("zeroext") || this.eat("signext") || this.eat("noalias") || this.eat("nonnull")) continue;
+      else if (
+        this.eat("dso_local") ||
+        this.eat("hidden") ||
+        this.eat("noundef") ||
+        this.eat("zeroext") ||
+        this.eat("signext") ||
+        this.eat("noalias") ||
+        this.eat("nonnull")
+      )
+        continue;
       else break;
     }
     this.type();
@@ -716,7 +804,17 @@ export class Ir {
 
   // A global's line, from its start: its symbol, its type, whether it is constant, and its bytes.
   // External globals and `llvm.` globals other than the constructor list give no data.
-  global(this: Mut<this>, line: usize): { sym: i64; constant: boolean; data: Data; ctors: boolean; skip: boolean; align: i64 } {
+  global(
+    this: Mut<this>,
+    line: usize,
+  ): {
+    sym: i64;
+    constant: boolean;
+    data: Data;
+    ctors: boolean;
+    skip: boolean;
+    align: i64;
+  } {
     this.pos = line + 1;
     const at = this.name();
     const sym = this.symbolAt(at, this.pos - at);
@@ -726,23 +824,47 @@ export class Ir {
     let external = false;
     while (true) {
       if (this.eat("external")) external = true;
-      else if (this.eat("internal") || this.eat("private") || this.eat("thread_local") || this.eat("unnamed_addr") || this.eat("local_unnamed_addr") || this.eat("appending") || this.eat("dso_local") || this.eat("hidden")) continue;
+      else if (
+        this.eat("internal") ||
+        this.eat("private") ||
+        this.eat("thread_local") ||
+        this.eat("unnamed_addr") ||
+        this.eat("local_unnamed_addr") ||
+        this.eat("appending") ||
+        this.eat("dso_local") ||
+        this.eat("hidden")
+      )
+        continue;
       else break;
     }
-    if (external) return { sym, constant: false, data, ctors: false, skip: true, align: 1 };
+    if (external)
+      return { sym, constant: false, data, ctors: false, skip: true, align: 1 };
     let constant = false;
     if (this.eat("constant")) constant = true;
     else this.expect("global");
     const t = this.type();
     data.bytes = new Array(this.tsize[t as usize]! as usize).fill(0 as u8);
     this.constantInto(t, data, 0);
-    return { sym, constant, data, ctors, skip: false, align: this.talign[t as usize]! };
+    return {
+      sym,
+      constant,
+      data,
+      ctors,
+      skip: false,
+      align: this.talign[t as usize]!,
+    };
   }
 
   // A constant of type `t` written into `data` at `offset`.
   constantInto(this: Mut<this>, t: i64, data: Mut<Data>, offset: i64): void {
     this.spaces();
-    if (this.eat("zeroinitializer") || this.eat("null") || this.eat("undef") || this.eat("poison")) return;
+    if (
+      this.eat("zeroinitializer") ||
+      this.eat("null") ||
+      this.eat("undef") ||
+      this.eat("poison")
+    )
+      return;
     const k = this.tk[t as usize]!;
     const c = this.at();
     if (k === K_STRUCT) {
@@ -776,7 +898,8 @@ export class Ir {
           let b = this.at();
           this.pos++;
           if (b === 92) {
-            b = ((hexDigit(this.at()) << 4) | hexDigit(this.src[this.pos + 1]!)) as u8;
+            b = ((hexDigit(this.at()) << 4) |
+              hexDigit(this.src[this.pos + 1]!)) as u8;
             this.pos += 2;
           }
           data.bytes[o as usize] = b;
@@ -810,7 +933,8 @@ export class Ir {
 
   expectByte(this: Mut<this>, b: u8): void {
     this.spaces();
-    if (this.at() !== b) this.fail(`expected '${String.fromCharCode(b as u16)}'`);
+    if (this.at() !== b)
+      this.fail(`expected '${String.fromCharCode(b as u16)}'`);
     this.pos++;
   }
 
@@ -824,7 +948,14 @@ export class Ir {
       return { lo: 0, hi: 0, sym: this.symbolAt(at, this.pos - at) };
     }
     if (this.eat("true")) return { lo: 1, hi: 0, sym: -1 };
-    if (this.eat("false") || this.eat("null") || this.eat("zeroinitializer") || this.eat("undef") || this.eat("poison")) return { lo: 0, hi: 0, sym: -1 };
+    if (
+      this.eat("false") ||
+      this.eat("null") ||
+      this.eat("zeroinitializer") ||
+      this.eat("undef") ||
+      this.eat("poison")
+    )
+      return { lo: 0, hi: 0, sym: -1 };
     if (this.eat("ptrtoint") || this.eat("inttoptr") || this.eat("bitcast")) {
       this.expectByte(40);
       const from = this.type();
@@ -836,12 +967,17 @@ export class Ir {
     }
     if (this.eat("getelementptr")) return this.constantGep();
     const k = this.tk[t as usize]!;
-    if (k === K_DOUBLE || k === K_FLOAT) return { lo: this.floatBits(k === K_FLOAT), hi: 0, sym: -1 };
+    if (k === K_DOUBLE || k === K_FLOAT)
+      return { lo: this.floatBits(k === K_FLOAT), hi: 0, sym: -1 };
     if (t === T_I128) {
       const w = this.wide();
       return { lo: w[0]!, hi: w[1]!, sym: -1 };
     }
-    return { lo: masked(this.integer(), this.tbits[t as usize]!), hi: 0, sym: -1 };
+    return {
+      lo: masked(this.integer(), this.tbits[t as usize]!),
+      hi: 0,
+      sym: -1,
+    };
   }
 
   // `getelementptr (T, ptr base, indices...)` with constant indices: a symbol plus an offset, or
@@ -877,7 +1013,11 @@ export class Ir {
   floatBits(this: Mut<this>, single: boolean): i64 {
     this.spaces();
     const start = this.pos;
-    if (this.at() === 48 && this.pos + 1 < this.src.length && this.src[this.pos + 1]! === 120) {
+    if (
+      this.at() === 48 &&
+      this.pos + 1 < this.src.length &&
+      this.src[this.pos + 1]! === 120
+    ) {
       this.pos += 2;
       let v: u64 = 0;
       while (isHex(this.at())) {
@@ -887,8 +1027,14 @@ export class Ir {
       const d = bitsToDouble(v as i64);
       return single ? floatBitsOf(d) : (v as i64);
     }
-    while (this.pos < this.src.length && (isWord(this.at()) || this.at() === 43)) this.pos++;
-    const text = new TextDecoder().decode(this.src.slice(start as i64, this.pos as i64));
+    while (
+      this.pos < this.src.length &&
+      (isWord(this.at()) || this.at() === 43)
+    )
+      this.pos++;
+    const text = new TextDecoder().decode(
+      this.src.slice(start as i64, this.pos as i64),
+    );
     const d = parseFloat(text) ?? 0;
     return single ? floatBitsOf(d) : doubleBits(d);
   }
@@ -903,7 +1049,18 @@ export class Ir {
     this.pos = line;
     this.expect("define");
     while (true) {
-      if (this.eat("internal") || this.eat("private") || this.eat("dso_local") || this.eat("hidden") || this.eat("noundef") || this.eat("zeroext") || this.eat("signext") || this.eat("noalias") || this.eat("nonnull")) continue;
+      if (
+        this.eat("internal") ||
+        this.eat("private") ||
+        this.eat("dso_local") ||
+        this.eat("hidden") ||
+        this.eat("noundef") ||
+        this.eat("zeroext") ||
+        this.eat("signext") ||
+        this.eat("noalias") ||
+        this.eat("nonnull")
+      )
+        continue;
       break;
     }
     this.f.returns = this.type();
@@ -956,7 +1113,8 @@ export class Ir {
         this.f.bfirst[block as usize] = 0;
       }
       this.instruction();
-      this.f.bcount[block as usize] = (this.f.iop.length as i64) - this.f.bfirst[block as usize]!;
+      this.f.bcount[block as usize] =
+        (this.f.iop.length as i64) - this.f.bfirst[block as usize]!;
       this.skipLine();
     }
   }
@@ -968,9 +1126,32 @@ export class Ir {
     while (true) {
       this.spaces();
       const c = this.at();
-      if (c === PERCENT || c === AT || c === COMMA || c === 41 || c === 123 || c === 91 || c === 60 || c === 45 || (c >= 48 && c <= 57) || c === 99 && this.src[this.pos + 1]! === QUOTE) return signedArg;
+      if (
+        c === PERCENT ||
+        c === AT ||
+        c === COMMA ||
+        c === 41 ||
+        c === 123 ||
+        c === 91 ||
+        c === 60 ||
+        c === 45 ||
+        (c >= 48 && c <= 57) ||
+        (c === 99 && this.src[this.pos + 1]! === QUOTE)
+      )
+        return signedArg;
       const save = this.pos;
-      if (this.eat("true") || this.eat("false") || this.eat("null") || this.eat("undef") || this.eat("poison") || this.eat("zeroinitializer") || this.eat("getelementptr") || this.eat("ptrtoint") || this.eat("inttoptr") || this.eat("bitcast")) {
+      if (
+        this.eat("true") ||
+        this.eat("false") ||
+        this.eat("null") ||
+        this.eat("undef") ||
+        this.eat("poison") ||
+        this.eat("zeroinitializer") ||
+        this.eat("getelementptr") ||
+        this.eat("ptrtoint") ||
+        this.eat("inttoptr") ||
+        this.eat("bitcast")
+      ) {
         this.pos = save;
         return signedArg;
       }
@@ -1035,10 +1216,21 @@ export class Ir {
       const n = this.name();
       kind = O_LOCAL;
       v = this.local(n, this.pos - n, t);
-    } else if (c === 123 || c === 91 || c === 60 || (c === 99 && this.src[this.pos + 1]! === QUOTE)) {
+    } else if (
+      c === 123 ||
+      c === 91 ||
+      c === 60 ||
+      (c === 99 && this.src[this.pos + 1]! === QUOTE)
+    ) {
       kind = O_BLOB;
       v = this.blob(t);
-    } else if (this.eat("zeroinitializer") || this.eat("null") || this.eat("undef") || this.eat("poison") || this.eat("false")) {
+    } else if (
+      this.eat("zeroinitializer") ||
+      this.eat("null") ||
+      this.eat("undef") ||
+      this.eat("poison") ||
+      this.eat("false")
+    ) {
       kind = O_ZERO;
     } else if (this.isAggregate(t)) {
       kind = O_BLOB;
@@ -1151,7 +1343,8 @@ export class Ir {
     let aux: i64 = 0;
     let aux2: i64 = 0;
     this.spaces();
-    if (this.eat("tail") || this.eat("musttail") || this.eat("notail")) this.spaces();
+    if (this.eat("tail") || this.eat("musttail") || this.eat("notail"))
+      this.spaces();
     if (this.eat("call")) {
       op = I_CALL;
       const r = this.call();
@@ -1174,7 +1367,10 @@ export class Ir {
       ty = this.type();
       this.expectByte(COMMA);
       this.typed();
-      this.eat("seq_cst") || this.eat("acquire") || this.eat("monotonic") || this.eat("unordered");
+      this.eat("seq_cst") ||
+        this.eat("acquire") ||
+        this.eat("monotonic") ||
+        this.eat("unordered");
       this.tail();
     } else if (this.eat("store")) {
       op = I_STORE;
@@ -1184,7 +1380,10 @@ export class Ir {
       ty = this.f.ot[v as usize]!;
       this.expectByte(COMMA);
       this.typed();
-      this.eat("seq_cst") || this.eat("release") || this.eat("monotonic") || this.eat("unordered");
+      this.eat("seq_cst") ||
+        this.eat("release") ||
+        this.eat("monotonic") ||
+        this.eat("unordered");
       this.tail();
     } else if (this.eat("alloca")) {
       op = I_ALLOCA;
@@ -1357,7 +1556,13 @@ export class Ir {
       if (b > 0) {
         op = I_BINARY;
         aux = b;
-        while (this.eat("nuw") || this.eat("nsw") || this.eat("exact") || this.eat("disjoint")) continue;
+        while (
+          this.eat("nuw") ||
+          this.eat("nsw") ||
+          this.eat("exact") ||
+          this.eat("disjoint")
+        )
+          continue;
         this.fastMath();
         ty = this.type();
         this.operand(ty);
@@ -1365,7 +1570,8 @@ export class Ir {
         this.operand(ty);
       } else {
         const k = this.castOp();
-        if (k === 0) this.fail("an instruction the native backend doesn't read");
+        if (k === 0)
+          this.fail("an instruction the native backend doesn't read");
         op = I_CAST;
         aux = k;
         this.eat("nneg");
@@ -1377,7 +1583,8 @@ export class Ir {
       }
     }
     if (resultLen > 0) result = this.local(resultStart, resultLen, ty);
-    if (result >= 0 && op === I_ALLOCA) this.f.vkind[result as usize] = V_ALLOCA;
+    if (result >= 0 && op === I_ALLOCA)
+      this.f.vkind[result as usize] = V_ALLOCA;
     this.f.iop.push(op);
     this.f.ity.push(ty);
     this.f.ires.push(result);
@@ -1388,13 +1595,32 @@ export class Ir {
   }
 
   private fastMath(this: Mut<this>): void {
-    while (this.eat("fast") || this.eat("nnan") || this.eat("ninf") || this.eat("nsz") || this.eat("arcp") || this.eat("contract") || this.eat("afn") || this.eat("reassoc")) continue;
+    while (
+      this.eat("fast") ||
+      this.eat("nnan") ||
+      this.eat("ninf") ||
+      this.eat("nsz") ||
+      this.eat("arcp") ||
+      this.eat("contract") ||
+      this.eat("afn") ||
+      this.eat("reassoc")
+    )
+      continue;
   }
 
   // A call's return type and callee and arguments, pushed as operands with the callee first. Gives
   // the return type and the count of fixed parameters for a variadic callee, or -1.
   private call(this: Mut<this>): i64[] {
-    while (this.eat("fastcc") || this.eat("ccc") || this.eat("noundef") || this.eat("zeroext") || this.eat("signext") || this.eat("noalias") || this.eat("nonnull")) continue;
+    while (
+      this.eat("fastcc") ||
+      this.eat("ccc") ||
+      this.eat("noundef") ||
+      this.eat("zeroext") ||
+      this.eat("signext") ||
+      this.eat("noalias") ||
+      this.eat("nonnull")
+    )
+      continue;
     const ret = this.type();
     let fixed: i64 = -1;
     this.spaces();
@@ -1437,7 +1663,14 @@ export class Ir {
         this.word();
         continue;
       }
-      if (this.eat("nounwind") || this.eat("noreturn") || this.eat("cold") || this.eat("readnone") || this.eat("readonly")) continue;
+      if (
+        this.eat("nounwind") ||
+        this.eat("noreturn") ||
+        this.eat("cold") ||
+        this.eat("readnone") ||
+        this.eat("readonly")
+      )
+        continue;
       break;
     }
     return [ret, fixed];
@@ -1447,23 +1680,88 @@ export class Ir {
     this.spaces();
     const start = this.pos;
     const n = this.word();
-    const w = new TextDecoder().decode(this.src.slice(start as i64, (start + n) as i64));
-    const all = ["eq", "ne", "ugt", "uge", "ult", "ule", "sgt", "sge", "slt", "sle"];
-    for (let i: usize = 0; i < all.length; i++) if (all[i]! === w) return (i as i64) + 1;
-    const fl = ["false", "oeq", "ogt", "oge", "olt", "ole", "one", "ord", "ueq", "ugt", "uge", "ult", "ule", "une", "uno", "true"];
-    for (let i: usize = 0; i < fl.length; i++) if (fl[i]! === w) return (i as i64) + F_FALSE;
+    const w = new TextDecoder().decode(
+      this.src.slice(start as i64, (start + n) as i64),
+    );
+    const all = [
+      "eq",
+      "ne",
+      "ugt",
+      "uge",
+      "ult",
+      "ule",
+      "sgt",
+      "sge",
+      "slt",
+      "sle",
+    ];
+    for (let i: usize = 0; i < all.length; i++)
+      if (all[i]! === w) return (i as i64) + 1;
+    const fl = [
+      "false",
+      "oeq",
+      "ogt",
+      "oge",
+      "olt",
+      "ole",
+      "one",
+      "ord",
+      "ueq",
+      "ugt",
+      "uge",
+      "ult",
+      "ule",
+      "une",
+      "uno",
+      "true",
+    ];
+    for (let i: usize = 0; i < fl.length; i++)
+      if (fl[i]! === w) return (i as i64) + F_FALSE;
     return this.fail("an unknown predicate");
   }
 
   private rmwOp(this: Mut<this>): i64 {
-    const names = ["xchg", "add", "sub", "and", "or", "xor", "nand", "max", "min", "umax", "umin"];
-    for (let i: usize = 0; i < names.length; i++) if (this.eat(names[i]!)) return (i as i64) + 1;
+    const names = [
+      "xchg",
+      "add",
+      "sub",
+      "and",
+      "or",
+      "xor",
+      "nand",
+      "max",
+      "min",
+      "umax",
+      "umin",
+    ];
+    for (let i: usize = 0; i < names.length; i++)
+      if (this.eat(names[i]!)) return (i as i64) + 1;
     return this.fail("an atomicrmw the native backend doesn't lower");
   }
 
   private binaryOp(this: Mut<this>): i64 {
-    const names = ["add", "sub", "mul", "sdiv", "udiv", "srem", "urem", "shl", "lshr", "ashr", "and", "or", "xor", "fadd", "fsub", "fmul", "fdiv", "frem"];
-    for (let i: usize = 0; i < names.length; i++) if (this.eat(names[i]!)) return (i as i64) + 1;
+    const names = [
+      "add",
+      "sub",
+      "mul",
+      "sdiv",
+      "udiv",
+      "srem",
+      "urem",
+      "shl",
+      "lshr",
+      "ashr",
+      "and",
+      "or",
+      "xor",
+      "fadd",
+      "fsub",
+      "fmul",
+      "fdiv",
+      "frem",
+    ];
+    for (let i: usize = 0; i < names.length; i++)
+      if (this.eat(names[i]!)) return (i as i64) + 1;
     return 0;
   }
 
@@ -1471,7 +1769,8 @@ export class Ir {
     if (this.eat("trunc")) return C_TRUNC;
     if (this.eat("zext")) return C_ZEXT;
     if (this.eat("sext")) return C_SEXT;
-    if (this.eat("bitcast") || this.eat("ptrtoint") || this.eat("inttoptr")) return C_BITCAST;
+    if (this.eat("bitcast") || this.eat("ptrtoint") || this.eat("inttoptr"))
+      return C_BITCAST;
     if (this.eat("fptosi")) return C_FPTOSI;
     if (this.eat("fptoui")) return C_FPTOUI;
     if (this.eat("sitofp")) return C_SITOFP;
@@ -1484,7 +1783,14 @@ export class Ir {
   // Whether the symbol a call names is an `llvm.` intrinsic; the name follows.
   isIntrinsic(s: i64): boolean {
     const n: Ref<u8[]> = this.symName[s as usize]!;
-    return n.length > 5 && n[0]! === 108 && n[1]! === 108 && n[2]! === 118 && n[3]! === 109 && n[4]! === 46;
+    return (
+      n.length > 5 &&
+      n[0]! === 108 &&
+      n[1]! === 108 &&
+      n[2]! === 118 &&
+      n[3]! === 109 &&
+      n[4]! === 46
+    );
   }
 
   symbolText(s: i64): string {
@@ -1493,7 +1799,15 @@ export class Ir {
 }
 
 function isWord(b: u8): boolean {
-  return (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b === 46 || b === 95 || b === 36 || b === 45;
+  return (
+    (b >= 97 && b <= 122) ||
+    (b >= 65 && b <= 90) ||
+    (b >= 48 && b <= 57) ||
+    b === 46 ||
+    b === 95 ||
+    b === 36 ||
+    b === 45
+  );
 }
 
 function isHex(b: u8): boolean {
@@ -1506,9 +1820,15 @@ function hexDigit(b: u8): i64 {
   return (b - 87) as i64;
 }
 
-function isNamed(src: Ref<u8[]>, start: usize, len: usize, name: string): boolean {
+function isNamed(
+  src: Ref<u8[]>,
+  start: usize,
+  len: usize,
+  name: string,
+): boolean {
   if (len !== name.length) return false;
-  for (let i: usize = 0; i < len; i++) if ((src[start + i]! as i64) !== (name.charCodeAt(i) as i64)) return false;
+  for (let i: usize = 0; i < len; i++)
+    if ((src[start + i]! as i64) !== (name.charCodeAt(i) as i64)) return false;
   return true;
 }
 
@@ -1546,7 +1866,12 @@ export function masked(v: i64, bits: i64): i64 {
   return v & ((1 << bits) - 1);
 }
 
-export function writeWord(bytes: Mut<u8[]>, at: usize, v: i64, size: i64): void {
+export function writeWord(
+  bytes: Mut<u8[]>,
+  at: usize,
+  v: i64,
+  size: i64,
+): void {
   let x = v as u64;
   for (let i: i64 = 0; i < size; i++) {
     bytes[at + (i as usize)] = (x & 255) as u8;

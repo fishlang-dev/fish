@@ -9,7 +9,15 @@ import { shutdown } from "std:process";
 // the connections open at once, past which a new one is closed at once, 1024 by default;
 // idleTimeout fails a read that waits that long, in milliseconds, 0 for none, the default;
 // gracePeriod is how long open connections get once the server stops, 10000 by default.
-export type ListenOptions = { port?: i64; hostname?: string; signal?: AbortSignal; onListen?: (info: ListenInfo) => void; maxConnections?: i64; idleTimeout?: i64; gracePeriod?: i64 };
+export type ListenOptions = {
+  port?: i64;
+  hostname?: string;
+  signal?: AbortSignal;
+  onListen?: (info: ListenInfo) => void;
+  maxConnections?: i64;
+  idleTimeout?: i64;
+  gracePeriod?: i64;
+};
 export type ListenInfo = { hostname: string; port: i64 };
 
 // A running TCP server, as listen gives it once it listens. Dropping it leaves it running.
@@ -39,14 +47,24 @@ async function __netFinished(ended: Channel<boolean>): Promise<void> {
   await ended.receive();
 }
 
-type __netLive = { count: Atomic<i64>; open: Lock<__netOpen[]>; ids: Atomic<i64> };
+type __netLive = {
+  count: Atomic<i64>;
+  open: Lock<__netOpen[]>;
+  ids: Atomic<i64>;
+};
 type __netOpen = { id: i64; conn: TcpStream };
 
-export async function listen(options: ListenOptions, handler: (conn: TcpStream) => Promise<void>): Promise<TcpServer> throws IoError {
+export async function listen(
+  options: ListenOptions,
+  handler: (conn: TcpStream) => Promise<void>,
+): Promise<TcpServer> throws IoError {
   const most = options.maxConnections ?? 1024;
   const idle = options.idleTimeout ?? 0;
   const grace = options.gracePeriod ?? 10000;
-  if (most <= 0 || idle < 0 || grace < 0) throw new IoError("listen's maxConnections must be positive, and its idleTimeout and gracePeriod 0 or more");
+  if (most <= 0 || idle < 0 || grace < 0)
+    throw new IoError(
+      "listen's maxConnections must be positive, and its idleTimeout and gracePeriod 0 or more",
+    );
   const hostname = options.hostname ?? "0.0.0.0";
   const made = await TcpListener.bind(hostname, options.port ?? 0);
   const bound = made.port;
@@ -61,8 +79,20 @@ export async function listen(options: ListenOptions, handler: (conn: TcpStream) 
 }
 
 // The accept loop until the stop signal, then the drain: ended closes once every connection has.
-async function __netAccept(listener: TcpListener, handler: (conn: TcpStream) => Promise<void>, stop: AbortSignal, most: i64, idle: i64, grace: i64, ended: Channel<boolean>): Promise<void> {
-  const live = shared<__netLive>({ count: new Atomic(0), open: new Lock<__netOpen[]>([]), ids: new Atomic(0) });
+async function __netAccept(
+  listener: TcpListener,
+  handler: (conn: TcpStream) => Promise<void>,
+  stop: AbortSignal,
+  most: i64,
+  idle: i64,
+  grace: i64,
+  ended: Channel<boolean>,
+): Promise<void> {
+  const live = shared<__netLive>({
+    count: new Atomic(0),
+    open: new Lock<__netOpen[]>([]),
+    ids: new Atomic(0),
+  });
   {
     const open = listener;
     while (true) {
@@ -96,17 +126,26 @@ async function __netAccept(listener: TcpListener, handler: (conn: TcpStream) => 
 }
 
 // One connection's handler, in a task of its own so a panic ends only it.
-async function __netTracked(conn: TcpStream, handler: (conn: TcpStream) => Promise<void>, live: shared<__netLive>, id: i64): Promise<void> {
+async function __netTracked(
+  conn: TcpStream,
+  handler: (conn: TcpStream) => Promise<void>,
+  live: shared<__netLive>,
+  id: i64,
+): Promise<void> {
   try {
     await spawn(__netCall(handler, conn)).join();
   } catch (e) {}
   live.open.update((o) => {
-    for (let i = (o.length as i64) - 1; i >= 0; i--) if (o[i as usize].id === id) o.splice(i, 1);
+    for (let i = (o.length as i64) - 1; i >= 0; i--)
+      if (o[i as usize].id === id) o.splice(i, 1);
   });
   live.count.sub(1);
 }
 
-async function __netCall(handler: (conn: TcpStream) => Promise<void>, conn: TcpStream): Promise<void> {
+async function __netCall(
+  handler: (conn: TcpStream) => Promise<void>,
+  conn: TcpStream,
+): Promise<void> {
   await handler(conn);
 }
 
@@ -154,12 +193,16 @@ export class IpAddr {
     return out;
   }
 
-  isIPv4(): boolean { return this.version === 4; }
-  isIPv6(): boolean { return this.version === 6; }
+  isIPv4(): boolean {
+    return this.version === 4;
+  }
+  isIPv6(): boolean {
+    return this.version === 6;
+  }
 
   // 127.0.0.0/8 or ::1.
   isLoopback(): boolean {
-    if (this.version === 4) return (this.#pieces[0] >> 8) === 127;
+    if (this.version === 4) return this.#pieces[0] >> 8 === 127;
     return __netZeros(this.#pieces, 0, 7) && this.#pieces[7] === 1;
   }
 
@@ -173,32 +216,67 @@ export class IpAddr {
     const a = this.#pieces[0];
     if (this.version === 6) return (a & 65024) === 64512;
     const top = a >> 8;
-    return top === 10 || (top === 172 && ((a & 255) & 240) === 16) || a === 49320;
+    return top === 10 || (top === 172 && (a & 255 & 240) === 16) || a === 49320;
   }
 
   // An IPv4 address as ::ffff:a.b.c.d; an IPv6 one as it is.
   toIPv4Mapped(): IpAddr {
     if (this.version === 6) return new IpAddr(6, this.#pieces.clone());
-    return new IpAddr(6, [0, 0, 0, 0, 0, 65535, this.#pieces[0], this.#pieces[1]]);
+    return new IpAddr(6, [
+      0,
+      0,
+      0,
+      0,
+      0,
+      65535,
+      this.#pieces[0],
+      this.#pieces[1],
+    ]);
   }
 
   // An IPv4-mapped IPv6 address as the IPv4 one it maps; any other as it is, as Rust's
   // to_canonical gives it.
   toCanonical(): IpAddr {
-    if (this.version === 6 && __netZeros(this.#pieces, 0, 5) && this.#pieces[5] === 65535) return new IpAddr(4, [this.#pieces[6], this.#pieces[7]]);
+    if (
+      this.version === 6 &&
+      __netZeros(this.#pieces, 0, 5) &&
+      this.#pieces[5] === 65535
+    )
+      return new IpAddr(4, [this.#pieces[6], this.#pieces[7]]);
     return new IpAddr(this.version, this.#pieces.clone());
   }
 
   equals(other: Ref<IpAddr>): boolean {
-    return this.version === other.version && this.toString() === other.toString();
+    return (
+      this.version === other.version && this.toString() === other.toString()
+    );
   }
 
   // IPv4 in dotted decimal, IPv6 as RFC 5952 writes it: lowercase, no leading zeros, the longest
   // run of two or more zero pieces as '::', and an IPv4-mapped address's last 32 bits dotted.
   toString(): string {
     const p = this.#pieces.clone();
-    if (this.version === 4) return String(p[0] >> 8) + "." + String(p[0] & 255) + "." + String(p[1] >> 8) + "." + String(p[1] & 255);
-    if (__netZeros(p, 0, 5) && p[5] === 65535) return "::ffff:" + String(p[6] >> 8) + "." + String(p[6] & 255) + "." + String(p[7] >> 8) + "." + String(p[7] & 255);
+    if (this.version === 4)
+      return (
+        String(p[0] >> 8) +
+        "." +
+        String(p[0] & 255) +
+        "." +
+        String(p[1] >> 8) +
+        "." +
+        String(p[1] & 255)
+      );
+    if (__netZeros(p, 0, 5) && p[5] === 65535)
+      return (
+        "::ffff:" +
+        String(p[6] >> 8) +
+        "." +
+        String(p[6] & 255) +
+        "." +
+        String(p[7] >> 8) +
+        "." +
+        String(p[7] & 255)
+      );
     let best: i64 = -1;
     let bestLength: i64 = 1;
     let i: i64 = 0;
@@ -242,27 +320,48 @@ export class SocketAddr {
   readonly port: i64;
 
   constructor(ip: IpAddr, port: i64) {
-    assert(port >= 0 && port <= 65535, "a port is 0 to 65535, not " + String(port));
+    assert(
+      port >= 0 && port <= 65535,
+      "a port is 0 to 65535, not " + String(port),
+    );
     this.ip = ip;
     this.port = port;
   }
 
   static parse(text: string): SocketAddr throws AddrParseError {
     const colon = text.lastIndexOf(":");
-    if (colon < 0) throw new AddrParseError("'" + text + "' isn't a socket address: it has no port");
+    if (colon < 0)
+      throw new AddrParseError(
+        "'" + text + "' isn't a socket address: it has no port",
+      );
     let host = text.slice(0, colon);
     const v6 = host.startsWith("[") && host.endsWith("]");
     if (v6) host = host.slice(1, (host.length as i64) - 1);
     const port = __netDecimal(text.slice(colon + 1), 5);
-    if (port < 0 || port > 65535) throw new AddrParseError("'" + text + "' isn't a socket address: its port isn't 0 to 65535");
+    if (port < 0 || port > 65535)
+      throw new AddrParseError(
+        "'" + text + "' isn't a socket address: its port isn't 0 to 65535",
+      );
     const ip = v6 ? __netV6(host) : __netV4(host);
-    if (ip === null) throw new AddrParseError("'" + text + "' isn't a socket address: '" + host + "' isn't an " + (v6 ? "IPv6" : "IPv4") + " address" + (v6 ? "" : "; write an IPv6 one in brackets"));
+    if (ip === null)
+      throw new AddrParseError(
+        "'" +
+          text +
+          "' isn't a socket address: '" +
+          host +
+          "' isn't an " +
+          (v6 ? "IPv6" : "IPv4") +
+          " address" +
+          (v6 ? "" : "; write an IPv6 one in brackets"),
+      );
     return new SocketAddr(new IpAddr(v6 ? 6 : 4, ip), port);
   }
 
   toString(): string {
     const ip = this.ip.toString();
-    return (this.ip.version === 6 ? "[" + ip + "]" : ip) + ":" + String(this.port);
+    return (
+      (this.ip.version === 6 ? "[" + ip + "]" : ip) + ":" + String(this.port)
+    );
   }
 }
 
@@ -283,8 +382,21 @@ export class CidrRange {
     const ip = IpAddr.parse(slash < 0 ? text.clone() : text.slice(0, slash));
     const most: i64 = ip.version === 4 ? 32 : 128;
     const prefix = slash < 0 ? most : __netDecimal(text.slice(slash + 1), 3);
-    if (prefix < 0 || prefix > most) throw new AddrParseError("'" + text + "' isn't a CIDR range: its prefix isn't 0 to " + String(most));
-    if (!__netMasked(ip.__netPieces(), ip.version === 4 ? prefix + 96 : prefix)) throw new AddrParseError("'" + text + "' isn't a CIDR range: bits past its /" + String(prefix) + " are set");
+    if (prefix < 0 || prefix > most)
+      throw new AddrParseError(
+        "'" +
+          text +
+          "' isn't a CIDR range: its prefix isn't 0 to " +
+          String(most),
+      );
+    if (!__netMasked(ip.__netPieces(), ip.version === 4 ? prefix + 96 : prefix))
+      throw new AddrParseError(
+        "'" +
+          text +
+          "' isn't a CIDR range: bits past its /" +
+          String(prefix) +
+          " are set",
+      );
     return new CidrRange(ip, prefix);
   }
 
@@ -298,7 +410,7 @@ export class CidrRange {
     let left = this.network.version === 4 ? this.prefix + 96 : this.prefix;
     for (let i: usize = 0; i < 8 && left > 0; i++) {
       const shift = left >= 16 ? 0 : 16 - left;
-      if ((a[i] >> shift) !== (b[i] >> shift)) return false;
+      if (a[i] >> shift !== b[i] >> shift) return false;
       left -= 16;
     }
     return true;
@@ -346,7 +458,12 @@ function __netMasked(p: Ref<i64[]>, bits: i64): boolean {
 
 // A decimal number of at most most digits, no sign and no leading zero, or -1.
 function __netDecimal(text: string, most: i64): i64 {
-  if (text.length === 0 || (text.length as i64) > most || (text.length > 1 && text.startsWith("0"))) return -1;
+  if (
+    text.length === 0 ||
+    (text.length as i64) > most ||
+    (text.length > 1 && text.startsWith("0"))
+  )
+    return -1;
   let n: i64 = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i) as i64;
@@ -402,7 +519,14 @@ function __netGroups(text: string, last: boolean): i64[] | null {
     let n: i64 = 0;
     for (let k = 0; k < g.length; k++) {
       const c = g.charCodeAt(k) as i64;
-      const d = c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1;
+      const d =
+        c >= 48 && c <= 57
+          ? c - 48
+          : c >= 97 && c <= 102
+            ? c - 87
+            : c >= 65 && c <= 70
+              ? c - 55
+              : -1;
       if (d < 0) return null;
       n = n * 16 + d;
     }

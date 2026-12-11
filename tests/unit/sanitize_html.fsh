@@ -42,11 +42,15 @@ function main() {
 }
 `;
 
-test("sanitizeHtml leaves no script, handler or javascript: URL, and is idempotent", () => {
-  const dir = scratch("fish-sanitize-");
-  const out = built(dir, "main", PROGRAM);
-  const run = spawnSync(out, []);
-  same(text(run.stderr), "", "stderr");
-  same(text(run.stdout), "23 inert\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "sanitizeHtml leaves no script, handler or javascript: URL, and is idempotent",
+  () => {
+    const dir = scratch("fish-sanitize-");
+    const out = built(dir, "main", PROGRAM);
+    const run = spawnSync(out, []);
+    same(text(run.stderr), "", "stderr");
+    same(text(run.stdout), "23 inert\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

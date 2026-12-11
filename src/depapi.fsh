@@ -10,10 +10,24 @@ import { CompileError } from "./diag.fsh";
 import type { BodyId, Ids } from "./ids.fsh";
 import { jsDeclaration } from "./js.fsh";
 import type { JsName } from "./parser.fsh";
-import { DeclarationReader, findTypings, unwrapped, type Declared, type Exports } from "./typings.fsh";
+import {
+  DeclarationReader,
+  findTypings,
+  unwrapped,
+  type Declared,
+  type Exports,
+} from "./typings.fsh";
 
 export type ApiExport = { name: string; kind: string; refused?: string };
-export type DependencyApi = { name: string; dev: boolean; typings?: string; usable: usize; refused: usize; exports: ApiExport[]; problem?: string };
+export type DependencyApi = {
+  name: string;
+  dev: boolean;
+  typings?: string;
+  usable: usize;
+  refused: usize;
+  exports: ApiExport[];
+  problem?: string;
+};
 
 // What an export is, as a reader of the report names it.
 function kindOf(d: Ref<Declared>): string {
@@ -27,12 +41,20 @@ function kindOf(d: Ref<Declared>): string {
 // Why each of `names` is refused, by checking a program importing them from `specifier`: a
 // function whose signature can't cross is recorded as such, and a check failing outright is
 // split until the name it fails on stands alone.
-function refusals(entry: string, specifier: string, names: string[], into: Mut<Map<string, string>>): void {
+function refusals(
+  entry: string,
+  specifier: string,
+  names: string[],
+  into: Mut<Map<string, string>>,
+): void {
   if (names.length === 0) return;
   let src = "";
   for (let i: usize = 0; i < names.length; i++) {
     const n = names[i]!;
-    src += n === "default" ? `import api${i} from ${JSON.stringify(specifier)};\n` : `import { ${n} as api${i} } from ${JSON.stringify(specifier)};\n`;
+    src +=
+      n === "default"
+        ? `import api${i} from ${JSON.stringify(specifier)};\n`
+        : `import { ${n} as api${i} } from ${JSON.stringify(specifier)};\n`;
   }
   let checked: Checked | undefined = undefined;
   let failed = "";
@@ -40,7 +62,10 @@ function refusals(entry: string, specifier: string, names: string[], into: Mut<M
     writeFileSync(entry, src);
     checked = analyze(newSession(), src, entry).checked;
   } catch (e) {
-    failed = e instanceof CompileError ? e.message : `fishc failed checking it: ${e instanceof Error || e instanceof IoError ? e.message : "an internal error"}`;
+    failed =
+      e instanceof CompileError
+        ? e.message
+        : `fishc failed checking it: ${e instanceof Error || e instanceof IoError ? e.message : "an internal error"}`;
   }
   if (checked === undefined) {
     if (names.length === 1) {
@@ -59,7 +84,8 @@ function refusals(entry: string, specifier: string, names: string[], into: Mut<M
   for (let id: usize = 1; id <= arenas.bodyCount(); id++) {
     const body = arenas.bodyOf(id as BodyId);
     const js: Ref<JsName | undefined> = body.js;
-    if (js === undefined || js.module !== specifier || !names.includes(js.name)) continue;
+    if (js === undefined || js.module !== specifier || !names.includes(js.name))
+      continue;
     const e = checked.tables.typing.jsUncalled.get(body);
     if (e === undefined) usable.add(js.name);
     else if (!refused.has(js.name)) refused.set(js.name, e.message);
@@ -98,7 +124,10 @@ function surveyed(dir: string, name: string, dev: boolean): DependencyApi {
     }
     // A kind of declaration Fish can't import is refused without checking a program.
     try {
-      jsDeclaration(ids, d, reader.statementsOf(d), n, name, 0, { start: d.at.start, end: d.at.end });
+      jsDeclaration(ids, d, reader.statementsOf(d), n, name, 0, {
+        start: d.at.start,
+        end: d.at.end,
+      });
       checking.push(n);
     } catch (e) {
       why.set(n, e.message);
@@ -142,8 +171,13 @@ export function dependencyApis(dir: string): DependencyApi[] | string {
 
 // The report as text: a line per dependency with its counts, then each export refused and why,
 // and with `all`, each usable one.
-export function formatDependencyApis(apis: Ref<DependencyApi[]>, all: boolean): string {
-  let lines: string[] = ["Dependencies' exports Fish can type from their declarations"];
+export function formatDependencyApis(
+  apis: Ref<DependencyApi[]>,
+  all: boolean,
+): string {
+  let lines: string[] = [
+    "Dependencies' exports Fish can type from their declarations",
+  ];
   let usable: usize = 0;
   let total: usize = 0;
   for (const a of apis) {
@@ -151,16 +185,23 @@ export function formatDependencyApis(apis: Ref<DependencyApi[]>, all: boolean): 
     const problem = a.problem;
     const dev = a.dev ? " (dev)" : "";
     if (a.typings === undefined) {
-      lines.push(`${a.name}${dev}: no declarations: ${problem ?? "none found"}`);
+      lines.push(
+        `${a.name}${dev}: no declarations: ${problem ?? "none found"}`,
+      );
       continue;
     }
     usable += a.usable;
     total += a.usable + a.refused;
-    lines.push(`${a.name}${dev}: ${a.usable} of ${a.usable + a.refused} usable`);
+    lines.push(
+      `${a.name}${dev}: ${a.usable} of ${a.usable + a.refused} usable`,
+    );
     if (problem !== undefined) lines.push(`  note: ${problem}`);
     for (const x of a.exports) {
       const r = x.refused;
-      if (r !== undefined) lines.push(`  refused  ${x.name} (${x.kind}): ${r.replace(/\s+/g, " ")}`);
+      if (r !== undefined)
+        lines.push(
+          `  refused  ${x.name} (${x.kind}): ${r.replace(/\s+/g, " ")}`,
+        );
       else if (all) lines.push(`  usable   ${x.name} (${x.kind})`);
     }
   }

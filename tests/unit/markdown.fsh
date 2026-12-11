@@ -23,11 +23,17 @@ function main() {
 }
 `;
 
-test("markdownToHtml renders every CommonMark 0.31.2 spec example as the spec does", () => {
-  const dir = scratch("fish-markdown-");
-  const out = built(dir, "main", PROGRAM);
-  const run = spawnSync(out, [join(root(), "tests", "fixtures", "commonmark", "spec-0.31.2.json")]);
-  same(text(run.stderr), "", "stderr");
-  same(text(run.stdout), "652/652 passed\n", "stdout");
-  removed(dir);
-}, { timeout: 60_000 });
+test(
+  "markdownToHtml renders every CommonMark 0.31.2 spec example as the spec does",
+  () => {
+    const dir = scratch("fish-markdown-");
+    const out = built(dir, "main", PROGRAM);
+    const run = spawnSync(out, [
+      join(root(), "tests", "fixtures", "commonmark", "spec-0.31.2.json"),
+    ]);
+    same(text(run.stderr), "", "stderr");
+    same(text(run.stdout), "652/652 passed\n", "stdout");
+    removed(dir);
+  },
+  { timeout: 60_000 },
+);

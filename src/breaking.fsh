@@ -12,7 +12,12 @@ type Place = { accepts: string[]; props: string[]; required: string[] };
 // with one, and what each body says at each place, keyed `<route> body<at>` and
 // `<route> response<at>`, `<at>` being `.name` for a property, `[]` for an array's items, `[i]`
 // for a tuple's and `{}` for a map's values.
-type Contract = { routes: string[]; bodies: string[]; answers: string[]; places: Map<string, Place> };
+type Contract = {
+  routes: string[];
+  bodies: string[];
+  answers: string[];
+  places: Map<string, Place>;
+};
 
 export function member(v: Ref<Json>, key: string): Ref<Json> | undefined {
   if (!(v instanceof Map)) return undefined;
@@ -30,13 +35,27 @@ export function dig(v: Ref<Json>, path: string): Ref<Json> | undefined {
 
 function strings(v: Ref<Json> | undefined): string[] {
   let out: string[] = [];
-  if (v !== undefined && Array.isArray(v)) for (const x of v) if (typeof x === "string") out.push(x);
+  if (v !== undefined && Array.isArray(v))
+    for (const x of v) if (typeof x === "string") out.push(x);
   return out;
 }
 
-function add(places: Mut<Map<string, Place>>, at: string, accepts: Ref<string[]>, props: Ref<string[]>, required: Ref<string[]>): void {
+function add(
+  places: Mut<Map<string, Place>>,
+  at: string,
+  accepts: Ref<string[]>,
+  props: Ref<string[]>,
+  required: Ref<string[]>,
+): void {
   const was = places.get(at);
-  let p: Place = was === undefined ? { accepts: [], props: [], required: [] } : { accepts: was.accepts.clone(), props: was.props.clone(), required: was.required.clone() };
+  let p: Place =
+    was === undefined
+      ? { accepts: [], props: [], required: [] }
+      : {
+          accepts: was.accepts.clone(),
+          props: was.props.clone(),
+          required: was.required.clone(),
+        };
   for (const a of accepts) if (!p.accepts.includes(a)) p.accepts.push(a);
   for (const a of props) if (!p.props.includes(a)) p.props.push(a);
   for (const a of required) if (!p.required.includes(a)) p.required.push(a);
@@ -45,7 +64,13 @@ function add(places: Mut<Map<string, Place>>, at: string, accepts: Ref<string[]>
 
 // Records what `schema` says at `at` and every place inside it. `refs` are the components the walk
 // is inside, so a type holding itself ends where it comes round again.
-function walk(doc: Ref<Json>, schema: Ref<Json>, at: string, places: Mut<Map<string, Place>>, refs: Ref<string[]>): void {
+function walk(
+  doc: Ref<Json>,
+  schema: Ref<Json>,
+  at: string,
+  places: Mut<Map<string, Place>>,
+  refs: Ref<string[]>,
+): void {
   const none: string[] = [];
   if (!(schema instanceof Map)) {
     // `true` accepts anything and `false`, a tuple's `items`, nothing.
@@ -56,7 +81,9 @@ function walk(doc: Ref<Json>, schema: Ref<Json>, at: string, places: Mut<Map<str
   if (named !== undefined && typeof named === "string") {
     const ref = `${named}`;
     const prefix = "#/components/schemas/";
-    const target = ref.startsWith(prefix) ? dig(doc, `components schemas ${ref.slice(prefix.length as i64)}`) : undefined;
+    const target = ref.startsWith(prefix)
+      ? dig(doc, `components schemas ${ref.slice(prefix.length as i64)}`)
+      : undefined;
     if (target === undefined) add(places, at, ["*"], none, none);
     else if (!refs.includes(ref)) {
       let inside = refs.clone();
@@ -120,7 +147,12 @@ function walk(doc: Ref<Json>, schema: Ref<Json>, at: string, places: Mut<Map<str
 }
 
 function contract(doc: Ref<Json>): Contract {
-  let out: Contract = { routes: [], bodies: [], answers: [], places: new Map<string, Place>() };
+  let out: Contract = {
+    routes: [],
+    bodies: [],
+    answers: [],
+    places: new Map<string, Place>(),
+  };
   const paths = member(doc, "paths");
   if (paths === undefined || !(paths instanceof Map)) return out;
   const none: string[] = [];
@@ -175,8 +207,14 @@ export function breakingChanges(before: string, after: string): string[] {
   let out: string[] = [];
   for (const route of was.routes) {
     if (!now.routes.includes(route)) out.push(`removed route: ${route}`);
-    else if (!was.bodies.includes(route) && now.bodies.includes(route)) out.push(`newly required request body: ${route}`);
-    if (now.routes.includes(route) && was.answers.includes(route) && !now.answers.includes(route)) out.push(`removed response body: ${route}`);
+    else if (!was.bodies.includes(route) && now.bodies.includes(route))
+      out.push(`newly required request body: ${route}`);
+    if (
+      now.routes.includes(route) &&
+      was.answers.includes(route) &&
+      !now.answers.includes(route)
+    )
+      out.push(`removed response body: ${route}`);
   }
   for (const [at, old] of was.places) {
     const space = at.indexOf(" ", at.indexOf(" ") + 1);
@@ -185,10 +223,19 @@ export function breakingChanges(before: string, after: string): string[] {
     if (fresh === undefined) continue;
     if (request) {
       let narrowed = false;
-      for (const t of old.accepts) if (!accepted(t, fresh.accepts)) narrowed = true;
-      if (narrowed) out.push(`narrowed request type: ${at} accepted ${accepting(old.accepts)}, now ${accepting(fresh.accepts)}`);
-      for (const name of fresh.required) if (!old.required.includes(name)) out.push(`newly required request field: ${at}.${name}`);
-    } else for (const name of old.props) if (!fresh.props.includes(name)) out.push(`removed response field: ${at}.${name}`);
+      for (const t of old.accepts)
+        if (!accepted(t, fresh.accepts)) narrowed = true;
+      if (narrowed)
+        out.push(
+          `narrowed request type: ${at} accepted ${accepting(old.accepts)}, now ${accepting(fresh.accepts)}`,
+        );
+      for (const name of fresh.required)
+        if (!old.required.includes(name))
+          out.push(`newly required request field: ${at}.${name}`);
+    } else
+      for (const name of old.props)
+        if (!fresh.props.includes(name))
+          out.push(`removed response field: ${at}.${name}`);
   }
   return out;
 }

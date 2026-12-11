@@ -1,13 +1,21 @@
-
 // Wakes tasks waiting on it, as Tokio's Notify does: 'notifyOne' wakes the task waiting longest, or
 // with none waiting leaves one permit the next 'notified' takes at once; 'notifyAll' wakes every task
 // waiting now and leaves no permit. Clones share it. A waiter is a one-shot channel the wake closes.
 // ponytail: a 'notified()' dropped before it is woken keeps its place, so a notifyOne can go to it
 // and wake nobody; count waiters on a drop hook if that loses wakes in practice.
 class Notify {
-  private state: shared<{ held: Lock<{ waiters: Channel<boolean>[]; permit: boolean }> }>;
+  private state: shared<{
+    held: Lock<{ waiters: Channel<boolean>[]; permit: boolean }>;
+  }>;
   constructor() {
-    this.state = shared<{ held: Lock<{ waiters: Channel<boolean>[]; permit: boolean }> }>({ held: new Lock<{ waiters: Channel<boolean>[]; permit: boolean }>({ waiters: [], permit: false }) });
+    this.state = shared<{
+      held: Lock<{ waiters: Channel<boolean>[]; permit: boolean }>;
+    }>({
+      held: new Lock<{ waiters: Channel<boolean>[]; permit: boolean }>({
+        waiters: [],
+        permit: false,
+      }),
+    });
   }
   // Waits for a notifyOne or notifyAll after the call, or takes a permit a notifyOne left before it.
   async notified(): Promise<void> {

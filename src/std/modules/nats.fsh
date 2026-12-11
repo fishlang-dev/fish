@@ -12,18 +12,33 @@ export class NatsError extends Error {
 
 // servers are "host:port", "nats://[user:pass@]host:port" or "tls://host:port", tried in order;
 // user and pass, or token, sign in when the URL doesn't.
-export type ConnectionOptions = { servers?: string | string[]; user?: string; pass?: string; token?: string; name?: string };
+export type ConnectionOptions = {
+  servers?: string | string[];
+  user?: string;
+  pass?: string;
+  token?: string;
+  name?: string;
+};
 // queue joins a queue group, where each message goes to one of its members; max unsubscribes
 // after that many messages.
 export type SubscriptionOptions = { queue?: string; max?: i64 };
-export type PublishOptions = { reply?: string; headers?: Record<string, string> };
+export type PublishOptions = {
+  reply?: string;
+  headers?: Record<string, string>;
+};
 // timeout is in milliseconds, 5000 when not given.
-export type RequestOptions = { timeout?: i64; headers?: Record<string, string> };
+export type RequestOptions = {
+  timeout?: i64;
+  headers?: Record<string, string>;
+};
 
 type Writer = shared<{ gate: Semaphore; stream: TcpStream }>;
 
 // Writes a protocol line and any payload whole, one writer at a time.
-async function send(w: Ref<Writer>, bytes: u8[]): Promise<void> throws IoError | AbortError {
+async function send(
+  w: Ref<Writer>,
+  bytes: u8[],
+): Promise<void> throws IoError | AbortError {
   const _permit = await w.gate.acquire();
   await w.stream.write(bytes);
 }
@@ -38,7 +53,14 @@ export class Msg {
   headers: Record<string, string> | null;
   private writer: Writer;
 
-  constructor(subject: string, sid: i64, reply: string | null, data: u8[], headers: Record<string, string> | null, writer: Writer) {
+  constructor(
+    subject: string,
+    sid: i64,
+    reply: string | null,
+    data: u8[],
+    headers: Record<string, string> | null,
+    writer: Writer,
+  ) {
     this.subject = subject;
     this.sid = sid;
     this.reply = reply;
@@ -58,10 +80,22 @@ export class Msg {
   }
 
   // Publishes to the reply subject; false when the message has none.
-  async respond(this: Ref<this>, data: string | u8[] = "", options: PublishOptions = {}): Promise<boolean> throws NatsError | IoError | AbortError {
+  async respond(
+    this: Ref<this>,
+    data: string | u8[] = "",
+    options: PublishOptions = {},
+  ): Promise<boolean> throws NatsError | IoError | AbortError {
     const reply = this.reply;
     if (reply === null) return false;
-    await send(this.writer, publishBytes(reply, payload(data), options.reply ?? null, options.headers ?? null));
+    await send(
+      this.writer,
+      publishBytes(
+        reply,
+        payload(data),
+        options.reply ?? null,
+        options.headers ?? null,
+      ),
+    );
     return true;
   }
 }
@@ -73,22 +107,52 @@ function payload(data: Ref<string | u8[]>): u8[] {
 
 // A subject or queue name as the protocol allows: not empty, no whitespace.
 function checked(subject: string, what: string): string throws NatsError {
-  if (subject.length === 0 || subject.includes(" ") || subject.includes("\t") || subject.includes("\r") || subject.includes("\n")) throw new NatsError("a NATS " + what + " is a non-empty name without whitespace, not '" + subject + "'", "BAD_SUBJECT");
+  if (
+    subject.length === 0 ||
+    subject.includes(" ") ||
+    subject.includes("\t") ||
+    subject.includes("\r") ||
+    subject.includes("\n")
+  )
+    throw new NatsError(
+      "a NATS " +
+        what +
+        " is a non-empty name without whitespace, not '" +
+        subject +
+        "'",
+      "BAD_SUBJECT",
+    );
   return subject;
 }
 
 // PUB, or HPUB when there are headers, with its payload.
-function publishBytes(subject: string, data: Ref<u8[]>, reply: string | null, headers: Ref<Record<string, string> | null>): u8[] {
+function publishBytes(
+  subject: string,
+  data: Ref<u8[]>,
+  reply: string | null,
+  headers: Ref<Record<string, string> | null>,
+): u8[] {
   const to = reply === null ? subject : subject + " " + reply;
   let out: u8[] = [];
   if (headers === null) {
-    out = new TextEncoder().encode("PUB " + to + " " + String(data.length as i64) + "\r\n");
+    out = new TextEncoder().encode(
+      "PUB " + to + " " + String(data.length as i64) + "\r\n",
+    );
   } else {
     let block = "NATS/1.0\r\n";
-    for (const [k, v] of Object.entries(headers)) block += k + ": " + v + "\r\n";
+    for (const [k, v] of Object.entries(headers))
+      block += k + ": " + v + "\r\n";
     block += "\r\n";
     const head = new TextEncoder().encode(block);
-    out = new TextEncoder().encode("HPUB " + to + " " + String(head.length as i64) + " " + String((head.length + data.length) as i64) + "\r\n");
+    out = new TextEncoder().encode(
+      "HPUB " +
+        to +
+        " " +
+        String(head.length as i64) +
+        " " +
+        String((head.length + data.length) as i64) +
+        "\r\n",
+    );
     for (const b of head) out.push(b);
   }
   for (const b of data) out.push(b);
@@ -105,10 +169,25 @@ type Pending = { token: string; answer: Channel<Msg> };
 // A PING waiting for its PONG, and the subscriptions to end once it comes: the reader is their
 // only sender, and the server sends nothing for them past the UNSUB the PING follows.
 type Waiter = { pong: Channel<boolean>; ending: Channel<Msg>[] };
-type State = { subs: Lock<Sub[]>; pending: Lock<Pending[]>; pongs: Lock<Waiter[]>; next: Atomic<i64>; failure: Lock<string[]>; prefix: string; inboxSid: Atomic<i64>; maxPayload: i64 };
+type State = {
+  subs: Lock<Sub[]>;
+  pending: Lock<Pending[]>;
+  pongs: Lock<Waiter[]>;
+  next: Atomic<i64>;
+  failure: Lock<string[]>;
+  prefix: string;
+  inboxSid: Atomic<i64>;
+  maxPayload: i64;
+};
 
 type Info = { tls_required?: boolean; max_payload?: i64 };
-type Server = { host: string; port: i64; tls: boolean; user: string; pass: string };
+type Server = {
+  host: string;
+  port: i64;
+  tls: boolean;
+  user: string;
+  pass: string;
+};
 
 function server(text: string): Server throws TypeError {
   let rest = text;
@@ -128,10 +207,14 @@ function server(text: string): Server throws TypeError {
     pass = colon < 0 ? "" : unescaped(auth.slice(colon + 1));
   }
   const colon = rest.lastIndexOf(":");
-  const port = colon < 0 ? 4222 : parseInt(rest.slice(colon + 1)) ?? -1;
+  const port = colon < 0 ? 4222 : (parseInt(rest.slice(colon + 1)) ?? -1);
   let host = colon < 0 ? rest : rest.slice(0, colon);
-  if (host.startsWith("[") && host.endsWith("]")) host = host.slice(1, (host.length as i64) - 1);
-  if (host.length === 0 || port < 1 || port > 65535) throw new TypeError("a NATS server is 'host:port' or 'nats://host:port', not '" + text + "'");
+  if (host.startsWith("[") && host.endsWith("]"))
+    host = host.slice(1, (host.length as i64) - 1);
+  if (host.length === 0 || port < 1 || port > 65535)
+    throw new TypeError(
+      "a NATS server is 'host:port' or 'nats://host:port', not '" + text + "'",
+    );
   return { host: host, port: port, tls: tls, user: user, pass: pass };
 }
 
@@ -150,17 +233,41 @@ export class NatsConnection {
 
   // Publishes data to a subject; it is written to the connection when this returns, and flush()
   // waits for the server to have it.
-  async publish(this: Ref<this>, subject: string, data: string | u8[] = "", options: PublishOptions = {}): Promise<void> throws NatsError | IoError | AbortError {
+  async publish(
+    this: Ref<this>,
+    subject: string,
+    data: string | u8[] = "",
+    options: PublishOptions = {},
+  ): Promise<void> throws NatsError | IoError | AbortError {
     this.open();
     const bytes = payload(data);
-    if ((bytes.length as i64) > this.state.maxPayload) throw new NatsError("the payload is " + String(bytes.length as i64) + " bytes, past the server's limit of " + String(this.state.maxPayload), "MAX_PAYLOAD_EXCEEDED");
+    if ((bytes.length as i64) > this.state.maxPayload)
+      throw new NatsError(
+        "the payload is " +
+          String(bytes.length as i64) +
+          " bytes, past the server's limit of " +
+          String(this.state.maxPayload),
+        "MAX_PAYLOAD_EXCEEDED",
+      );
     const reply = options.reply;
     if (reply !== null && reply !== undefined) checked(reply, "reply subject");
-    await send(this.writer, publishBytes(checked(subject, "subject"), bytes, reply ?? null, options.headers ?? null));
+    await send(
+      this.writer,
+      publishBytes(
+        checked(subject, "subject"),
+        bytes,
+        reply ?? null,
+        options.headers ?? null,
+      ),
+    );
   }
 
   // Subscribes to a subject, wildcards allowed; read its messages with for await over messages().
-  async subscribe(this: Ref<this>, subject: string, options: SubscriptionOptions = {}): Promise<Subscription> throws NatsError | IoError | AbortError {
+  async subscribe(
+    this: Ref<this>,
+    subject: string,
+    options: SubscriptionOptions = {},
+  ): Promise<Subscription> throws NatsError | IoError | AbortError {
     this.open();
     checked(subject, "subject");
     const sid = this.state.next.add(1) + 1;
@@ -169,16 +276,36 @@ export class NatsConnection {
     const sub: Sub = { sid: sid, inbox: inbox.clone(), left: max };
     this.state.subs.update((s) => s.push(sub));
     const queue = options.queue;
-    const line = queue === null || queue === undefined ? "SUB " + subject + " " + String(sid) + "\r\n" : "SUB " + subject + " " + checked(queue, "queue group") + " " + String(sid) + "\r\n";
+    const line =
+      queue === null || queue === undefined
+        ? "SUB " + subject + " " + String(sid) + "\r\n"
+        : "SUB " +
+          subject +
+          " " +
+          checked(queue, "queue group") +
+          " " +
+          String(sid) +
+          "\r\n";
     let text = line;
     if (max > 0) text += "UNSUB " + String(sid) + " " + String(max) + "\r\n";
     await send(this.writer, new TextEncoder().encode(text));
-    return new Subscription(subject, sid, inbox, this.writer.clone(), this.state.clone());
+    return new Subscription(
+      subject,
+      sid,
+      inbox,
+      this.writer.clone(),
+      this.state.clone(),
+    );
   }
 
   // Publishes a request with a reply subject of its own and gives the first response, through one
   // wildcard inbox subscription shared by every request, as nats.js does.
-  async request(this: Ref<this>, subject: string, data: string | u8[] = "", options: RequestOptions = {}): Promise<Msg> throws NatsError | IoError | AbortError {
+  async request(
+    this: Ref<this>,
+    subject: string,
+    data: string | u8[] = "",
+    options: RequestOptions = {},
+  ): Promise<Msg> throws NatsError | IoError | AbortError {
     this.open();
     const prefix = this.state.prefix.clone();
     const inboxSid = this.state.inboxSid.load();
@@ -186,7 +313,12 @@ export class NatsConnection {
       const sid = this.state.next.add(1) + 1;
       // Two first requests at once may both subscribe; the later sid simply goes unused.
       if (this.state.inboxSid.load() === 0) this.state.inboxSid.store(sid);
-      await send(this.writer, new TextEncoder().encode("SUB " + prefix + ".* " + String(sid) + "\r\n"));
+      await send(
+        this.writer,
+        new TextEncoder().encode(
+          "SUB " + prefix + ".* " + String(sid) + "\r\n",
+        ),
+      );
     }
     const token = String(this.state.next.add(1) + 1);
     const answer = new Channel<Msg>(1);
@@ -195,26 +327,55 @@ export class NatsConnection {
     const timeout = options.timeout ?? 5000;
     spawn(expire(this.state.clone(), token.clone(), timeout));
     const bytes = payload(data);
-    await send(this.writer, publishBytes(checked(subject, "subject"), bytes, prefix + "." + token, options.headers ?? null));
+    await send(
+      this.writer,
+      publishBytes(
+        checked(subject, "subject"),
+        bytes,
+        prefix + "." + token,
+        options.headers ?? null,
+      ),
+    );
     const got = await answer.receive();
     if (got === null) {
       const failure = this.state.failure.update((f) => f.join(""));
-      if (failure.length > 0) throw new NatsError("the connection closed: " + failure, "CONNECTION_CLOSED");
-      throw new NatsError("no response to the request on '" + subject + "' within " + String(timeout) + " ms", "TIMEOUT");
+      if (failure.length > 0)
+        throw new NatsError(
+          "the connection closed: " + failure,
+          "CONNECTION_CLOSED",
+        );
+      throw new NatsError(
+        "no response to the request on '" +
+          subject +
+          "' within " +
+          String(timeout) +
+          " ms",
+        "TIMEOUT",
+      );
     }
-    if (got.data.length === 0 && got.header("Status") === "503") throw new NatsError("no responders are subscribed to '" + subject + "'", "503");
+    if (got.data.length === 0 && got.header("Status") === "503")
+      throw new NatsError(
+        "no responders are subscribed to '" + subject + "'",
+        "503",
+      );
     return got;
   }
 
   // Waits until the server has answered a PING sent after everything written so far.
-  async flush(this: Ref<this>): Promise<void> throws NatsError | IoError | AbortError {
+  async flush(
+    this: Ref<this>,
+  ): Promise<void> throws NatsError | IoError | AbortError {
     this.open();
     const pong = new Channel<boolean>(1);
     const mine: Waiter = { pong: pong.clone(), ending: [] };
     this.state.pongs.update((ps) => ps.push(mine));
     await send(this.writer, new TextEncoder().encode("PING\r\n"));
     const ok = await pong.receive();
-    if (ok !== true) throw new NatsError("the connection closed before the server answered", "CONNECTION_CLOSED");
+    if (ok !== true)
+      throw new NatsError(
+        "the connection closed before the server answered",
+        "CONNECTION_CLOSED",
+      );
   }
 
   // Closes the connection; subscriptions' loops end and pending requests fail.
@@ -232,12 +393,20 @@ export class NatsConnection {
 
   private open(this: Ref<this>): void throws NatsError {
     const failure = this.state.failure.update((f) => f.join(""));
-    if (failure.length > 0) throw new NatsError("the connection closed: " + failure, "CONNECTION_CLOSED");
+    if (failure.length > 0)
+      throw new NatsError(
+        "the connection closed: " + failure,
+        "CONNECTION_CLOSED",
+      );
   }
 }
 
 // Closes a request's channel once its time is up, so its receive gives null.
-async function expire(state: shared<State>, token: string, ms: i64): Promise<void> {
+async function expire(
+  state: shared<State>,
+  token: string,
+  ms: i64,
+): Promise<void> {
   await sleep(ms);
   const answer = taken(state, token);
   if (answer !== null) answer.close();
@@ -265,7 +434,13 @@ export class Subscription {
   private writer: Writer;
   private state: shared<State>;
 
-  constructor(subject: string, sid: i64, inbox: Channel<Msg>, writer: Writer, state: shared<State>) {
+  constructor(
+    subject: string,
+    sid: i64,
+    inbox: Channel<Msg>,
+    writer: Writer,
+    state: shared<State>,
+  ) {
     this.subject = subject;
     this.sid = sid;
     this.inbox = inbox;
@@ -279,7 +454,9 @@ export class Subscription {
 
   // Stops the subscription; messages the server sent before it had the UNSUB are still read,
   // and the loop over messages() then ends.
-  async unsubscribe(this: Ref<this>): Promise<void> throws IoError | AbortError {
+  async unsubscribe(
+    this: Ref<this>,
+  ): Promise<void> throws IoError | AbortError {
     const sid = this.sid;
     const gone = this.state.subs.update((s) => {
       for (let i: usize = 0; i < s.length; i++) {
@@ -292,9 +469,15 @@ export class Subscription {
       return false;
     });
     if (!gone) return;
-    const ending: Waiter = { pong: new Channel<boolean>(1), ending: [this.inbox.clone()] };
+    const ending: Waiter = {
+      pong: new Channel<boolean>(1),
+      ending: [this.inbox.clone()],
+    };
     this.state.pongs.update((ps) => ps.push(ending));
-    await send(this.writer, new TextEncoder().encode("UNSUB " + String(sid) + "\r\nPING\r\n"));
+    await send(
+      this.writer,
+      new TextEncoder().encode("UNSUB " + String(sid) + "\r\nPING\r\n"),
+    );
   }
 }
 
@@ -305,7 +488,10 @@ function unescaped(text: string): string {
   let i: usize = 0;
   while (i < bytes.length) {
     if (bytes[i] === 37 && i + 2 < bytes.length) {
-      const n = parseInt(new TextDecoder().decode(bytes.slice((i + 1) as i64, (i + 3) as i64)), 16);
+      const n = parseInt(
+        new TextDecoder().decode(bytes.slice((i + 1) as i64, (i + 3) as i64)),
+        16,
+      );
       if (n !== null) {
         out.push(n as u8);
         i += 3;
@@ -325,15 +511,23 @@ function quoted(s: string): string {
 
 // Connects to the first server that answers, signs in, and waits for the server to accept the
 // CONNECT before giving the connection.
-export async function connect(options: ConnectionOptions = {}): Promise<NatsConnection> throws NatsError | TypeError | IoError | AbortError {
-  const auth: Auth = { user: options.user ?? "", pass: options.pass ?? "", token: options.token ?? "", name: options.name ?? "" };
+export async function connect(
+  options: ConnectionOptions = {},
+): Promise<NatsConnection> throws NatsError | TypeError | IoError | AbortError {
+  const auth: Auth = {
+    user: options.user ?? "",
+    pass: options.pass ?? "",
+    token: options.token ?? "",
+    name: options.name ?? "",
+  };
   const given = options.servers ?? "127.0.0.1:4222";
   let list: string[] = [];
   if (typeof given === "string") list.push(given);
   else for (const s of given) list.push(s.clone());
   let servers: Server[] = [];
   for (const s of list) servers.push(server(s));
-  if (servers.length === 0) throw new TypeError("connect needs at least one NATS server");
+  if (servers.length === 0)
+    throw new TypeError("connect needs at least one NATS server");
   let last = new IoError("no NATS server answered");
   for (const s of servers) {
     try {
@@ -348,39 +542,62 @@ export async function connect(options: ConnectionOptions = {}): Promise<NatsConn
 
 type Auth = { user: string; pass: string; token: string; name: string };
 
-async function opened(s: Ref<Server>, auth: Ref<Auth>): Promise<NatsConnection> throws NatsError | IoError | AbortError {
+async function opened(
+  s: Ref<Server>,
+  auth: Ref<Auth>,
+): Promise<NatsConnection> throws NatsError | IoError | AbortError {
   const stream = await TcpStream.connect(s.host, s.port);
   let buffer: u8[] = [];
   const first = await line(stream, buffer);
-  if (first === null || !first.startsWith("INFO ")) throw new IoError("the server at " + s.host + ":" + String(s.port) + " doesn't speak NATS");
+  if (first === null || !first.startsWith("INFO "))
+    throw new IoError(
+      "the server at " + s.host + ":" + String(s.port) + " doesn't speak NATS",
+    );
   let info: Info = {};
   try {
     info = JSON.parse<Info>(first.slice(5));
   } catch (e) {
     throw new IoError("the NATS server's INFO can't be read: " + e.message);
   }
-  if (s.tls || info.tls_required === true) await __tlsClient(stream, s.host, "", new AbortController().signal);
-  let fields = '"verbose":false,"pedantic":false,"lang":"fish","version":"1","protocol":1,"headers":true,"no_responders":true';
+  if (s.tls || info.tls_required === true)
+    await __tlsClient(stream, s.host, "", new AbortController().signal);
+  let fields =
+    '"verbose":false,"pedantic":false,"lang":"fish","version":"1","protocol":1,"headers":true,"no_responders":true';
   const user = s.user.length > 0 ? s.user : auth.user;
   const pass = s.user.length > 0 ? s.pass : auth.pass;
-  if (user.length > 0) fields += ',"user":' + quoted(user) + ',"pass":' + quoted(pass);
+  if (user.length > 0)
+    fields += ',"user":' + quoted(user) + ',"pass":' + quoted(pass);
   if (auth.token.length > 0) fields += ',"auth_token":' + quoted(auth.token);
   if (auth.name.length > 0) fields += ',"name":' + quoted(auth.name);
-  await stream.write(new TextEncoder().encode("CONNECT {" + fields + "}\r\nPING\r\n"));
+  await stream.write(
+    new TextEncoder().encode("CONNECT {" + fields + "}\r\nPING\r\n"),
+  );
   while (true) {
     const reply = await line(stream, buffer);
-    if (reply === null) throw new IoError("the NATS server closed the connection while connecting");
+    if (reply === null)
+      throw new IoError(
+        "the NATS server closed the connection while connecting",
+      );
     if (reply === "PONG") break;
     if (reply.startsWith("-ERR")) throw serverError(reply);
   }
-  const writer: Writer = shared({ gate: new Semaphore(1), stream: stream.clone() });
+  const writer: Writer = shared({
+    gate: new Semaphore(1),
+    stream: stream.clone(),
+  });
   const subs: Sub[] = [];
   const pending: Pending[] = [];
   const pongs: Waiter[] = [];
   const failures: string[] = [];
   const state = shared<State>({
-    subs: new Lock(subs), pending: new Lock(pending), pongs: new Lock(pongs), next: new Atomic<i64>(0), failure: new Lock(failures),
-    prefix: "_INBOX." + crypto.randomUUID().replaceAll("-", ""), inboxSid: new Atomic<i64>(0), maxPayload: info.max_payload ?? 1048576,
+    subs: new Lock(subs),
+    pending: new Lock(pending),
+    pongs: new Lock(pongs),
+    next: new Atomic<i64>(0),
+    failure: new Lock(failures),
+    prefix: "_INBOX." + crypto.randomUUID().replaceAll("-", ""),
+    inboxSid: new Atomic<i64>(0),
+    maxPayload: info.max_payload ?? 1048576,
   });
   const done = new Channel<boolean>(1);
   spawn(reading(stream, buffer, writer.clone(), state.clone(), done.clone()));
@@ -389,12 +606,19 @@ async function opened(s: Ref<Server>, auth: Ref<Auth>): Promise<NatsConnection> 
 
 function serverError(text: string): NatsError {
   let message = text.slice(4).trim();
-  if (message.startsWith("'") && message.endsWith("'")) message = message.slice(1, (message.length as i64) - 1);
-  return new NatsError("the NATS server refused: " + message, message.toUpperCase().replaceAll(" ", "_"));
+  if (message.startsWith("'") && message.endsWith("'"))
+    message = message.slice(1, (message.length as i64) - 1);
+  return new NatsError(
+    "the NATS server refused: " + message,
+    message.toUpperCase().replaceAll(" ", "_"),
+  );
 }
 
 // The next CR LF ended line, taken out of the buffer, or null once the server has gone.
-async function line(stream: Ref<TcpStream>, buffer: Mut<u8[]>): Promise<string | null> throws IoError | AbortError {
+async function line(
+  stream: Ref<TcpStream>,
+  buffer: Mut<u8[]>,
+): Promise<string | null> throws IoError | AbortError {
   while (true) {
     for (let i: usize = 0; i + 1 < buffer.length; i++) {
       if (buffer[i] === 13 && buffer[i + 1] === 10) {
@@ -412,7 +636,11 @@ async function line(stream: Ref<TcpStream>, buffer: Mut<u8[]>): Promise<string |
 }
 
 // Exactly n bytes and their CR LF, taken out of the buffer.
-async function exactly(stream: Ref<TcpStream>, buffer: Mut<u8[]>, n: i64): Promise<u8[] | null> throws IoError | AbortError {
+async function exactly(
+  stream: Ref<TcpStream>,
+  buffer: Mut<u8[]>,
+  n: i64,
+): Promise<u8[] | null> throws IoError | AbortError {
   while ((buffer.length as i64) < n + 2) {
     const got = await stream.read(65536);
     if (got.length === 0) return null;
@@ -433,7 +661,8 @@ function parseHeaders(block: Ref<u8[]>): Record<string, string> {
     const l = lines[i];
     if (i === 0) {
       const parts = l.split(" ");
-      if (parts.length > 1 && parts[1].length > 0) out["Status"] = parts[1].clone();
+      if (parts.length > 1 && parts[1].length > 0)
+        out["Status"] = parts[1].clone();
       continue;
     }
     const colon = l.indexOf(":");
@@ -442,7 +671,13 @@ function parseHeaders(block: Ref<u8[]>): Record<string, string> {
   return out;
 }
 
-async function reading(stream: TcpStream, buffer: u8[], writer: Writer, state: shared<State>, done: Channel<boolean>): Promise<void> {
+async function reading(
+  stream: TcpStream,
+  buffer: u8[],
+  writer: Writer,
+  state: shared<State>,
+  done: Channel<boolean>,
+): Promise<void> {
   let failure = "";
   try {
     failure = await dispatch(stream, buffer, writer, state);
@@ -476,7 +711,12 @@ async function reading(stream: TcpStream, buffer: u8[], writer: Writer, state: s
 
 // Reads the server's lines until it goes, handing out messages and answering PINGs; the error
 // that ended it, or "" when the connection simply closed.
-async function dispatch(stream: Ref<TcpStream>, buffer: Mut<u8[]>, writer: Ref<Writer>, state: Ref<shared<State>>): Promise<string> throws IoError | AbortError {
+async function dispatch(
+  stream: Ref<TcpStream>,
+  buffer: Mut<u8[]>,
+  writer: Ref<Writer>,
+  state: Ref<shared<State>>,
+): Promise<string> throws IoError | AbortError {
   while (true) {
     const l = await line(stream, buffer);
     if (l === null) return "";
@@ -501,24 +741,37 @@ async function dispatch(stream: Ref<TcpStream>, buffer: Mut<u8[]>, writer: Ref<W
     if (l.startsWith("-ERR")) {
       const e = serverError(l);
       // Only these leave the connection open; every other -ERR is followed by the server closing it.
-      if (e.code.startsWith("INVALID_SUBJECT") || e.code.startsWith("PERMISSIONS_VIOLATION")) continue;
+      if (
+        e.code.startsWith("INVALID_SUBJECT") ||
+        e.code.startsWith("PERMISSIONS_VIOLATION")
+      )
+        continue;
       return e.message;
     }
     const headed = l.startsWith("HMSG ");
     if (!headed && !l.startsWith("MSG ")) continue;
     const parts = l.split(" ");
     const sized = headed ? 2 : 1;
-    if ((parts.length as i64) < 3 + sized || (parts.length as i64) > 4 + sized) return "the server sent a message line this client can't read: " + l;
+    if ((parts.length as i64) < 3 + sized || (parts.length as i64) > 4 + sized)
+      return "the server sent a message line this client can't read: " + l;
     const total = parseInt(parts[parts.length - 1]) ?? -1;
-    const headerSize = headed ? parseInt(parts[parts.length - 2]) ?? -1 : 0;
-    if (total < 0 || headerSize < 0 || headerSize > total) return "the server sent a message line this client can't read: " + l;
+    const headerSize = headed ? (parseInt(parts[parts.length - 2]) ?? -1) : 0;
+    if (total < 0 || headerSize < 0 || headerSize > total)
+      return "the server sent a message line this client can't read: " + l;
     const body = await exactly(stream, buffer, total);
     if (body === null) return "";
     const subject = parts[1].clone();
     const sid = parseInt(parts[2]) ?? -1;
     const reply = (parts.length as i64) === 4 + sized ? parts[3].clone() : null;
     const headers = headed ? parseHeaders(body.slice(0, headerSize)) : null;
-    const msg = new Msg(subject, sid, reply, body.slice(headerSize, total), headers, writer.clone());
+    const msg = new Msg(
+      subject,
+      sid,
+      reply,
+      body.slice(headerSize, total),
+      headers,
+      writer.clone(),
+    );
     if (sid === state.inboxSid.load()) {
       const token = msg.subject.slice((state.prefix.length as i64) + 1);
       const answer = taken(state, token);

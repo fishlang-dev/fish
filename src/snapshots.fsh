@@ -3,7 +3,14 @@
 // the test's n-th snapshot. Only the runner reads and writes these files; a test reads its stored
 // values from a directory of its own and leaves what it received there, so tests running at once
 // never race on a file.
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
 import { basename, dirname, join } from "std:path";
 import type { Test } from "./tests.fsh";
 
@@ -21,7 +28,8 @@ function quoted(text: string): string {
   let out = "`";
   for (let i: i64 = 0; i < (text.length as i64); i++) {
     const c = text.charAt(i);
-    if (c === "`" || c === "\\" || (c === "$" && text.charAt(i + 1) === "{")) out += "\\";
+    if (c === "`" || c === "\\" || (c === "$" && text.charAt(i + 1) === "{"))
+      out += "\\";
     out += c;
   }
   return out + "`";
@@ -53,7 +61,9 @@ function framed(value: string): string {
 }
 
 function unframed(value: string): string {
-  return value.length > 2 && value.startsWith("\n") && value.endsWith("\n") ? value.slice(1, -1) : value;
+  return value.length > 2 && value.startsWith("\n") && value.endsWith("\n")
+    ? value.slice(1, -1)
+    : value;
 }
 
 // A snapshot file's entries by key. Text that isn't an entry is passed over.
@@ -80,7 +90,10 @@ export function parseSnapshots(text: string): Map<string, string> {
 // The key's test name and number: `<name> <n>`.
 function keyParts(key: string): [string, i64] {
   const space = key.lastIndexOf(" ");
-  const n = space < 0 || !/^[0-9]+$/.test(key.slice(space + 1)) ? null : parseInt(key.slice(space + 1));
+  const n =
+    space < 0 || !/^[0-9]+$/.test(key.slice(space + 1))
+      ? null
+      : parseInt(key.slice(space + 1));
   return n === null ? [key, 0] : [key.slice(0, space), n];
 }
 
@@ -95,7 +108,15 @@ function byKey(a: string, b: string): i64 {
 export function printSnapshots(entries: Ref<Map<string, string>>): string {
   let keys = [...entries.keys()];
   keys.sort(byKey);
-  return HEADER + keys.map((k) => `\nexports[${quoted(k)}] = ${quoted(framed(entries.get(k)!))};\n`).join("");
+  return (
+    HEADER +
+    keys
+      .map(
+        (k) =>
+          `\nexports[${quoted(k)}] = ${quoted(framed(entries.get(k)!))};\n`,
+      )
+      .join("")
+  );
 }
 
 // The number of `test`'s snapshot `key` is, or undefined when the key is another test's.
@@ -107,7 +128,9 @@ function numberIn(key: string, test: string): i64 | undefined {
 /** @throws {IoError} */
 function stored(testFile: string): Map<string, string> {
   const path = snapshotPath(testFile);
-  return existsSync(path) ? parseSnapshots(readFileSync(path, "utf8")) : new Map<string, string>();
+  return existsSync(path)
+    ? parseSnapshots(readFileSync(path, "utf8"))
+    : new Map<string, string>();
 }
 
 // Gives each of `tests` an empty directory under `root`, named by its index, holding `<n>.snap` for
@@ -132,7 +155,8 @@ function received(dir: string): Map<i64, string> {
   let out = new Map<i64, string>();
   for (const name of readdirSync(dir)) {
     const m = /^([0-9]+)\.received$/.exec(name);
-    if (m !== null) out.set(parseInt(m[1]!) ?? 0, readFileSync(join(dir, name), "utf8"));
+    if (m !== null)
+      out.set(parseInt(m[1]!) ?? 0, readFileSync(join(dir, name), "utf8"));
   }
   return out;
 }
@@ -141,10 +165,16 @@ function received(dir: string): Map<i64, string> {
 // with `update` every received value replaces the one stored, and a test that passed, outside
 // `failing`, loses the entries it no longer makes. A file left with no entries is removed.
 /** @throws {IoError} */
-export function saveSnapshots(root: string, tests: Ref<Test[]>, failing: Ref<Set<usize>>, update: boolean): Saved {
+export function saveSnapshots(
+  root: string,
+  tests: Ref<Test[]>,
+  failing: Ref<Set<usize>>,
+  update: boolean,
+): Saved {
   let saved: Saved = { written: 0, updated: 0, removed: 0 };
   let files: string[] = [];
-  for (const t of tests) if (!files.includes(t.module.path)) files.push(t.module.path);
+  for (const t of tests)
+    if (!files.includes(t.module.path)) files.push(t.module.path);
   for (const file of files) {
     let entries = stored(file);
     let changed = false;

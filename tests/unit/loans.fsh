@@ -44,15 +44,28 @@ function refused(name: string, src: string): void {
   try {
     if (dir !== "") rmSync(dir, { recursive: true, force: true });
   } catch (_e) {}
-  assert(shown.includes("cannot use 'xs[0]' while 'g' borrows 'xs' mutably and is used later"), `${name}: expected the borrow error, got: ${shown === "" ? "a build" : shown}`);
+  assert(
+    shown.includes(
+      "cannot use 'xs[0]' while 'g' borrows 'xs' mutably and is used later",
+    ),
+    `${name}: expected the borrow error, got: ${shown === "" ? "a build" : shown}`,
+  );
 }
 
-test("a loop far into a file keeps a nested function's value borrowing", () => {
-  const before = `${head()}  function reset(): void { xs = [new P(5)]; }\n  const g = `;
-  refused("value", placed(`${before}reset;\n`, before.length));
-}, { timeout: 30_000 });
+test(
+  "a loop far into a file keeps a nested function's value borrowing",
+  () => {
+    const before = `${head()}  function reset(): void { xs = [new P(5)]; }\n  const g = `;
+    refused("value", placed(`${before}reset;\n`, before.length));
+  },
+  { timeout: 30_000 },
+);
 
-test("a loop far into a file keeps an arrow borrowing", () => {
-  const before = `${head()}  const g = (): void => { `;
-  refused("arrow", placed(`${before}xs = [new P(5)]; };\n`, before.length));
-}, { timeout: 30_000 });
+test(
+  "a loop far into a file keeps an arrow borrowing",
+  () => {
+    const before = `${head()}  const g = (): void => { `;
+    refused("arrow", placed(`${before}xs = [new P(5)]; };\n`, before.length));
+  },
+  { timeout: 30_000 },
+);

@@ -4,7 +4,13 @@
 import { env, pid } from "std:process";
 
 declare function fsh_rt_sd_notify(state: Ptr<u8>): i64;
-declare function fsh_rt_errno_words(number: i64, code: MutPtr<u8>, codeSize: i64, text: MutPtr<u8>, textSize: i64): void;
+declare function fsh_rt_errno_words(
+  number: i64,
+  code: MutPtr<u8>,
+  codeSize: i64,
+  text: MutPtr<u8>,
+  textSize: i64,
+): void;
 
 // Sends state, newline-separated assignments such as "READY=1\nSTATUS=serving", to the service
 // manager; false when the process wasn't started with a NOTIFY_SOCKET to send to.
@@ -14,9 +20,18 @@ export function notify(state: string): boolean throws IoError {
   if (failed === 0) return true;
   let code: u8[] = new Array(32).fill(0 as u8);
   let text: u8[] = new Array(200).fill(0 as u8);
-  unsafe { fsh_rt_errno_words(failed, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200) };
+  unsafe {
+    fsh_rt_errno_words(failed, mutPtrOf(code[0]), 32, mutPtrOf(text[0]), 200);
+  }
   const name = unsafe { fromCString(ptrOf(code[0])) };
-  let e = new IoError(name + ": " + unsafe { fromCString(ptrOf(text[0])) } + ", sendto '" + (env("NOTIFY_SOCKET") ?? "") + "'");
+  let e = new IoError(
+    name +
+      ": " +
+      unsafe { fromCString(ptrOf(text[0])) } +
+      ", sendto '" +
+      (env("NOTIFY_SOCKET") ?? "") +
+      "'",
+  );
   e.code = name;
   e.syscall = "sendto";
   throw e;

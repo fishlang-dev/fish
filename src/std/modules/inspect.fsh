@@ -1,4 +1,3 @@
-
 declare function fsh_rt_tasks_json(): Ptr<u8>;
 declare function fsh_rt_tasks_table(): Ptr<u8>;
 declare function fsh_rt_tasks_free(p: Ptr<u8>): void;

@@ -1,4 +1,3 @@
-
 // What serve calls from TRACE, as stubs, in a program that imports none of std:trace, std:log and
 // std:metrics: nothing there can turn tracing or request logs on.
 type __traceRecord = boolean;
@@ -23,4 +22,10 @@ async function __traceMetricsEvery(_stop: AbortSignal): Promise<void> {}
 
 async function __traceSend(): Promise<void> {}
 
-function __logServed(_method: string, _path: string, _status: i64, _began: f64, _cost: Ref<i64[]>): void {}
+function __logServed(
+  _method: string,
+  _path: string,
+  _status: i64,
+  _began: f64,
+  _cost: Ref<i64[]>,
+): void {}

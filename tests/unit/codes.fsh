@@ -12,7 +12,11 @@ import { parse, type Expr, type Stmt } from "../../src/parser.fsh";
 import { read, root, same } from "./support.fsh";
 
 // A site's message is its text as written, for a `new CompileError` given one in place.
-type Site = { site: string; codes: string[] | undefined; message: string | undefined };
+type Site = {
+  site: string;
+  codes: string[] | undefined;
+  message: string | undefined;
+};
 
 // The codes an error's code argument gives as written: a code literal, a choice between code
 // literals, or another error's `.code` passed on, which gives none of its own.
@@ -56,25 +60,56 @@ function codesGiven(): Site[] {
     }
     let passing: [usize, usize] | undefined = undefined;
     walk({ of: "stmts", node: program }, (n) => {
-      if (n.of === "stmt" && n.node.kind === "function" && n.node.name === "catalogued") passing = [n.node.start, n.node.end];
+      if (
+        n.of === "stmt" &&
+        n.node.kind === "function" &&
+        n.node.name === "catalogued"
+      )
+        passing = [n.node.start, n.node.end];
       if (n.of !== "expr") return;
       if (n.node.kind === "call") {
         const called: Ref<Expr> = n.node.callee;
         if (called.kind !== "ident" || called.name !== "catalogued") return;
-        found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(n.node.args[0]), message: undefined });
+        found.push({
+          site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`,
+          codes: codesIn(n.node.args[0]),
+          message: undefined,
+        });
         return;
       }
       if (n.node.kind !== "new") return;
       const callee: Ref<Expr> = n.node.callee;
       if (callee.kind !== "ident" || callee.name !== "CompileError") return;
-      if (passing !== undefined && n.node.start >= passing![0] && n.node.end <= passing![1]) return;
-      const first: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[0] : undefined;
+      if (
+        passing !== undefined &&
+        n.node.start >= passing![0] &&
+        n.node.end <= passing![1]
+      )
+        return;
+      const first: Ref<Expr> | undefined =
+        n.node.args !== undefined ? n.node.args[0] : undefined;
       // A comptime note is a CompileError for its rendering only, with no code to explain.
-      if (first !== undefined && first.kind === "ident" && first.name === "NOTE") return;
+      if (
+        first !== undefined &&
+        first.kind === "ident" &&
+        first.name === "NOTE"
+      )
+        return;
       // A project's lint function names its warnings, so its code is the lint's name.
-      if (f === "macros.fsh" && first !== undefined && first.kind === "ident" && first.name === "name") return;
-      const second: Ref<Expr> | undefined = n.node.args !== undefined ? n.node.args[1] : undefined;
-      found.push({ site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`, codes: codesIn(first), message: textIn(second) });
+      if (
+        f === "macros.fsh" &&
+        first !== undefined &&
+        first.kind === "ident" &&
+        first.name === "name"
+      )
+        return;
+      const second: Ref<Expr> | undefined =
+        n.node.args !== undefined ? n.node.args[1] : undefined;
+      found.push({
+        site: `${f}:${text.slice(0, n.node.start as i64).split("\n").length}`,
+        codes: codesIn(first),
+        message: textIn(second),
+      });
     });
   }
   return found;
@@ -85,7 +120,8 @@ test("every CompileError the compiler makes names a code the table has", () => {
   assert(sites.length > 1000, `only ${sites.length} sites`);
   let wrong: string[] = [];
   for (const s of sites) {
-    if (s.codes === undefined || s.codes.some((c) => CODES[c] === undefined)) wrong.push(s.site);
+    if (s.codes === undefined || s.codes.some((c) => CODES[c] === undefined))
+      wrong.push(s.site);
   }
   same(wrong.join("\n"), "", "sites naming no code the table has");
 });
@@ -97,49 +133,125 @@ test("every code in the table is given somewhere, and is numbered in its area", 
   }
   const keys = Object.keys(CODES);
   same(keys.filter((c) => !used.has(c)).join(", "), "", "codes never given");
-  same(keys.filter((c) => !/^(E(0\d|1[01])\d\d|W0\d\d\d)$/.test(c)).join(", "), "", "codes numbered outside their area");
+  same(
+    keys.filter((c) => !/^(E(0\d|1[01])\d\d|W0\d\d\d)$/.test(c)).join(", "),
+    "",
+    "codes numbered outside their area",
+  );
   let titled: string[] = [];
   for (const c of keys) {
     const title = CODES[c]!.title;
     if (title === "" || title.endsWith(".")) titled.push(c);
   }
-  same(titled.join(", "), "", "codes with an empty title or one ending in a full stop");
+  same(
+    titled.join(", "),
+    "",
+    "codes with an empty title or one ending in a full stop",
+  );
 });
 
 // Words a message may start with though capitalized: names, and SQL's keywords.
-const CAPITALIZED = ["Buffer", "C", "Dyn", "Fish", "IS", "JOIN", "JS", "NULL", "Options", "Postgres", "Rust", "SIMD", "Symbol"];
+const CAPITALIZED = [
+  "Buffer",
+  "C",
+  "Dyn",
+  "Fish",
+  "IS",
+  "JOIN",
+  "JS",
+  "NULL",
+  "Options",
+  "Postgres",
+  "Rust",
+  "SIMD",
+  "Symbol",
+];
 
 // The catalog's messages that refuse a form without saying why or what to write instead.
 const BARE_REFUSALS = new Set<string>([
   // TypeScript's own wording, kept so a message reads as tsc's does.
-  "lexer.separatorHere", "parser.methodTarget", "expr.abstractInstance", "expr.accessorTypes", "expr.cannotFindName",
-  "expr.operatorOperand", "expr.powerOperands", "expr.unaryOperand", "check.labelNotFound", "check.redeclare",
-  "resolve.cannotFindType", "registry.cannotFindClass", "operators.operands", "classes.accessorConstructor",
-  "classes.methodConstructor", "classes.missingAbstract", "classes.staticAbstract", "classes.superFirst",
-  "control.constructorEarlyReturn", "generics.predicateType", "check.lifetimeNotFound",
+  "lexer.separatorHere",
+  "parser.methodTarget",
+  "expr.abstractInstance",
+  "expr.accessorTypes",
+  "expr.cannotFindName",
+  "expr.operatorOperand",
+  "expr.powerOperands",
+  "expr.unaryOperand",
+  "check.labelNotFound",
+  "check.redeclare",
+  "resolve.cannotFindType",
+  "registry.cannotFindClass",
+  "operators.operands",
+  "classes.accessorConstructor",
+  "classes.methodConstructor",
+  "classes.missingAbstract",
+  "classes.staticAbstract",
+  "classes.superFirst",
+  "control.constructorEarlyReturn",
+  "generics.predicateType",
+  "check.lifetimeNotFound",
   // A rule whose only fix is not to write the form, which the message names.
-  "expr.asCantConvert", "expr.cantMatch", "expr.constant", "expr.typedArrayMemberSet", "resolve.fixedArrayNegative",
-  "resolve.unionVoid", "generics.conflictingArgument", "generics.setterInterface", "operators.unitBitwise",
-  "operators.vector", "unions.conditionalSides", "modules.rustExtends", "manifest.gitDash", "addon.generatorJs",
+  "expr.asCantConvert",
+  "expr.cantMatch",
+  "expr.constant",
+  "expr.typedArrayMemberSet",
+  "resolve.fixedArrayNegative",
+  "resolve.unionVoid",
+  "generics.conflictingArgument",
+  "generics.setterInterface",
+  "operators.unitBitwise",
+  "operators.vector",
+  "unions.conditionalSides",
+  "modules.rustExtends",
+  "manifest.gitDash",
+  "addon.generatorJs",
   "addon.generatorPython",
   // A file that can't be found or read, which the message names.
-  "expr.cssSheetUnread", "expr.sqlSchemaUnread", "comptime.unreadable", "i18n.unread", "modules.cantFind",
-  "dependencies.noDirectory", "tomlread.cantRead", "reads.cantRead",
+  "expr.cssSheetUnread",
+  "expr.sqlSchemaUnread",
+  "comptime.unreadable",
+  "i18n.unread",
+  "modules.cantFind",
+  "dependencies.noDirectory",
+  "tomlread.cantRead",
+  "reads.cantRead",
   // Parts of a larger message, and a 'must' that describes rather than refuses.
-  "sql.cantBeGiven", "sql.cantCompare", "matchers.takesCloseTo",
+  "sql.cantBeGiven",
+  "sql.cantCompare",
+  "matchers.takesCloseTo",
 ]);
 
 function dashed(text: string): boolean {
-  return text.includes("\u2014") || text.includes("\u2013") || text.includes("\u2026");
+  return (
+    text.includes("\u2014") ||
+    text.includes("\u2013") ||
+    text.includes("\u2026")
+  );
 }
 
 // What is out of style in a message: a capital first letter, an em or en dash or an ellipsis
 // character, or a refusal saying neither why nor what to do, which `refusals` lets pass.
 function unstyled(text: string, refusals: boolean): string | undefined {
-  if (/^[A-Z]/.test(text) && !CAPITALIZED.some((w) => text === w || text.startsWith(`${w} `))) return "starts with a capital";
+  if (
+    /^[A-Z]/.test(text) &&
+    !CAPITALIZED.some((w) => text === w || text.startsWith(`${w} `))
+  )
+    return "starts with a capital";
   if (dashed(text)) return "has an em dash, en dash or ellipsis character";
-  if (refusals || !/\b(not allowed|isn't allowed|aren't allowed|can't|cannot|must)\b/.test(text)) return undefined;
-  if (/;|: |, so |, as in |instead| or |\buse\b|\badd\b|because|since|, which|, as |\bwhile\b|\buntil\b|\byet\b|, whose/.test(text)) return undefined;
+  if (
+    refusals ||
+    !/\b(not allowed|isn't allowed|aren't allowed|can't|cannot|must)\b/.test(
+      text,
+    )
+  )
+    return undefined;
+  if (
+    /;|: |, so |, as in |instead| or |\buse\b|\badd\b|because|since|, which|, as |\bwhile\b|\buntil\b|\byet\b|, whose/.test(
+      text,
+    )
+  )
+    return undefined;
   return "refuses without saying why or what to do";
 }
 
@@ -148,10 +260,17 @@ test("every message is lowercase, has no em dash or ellipsis, and says why or wh
   for (const key of Object.keys(ENGLISH)) {
     const fault = unstyled(ENGLISH[key]!, BARE_REFUSALS.has(key));
     if (fault !== undefined) wrong.push(`${key}: ${fault}`);
-    else if (BARE_REFUSALS.has(key) && unstyled(ENGLISH[key]!, false) === undefined) wrong.push(`${key}: listed as a bare refusal, and isn't one`);
+    else if (
+      BARE_REFUSALS.has(key) &&
+      unstyled(ENGLISH[key]!, false) === undefined
+    )
+      wrong.push(`${key}: listed as a bare refusal, and isn't one`);
   }
   for (const key of BARE_REFUSALS) {
-    if (ENGLISH[key] === undefined) wrong.push(`${key}: listed as a bare refusal, and the catalog has no such message`);
+    if (ENGLISH[key] === undefined)
+      wrong.push(
+        `${key}: listed as a bare refusal, and the catalog has no such message`,
+      );
   }
   let inline = 0;
   for (const s of codesGiven()) {
@@ -165,7 +284,15 @@ test("every message is lowercase, has no em dash or ellipsis, and says why or wh
     const found = CODES[code]!;
     const fault = unstyled(found.title, true);
     if (fault !== undefined) wrong.push(`${code}'s title: ${fault}`);
-    if (found.long !== undefined && (dashed(found.long.text) || dashed(found.long.example) || dashed(found.long.fixed))) wrong.push(`${code}'s explanation: has an em dash, en dash or ellipsis character`);
+    if (
+      found.long !== undefined &&
+      (dashed(found.long.text) ||
+        dashed(found.long.example) ||
+        dashed(found.long.fixed))
+    )
+      wrong.push(
+        `${code}'s explanation: has an em dash, en dash or ellipsis character`,
+      );
   }
   same(wrong.join("\n"), "", "messages out of style");
 });
@@ -177,7 +304,12 @@ function codesOf(dir: string, name: string, src: string): Found {
   const file = join(dir, `${name}.fsh`);
   try {
     writeFileSync(file, src);
-    return { error: undefined, warnings: analyze(newSession(), src, file).checked.warnings.map((w) => w.code) };
+    return {
+      error: undefined,
+      warnings: analyze(newSession(), src, file).checked.warnings.map(
+        (w) => w.code,
+      ),
+    };
   } catch (e) {
     if (e instanceof CompileError) return { error: e.code, warnings: [] };
     assert(false, `${name}: ${e.message}`);
@@ -185,36 +317,64 @@ function codesOf(dir: string, name: string, src: string): Found {
   }
 }
 
-test("each explanation's example fails with its code, and its fixed program compiles without it", () => {
-  let dir = "";
-  try {
-    dir = mkdtempSync(join(tmpdir(), "fish-codes-"));
-  } catch (e) {
-    assert(false, e.message);
-  }
-  let explained = 0;
-  let wrong: string[] = [];
-  for (const code of Object.keys(CODES)) {
-    const long = CODES[code]!.long;
-    if (long === undefined) continue;
-    explained++;
-    const example = codesOf(dir, `${code}-example`, long.example);
-    const fixed = codesOf(dir, `${code}-fixed`, long.fixed);
-    const failed = code.startsWith("W") ? (example.warnings.includes(code) ? code : undefined) : example.error;
-    const still = fixed.error ?? (fixed.warnings.includes(code) ? code : undefined);
-    if (failed !== code || still !== undefined) wrong.push(`${code}: the example gives ${failed ?? "nothing"}, the fixed program ${still ?? "nothing"}`);
-  }
-  try {
-    rmSync(dir, { recursive: true, force: true });
-  } catch (_e) {}
-  assert(explained >= 20, `only ${explained} codes are explained`);
-  same(wrong.join("\n"), "", "explanations");
-}, { timeout: 300_000 });
+test(
+  "each explanation's example fails with its code, and its fixed program compiles without it",
+  () => {
+    let dir = "";
+    try {
+      dir = mkdtempSync(join(tmpdir(), "fish-codes-"));
+    } catch (e) {
+      assert(false, e.message);
+    }
+    let explained = 0;
+    let wrong: string[] = [];
+    for (const code of Object.keys(CODES)) {
+      const long = CODES[code]!.long;
+      if (long === undefined) continue;
+      explained++;
+      const example = codesOf(dir, `${code}-example`, long.example);
+      const fixed = codesOf(dir, `${code}-fixed`, long.fixed);
+      const failed = code.startsWith("W")
+        ? example.warnings.includes(code)
+          ? code
+          : undefined
+        : example.error;
+      const still =
+        fixed.error ?? (fixed.warnings.includes(code) ? code : undefined);
+      if (failed !== code || still !== undefined)
+        wrong.push(
+          `${code}: the example gives ${failed ?? "nothing"}, the fixed program ${still ?? "nothing"}`,
+        );
+    }
+    try {
+      rmSync(dir, { recursive: true, force: true });
+    } catch (_e) {}
+    assert(explained >= 20, `only ${explained} codes are explained`);
+    same(wrong.join("\n"), "", "explanations");
+  },
+  { timeout: 300_000 },
+);
 
 test("explain gives a code's explanation, its title alone when it has none, and nothing for an unknown code", () => {
-  same((explain("e0201") ?? "").split("\n")[0]!, "E0201: use of a moved value", "a lowercase code");
-  assert((explain("E0201") ?? "").includes("\nFor example, this fails:\n\n    function main() {\n"), "an error's example");
-  assert((explain("W0001") ?? "").includes("For example, this warns:"), "a warning's example");
-  same(explain("E0110") ?? "undefined", "E0110: a number that doesn't fit its type\n\nThis code has no longer explanation yet; its message says what went wrong and what to change.", "a code with no explanation");
+  same(
+    (explain("e0201") ?? "").split("\n")[0]!,
+    "E0201: use of a moved value",
+    "a lowercase code",
+  );
+  assert(
+    (explain("E0201") ?? "").includes(
+      "\nFor example, this fails:\n\n    function main() {\n",
+    ),
+    "an error's example",
+  );
+  assert(
+    (explain("W0001") ?? "").includes("For example, this warns:"),
+    "a warning's example",
+  );
+  same(
+    explain("E0110") ?? "undefined",
+    "E0110: a number that doesn't fit its type\n\nThis code has no longer explanation yet; its message says what went wrong and what to change.",
+    "a code with no explanation",
+  );
   assert(explain("E9999") === undefined, "an unknown code");
 });

@@ -3,7 +3,15 @@
 import { spawnSync } from "std:child_process";
 import { mkdirSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { built, freePort, reference, removed, same, scratch, text } from "./support.fsh";
+import {
+  built,
+  freePort,
+  reference,
+  removed,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -31,33 +39,71 @@ function bunPath(): string {
 // shell commands `setup`, with `stdin` fed in and `env` set; gives Fish's stdout once both runs'
 // stderr and stdout match.
 // `clause` is main's throws clause, left off for a body that can't throw, which W0007 would warn of.
-function compare(tmp: string, name: string, body: string, stdin: string, setup: string, env: string[], clause: string = " throws IoError"): string {
-  const dirs = [made(join(tmp, `${name}-fish`)), made(join(tmp, `${name}-bun`))];
+function compare(
+  tmp: string,
+  name: string,
+  body: string,
+  stdin: string,
+  setup: string,
+  env: string[],
+  clause: string = " throws IoError",
+): string {
+  const dirs = [
+    made(join(tmp, `${name}-fish`)),
+    made(join(tmp, `${name}-bun`)),
+  ];
   if (setup !== "") {
     for (const dir of dirs) {
       const done = spawnSync("sh", ["-c", setup], { cwd: dir });
       same(text(done.stderr), "", `setting up ${dir}`);
     }
   }
-  const out = built(tmp, name, `async function main(): Promise<void>${clause} {${body}\n}\n`);
-  const fish = spawnSync("env", [...env, "FISH_LEAKS=1", out], { cwd: dirs[0], input: stdin });
+  const out = built(
+    tmp,
+    name,
+    `async function main(): Promise<void>${clause} {${body}\n}\n`,
+  );
+  const fish = spawnSync("env", [...env, "FISH_LEAKS=1", out], {
+    cwd: dirs[0],
+    input: stdin,
+  });
   const script = join(tmp, `${name}.ts`);
   write(script, `await (async () => {${body}\n})();\n`);
   // Bun's directory is a new one each run, so its answer is recorded with a name in its place.
   // The answer is recorded for the program, its input and its setup, whatever this machine's PATH is.
   const asked = `${body}\n${stdin}\n${setup}\n${env.map((e) => e.replace(process.env.PATH ?? "", "<path>")).join(" ")}`;
   const bun = reference(`bun-${name}`, asked, () => {
-    const got = spawnSync("env", [...env, bunPath(), script], { cwd: dirs[1], input: stdin });
-    return { status: got.status ?? -1, stdout: text(got.stdout).replaceAll(dirs[1], "<dir>"), stderr: text(got.stderr).replaceAll(dirs[1], "<dir>") };
+    const got = spawnSync("env", [...env, bunPath(), script], {
+      cwd: dirs[1],
+      input: stdin,
+    });
+    return {
+      status: got.status ?? -1,
+      stdout: text(got.stdout).replaceAll(dirs[1], "<dir>"),
+      stderr: text(got.stderr).replaceAll(dirs[1], "<dir>"),
+    };
   });
-  same(text(fish.stderr).replaceAll(dirs[0], "<dir>"), bun.stderr, `${name}'s stderr`);
-  same(text(fish.stdout).replaceAll(dirs[0], "<dir>"), bun.stdout, `${name}'s output`);
+  same(
+    text(fish.stderr).replaceAll(dirs[0], "<dir>"),
+    bun.stderr,
+    `${name}'s stderr`,
+  );
+  same(
+    text(fish.stdout).replaceAll(dirs[0], "<dir>"),
+    bun.stdout,
+    `${name}'s output`,
+  );
   return text(fish.stdout).replaceAll(dirs[0], "<dir>");
 }
 
-test("spawnSync gives Bun's exit code, signal, output and errors", () => {
-  const tmp = scratch("fish-bun-");
-  const out = compare(tmp, "spawn", `
+test(
+  "spawnSync gives Bun's exit code, signal, output and errors",
+  () => {
+    const tmp = scratch("fish-bun-");
+    const out = compare(
+      tmp,
+      "spawn",
+      `
   const d = new TextDecoder();
   const r = Bun.spawnSync(["sh", "-c", "echo out; echo err >&2; exit 3"]);
   console.log(r.exitCode, r.signalCode ?? "none", r.success, d.decode(r.stdout), d.decode(r.stderr), r.pid > 0);
@@ -97,14 +143,25 @@ test("spawnSync gives Bun's exit code, signal, output and errors", () => {
     Bun.spawnSync(["echo"], { cwd: "/nope" });
   } catch (e) {
     console.log(e.message, e.code, e.syscall, e.path);
-  }`, "", "", []);
-  assert(out.includes("inherited\n"), `no inherited output in:\n${out}`);
-  removed(tmp);
-}, { timeout: 30_000 });
+  }`,
+      "",
+      "",
+      [],
+    );
+    assert(out.includes("inherited\n"), `no inherited output in:\n${out}`);
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("spawn gives a running child Bun's exit code, signal and output", () => {
-  const tmp = scratch("fish-bun-");
-  compare(tmp, "spawn-async", `
+test(
+  "spawn gives a running child Bun's exit code, signal and output",
+  () => {
+    const tmp = scratch("fish-bun-");
+    compare(
+      tmp,
+      "spawn-async",
+      `
   const c = Bun.spawn(["sleep", "5"]);
   c.kill();
   const killed = await c.exited;
@@ -139,22 +196,45 @@ test("spawn gives a running child Bun's exit code, signal and output", () => {
     Bun.spawn(["/no/such"]);
   } catch (e) {
     console.log(e.message);
-  }`, "", "", []);
-  removed(tmp);
-}, { timeout: 30_000 });
+  }`,
+      "",
+      "",
+      [],
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("which finds executables on PATH, or by a path with a slash", () => {
-  const tmp = scratch("fish-bun-");
-  compare(tmp, "which", `
+test(
+  "which finds executables on PATH, or by a path with a slash",
+  () => {
+    const tmp = scratch("fish-bun-");
+    compare(
+      tmp,
+      "which",
+      `
   console.log((Bun.which("sh") ?? "").endsWith("/sh"), Bun.which("no-such-x"), Bun.which("/bin/sh"), Bun.which(""), Bun.which("/tmp"));
-  console.log(Bun.which("./bin/tool"), Bun.which("bin/tool"), Bun.which("plain"), Bun.which("./plain"));`, "", `mkdir bin && printf '#!/bin/sh\\n' > bin/tool && chmod 755 bin/tool && : > plain`, [], "");
-  removed(tmp);
-}, { timeout: 30_000 });
+  console.log(Bun.which("./bin/tool"), Bun.which("bin/tool"), Bun.which("plain"), Bun.which("./plain"));`,
+      "",
+      `mkdir bin && printf '#!/bin/sh\\n' > bin/tool && chmod 755 bin/tool && : > plain`,
+      [],
+      "",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("a command is looked for on env's PATH when given, relative entries from the working directory", () => {
-  const tmp = scratch("fish-bun-");
-  const path = process.env.PATH ?? "";
-  const out = compare(tmp, "path", `
+test(
+  "a command is looked for on env's PATH when given, relative entries from the working directory",
+  () => {
+    const tmp = scratch("fish-bun-");
+    const path = process.env.PATH ?? "";
+    const out = compare(
+      tmp,
+      "path",
+      `
   const d = new TextDecoder();
   const r = Bun.spawnSync(["tool", "x"], { env: { PATH: "bin" } });
   console.log(d.decode(r.stdout));
@@ -168,14 +248,29 @@ test("a command is looked for on env's PATH when given, relative entries from th
   };
   bad(["sh", "-c", "a\\0b"], {});
   bad(["s\\0h"], {});
-  bad(["sh"], { A: "x\\0y" });`, "", `mkdir bin && printf '#!/bin/sh\\necho "ran $1"\\n' > bin/tool && chmod 755 bin/tool`, [`PATH=bin::${path}`]);
-  same(out, "ran x\n\n<dir>/bin/tool\nThe argument 'args[2]' must be a string without null bytes ERR_INVALID_ARG_VALUE\nThe argument 'args[0]' must be a string without null bytes ERR_INVALID_ARG_VALUE\nThe property 'options.env['A']' must be a string without null bytes ERR_INVALID_ARG_VALUE\n", "the output");
-  removed(tmp);
-}, { timeout: 30_000 });
+  bad(["sh"], { A: "x\\0y" });`,
+      "",
+      `mkdir bin && printf '#!/bin/sh\\necho "ran $1"\\n' > bin/tool && chmod 755 bin/tool`,
+      [`PATH=bin::${path}`],
+    );
+    same(
+      out,
+      "ran x\n\n<dir>/bin/tool\nThe argument 'args[2]' must be a string without null bytes ERR_INVALID_ARG_VALUE\nThe argument 'args[0]' must be a string without null bytes ERR_INVALID_ARG_VALUE\nThe property 'options.env['A']' must be a string without null bytes ERR_INVALID_ARG_VALUE\n",
+      "the output",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
-test("file, write, stdin, env, argv and the sleeps", () => {
-  const tmp = scratch("fish-bun-");
-  compare(tmp, "files", `
+test(
+  "file, write, stdin, env, argv and the sleeps",
+  () => {
+    const tmp = scratch("fish-bun-");
+    compare(
+      tmp,
+      "files",
+      `
   const n = await Bun.write("sub/dir/x.txt", "héllo");
   const text = await Bun.file("sub/dir/x.txt").text();
   const bytes = await Bun.file("sub/dir/x.txt").bytes();
@@ -197,25 +292,36 @@ test("file, write, stdin, env, argv and the sleeps", () => {
   const start = Date.now();
   Bun.sleepSync(20);
   await Bun.sleep(20);
-  console.log(Date.now() - start >= 40);`, "from stdin\n", "", []);
-  removed(tmp);
-}, { timeout: 30_000 });
+  console.log(Date.now() - start >= 40);`,
+      "from stdin\n",
+      "",
+      [],
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);
 
 // Bun.serve gives a Server at once and Fish's is awaited, so Fish's program is its own: it serves
 // the handler and prints what a request through fetch got back, which is what Bun's prints.
-test("serve answers through fetch as Bun's does", () => {
-  const tmp = scratch("fish-bun-");
-  const port = freePort();
-  const handler = `async (req) => {
+test(
+  "serve answers through fetch as Bun's does",
+  () => {
+    const tmp = scratch("fish-bun-");
+    const port = freePort();
+    const handler = `async (req) => {
     const sent = await req.text();
     let headers = new Headers();
     headers.set("x-from", "fetch");
     return new Response("hi " + req.method + " " + req.url + " " + sent, { status: 201, headers });
   }`;
-  const asked = `const res = await fetch("http://127.0.0.1:${port}/a/b?c=d", { method: "POST", body: "sent" });
+    const asked = `const res = await fetch("http://127.0.0.1:${port}/a/b?c=d", { method: "POST", body: "sent" });
   const body = await res.text();
   console.log(res.status, body, res.headers.get("x-from"));`;
-  const out = built(tmp, "serve", `async function main(): Promise<void> throws IoError | AbortError {
+    const out = built(
+      tmp,
+      "serve",
+      `async function main(): Promise<void> throws IoError | AbortError {
   const stop = new AbortController();
   const server = spawn(Bun.serve({ port: ${port}, hostname: "127.0.0.1", signal: stop.signal.clone(), fetch: ${handler} }));
   await sleep(200);
@@ -223,9 +329,16 @@ test("serve answers through fetch as Bun's does", () => {
   stop.abort();
   await server;
 }
-`);
-  const fish = spawnSync("env", ["FISH_LEAKS=1", out]);
-  same(text(fish.stderr), "", "Fish's stderr");
-  same(text(fish.stdout), `201 hi POST http://127.0.0.1:${port}/a/b?c=d sent fetch\n`, "Fish's output");
-  removed(tmp);
-}, { timeout: 30_000 });
+`,
+    );
+    const fish = spawnSync("env", ["FISH_LEAKS=1", out]);
+    same(text(fish.stderr), "", "Fish's stderr");
+    same(
+      text(fish.stdout),
+      `201 hi POST http://127.0.0.1:${port}/a/b?c=d sent fetch\n`,
+      "Fish's output",
+    );
+    removed(tmp);
+  },
+  { timeout: 30_000 },
+);

@@ -4,11 +4,29 @@
 // target is tested in process; the runtime's compile flags are read from what the native fishc
 // hands clang; and every build is the native fishc's. The fetch test's server is a Node child
 // process.
-import { spawnSync, spawn as spawnChild, type ChildProcess } from "std:child_process";
+import {
+  spawnSync,
+  spawn as spawnChild,
+  type ChildProcess,
+} from "std:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "std:fs";
 import { join } from "std:path";
-import { hostTarget, instrumented, resolveTarget, sanitizedTarget, staticTarget, type Target } from "../../src/target.fsh";
-import { fishc, removed, runtimeArgs, same, scratch, text } from "./support.fsh";
+import {
+  hostTarget,
+  instrumented,
+  resolveTarget,
+  sanitizedTarget,
+  staticTarget,
+  type Target,
+} from "../../src/target.fsh";
+import {
+  fishc,
+  removed,
+  runtimeArgs,
+  same,
+  scratch,
+  text,
+} from "./support.fsh";
 
 function write(path: string, contents: string): void {
   try {
@@ -36,9 +54,15 @@ function thrown(run: () => Target throws Error | IoError): string {
   }
 }
 
-function throwsWith(run: () => Target throws Error | IoError, message: string): void {
+function throwsWith(
+  run: () => Target throws Error | IoError,
+  message: string,
+): void {
   const got = thrown(run);
-  assert(got.includes(message), `expected a throw containing ${message}, got: ${got === "" ? "no throw" : got}`);
+  assert(
+    got.includes(message),
+    `expected a throw containing ${message}, got: ${got === "" ? "no throw" : got}`,
+  );
 }
 
 function target(run: () => Target throws Error | IoError): Target {
@@ -59,7 +83,10 @@ function unsupported(kind: string): string {
 // has both sanitizers' runtimes, so one going missing is a broken lookup, not a reason to skip.
 function need(kind: string): void {
   const why = unsupported(kind);
-  assert(why === "", `clang can't build for the host with the ${kind} sanitizer: ${why}`);
+  assert(
+    why === "",
+    `clang can't build for the host with the ${kind} sanitizer: ${why}`,
+  );
 }
 
 type Ran = { code: i64; out: string; err: string };
@@ -70,9 +97,16 @@ function run(root: string, name: string, src: string, args: string[]): Ran {
   made(dir);
   write(join(dir, "main.fsh"), src);
   const built = fishc(dir, ["build", "main.fsh", "-o", "main", ...args]);
-  assert(built.code === 0, `building ${name} exited with ${built.code}:\n${built.err}`);
+  assert(
+    built.code === 0,
+    `building ${name} exited with ${built.code}:\n${built.err}`,
+  );
   const done = spawnSync(join(dir, "main"), [], { cwd: dir });
-  return { code: done.status ?? -1, out: text(done.stdout), err: text(done.stderr) };
+  return {
+    code: done.status ?? -1,
+    out: text(done.stdout),
+    err: text(done.stderr),
+  };
 }
 
 function has(_tool: string): string | null {
@@ -80,7 +114,9 @@ function has(_tool: string): string | null {
 }
 
 // A runtime directory lookup giving `dir` for every triple.
-function inside(dir: string): (triple: string) => string throws IoError | Error {
+function inside(
+  dir: string,
+): (triple: string) => string throws IoError | Error {
   return move (_t: string) => dir.clone();
 }
 
@@ -88,89 +124,288 @@ function anywhere(_triple: string): string {
   return "/runtime";
 }
 
-test("a sanitizer instruments every compile and keeps frame pointers", () => {
-  const root = scratch("fish-sanitize-");
-  // A runtime directory holding no sanitizer library refuses the target.
-  throwsWith(() => sanitizedTarget(hostTarget(), ["address"], "aarch64-apple-darwin", inside(root)), "fishc build: clang has no address sanitizer runtime for aarch64-apple-darwin; build for a target it has one for, such as the host's own");
-  const dir = join(root, "runtime");
-  made(dir);
-  write(join(dir, "libclang_rt.tsan_osx_dynamic.dylib"), "");
-  write(join(dir, "libclang_rt.asan-x86_64.a"), "");
-  const mac = target(() => sanitizedTarget(hostTarget(), ["thread"], "aarch64-apple-darwin", inside(dir)));
-  const wanted: Target = { triple: "", compile: ["-fsanitize=thread", "-fno-omit-frame-pointer"], link: [], ar: "ar", sanitize: "thread" };
-  assert(mac === wanted, `the thread target: ${JSON.stringify(mac)}`);
-  const linux = target(() => resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has));
-  const address = target(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has), ["address"], "aarch64-apple-darwin", inside(dir)));
-  assert(address.compile === [...linux.compile, "-fsanitize=address", "-fno-omit-frame-pointer"], `the address target's compile flags: ${JSON.stringify(address.compile)}`);
-  throwsWith(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has), ["thread"], "aarch64-apple-darwin", inside(dir)), "clang has no thread sanitizer runtime for x86_64-unknown-linux-gnu");
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "a sanitizer instruments every compile and keeps frame pointers",
+  () => {
+    const root = scratch("fish-sanitize-");
+    // A runtime directory holding no sanitizer library refuses the target.
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          hostTarget(),
+          ["address"],
+          "aarch64-apple-darwin",
+          inside(root),
+        ),
+      "fishc build: clang has no address sanitizer runtime for aarch64-apple-darwin; build for a target it has one for, such as the host's own",
+    );
+    const dir = join(root, "runtime");
+    made(dir);
+    write(join(dir, "libclang_rt.tsan_osx_dynamic.dylib"), "");
+    write(join(dir, "libclang_rt.asan-x86_64.a"), "");
+    const mac = target(() =>
+      sanitizedTarget(
+        hostTarget(),
+        ["thread"],
+        "aarch64-apple-darwin",
+        inside(dir),
+      ),
+    );
+    const wanted: Target = {
+      triple: "",
+      compile: ["-fsanitize=thread", "-fno-omit-frame-pointer"],
+      link: [],
+      ar: "ar",
+      sanitize: "thread",
+    };
+    assert(mac === wanted, `the thread target: ${JSON.stringify(mac)}`);
+    const linux = target(() =>
+      resolveTarget(
+        "x86_64-unknown-linux-gnu",
+        "/s",
+        "aarch64-apple-darwin",
+        has,
+      ),
+    );
+    const address = target(() =>
+      sanitizedTarget(
+        resolveTarget(
+          "x86_64-unknown-linux-gnu",
+          "/s",
+          "aarch64-apple-darwin",
+          has,
+        ),
+        ["address"],
+        "aarch64-apple-darwin",
+        inside(dir),
+      ),
+    );
+    assert(
+      address.compile ===
+        [...linux.compile, "-fsanitize=address", "-fno-omit-frame-pointer"],
+      `the address target's compile flags: ${JSON.stringify(address.compile)}`,
+    );
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          resolveTarget(
+            "x86_64-unknown-linux-gnu",
+            "/s",
+            "aarch64-apple-darwin",
+            has,
+          ),
+          ["thread"],
+          "aarch64-apple-darwin",
+          inside(dir),
+        ),
+      "clang has no thread sanitizer runtime for x86_64-unknown-linux-gnu",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("one known sanitizer at a time, for a target clang has its runtime for", () => {
-  throwsWith(() => sanitizedTarget(hostTarget(), ["leak"], "aarch64-apple-darwin", anywhere), "fishc build: unknown sanitizer 'leak'; use one of address, thread, undefined, memory, ownership");
-  throwsWith(() => sanitizedTarget(hostTarget(), ["address", "thread"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
-  throwsWith(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-musl", "/s", "aarch64-apple-darwin", has), ["address"], "aarch64-apple-darwin", anywhere), "clang has no address sanitizer runtime for x86_64-unknown-linux-musl");
-  throwsWith(() => sanitizedTarget(staticTarget(resolveTarget("x86_64-unknown-linux-musl", "/s", "aarch64-apple-darwin", has), "aarch64-apple-darwin"), ["thread"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize=thread links clang's sanitizer runtime, which a --static build can't; leave out one of them");
-}, { timeout: 120_000 });
+test(
+  "one known sanitizer at a time, for a target clang has its runtime for",
+  () => {
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          hostTarget(),
+          ["leak"],
+          "aarch64-apple-darwin",
+          anywhere,
+        ),
+      "fishc build: unknown sanitizer 'leak'; use one of address, thread, undefined, memory, ownership",
+    );
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          hostTarget(),
+          ["address", "thread"],
+          "aarch64-apple-darwin",
+          anywhere,
+        ),
+      "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build",
+    );
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          resolveTarget(
+            "x86_64-unknown-linux-musl",
+            "/s",
+            "aarch64-apple-darwin",
+            has,
+          ),
+          ["address"],
+          "aarch64-apple-darwin",
+          anywhere,
+        ),
+      "clang has no address sanitizer runtime for x86_64-unknown-linux-musl",
+    );
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          staticTarget(
+            resolveTarget(
+              "x86_64-unknown-linux-musl",
+              "/s",
+              "aarch64-apple-darwin",
+              has,
+            ),
+            "aarch64-apple-darwin",
+          ),
+          ["thread"],
+          "aarch64-apple-darwin",
+          anywhere,
+        ),
+      "fishc build: --sanitize=thread links clang's sanitizer runtime, which a --static build can't; leave out one of them",
+    );
+  },
+  { timeout: 120_000 },
+);
 
 function sanitizing(kind: string): Target {
   return { triple: "", compile: [], link: [], ar: "ar", sanitize: kind };
 }
 
-test("each definition in the IR is marked for the sanitizer, and an unsanitized build's left alone", () => {
-  const ir = 'define internal void @"fsh.constants"() {\ndefine internal { i64, ptr } @"fsh.f"(ptr %p) uwtable personality ptr @__gcc_personality_v0 {\ndeclare void @free(ptr)\n  ; define x {';
-  same(instrumented(ir, sanitizing("thread")), 'define internal void @"fsh.constants"() sanitize_thread noinline {\ndefine internal { i64, ptr } @"fsh.f"(ptr %p) sanitize_thread noinline uwtable personality ptr @__gcc_personality_v0 {\ndeclare void @free(ptr)\n  ; define x {', "the thread-sanitized IR");
-  assert(instrumented(ir, sanitizing("address")).includes("sanitize_address noinline uwtable personality"), "the address-sanitized IR");
-  same(instrumented(ir, hostTarget()), ir, "the unsanitized IR");
-  // A symbol can hold a space, and so the word itself.
-  const named = 'define internal i64 @"fsh.C.static uwtable"() uwtable personality ptr @__gcc_personality_v0 {';
-  same(instrumented(named, sanitizing("address")), 'define internal i64 @"fsh.C.static uwtable"() sanitize_address noinline uwtable personality ptr @__gcc_personality_v0 {', "a symbol holding uwtable");
-}, { timeout: 120_000 });
+test(
+  "each definition in the IR is marked for the sanitizer, and an unsanitized build's left alone",
+  () => {
+    const ir =
+      'define internal void @"fsh.constants"() {\ndefine internal { i64, ptr } @"fsh.f"(ptr %p) uwtable personality ptr @__gcc_personality_v0 {\ndeclare void @free(ptr)\n  ; define x {';
+    same(
+      instrumented(ir, sanitizing("thread")),
+      'define internal void @"fsh.constants"() sanitize_thread noinline {\ndefine internal { i64, ptr } @"fsh.f"(ptr %p) sanitize_thread noinline uwtable personality ptr @__gcc_personality_v0 {\ndeclare void @free(ptr)\n  ; define x {',
+      "the thread-sanitized IR",
+    );
+    assert(
+      instrumented(ir, sanitizing("address")).includes(
+        "sanitize_address noinline uwtable personality",
+      ),
+      "the address-sanitized IR",
+    );
+    same(instrumented(ir, hostTarget()), ir, "the unsanitized IR");
+    // A symbol can hold a space, and so the word itself.
+    const named =
+      'define internal i64 @"fsh.C.static uwtable"() uwtable personality ptr @__gcc_personality_v0 {';
+    same(
+      instrumented(named, sanitizing("address")),
+      'define internal i64 @"fsh.C.static uwtable"() sanitize_address noinline uwtable personality ptr @__gcc_personality_v0 {',
+      "a symbol holding uwtable",
+    );
+  },
+  { timeout: 120_000 },
+);
 
 // Read from builds rather than from `runtimeUnits`, so the host needs the address sanitizer's
 // runtime for this one.
-test("an instrumented runtime is cached apart from a plain one, a dev build's at -O1", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const file = join(root, "hello.fsh");
-  write(file, `function main() { console.log("hello"); }\n`);
-  const [plain, plainName] = runtimeArgs(root, file, []);
-  const [address, addressName] = runtimeArgs(root, file, ["--sanitize", "address"]);
-  const words = plain.split(" ");
-  // -O1 stands in for -O0 and for the instruction selector ARM64 Linux picks beside it, which
-  // only -O0 uses.
-  same(address, ["-x", "c", "-", "-fsanitize=address", "-fno-omit-frame-pointer", ...words.slice(3).filter((a) => a !== "-fno-global-isel").map((a) => (a === "-O0" ? "-O1" : a))].join(" "), "the address-sanitized runtime's flags");
-  assert(words.includes("-O0"), `the plain runtime's flags: ${plain}`);
-  same(`${plainName} ${addressName}`, "runtime runtime", "the runtimes' object names");
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "an instrumented runtime is cached apart from a plain one, a dev build's at -O1",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const file = join(root, "hello.fsh");
+    write(file, `function main() { console.log("hello"); }\n`);
+    const [plain, plainName] = runtimeArgs(root, file, []);
+    const [address, addressName] = runtimeArgs(root, file, [
+      "--sanitize",
+      "address",
+    ]);
+    const words = plain.split(" ");
+    // -O1 stands in for -O0 and for the instruction selector ARM64 Linux picks beside it, which
+    // only -O0 uses.
+    same(
+      address,
+      [
+        "-x",
+        "c",
+        "-",
+        "-fsanitize=address",
+        "-fno-omit-frame-pointer",
+        ...words
+          .slice(3)
+          .filter((a) => a !== "-fno-global-isel")
+          .map((a) => (a === "-O0" ? "-O1" : a)),
+      ].join(" "),
+      "the address-sanitized runtime's flags",
+    );
+    assert(words.includes("-O0"), `the plain runtime's flags: ${plain}`);
+    same(
+      `${plainName} ${addressName}`,
+      "runtime runtime",
+      "the runtimes' object names",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("--sanitize refused where it can't apply", () => {
-  const root = scratch("fish-sanitize-");
-  write(join(root, "lib.fsh"), "export function f(): i64 {\n  return 1;\n}\n");
-  const checks: [string[], string][] = [
-    [["build", "lib.fsh", "--sanitize", "address", "--lib", "-o", "libf.a"], "2 fishc build: '--sanitize' can't build a library; build the program that uses it with '--sanitize' instead\n"],
-    [["build", "lib.fsh", "--sanitize", "address", "--emit-llvm"], "2 fishc build: '--emit-llvm' prints the IR before clang instruments it, so '--sanitize' doesn't apply; leave it out\n"],
-    [["run", "lib.fsh", "--sanitize", "address"], "2 fishc run: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n"],
-    [["check", "lib.fsh", "--sanitize", "address"], "2 fishc check: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n"],
-    [["watch", "lib.fsh", "--sanitize", "address"], "2 fishc watch: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n"],
-    [["build", "lib.fsh", "--sanitize", "memory", "--link", "z"], "2 fishc build: '--sanitize memory' takes every value an uninstrumented library writes for uninitialized, so it doesn't go with '--link' libraries; build with '--sanitize address' instead\n"],
-    [["build", "lib.fsh", "--sanitize=address,thread"], "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n"],
-    [["build", "lib.fsh", "--sanitize", "address", "--sanitize", "thread"], "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n"],
-    [["build", "lib.fsh", "--sanitize", "ownership", "--release"], "2 fishc build: '--sanitize ownership' adds a debug build's checks to its runtime, so it doesn't go with '--release'; leave one of them out\n"],
-    [["build", "lib.fsh", "--sanitize", "address,ownership", "--leaks"], "2 fishc build: '--sanitize ownership' counts what is left undropped itself, so '--leaks' doesn't go with it; leave one of them out\n"],
-  ];
-  for (const [args, want] of checks) {
-    const got = fishc(root, args.clone());
-    same(`${got.code} ${got.err}`, want, `fishc ${args.join(" ")}`);
-  }
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "--sanitize refused where it can't apply",
+  () => {
+    const root = scratch("fish-sanitize-");
+    write(
+      join(root, "lib.fsh"),
+      "export function f(): i64 {\n  return 1;\n}\n",
+    );
+    const checks: [string[], string][] = [
+      [
+        ["build", "lib.fsh", "--sanitize", "address", "--lib", "-o", "libf.a"],
+        "2 fishc build: '--sanitize' can't build a library; build the program that uses it with '--sanitize' instead\n",
+      ],
+      [
+        ["build", "lib.fsh", "--sanitize", "address", "--emit-llvm"],
+        "2 fishc build: '--emit-llvm' prints the IR before clang instruments it, so '--sanitize' doesn't apply; leave it out\n",
+      ],
+      [
+        ["run", "lib.fsh", "--sanitize", "address"],
+        "2 fishc run: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n",
+      ],
+      [
+        ["check", "lib.fsh", "--sanitize", "address"],
+        "2 fishc check: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n",
+      ],
+      [
+        ["watch", "lib.fsh", "--sanitize", "address"],
+        "2 fishc watch: '--sanitize' instruments a build; build with 'fishc build --sanitize address|thread|undefined|memory|ownership', then run the binary it writes\n",
+      ],
+      [
+        ["build", "lib.fsh", "--sanitize", "memory", "--link", "z"],
+        "2 fishc build: '--sanitize memory' takes every value an uninstrumented library writes for uninitialized, so it doesn't go with '--link' libraries; build with '--sanitize address' instead\n",
+      ],
+      [
+        ["build", "lib.fsh", "--sanitize=address,thread"],
+        "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n",
+      ],
+      [
+        ["build", "lib.fsh", "--sanitize", "address", "--sanitize", "thread"],
+        "1 fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build\n",
+      ],
+      [
+        ["build", "lib.fsh", "--sanitize", "ownership", "--release"],
+        "2 fishc build: '--sanitize ownership' adds a debug build's checks to its runtime, so it doesn't go with '--release'; leave one of them out\n",
+      ],
+      [
+        ["build", "lib.fsh", "--sanitize", "address,ownership", "--leaks"],
+        "2 fishc build: '--sanitize ownership' counts what is left undropped itself, so '--leaks' doesn't go with it; leave one of them out\n",
+      ],
+    ];
+    for (const [args, want] of checks) {
+      const got = fishc(root, args.clone());
+      same(`${got.code} ${got.err}`, want, `fishc ${args.join(" ")}`);
+    }
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("the address sanitizer reports a use after free at its .fsh lines", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const src = `declare function malloc(size: usize): MutPtr<i64>;
+test(
+  "the address sanitizer reports a use after free at its .fsh lines",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const src = `declare function malloc(size: usize): MutPtr<i64>;
 declare function free(p: MutPtr<i64>): void;
 
 function main() {
@@ -182,13 +417,28 @@ function main() {
   console.log(unsafe { p.read() });
 }
 `;
-  const got = run(root, "use-after-free", src, ["--sanitize", "address"]);
-  assert(got.code !== 0, "the program exited with 0");
-  assert(got.err.includes("ERROR: AddressSanitizer: heap-use-after-free"), `stderr:\n${got.err}`);
-  assert(/READ of size 8 [^\n]*\n\s+#0 [^\n]* in fsh\.main [^\n]*main\.fsh:10/.test(got.err), `no read at main.fsh:10 in:\n${got.err}`);
-  assert(/freed by thread T0 here:\n[^\n]*\n\s+#1 [^\n]* in fsh\.main [^\n]*main\.fsh:8/.test(got.err), `no free at main.fsh:8 in:\n${got.err}`);
-  removed(root);
-}, { timeout: 120_000 });
+    const got = run(root, "use-after-free", src, ["--sanitize", "address"]);
+    assert(got.code !== 0, "the program exited with 0");
+    assert(
+      got.err.includes("ERROR: AddressSanitizer: heap-use-after-free"),
+      `stderr:\n${got.err}`,
+    );
+    assert(
+      /READ of size 8 [^\n]*\n\s+#0 [^\n]* in fsh\.main [^\n]*main\.fsh:10/.test(
+        got.err,
+      ),
+      `no read at main.fsh:10 in:\n${got.err}`,
+    );
+    assert(
+      /freed by thread T0 here:\n[^\n]*\n\s+#1 [^\n]* in fsh\.main [^\n]*main\.fsh:8/.test(
+        got.err,
+      ),
+      `no free at main.fsh:8 in:\n${got.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // Fails the test unless the program ran clean, giving `out`.
 function clean(got: Ref<Ran>, out: string): void {
@@ -196,20 +446,63 @@ function clean(got: Ref<Ran>, out: string): void {
   same(`${got.code} ${got.out}`, `0 ${out}`, "the exit code and stdout");
 }
 
-test("ownership goes beside one of clang's sanitizers, or alone", () => {
-  const root = scratch("fish-sanitize-");
-  const dir = join(root, "runtime");
-  made(dir);
-  write(join(dir, "libclang_rt.tsan_osx_dynamic.dylib"), "");
-  const alone = target(() => sanitizedTarget(hostTarget(), ["ownership"], "aarch64-apple-darwin", anywhere));
-  const plain: Target = { triple: "", compile: [], link: [], ar: "ar", ownership: true };
-  assert(alone === plain, `the ownership target: ${JSON.stringify(alone)}`);
-  const both = target(() => sanitizedTarget(hostTarget(), ["thread", "ownership"], "aarch64-apple-darwin", inside(dir)));
-  const wanted: Target = { triple: "", compile: ["-fsanitize=thread", "-fno-omit-frame-pointer"], link: [], ar: "ar", sanitize: "thread", ownership: true };
-  assert(both === wanted, `the thread and ownership target: ${JSON.stringify(both)}`);
-  throwsWith(() => sanitizedTarget(hostTarget(), ["address", "thread", "ownership"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build");
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "ownership goes beside one of clang's sanitizers, or alone",
+  () => {
+    const root = scratch("fish-sanitize-");
+    const dir = join(root, "runtime");
+    made(dir);
+    write(join(dir, "libclang_rt.tsan_osx_dynamic.dylib"), "");
+    const alone = target(() =>
+      sanitizedTarget(
+        hostTarget(),
+        ["ownership"],
+        "aarch64-apple-darwin",
+        anywhere,
+      ),
+    );
+    const plain: Target = {
+      triple: "",
+      compile: [],
+      link: [],
+      ar: "ar",
+      ownership: true,
+    };
+    assert(alone === plain, `the ownership target: ${JSON.stringify(alone)}`);
+    const both = target(() =>
+      sanitizedTarget(
+        hostTarget(),
+        ["thread", "ownership"],
+        "aarch64-apple-darwin",
+        inside(dir),
+      ),
+    );
+    const wanted: Target = {
+      triple: "",
+      compile: ["-fsanitize=thread", "-fno-omit-frame-pointer"],
+      link: [],
+      ar: "ar",
+      sanitize: "thread",
+      ownership: true,
+    };
+    assert(
+      both === wanted,
+      `the thread and ownership target: ${JSON.stringify(both)}`,
+    );
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          hostTarget(),
+          ["address", "thread", "ownership"],
+          "aarch64-apple-darwin",
+          anywhere,
+        ),
+      "fishc build: --sanitize takes one sanitizer at a time; address and thread can't instrument the same build",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // Strings, arrays, an Rc and a closure, each made, shared, moved and dropped.
 const OWNING = `class Node {
@@ -230,10 +523,15 @@ function main() {
 }
 `;
 
-test("--sanitize ownership runs a safe program clean, and stops at a block dropped twice as fishc's bug", () => {
-  const root = scratch("fish-sanitize-");
-  clean(run(root, "owning", OWNING, ["--sanitize", "ownership"]), "79 100 word 10\n");
-  const twice = `declare function fsh_rt_alloc(size: i64): MutPtr<u8>;
+test(
+  "--sanitize ownership runs a safe program clean, and stops at a block dropped twice as fishc's bug",
+  () => {
+    const root = scratch("fish-sanitize-");
+    clean(
+      run(root, "owning", OWNING, ["--sanitize", "ownership"]),
+      "79 100 word 10\n",
+    );
+    const twice = `declare function fsh_rt_alloc(size: i64): MutPtr<u8>;
 declare function fsh_rt_free(p: MutPtr<u8>): void;
 
 function main() {
@@ -244,27 +542,51 @@ function main() {
   }
 }
 `;
-  const got = run(root, "twice", twice, ["--sanitize", "ownership"]);
-  assert(got.code !== 0, "the program exited with 0");
-  same(got.err, "fish: ownership: a value was dropped twice; safe Fish can't do this, so it is a bug in fishc, not in the program\n", "stderr");
-  const left = run(root, "left", "declare function fsh_rt_alloc(size: i64): MutPtr<u8>;\n\nfunction main() {\n  unsafe { fsh_rt_alloc(8); }\n}\n", ["--sanitize", "ownership"]);
-  same(`${left.code} ${left.err}`, "0 fish: leaked 1 allocations\n", "a block never dropped");
-  removed(root);
-}, { timeout: 120_000 });
+    const got = run(root, "twice", twice, ["--sanitize", "ownership"]);
+    assert(got.code !== 0, "the program exited with 0");
+    same(
+      got.err,
+      "fish: ownership: a value was dropped twice; safe Fish can't do this, so it is a bug in fishc, not in the program\n",
+      "stderr",
+    );
+    const left = run(
+      root,
+      "left",
+      "declare function fsh_rt_alloc(size: i64): MutPtr<u8>;\n\nfunction main() {\n  unsafe { fsh_rt_alloc(8); }\n}\n",
+      ["--sanitize", "ownership"],
+    );
+    same(
+      `${left.code} ${left.err}`,
+      "0 fish: leaked 1 allocations\n",
+      "a block never dropped",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("--sanitize address,ownership runs a safe program clean", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  clean(run(root, "owning", OWNING, ["--sanitize", "address,ownership"]), "79 100 word 10\n");
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "--sanitize address,ownership runs a safe program clean",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    clean(
+      run(root, "owning", OWNING, ["--sanitize", "address,ownership"]),
+      "79 100 word 10\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // A field a check narrowed is read, written and lent inside its union's payload, through a class's
 // boxed field and a parameter whose argument stores the field as a narrower type.
-test("narrowed fields run clean under the address sanitizer", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const src = `class Node {
+test(
+  "narrowed fields run clean under the address sanitizer",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const src = `class Node {
   value: i64
   next: Node | null
   constructor(value: i64, next: Node | null) {
@@ -309,16 +631,23 @@ function main() {
   console.log(len(b), len(wide), len(empty))
 }
 `;
-  clean(run(root, "narrowed-fields", src, ["--sanitize", "address"]), "15\nhi!\n0 3 0\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "narrowed-fields", src, ["--sanitize", "address"]),
+      "15\nhi!\n0 3 0\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // References held in Option fields and in a tagged union's members are pointers in the payload,
 // read and written through once narrowed, with nothing dropped through them.
-test("unions holding references run clean under the address sanitizer", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const src = `class Expr {
+test(
+  "unions holding references run clean under the address sanitizer",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const src = `class Expr {
   text: string
   constructor(text: string) {
     this.text = text
@@ -351,16 +680,23 @@ function main() {
   console.log(s.line)
 }
 `;
-  clean(run(root, "union-refs", src, ["--sanitize", "address"]), "hello\nhello!\nline 9\n9\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "union-refs", src, ["--sanitize", "address"]),
+      "hello\nhello!\nline 9\n9\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // An array of references holds pointers it never frees through: pushed, read, written, popped
 // and looped over, with the buffer freed once and nothing its elements point at freed with it.
-test("arrays of references run clean under the address sanitizer", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const src = `class Expr {
+test(
+  "arrays of references run clean under the address sanitizer",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const src = `class Expr {
   text: string
   constructor(text: string) {
     this.text = text
@@ -395,16 +731,23 @@ function main() {
   console.log(held.items[1].text, held.items.length)
 }
 `;
-  clean(run(root, "ref-arrays", src, ["--sanitize", "address"]), "82 2 b2\na1\nnone\nb2\nb2\nb2 2\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "ref-arrays", src, ["--sanitize", "address"]),
+      "82 2 b2\na1\nnone\nb2\nb2\nb2 2\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // The array methods copy pointers between buffers and free each buffer once: copies, joins,
 // inserts, spreads, clones and what a callback gives back, with the referents untouched.
-test("array methods over references run clean under the address sanitizer", () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const src = `class Expr {
+test(
+  "array methods over references run clean under the address sanitizer",
+  () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const src = `class Expr {
   text: string
   constructor(text: string) {
     this.text = text
@@ -431,9 +774,14 @@ function main() {
   console.log([a, b].slice(1))
 }
 `;
-  clean(run(root, "ref-array-methods", src, ["--sanitize", "address"]), "13 b2 c3 b2\n23 a1 b2 24 a1 c3\no2 c3 22\n[ Expr { text: 'b2' } ]\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "ref-array-methods", src, ["--sanitize", "address"]),
+      "13 b2 c3 b2\n23 a1 b2 24 a1 c3\no2 c3 22\n[ Expr { text: 'b2' } ]\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // A Fish program answering one request with "ok" and writing what it was sent: its method, path,
 // x-tag header and body. It is built without a sanitizer, so only the client is instrumented.
@@ -482,62 +830,86 @@ function readOr(path: string): string {
 
 // Clang's -O0 code for AArch64 misread large aggregates passed to address-sanitized functions,
 // so fetch's init arrived empty and the request went out as a bare GET.
-test("an address-sanitized fetch sends the method, headers and body it was given", async () => {
-  need("address");
-  const root = scratch("fish-sanitize-");
-  const peer = join(root, "peer");
-  made(peer);
-  write(join(peer, "main.fsh"), server());
-  const madePeer = fishc(peer, ["build", "main.fsh", "-o", "server"]);
-  same(madePeer.err, "", "building the server");
-  const portFile = join(root, "port");
-  const seenFile = join(root, "seen");
-  let node: ChildProcess | null = null;
-  try {
-    node = spawnChild(join(peer, "server"), [portFile, seenFile], { stdio: "ignore" });
-  } catch (e) {
-    assert(false, `can't start the server: ${e.message}`);
-  }
-  const deadline = Date.now() + 5000;
-  while (readOr(portFile) === "" && Date.now() < deadline) await sleep(20);
-  const port = readOr(portFile);
-  let failure = port === "" ? "the server never said its port" : "";
-  if (failure === "") {
-    const dir = join(root, "fetch");
-    made(dir);
-    write(join(dir, "main.fsh"), `async function main(): Promise<void> throws IoError | AbortError {
+test(
+  "an address-sanitized fetch sends the method, headers and body it was given",
+  async () => {
+    need("address");
+    const root = scratch("fish-sanitize-");
+    const peer = join(root, "peer");
+    made(peer);
+    write(join(peer, "main.fsh"), server());
+    const madePeer = fishc(peer, ["build", "main.fsh", "-o", "server"]);
+    same(madePeer.err, "", "building the server");
+    const portFile = join(root, "port");
+    const seenFile = join(root, "seen");
+    let node: ChildProcess | null = null;
+    try {
+      node = spawnChild(join(peer, "server"), [portFile, seenFile], {
+        stdio: "ignore",
+      });
+    } catch (e) {
+      assert(false, `can't start the server: ${e.message}`);
+    }
+    const deadline = Date.now() + 5000;
+    while (readOr(portFile) === "" && Date.now() < deadline) await sleep(20);
+    const port = readOr(portFile);
+    let failure = port === "" ? "the server never said its port" : "";
+    if (failure === "") {
+      const dir = join(root, "fetch");
+      made(dir);
+      write(
+        join(dir, "main.fsh"),
+        `async function main(): Promise<void> throws IoError | AbortError {
   let headers = new Headers();
   headers.set("x-tag", "t1");
   const res = await fetch("http://127.0.0.1:${port}/up", { method: "POST", headers, body: "y".repeat(10) });
   const text = await res.text();
   console.log(res.status, text);
 }
-`);
-    const built = fishc(dir, ["build", "main.fsh", "-o", "main", "--sanitize", "address"]);
-    if (built.err !== "" || built.code !== 0) failure = `building the program exited with ${built.code}:\n${built.err}`;
-    else {
-      const ran = spawnSync(join(dir, "main"), [], { cwd: dir });
-      const got = `${ran.status ?? -1} ${text(ran.stdout)}${text(ran.stderr)}`;
-      if (got !== "0 200 ok\n") failure = `the program gave, as its exit code, stdout and stderr:\n${got}`;
+`,
+      );
+      const built = fishc(dir, [
+        "build",
+        "main.fsh",
+        "-o",
+        "main",
+        "--sanitize",
+        "address",
+      ]);
+      if (built.err !== "" || built.code !== 0)
+        failure = `building the program exited with ${built.code}:\n${built.err}`;
+      else {
+        const ran = spawnSync(join(dir, "main"), [], { cwd: dir });
+        const got = `${ran.status ?? -1} ${text(ran.stdout)}${text(ran.stderr)}`;
+        if (got !== "0 200 ok\n")
+          failure = `the program gave, as its exit code, stdout and stderr:\n${got}`;
+      }
     }
-  }
-  if (node !== null) {
-    node.kill("SIGKILL");
-    const _code = await node.exited;
-  }
-  assert(failure === "", failure);
-  same(readOr(seenFile), "POST /up t1 yyyyyyyyyy", "what the server was sent");
-  removed(root);
-}, { timeout: 120_000 });
+    if (node !== null) {
+      node.kill("SIGKILL");
+      const _code = await node.exited;
+    }
+    assert(failure === "", failure);
+    same(
+      readOr(seenFile),
+      "POST /up t1 yyyyyyyyyy",
+      "what the server was sent",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("the thread sanitizer reports two tasks racing on raw memory", () => {
-  need("thread");
-  const root = scratch("fish-sanitize-");
-  // Each task waits for the other to have started before it writes: on a busy machine with few
-  // cores one worker would otherwise run them one after the other, which is no race. The wait is
-  // bounded by time, so a machine with one thread fails the test rather than hanging it, and a busy
-  // one has 30 s to start the second.
-  const src = `type Gate = { started: Atomic<i64> };
+test(
+  "the thread sanitizer reports two tasks racing on raw memory",
+  () => {
+    need("thread");
+    const root = scratch("fish-sanitize-");
+    // Each task waits for the other to have started before it writes: on a busy machine with few
+    // cores one worker would otherwise run them one after the other, which is no race. The wait is
+    // bounded by time, so a machine with one thread fails the test rather than hanging it, and a busy
+    // one has 30 s to start the second.
+    const src = `type Gate = { started: Atomic<i64> };
 async function bump(address: usize, gate: shared<Gate>): Promise<i64> {
   gate.started.add(1);
   const until = Date.now() + 30000;
@@ -562,17 +934,27 @@ async function main() {
   console.log("done");
 }
 `;
-  const got = run(root, "race", src, ["--sanitize", "thread"]);
-  assert(got.code !== 0, "the program exited with 0");
-  assert(got.err.includes("WARNING: ThreadSanitizer: data race"), `stderr:\n${got.err}`);
-  assert(/#0 fsh\.bump [^\n]*main\.fsh:9/.test(got.err), `no race at main.fsh:9 in:\n${got.err}`);
-  removed(root);
-}, { timeout: 120_000 });
+    const got = run(root, "race", src, ["--sanitize", "thread"]);
+    assert(got.code !== 0, "the program exited with 0");
+    assert(
+      got.err.includes("WARNING: ThreadSanitizer: data race"),
+      `stderr:\n${got.err}`,
+    );
+    assert(
+      /#0 fsh\.bump [^\n]*main\.fsh:9/.test(got.err),
+      `no race at main.fsh:9 in:\n${got.err}`,
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("the runtime's executor, channels, locks and blocking pool run clean under the thread sanitizer", () => {
-  need("thread");
-  const root = scratch("fish-sanitize-");
-  const src = `class Pool {
+test(
+  "the runtime's executor, channels, locks and blocking pool run clean under the thread sanitizer",
+  () => {
+    need("thread");
+    const root = scratch("fish-sanitize-");
+    const src = `class Pool {
   hits: Atomic<i64> = new Atomic(0);
   log: Lock<string[]> = new Lock<string[]>([]);
 }
@@ -614,33 +996,81 @@ async function main() {
   const _busy = spawn(spin());
 }
 `;
-  clean(run(root, "clean", src, ["--sanitize", "thread"]), "28 400 400 8 42\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "clean", src, ["--sanitize", "thread"]),
+      "28 400 400 8 42\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
-test("the undefined behavior sanitizer finds its runtime per target and leaves Fish's IR as it is", () => {
-  const root = scratch("fish-sanitize-");
-  const dir = join(root, "runtime");
-  made(dir);
-  write(join(dir, "libclang_rt.ubsan_osx_dynamic.dylib"), "");
-  write(join(dir, "libclang_rt.ubsan_standalone-x86_64.a"), "");
-  const mac = target(() => sanitizedTarget(hostTarget(), ["undefined"], "aarch64-apple-darwin", inside(dir)));
-  const wanted: Target = { triple: "", compile: ["-fsanitize=undefined", "-fno-omit-frame-pointer"], link: [], ar: "ar", sanitize: "undefined" };
-  assert(mac === wanted, `the undefined target: ${JSON.stringify(mac)}`);
-  const linux = target(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has), ["undefined"], "aarch64-apple-darwin", inside(dir)));
-  assert(linux.sanitize === "undefined", `the Linux target: ${JSON.stringify(linux)}`);
-  throwsWith(() => sanitizedTarget(hostTarget(), ["address", "undefined"], "aarch64-apple-darwin", anywhere), "fishc build: --sanitize takes one sanitizer at a time; address and undefined can't instrument the same build");
-  const ir = 'define internal void @"fsh.constants"() {\n';
-  same(instrumented(ir, sanitizing("undefined")), ir, "the IR under UBSan");
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "the undefined behavior sanitizer finds its runtime per target and leaves Fish's IR as it is",
+  () => {
+    const root = scratch("fish-sanitize-");
+    const dir = join(root, "runtime");
+    made(dir);
+    write(join(dir, "libclang_rt.ubsan_osx_dynamic.dylib"), "");
+    write(join(dir, "libclang_rt.ubsan_standalone-x86_64.a"), "");
+    const mac = target(() =>
+      sanitizedTarget(
+        hostTarget(),
+        ["undefined"],
+        "aarch64-apple-darwin",
+        inside(dir),
+      ),
+    );
+    const wanted: Target = {
+      triple: "",
+      compile: ["-fsanitize=undefined", "-fno-omit-frame-pointer"],
+      link: [],
+      ar: "ar",
+      sanitize: "undefined",
+    };
+    assert(mac === wanted, `the undefined target: ${JSON.stringify(mac)}`);
+    const linux = target(() =>
+      sanitizedTarget(
+        resolveTarget(
+          "x86_64-unknown-linux-gnu",
+          "/s",
+          "aarch64-apple-darwin",
+          has,
+        ),
+        ["undefined"],
+        "aarch64-apple-darwin",
+        inside(dir),
+      ),
+    );
+    assert(
+      linux.sanitize === "undefined",
+      `the Linux target: ${JSON.stringify(linux)}`,
+    );
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          hostTarget(),
+          ["address", "undefined"],
+          "aarch64-apple-darwin",
+          anywhere,
+        ),
+      "fishc build: --sanitize takes one sanitizer at a time; address and undefined can't instrument the same build",
+    );
+    const ir = 'define internal void @"fsh.constants"() {\n';
+    same(instrumented(ir, sanitizing("undefined")), ir, "the IR under UBSan");
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // The C runtime is what UBSan instruments, so a program using strings, arrays, maps and numbers
 // running with nothing on stderr is the runtime free of what UBSan checks along those paths.
-test("a program runs clean under the undefined behavior sanitizer", () => {
-  need("undefined");
-  const root = scratch("fish-sanitize-");
-  const src = `function main() {
+test(
+  "a program runs clean under the undefined behavior sanitizer",
+  () => {
+    need("undefined");
+    const root = scratch("fish-sanitize-");
+    const src = `function main() {
   let words: string[] = []
   for (let i = 0; i < 20; i++) words.push(\`w\${i}\`)
   let counts = new Map<string, i64>()
@@ -649,33 +1079,85 @@ test("a program runs clean under the undefined behavior sanitizer", () => {
   console.log(joined.length, counts.size, (1.5 * 4).toFixed(1))
 }
 `;
-  clean(run(root, "ubsan-clean", src, ["--sanitize", "undefined"]), "69 20 6.0\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "ubsan-clean", src, ["--sanitize", "undefined"]),
+      "69 20 6.0\n",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // Clang has MemorySanitizer's runtime for Linux alone, so a Mac refuses it, naming the target.
-test("the memory sanitizer tracks origins, marks Fish's IR and is found for Linux only", () => {
-  const root = scratch("fish-sanitize-");
-  const dir = join(root, "runtime");
-  made(dir);
-  write(join(dir, "libclang_rt.msan-x86_64.a"), "");
-  throwsWith(() => sanitizedTarget(hostTarget(), ["memory"], "aarch64-apple-darwin", inside(dir)), "fishc build: clang has no memory sanitizer runtime for aarch64-apple-darwin");
-  const linux = target(() => resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has));
-  const memory = target(() => sanitizedTarget(resolveTarget("x86_64-unknown-linux-gnu", "/s", "aarch64-apple-darwin", has), ["memory"], "aarch64-apple-darwin", inside(dir)));
-  assert(memory.compile === [...linux.compile, "-fsanitize=memory", "-fno-omit-frame-pointer", "-fsanitize-memory-track-origins"], `the memory target's compile flags: ${JSON.stringify(memory.compile)}`);
-  same(memory.sanitize ?? "", "memory", "the memory target's sanitizer");
-  const ir = 'define internal void @"fsh.constants"() {\n';
-  same(instrumented(ir, sanitizing("memory")), 'define internal void @"fsh.constants"() sanitize_memory noinline {\n', "the IR under MSan");
-  removed(root);
-}, { timeout: 120_000 });
+test(
+  "the memory sanitizer tracks origins, marks Fish's IR and is found for Linux only",
+  () => {
+    const root = scratch("fish-sanitize-");
+    const dir = join(root, "runtime");
+    made(dir);
+    write(join(dir, "libclang_rt.msan-x86_64.a"), "");
+    throwsWith(
+      () =>
+        sanitizedTarget(
+          hostTarget(),
+          ["memory"],
+          "aarch64-apple-darwin",
+          inside(dir),
+        ),
+      "fishc build: clang has no memory sanitizer runtime for aarch64-apple-darwin",
+    );
+    const linux = target(() =>
+      resolveTarget(
+        "x86_64-unknown-linux-gnu",
+        "/s",
+        "aarch64-apple-darwin",
+        has,
+      ),
+    );
+    const memory = target(() =>
+      sanitizedTarget(
+        resolveTarget(
+          "x86_64-unknown-linux-gnu",
+          "/s",
+          "aarch64-apple-darwin",
+          has,
+        ),
+        ["memory"],
+        "aarch64-apple-darwin",
+        inside(dir),
+      ),
+    );
+    assert(
+      memory.compile ===
+        [
+          ...linux.compile,
+          "-fsanitize=memory",
+          "-fno-omit-frame-pointer",
+          "-fsanitize-memory-track-origins",
+        ],
+      `the memory target's compile flags: ${JSON.stringify(memory.compile)}`,
+    );
+    same(memory.sanitize ?? "", "memory", "the memory target's sanitizer");
+    const ir = 'define internal void @"fsh.constants"() {\n';
+    same(
+      instrumented(ir, sanitizing("memory")),
+      'define internal void @"fsh.constants"() sanitize_memory noinline {\n',
+      "the IR under MSan",
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);
 
 // Run where clang has the runtime, Linux. libc is left uninstrumented: the sanitizer's runtime
 // intercepts its calls, so a program printing, formatting and reading files runs clean.
-test("the memory sanitizer reports a read of uninitialized memory at its .fsh lines, and nothing else", () => {
-  const why = unsupported("memory");
-  if (why !== "") skip(why);
-  const root = scratch("fish-sanitize-");
-  const bad = `declare function malloc(size: usize): MutPtr<i64>;
+test(
+  "the memory sanitizer reports a read of uninitialized memory at its .fsh lines, and nothing else",
+  () => {
+    const why = unsupported("memory");
+    if (why !== "") skip(why);
+    const root = scratch("fish-sanitize-");
+    const bad = `declare function malloc(size: usize): MutPtr<i64>;
 
 function main() {
   const p = unsafe { malloc(8) };
@@ -685,12 +1167,23 @@ function main() {
   }
 }
 `;
-  const got = run(root, "uninitialized", bad, ["--sanitize", "memory"]);
-  assert(got.code !== 0, "the program exited with 0");
-  assert(got.err.includes("WARNING: MemorySanitizer: use-of-uninitialized-value"), `stderr:\n${got.err}`);
-  assert(/#0 [^\n]* in fsh\.main [^\n]*main\.fsh:6/.test(got.err), `no read at main.fsh:6 in:\n${got.err}`);
-  assert(/created by a heap allocation\n[\s\S]* in fsh\.main [^\n]*main\.fsh:4/.test(got.err), `no allocation at main.fsh:4 in:\n${got.err}`);
-  const src = `import { readFileSync, writeFileSync } from "node:fs";
+    const got = run(root, "uninitialized", bad, ["--sanitize", "memory"]);
+    assert(got.code !== 0, "the program exited with 0");
+    assert(
+      got.err.includes("WARNING: MemorySanitizer: use-of-uninitialized-value"),
+      `stderr:\n${got.err}`,
+    );
+    assert(
+      /#0 [^\n]* in fsh\.main [^\n]*main\.fsh:6/.test(got.err),
+      `no read at main.fsh:6 in:\n${got.err}`,
+    );
+    assert(
+      /created by a heap allocation\n[\s\S]* in fsh\.main [^\n]*main\.fsh:4/.test(
+        got.err,
+      ),
+      `no allocation at main.fsh:4 in:\n${got.err}`,
+    );
+    const src = `import { readFileSync, writeFileSync } from "node:fs";
 function main(): void throws IoError {
   let words = ["pear", "apple", "fig"]
   words.sort()
@@ -701,6 +1194,11 @@ function main(): void throws IoError {
   console.log(readFileSync("out.txt", "utf8").toUpperCase())
 }
 `;
-  clean(run(root, "msan-clean", src, ["--sanitize", "memory"]), "apple,fig,pear 3 1.5 12345678901 true\n{\"A\":1,\"B\":\"TWO\"}\n");
-  removed(root);
-}, { timeout: 120_000 });
+    clean(
+      run(root, "msan-clean", src, ["--sanitize", "memory"]),
+      'apple,fig,pear 3 1.5 12345678901 true\n{"A":1,"B":"TWO"}\n',
+    );
+    removed(root);
+  },
+  { timeout: 120_000 },
+);

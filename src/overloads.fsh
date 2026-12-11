@@ -1,8 +1,32 @@
 import assert from "std:assert";
 import { catalogued, CompileError } from "./diag.fsh";
-import { dup, nextId, renumberParam, renumberTypeNode, Rewrites, walkWhile, type Ids } from "./nodes.fsh";
-import type { ClassMember, ClassNode, Expr, Func, Param, Span, Stmt, TypeNode } from "./parser.fsh";
-import { cloneClassMember, cloneClassNode, cloneFunc, cloneParam, cloneTypeNode, rebuiltStmts } from "./rebuild.fsh";
+import {
+  dup,
+  nextId,
+  renumberParam,
+  renumberTypeNode,
+  Rewrites,
+  walkWhile,
+  type Ids,
+} from "./nodes.fsh";
+import type {
+  ClassMember,
+  ClassNode,
+  Expr,
+  Func,
+  Param,
+  Span,
+  Stmt,
+  TypeNode,
+} from "./parser.fsh";
+import {
+  cloneClassMember,
+  cloneClassNode,
+  cloneFunc,
+  cloneParam,
+  cloneTypeNode,
+  rebuiltStmts,
+} from "./rebuild.fsh";
 import { unsupported } from "./unsupported.fsh";
 
 // Overload signatures are the bodyless declarations of a name right before its implementation.
@@ -17,32 +41,60 @@ export type Direct = { implementation?: true };
 type Method = Extract<ClassMember, { kind: "method" }>;
 
 function sigName(s: Ref<Stmt>): string | undefined {
-  if (s.kind === "function" && s.body === undefined && s.js === undefined) return s.name;
-  if (s.kind === "export" && s.body.kind === "function" && s.body.body === undefined && s.body.js === undefined) return s.body.name;
+  if (s.kind === "function" && s.body === undefined && s.js === undefined)
+    return s.name;
+  if (
+    s.kind === "export" &&
+    s.body.kind === "function" &&
+    s.body.body === undefined &&
+    s.body.js === undefined
+  )
+    return s.body.name;
   return undefined;
 }
 
 function isImplFor(s: Ref<Stmt>, name: string): boolean {
-  if (s.kind === "function") return s.body !== undefined && s.js === undefined && s.name === name;
-  if (s.kind === "export" && s.body.kind === "function") return s.body.body !== undefined && s.body.js === undefined && s.body.name === name;
+  if (s.kind === "function")
+    return s.body !== undefined && s.js === undefined && s.name === name;
+  if (s.kind === "export" && s.body.kind === "function")
+    return (
+      s.body.body !== undefined &&
+      s.body.js === undefined &&
+      s.body.name === name
+    );
   return false;
 }
 
 function takeFunc(s: Stmt): Func {
   if (s.kind === "function") return s;
-  assert(s.kind === "export" && s.body.kind === "function", "internal error: takeFunc on a statement that is no function");
+  assert(
+    s.kind === "export" && s.body.kind === "function",
+    "internal error: takeFunc on a statement that is no function",
+  );
   return s.body;
 }
 
 /** @throws {CompileError} */
-function replaceStmtFunc(rewrites: Mut<Rewrites>, s: Ref<Stmt>, overloadNames: string[]): void {
+function replaceStmtFunc(
+  rewrites: Mut<Rewrites>,
+  s: Ref<Stmt>,
+  overloadNames: string[],
+): void {
   if (s.kind === "function") {
-    if (s.async || s.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(s));
+    if (s.async || s.generator)
+      throw unsupported(
+        "unsupported.overloadsAsyncFunctionsAndGenerators",
+        span(s),
+      );
     let implClone = cloneFunc(s);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s, implClone);
   } else if (s.kind === "export" && s.body.kind === "function") {
-    if (s.body.async || s.body.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(s.body));
+    if (s.body.async || s.body.generator)
+      throw unsupported(
+        "unsupported.overloadsAsyncFunctionsAndGenerators",
+        span(s.body),
+      );
     let implClone = cloneFunc(s.body);
     implClone.overloadNames = overloadNames;
     rewrites.replaceFunc(s.body, implClone);
@@ -50,8 +102,14 @@ function replaceStmtFunc(rewrites: Mut<Rewrites>, s: Ref<Stmt>, overloadNames: s
 }
 
 function implThrowsClone(ids: Mut<Ids>, s: Ref<Stmt>): TypeNode | undefined {
-  if (s.kind === "function" && s.throws !== undefined) return renumberTypeNode(cloneTypeNode(s.throws), () => nextId(ids));
-  if (s.kind === "export" && s.body.kind === "function" && s.body.throws !== undefined) return renumberTypeNode(cloneTypeNode(s.body.throws), () => nextId(ids));
+  if (s.kind === "function" && s.throws !== undefined)
+    return renumberTypeNode(cloneTypeNode(s.throws), () => nextId(ids));
+  if (
+    s.kind === "export" &&
+    s.body.kind === "function" &&
+    s.body.throws !== undefined
+  )
+    return renumberTypeNode(cloneTypeNode(s.body.throws), () => nextId(ids));
   return undefined;
 }
 
@@ -69,7 +127,12 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
     if (fname !== undefined) {
       while (k < rem.length && sigName(rem[top - k]!) === fname) k++;
     }
-    if (k === 0 || k >= rem.length || fname === undefined || !isImplFor(rem[top - k]!, fname)) {
+    if (
+      k === 0 ||
+      k >= rem.length ||
+      fname === undefined ||
+      !isImplFor(rem[top - k]!, fname)
+    ) {
       out.push(rem.pop()!);
       continue;
     }
@@ -87,7 +150,7 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
     }
     replaceStmtFunc(rewrites, implStmt, overloadNames);
     out.push(implStmt);
-    for (let w = wrappers; w.length > 0; ) out.push(w.shift()!);
+    for (let w = wrappers; w.length > 0;) out.push(w.shift()!);
   }
   holdsClasses(ids, rewrites, out);
   holdsNested(ids, rewrites, out);
@@ -97,14 +160,45 @@ export function lowerOverloads(ids: Mut<Ids>, program: Stmt[]): Stmt[] {
 
 // A signature as a function of its own, the `n`th of `fname`'s, calling the implementation.
 /** @throws {CompileError} */
-function signatureFunction(ids: Mut<Ids>, sig: Func, fname: string, n: usize, implementation: Ref<Stmt>): Func {
+function signatureFunction(
+  ids: Mut<Ids>,
+  sig: Func,
+  fname: string,
+  n: usize,
+  implementation: Ref<Stmt>,
+): Func {
   let out = sig;
   const params = signatureParams(ids, out.params);
   let args: Expr[] = [];
   for (const p of params) args.push(argument(ids, p));
-  const call: Expr = { id: nextId(ids), kind: "call", callee: { id: nextId(ids), kind: "ident", name: fname, start: out.start, end: out.end }, typeArgs: [], args, optional: false, implementation: true, start: out.start, end: out.end };
-  const throws = out.throws !== undefined ? out.throws : implThrowsClone(ids, implementation);
-  const [retType, body] = wrapped(ids, out.start, out.end, out.returnType, call);
+  const call: Expr = {
+    id: nextId(ids),
+    kind: "call",
+    callee: {
+      id: nextId(ids),
+      kind: "ident",
+      name: fname,
+      start: out.start,
+      end: out.end,
+    },
+    typeArgs: [],
+    args,
+    optional: false,
+    implementation: true,
+    start: out.start,
+    end: out.end,
+  };
+  const throws =
+    out.throws !== undefined
+      ? out.throws
+      : implThrowsClone(ids, implementation);
+  const [retType, body] = wrapped(
+    ids,
+    out.start,
+    out.end,
+    out.returnType,
+    call,
+  );
   out.id = nextId(ids);
   out.name = `${fname} overload ${n + 1}`;
   out.params = params;
@@ -119,7 +213,11 @@ function signatureFunction(ids: Mut<Ids>, sig: Func, fname: string, n: usize, im
 // lowered in place: the signatures and implementation are replaced in turn by the implementation
 // and then each signature's function, so each list keeps its length.
 /** @throws {CompileError} */
-function holdsNested(ids: Mut<Ids>, rewrites: Mut<Rewrites>, program: Ref<Stmt[]>) {
+function holdsNested(
+  ids: Mut<Ids>,
+  rewrites: Mut<Rewrites>,
+  program: Ref<Stmt[]>,
+) {
   let failed: CompileError | undefined = undefined;
   walkWhile({ of: "stmts", node: program }, (item) => {
     try {
@@ -127,13 +225,16 @@ function holdsNested(ids: Mut<Ids>, rewrites: Mut<Rewrites>, program: Ref<Stmt[]
       // the node holding it.
       if (item.of === "stmt") {
         const st = item.node;
-        if (st.kind === "function" && st.body !== undefined) lowerRuns(ids, rewrites, st.body!);
+        if (st.kind === "function" && st.body !== undefined)
+          lowerRuns(ids, rewrites, st.body!);
         else if (st.kind === "block") lowerRuns(ids, rewrites, st.body);
-        else if (st.kind === "namespace" && st.body !== undefined) lowerRuns(ids, rewrites, st.body!);
+        else if (st.kind === "namespace" && st.body !== undefined)
+          lowerRuns(ids, rewrites, st.body!);
       } else if (item.of === "expr") {
         const ex = item.node;
         if (ex.kind === "function") lowerRuns(ids, rewrites, ex.body);
-        else if (ex.kind === "arrow" && Array.isArray(ex.body)) lowerRuns(ids, rewrites, ex.body);
+        else if (ex.kind === "arrow" && Array.isArray(ex.body))
+          lowerRuns(ids, rewrites, ex.body);
       }
       return true;
     } catch (e) {
@@ -161,35 +262,55 @@ function lowerRuns(ids: Mut<Ids>, rewrites: Mut<Rewrites>, list: Ref<Stmt[]>) {
     }
     const implStmt: Ref<Stmt> = list[j]!;
     let impl = funcCopy(implStmt);
-    if (impl.async || impl.generator) throw unsupported("unsupported.overloadsAsyncFunctionsAndGenerators", span(impl));
+    if (impl.async || impl.generator)
+      throw unsupported(
+        "unsupported.overloadsAsyncFunctionsAndGenerators",
+        span(impl),
+      );
     let wrappers: Func[] = [];
     let overloadNames: string[] = [];
     for (let n: usize = 0; k + n < j; n++) {
-      const sig = signatureFunction(ids, funcCopy(list[k + n]!), fname, n, implStmt);
+      const sig = signatureFunction(
+        ids,
+        funcCopy(list[k + n]!),
+        fname,
+        n,
+        implStmt,
+      );
       overloadNames.push(sig.name);
       wrappers.push(sig);
     }
     impl.overloadNames = overloadNames;
     replaceIn(rewrites, list[k]!, impl);
-    for (let n: usize = 0; wrappers.length > 0; n++) replaceIn(rewrites, list[k + n + 1]!, wrappers.shift()!);
+    for (let n: usize = 0; wrappers.length > 0; n++)
+      replaceIn(rewrites, list[k + n + 1]!, wrappers.shift()!);
     k = j + 1;
   }
 }
 
 function funcCopy(s: Ref<Stmt>): Func {
-  if (s.kind === "export" && s.body.kind === "function") return cloneFunc(s.body);
-  assert(s.kind === "function", "internal error: funcCopy on a statement that is no function");
+  if (s.kind === "export" && s.body.kind === "function")
+    return cloneFunc(s.body);
+  assert(
+    s.kind === "function",
+    "internal error: funcCopy on a statement that is no function",
+  );
   return cloneFunc(s);
 }
 
 function replaceIn(rewrites: Mut<Rewrites>, s: Ref<Stmt>, by: Func): void {
-  if (s.kind === "export" && s.body.kind === "function") rewrites.replaceFunc(s.body, by);
+  if (s.kind === "export" && s.body.kind === "function")
+    rewrites.replaceFunc(s.body, by);
   else if (s.kind === "function") rewrites.replaceFunc(s, by);
 }
 
 // Every class, declared or written as an expression, has its method overloads lowered.
 /** @throws {CompileError} */
-function holdsClasses(ids: Mut<Ids>, rewrites: Mut<Rewrites>, program: Ref<Stmt[]>) {
+function holdsClasses(
+  ids: Mut<Ids>,
+  rewrites: Mut<Rewrites>,
+  program: Ref<Stmt[]>,
+) {
   let failed: CompileError | undefined = undefined;
   walkWhile({ of: "stmts", node: program }, (item) => {
     try {
@@ -224,9 +345,15 @@ function asMethod(m: Ref<ClassMember>): Method | undefined {
   return c.kind === "method" ? c : undefined;
 }
 
-function isBodylessMethod(m: Ref<ClassMember> | undefined, name: Ref<string | Expr>): boolean {
-  if (m === undefined || m.kind !== "method" || m.body !== undefined) return false;
-  return typeof m.name === "string" && typeof name === "string" && m.name === name;
+function isBodylessMethod(
+  m: Ref<ClassMember> | undefined,
+  name: Ref<string | Expr>,
+): boolean {
+  if (m === undefined || m.kind !== "method" || m.body !== undefined)
+    return false;
+  return (
+    typeof m.name === "string" && typeof name === "string" && m.name === name
+  );
 }
 
 function hasMethodOverloads(members: Ref<ClassMember[]>): boolean {
@@ -238,7 +365,14 @@ function hasMethodOverloads(members: Ref<ClassMember[]>): boolean {
     }
     if (j > i && j < members.length) {
       const impl: Ref<ClassMember> = members[j]!;
-      if (impl.kind === "method" && typeof impl.name === "string" && m.kind === "method" && typeof m.name === "string" && impl.name === m.name && impl.body !== undefined) {
+      if (
+        impl.kind === "method" &&
+        typeof impl.name === "string" &&
+        m.kind === "method" &&
+        typeof m.name === "string" &&
+        impl.name === m.name &&
+        impl.body !== undefined
+      ) {
         return true;
       }
     }
@@ -247,7 +381,11 @@ function hasMethodOverloads(members: Ref<ClassMember[]>): boolean {
 }
 
 /** @throws {CompileError} */
-function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>): ClassMember[] {
+function lowerMembers(
+  ids: Mut<Ids>,
+  rewrites: Mut<Rewrites>,
+  c: Ref<ClassNode>,
+): ClassMember[] {
   let out: ClassMember[] = [];
   const members: Ref<ClassMember[]> = c.members;
   for (let i: usize = 0; i < members.length; i++) {
@@ -261,7 +399,14 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
       continue;
     }
     const impl: Ref<ClassMember> = members[j]!;
-    if (impl.kind !== "method" || typeof impl.name !== "string" || m.kind !== "method" || typeof m.name !== "string" || impl.name !== m.name || impl.body === undefined) {
+    if (
+      impl.kind !== "method" ||
+      typeof impl.name !== "string" ||
+      m.kind !== "method" ||
+      typeof m.name !== "string" ||
+      impl.name !== m.name ||
+      impl.body === undefined
+    ) {
       out.push(cloneClassMember(m));
       continue;
     }
@@ -270,13 +415,30 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
     let run: Method[] = [];
     for (let k = i; k < j; k++) run.push(asMethod(members[k]!)!);
     const mixed = run.find((s) => s.modifiers.includes("static") !== isStatic);
-    if (mixed !== undefined) throw catalogued("E0410", "overloads.staticMismatch", [implName], mixed.start, mixed.end);
-    if (impl.generator || impl.modifiers.includes("async")) throw unsupported("unsupported.overloadsAsyncMethodsAndGeneratorMethods", span(impl));
-    if (isStatic && c.name === undefined) throw unsupported("unsupported.staticMethodOverloadsInUnnamedClasses", span(impl));
+    if (mixed !== undefined)
+      throw catalogued(
+        "E0410",
+        "overloads.staticMismatch",
+        [implName],
+        mixed.start,
+        mixed.end,
+      );
+    if (impl.generator || impl.modifiers.includes("async"))
+      throw unsupported(
+        "unsupported.overloadsAsyncMethodsAndGeneratorMethods",
+        span(impl),
+      );
+    if (isStatic && c.name === undefined)
+      throw unsupported(
+        "unsupported.staticMethodOverloadsInUnnamedClasses",
+        span(impl),
+      );
     const receiver = (params: Ref<Param[]>): Param | undefined => {
       if (params.length === 0) return undefined;
       const first: Ref<Param> = params[0]!;
-      return first.pattern.kind === "ident" && first.pattern.name === "this" ? cloneParam(first) : undefined;
+      return first.pattern.kind === "ident" && first.pattern.name === "this"
+        ? cloneParam(first)
+        : undefined;
     };
     const own = receiver(impl.params);
     let wrappers: Method[] = [];
@@ -288,11 +450,53 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
       const params = signatureParams(ids, sig.params);
       let args: Expr[] = [];
       for (const p of params) args.push(argument(ids, p));
-      const object: Expr = isStatic ? { id: nextId(ids), kind: "ident", name: c.name!, start: sig.start, end: sig.end } : { id: nextId(ids), kind: "this", start: sig.start, end: sig.end };
-      const call: Expr = { id: nextId(ids), kind: "call", callee: { id: nextId(ids), kind: "member", object, name: implName, optional: false, start: sig.start, end: sig.end }, typeArgs: [], args, optional: false, implementation: true, start: sig.start, end: sig.end };
-      const self = mine !== undefined ? mine : own !== undefined ? renumberParam(cloneParam(own), () => nextId(ids)) : undefined;
-      const throws = sig.throws !== undefined ? sig.throws : impl.throws !== undefined ? renumberTypeNode(cloneTypeNode(impl.throws), () => nextId(ids)) : undefined;
-      const [retType, body] = wrapped(ids, sig.start, sig.end, sig.returnType, call);
+      const object: Expr = isStatic
+        ? {
+            id: nextId(ids),
+            kind: "ident",
+            name: c.name!,
+            start: sig.start,
+            end: sig.end,
+          }
+        : { id: nextId(ids), kind: "this", start: sig.start, end: sig.end };
+      const call: Expr = {
+        id: nextId(ids),
+        kind: "call",
+        callee: {
+          id: nextId(ids),
+          kind: "member",
+          object,
+          name: implName,
+          optional: false,
+          start: sig.start,
+          end: sig.end,
+        },
+        typeArgs: [],
+        args,
+        optional: false,
+        implementation: true,
+        start: sig.start,
+        end: sig.end,
+      };
+      const self =
+        mine !== undefined
+          ? mine
+          : own !== undefined
+            ? renumberParam(cloneParam(own), () => nextId(ids))
+            : undefined;
+      const throws =
+        sig.throws !== undefined
+          ? sig.throws
+          : impl.throws !== undefined
+            ? renumberTypeNode(cloneTypeNode(impl.throws), () => nextId(ids))
+            : undefined;
+      const [retType, body] = wrapped(
+        ids,
+        sig.start,
+        sig.end,
+        sig.returnType,
+        call,
+      );
       const overloadName = `${implName} overload ${n + 1}`;
       overloadNames.push(overloadName);
       sig.id = nextId(ids);
@@ -304,7 +508,7 @@ function lowerMembers(ids: Mut<Ids>, rewrites: Mut<Rewrites>, c: Ref<ClassNode>)
       sig.throws = throws;
       wrappers.push(sig);
     }
-    for (let w = wrappers; w.length > 0; ) out.push(w.shift()!);
+    for (let w = wrappers; w.length > 0;) out.push(w.shift()!);
     let implClone = asMethod(impl)!;
     implClone.overloadNames = overloadNames;
     out.push(rewrites.replaceClassMember(impl, implClone));
@@ -319,10 +523,23 @@ function signatureParams(ids: Mut<Ids>, sigParams: Param[]): Param[] {
   let out: Param[] = [];
   for (let i: usize = 0; sigParams.length > 0; i++) {
     let param = sigParams.shift()!;
-    if (param.default !== undefined) throw catalogued("E0410", "overloads.noDefault", [], param.default.start, param.default.end);
+    if (param.default !== undefined)
+      throw catalogued(
+        "E0410",
+        "overloads.noDefault",
+        [],
+        param.default.start,
+        param.default.end,
+      );
     if (param.pattern.kind !== "ident") {
       param.id = nextId(ids);
-      param.pattern = { id: nextId(ids), kind: "ident", name: `argument ${i}`, start: param.pattern.start, end: param.pattern.end };
+      param.pattern = {
+        id: nextId(ids),
+        kind: "ident",
+        name: `argument ${i}`,
+        start: param.pattern.start,
+        end: param.pattern.end,
+      };
     }
     out.push(param);
   }
@@ -331,19 +548,54 @@ function signatureParams(ids: Mut<Ids>, sigParams: Param[]): Param[] {
 
 function argument(ids: Mut<Ids>, p: Ref<Param>): Expr {
   const pname = p.pattern.kind === "ident" ? p.pattern.name : "";
-  const name: Expr = { id: nextId(ids), kind: "ident", name: pname, start: p.start, end: p.end };
-  return p.rest ? { id: nextId(ids), kind: "spread", value: name, start: p.start, end: p.end } : name;
+  const name: Expr = {
+    id: nextId(ids),
+    kind: "ident",
+    name: pname,
+    start: p.start,
+    end: p.end,
+  };
+  return p.rest
+    ? {
+        id: nextId(ids),
+        kind: "spread",
+        value: name,
+        start: p.start,
+        end: p.end,
+      }
+    : name;
 }
 
 // The signature's body: the implementation's call, its value given as the signature's type.
 /** @throws {CompileError} */
-function wrapped(ids: Mut<Ids>, start: usize, end: usize, returnType: TypeNode | undefined, call: Expr): [TypeNode | undefined, Stmt[]] {
-  if (returnType === undefined) throw catalogued("E0410", "overloads.needsReturnType", [], start, end);
-  if (returnType.kind === "ref" && returnType.name === "void" && returnType.args.length === 0) {
-    return [returnType, [{ id: nextId(ids), kind: "expr", expr: call, start, end }]];
+function wrapped(
+  ids: Mut<Ids>,
+  start: usize,
+  end: usize,
+  returnType: TypeNode | undefined,
+  call: Expr,
+): [TypeNode | undefined, Stmt[]] {
+  if (returnType === undefined)
+    throw catalogued("E0410", "overloads.needsReturnType", [], start, end);
+  if (
+    returnType.kind === "ref" &&
+    returnType.name === "void" &&
+    returnType.args.length === 0
+  ) {
+    return [
+      returnType,
+      [{ id: nextId(ids), kind: "expr", expr: call, start, end }],
+    ];
   }
   const [ret1, ret2] = dup(returnType);
-  const value: Expr = { id: nextId(ids), kind: "nonNull", expr: call, narrows: ret2, start, end };
+  const value: Expr = {
+    id: nextId(ids),
+    kind: "nonNull",
+    expr: call,
+    narrows: ret2,
+    start,
+    end,
+  };
   return [ret1, [{ id: nextId(ids), kind: "return", value, start, end }]];
 }
 

@@ -12,7 +12,13 @@
 // `<version> --dry-run` prints the version bump and the changelog section, writing nothing.
 //   fishc run scripts/release.fsh -- <version> [--dry-run] | --nightly | --pack <version>
 import { spawnSync } from "std:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "std:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "std:fs";
 import { join, resolve } from "std:path";
 import { createHash } from "std:crypto";
 import { hostKey, unpacked } from "./stage0.fsh";
@@ -35,14 +41,22 @@ function run(command: string, args: string[]): string {
 // Runs `cmd` with its output shown as it goes, as a build's is.
 async function shown(cmd: string[]): Promise<void> throws IoError {
   const line = cmd.join(" ");
-  const child = Bun.spawn(cmd, { cwd: ROOT, stdout: "inherit", stderr: "inherit" });
+  const child = Bun.spawn(cmd, {
+    cwd: ROOT,
+    stdout: "inherit",
+    stderr: "inherit",
+  });
   const code = await child.exited;
   if (code !== 0) fail(`'${line}' failed`);
 }
 
 // The newest tag reachable from HEAD, or undefined before the first release.
 function lastTag(): string | undefined {
-  const result = spawnSync("git", ["describe", "--tags", "--abbrev=0", "--match", "v*"], { cwd: ROOT, encoding: "utf8" });
+  const result = spawnSync(
+    "git",
+    ["describe", "--tags", "--abbrev=0", "--match", "v*"],
+    { cwd: ROOT, encoding: "utf8" },
+  );
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
@@ -50,7 +64,9 @@ function lastTag(): string | undefined {
 // such as @blocking is put in backticks, or GitHub's release page takes it for a user and credits
 // them as a contributor.
 function described(subject: string): string {
-  const text = subject.replace(/^[a-z]+(\([^)]*\))?!?:\s*/, "").replace(/(^|[^`\w])(@[A-Za-z_]\w*)/g, "$1`$2`");
+  const text = subject
+    .replace(/^[a-z]+(\([^)]*\))?!?:\s*/, "")
+    .replace(/(^|[^`\w])(@[A-Za-z_]\w*)/g, "$1`$2`");
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
@@ -58,74 +74,126 @@ function described(subject: string): string {
 // `fix!:` or any other type with '!', then what they added, fixed and sped up, and under Changed,
 // those whose subject has no conventional prefix, as squashed pull requests' don't. Refactors,
 // tests, chores and docs are left out, as they change nothing a user sees, unless marked breaking.
-function section(version: string, since: string | undefined, date: string): string {
+function section(
+  version: string,
+  since: string | undefined,
+  date: string,
+): string {
   let out = `## ${version} - ${date}\n\n`;
   if (since === undefined) return out + "The first release.\n";
-  const log = run("git", ["log", "--no-merges", "--format=%s", `${since}..HEAD`]);
-  const groups: [string, string][] = [["!", "Breaking"], ["feat", "Added"], ["fix", "Fixed"], ["perf", "Faster"], ["", "Changed"]];
+  const log = run("git", [
+    "log",
+    "--no-merges",
+    "--format=%s",
+    `${since}..HEAD`,
+  ]);
+  const groups: [string, string][] = [
+    ["!", "Breaking"],
+    ["feat", "Added"],
+    ["fix", "Fixed"],
+    ["perf", "Faster"],
+    ["", "Changed"],
+  ];
   let any = false;
   for (const [kind, title] of groups) {
     let lines: string[] = [];
     for (const subject of log.split("\n")) {
-      const taken = kind === "" ? subject.trim() !== "" && !/^[a-z]+(\([^)]*\))?!?:/.test(subject) : kind === "!" ? /^[a-z]+(\([^)]*\))?!:/.test(subject) : ofKind(subject, kind);
+      const taken =
+        kind === ""
+          ? subject.trim() !== "" && !/^[a-z]+(\([^)]*\))?!?:/.test(subject)
+          : kind === "!"
+            ? /^[a-z]+(\([^)]*\))?!:/.test(subject)
+            : ofKind(subject, kind);
       if (taken) lines.push(`- ${described(subject)}`);
     }
     if (lines.length === 0) continue;
     any = true;
     out += `### ${title}\n\n${lines.join("\n")}\n\n`;
   }
-  return any ? out.trimEnd() + "\n" : out + "Nothing a user would notice changed.\n";
+  return any
+    ? out.trimEnd() + "\n"
+    : out + "Nothing a user would notice changed.\n";
 }
 
 // Whether a commit subject is of `kind`, as `feat: x` and `feat(lsp): x` are of `feat`; `feat!: x`
 // is breaking, which has a section of its own.
 function ofKind(subject: string, kind: string): boolean {
-  return subject.startsWith(kind) && /^(\([^)]*\))?:/.test(subject.slice(kind.length as i64));
+  return (
+    subject.startsWith(kind) &&
+    /^(\([^)]*\))?:/.test(subject.slice(kind.length as i64))
+  );
 }
 
 // CHANGELOG.md with `added` as its newest section.
 function changelog(added: string): string throws IoError {
   const path = join(ROOT, "CHANGELOG.md");
-  const header = "# Changelog\n\nEach release's changes, newest first, from its conventional commits.\n";
+  const header =
+    "# Changelog\n\nEach release's changes, newest first, from its conventional commits.\n";
   const old = existsSync(path) ? readFileSync(path, "utf8") : header;
-  const body = old.startsWith(header) ? old.slice(header.length as i64) : `\n${old}`;
+  const body = old.startsWith(header)
+    ? old.slice(header.length as i64)
+    : `\n${old}`;
   return `${header}\n${added}${body}`;
 }
 
 // fish.toml with its package version set to `version`.
 function bumped(version: string): string throws IoError {
   const text = readFileSync(join(ROOT, "fish.toml"), "utf8");
-  if (!/^version = "[^"]*"$/m.test(text)) fail("fish.toml has no version line to bump");
+  if (!/^version = "[^"]*"$/m.test(text))
+    fail("fish.toml has no version line to bump");
   return text.replace(/^version = "[^"]*"$/m, `version = "${version}"`);
 }
 
 // src/commands.fsh with the VERSION `fishc --version` prints set to `version`.
 function versioned(version: string): string throws IoError {
   const text = readFileSync(join(ROOT, "src", "commands.fsh"), "utf8");
-  if (!/^export const VERSION = "[^"]*";$/m.test(text)) fail("src/commands.fsh has no VERSION line to bump");
-  return text.replace(/^export const VERSION = "[^"]*";$/m, `export const VERSION = "${version}";`);
+  if (!/^export const VERSION = "[^"]*";$/m.test(text))
+    fail("src/commands.fsh has no VERSION line to bump");
+  return text.replace(
+    /^export const VERSION = "[^"]*";$/m,
+    `export const VERSION = "${version}";`,
+  );
 }
 
 function fishc(): string {
   const given = process.env.FISHC ?? "";
   const path = given !== "" ? given : join(ROOT, "build", "fishc");
-  if (!existsSync(path)) fail(`no fishc at ${path} to build the release with; run scripts/build.fsh first, or set FISHC`);
+  if (!existsSync(path))
+    fail(
+      `no fishc at ${path} to build the release with; run scripts/build.fsh first, or set FISHC`,
+    );
   return path;
 }
 
 // Builds fishc from this checkout and packs it with the sources it reads as it runs, as
 // `bin/fishc` and `share/fishc/`, into dist/<name>.tar.gz beside its sha256.
-async function pack(name: string, commit: string): Promise<string> throws IoError | Error {
+async function pack(
+  name: string,
+  commit: string,
+): Promise<string> throws IoError | Error {
   const tree = unpacked(commit, ROOT);
   const dist = join(ROOT, "dist");
   const stage = join(dist, name);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(join(stage, "bin"), { recursive: true });
-  await shown([fishc(), "run", "scripts/build.fsh", "--", "-o", join(stage, "bin", "fishc"), "--source", tree]);
+  await shown([
+    fishc(),
+    "run",
+    "scripts/build.fsh",
+    "--",
+    "-o",
+    join(stage, "bin", "fishc"),
+    "--source",
+    tree,
+  ]);
   const share = join(stage, "share", "fishc");
   mkdirSync(join(share, "src"), { recursive: true });
   run("cp", ["-R", join(tree, "vendor"), join(share, "vendor")]);
-  run("cp", ["-R", join(tree, "src", "runtime"), join(share, "src", "runtime")]);
+  run("cp", [
+    "-R",
+    join(tree, "src", "runtime"),
+    join(share, "src", "runtime"),
+  ]);
   run("cp", [join(tree, "LICENSE-MIT"), join(tree, "LICENSE-APACHE"), stage]);
   const tarball = join(dist, `${name}.tar.gz`);
   run("tar", ["-czf", tarball, "-C", dist, name]);
@@ -140,7 +208,10 @@ async function main(): Promise<void> throws IoError | Error {
   const args = process.argv.slice(2);
   const date = new Date().toISOString().slice(0, 10);
   if (args.length === 1 && args[0]! === "--nightly") {
-    await pack(`fishc-nightly-${date}-${hostKey()}`, run("git", ["rev-parse", "HEAD"]));
+    await pack(
+      `fishc-nightly-${date}-${hostKey()}`,
+      run("git", ["rev-parse", "HEAD"]),
+    );
     return;
   }
   if (args.length === 2 && args[0]! === "--pack") {
@@ -149,21 +220,40 @@ async function main(): Promise<void> throws IoError | Error {
     return;
   }
   const dryRun = args.length === 2 && args[1]! === "--dry-run";
-  if ((args.length !== 1 && !dryRun) || !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(args[0]!)) fail("usage: fishc run scripts/release.fsh -- <major.minor.patch> [--dry-run] | --nightly | --pack <version>");
+  if (
+    (args.length !== 1 && !dryRun) ||
+    !/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(args[0]!)
+  )
+    fail(
+      "usage: fishc run scripts/release.fsh -- <major.minor.patch> [--dry-run] | --nightly | --pack <version>",
+    );
   const version = args[0]!;
   const tag = `v${version}`;
-  if (!dryRun && run("git", ["status", "--porcelain"]) !== "") fail("the working tree has changes; commit or stash them first");
-  if (spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], { cwd: ROOT }).status === 0) fail(`${tag} is already tagged`);
+  if (!dryRun && run("git", ["status", "--porcelain"]) !== "")
+    fail("the working tree has changes; commit or stash them first");
+  if (
+    spawnSync("git", ["rev-parse", "-q", "--verify", `refs/tags/${tag}`], {
+      cwd: ROOT,
+    }).status === 0
+  )
+    fail(`${tag} is already tagged`);
   if (dryRun) {
-    const was = /^version = "([^"]*)"$/m.exec(readFileSync(join(ROOT, "fish.toml"), "utf8"));
-    console.log(`version ${was === null ? "(none)" : was[1]!} -> ${version}, tag ${tag}\n`);
+    const was = /^version = "([^"]*)"$/m.exec(
+      readFileSync(join(ROOT, "fish.toml"), "utf8"),
+    );
+    console.log(
+      `version ${was === null ? "(none)" : was[1]!} -> ${version}, tag ${tag}\n`,
+    );
     console.log(section(version, lastTag(), date));
     console.log("--dry-run: nothing was written, committed or tagged");
     return;
   }
   writeFileSync(join(ROOT, "fish.toml"), bumped(version));
   writeFileSync(join(ROOT, "src", "commands.fsh"), versioned(version));
-  writeFileSync(join(ROOT, "CHANGELOG.md"), changelog(section(version, lastTag(), date)));
+  writeFileSync(
+    join(ROOT, "CHANGELOG.md"),
+    changelog(section(version, lastTag(), date)),
+  );
   run("git", ["add", "fish.toml", "src/commands.fsh", "CHANGELOG.md"]);
   run("git", ["commit", "-q", "-m", `chore: release ${version}`]);
   run("git", ["tag", "-a", tag, "-m", `fishc ${version}`]);
