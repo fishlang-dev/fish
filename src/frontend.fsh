@@ -7,6 +7,7 @@ import { createHash } from "std:crypto";
 import { readdirSync, readFileSync, statSync } from "std:fs";
 import { dirname, join } from "std:path";
 import { browserBundle } from "./bundle.fsh";
+import { cloned } from "./embeds.fsh";
 import { catalogued, CompileError } from "./diag.fsh";
 import { frontendOf } from "./manifest.fsh";
 import { parse, type Expr, type Span, type Stmt } from "./parser.fsh";
@@ -48,10 +49,7 @@ export function lowerFrontend(
   for (const call of hits) {
     if (call.kind !== "call" || call.callee.kind !== "member") continue;
     const at: Span = { start: call.start, end: call.end };
-    let args: Expr[] = [
-      cloneExpr(call.args[0]!),
-      { id: nextId(ids), kind: "ident", name, start: at.start, end: at.end },
-    ];
+    let args: Expr[] = [cloneExpr(call.args[0]!), cloned(ids, name, at)];
     if (call.args.length > 1) args.push(cloneExpr(call.args[1]!));
     else if (made.index) args.push(spaOptions(ids, at));
     const callee: Expr = {
