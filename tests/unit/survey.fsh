@@ -387,7 +387,7 @@ test("the Markdown comparison has a then and now table and the rules that moved"
   const dir = project([["a.ts", "var a = 1;\n"]]);
   const then = survey(dir);
   try {
-    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.dir(a);\nconsole.debug(a);\n");
+    writeFileSync(join(dir, "a.ts"), "var a = 1;\nconsole.profile(a);\nconsole.debug(a);\n");
   } catch (e) {
     assert(false, e.message);
   }
@@ -658,17 +658,17 @@ test("fishc survey --rank prints and gives JSON, and refuses what it can't read"
 });
 
 test("a comparison lists the rules that moved, the furthest first, a new rule from nothing", () => {
-  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.dir(f, 1);\n"]]);
+  const dir = project([["a.ts", "var a = 1;\nvar b = 2;\nconst xs = console.profile(f, 1);\n"]]);
   try {
     const then = readReport(JSON.stringify(survey(dir)));
-    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.dir(f, 1) && console.dir(g, 2) && console.dir(h, 3);\ndelete o.k;\n");
+    writeFileSync(join(dir, "a.ts"), "const a = 1;\nconst xs = console.profile(f, 1) && console.profile(g, 2) && console.profile(h, 3);\ndelete o.k;\n");
     const c = compare(then, survey(dir));
     list(c.rules.map((m) => `${m.id} ${m.then} ${m.now} ${m.change}`), ["A1 2 0 -2", "console 1 3 2", "G7 0 1 1", "R3 0 1 1"], "the rules");
     assert(c.then.counts.reject === 0, `then rejects ${c.then.counts.reject}`);
     assert(c.now.counts.reject === 1, `now rejects ${c.now.counts.reject}`);
     const text = formatComparison(c);
     assert(text.includes("rejected  0 -> 1 (+1)"), text);
-    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace and table (1 -> 3)"), text);
+    assert(text.includes("      +2  console methods besides log, error, warn, debug, info, time, timeEnd, count, group, groupEnd, assert, trace, table and dir (1 -> 3)"), text);
     assert(text.indexOf("rewrites that changed") < text.indexOf("waiting on Fish, changed"), text);
     assert(formatComparison(compare(then, then)).includes("no rule's count changed"), formatComparison(compare(then, then)));
   } catch (e) {
@@ -1061,9 +1061,9 @@ test("each process member Fish lacks waits on the plan item that provides it, or
     ["c.ts", "export const t = process.title;\n"],
     ["plan.md", "- [x] 1. **process.exitCode**\n- [ ] 2. **process.hrtime**\n"],
   ]);
-  same(features(dir), '[[],["process.hrtime"],["process.title"]]', "the features");
+  same(features(dir), '[[],[],["process.title"]]', "the features, process.hrtime being Fish's");
   const r = ranked([dir], undefined, planOf(join(dir, "plan.md")));
-  list(sorted(r.curve.steps.map((s) => planShown(s))), ["process.hrtime: 2 false", "process.title: null"], "the steps");
+  list(sorted(r.curve.steps.map((s) => planShown(s))), ["process.title: null"], "the steps");
   const text = formatReadiness(readiness(dir));
   assert(text.includes("c.ts") && text.includes(": process.title (1)"), text);
   done(dir);
@@ -1204,9 +1204,9 @@ test("each fs, fs/promises, path, util and os member std lacks waits on its own 
   const dir = project([
     ["a.ts", 'import { watchFile, readFileSync, createReadStream } from "node:fs";\nimport { opendir } from "fs/promises";\n'],
     ["b.ts", 'import path from "node:path";\nimport * as os from "os";\nexport const p = path.posix.join("a") + path.join("b") + os.networkInterfaces();\n'],
-    ["c.ts", 'import { promisify, inspect } from "util";\n'],
+    ["c.ts", 'import { callbackify, inspect } from "util";\n'],
   ]);
-  same(features(dir), '[["fs.createReadStream","fs.watchFile","fs/promises.opendir"],["os.networkInterfaces","path.posix, sep and delimiter"],["Survey guidance for modules Fish replaces by design"]]', "the features");
+  same(features(dir), '[["fs.createReadStream","fs.watchFile","fs/promises.opendir"],["os.networkInterfaces","path.posix, sep and delimiter"],["util.callbackify"]]', "the features");
   same(featureOf("nodeBuiltins", "fs", "watchFile") ?? "undefined", "fs.watchFile", "featureOf");
   const r = readiness(dir);
   const a = r.find((x) => x.file === "a.ts")!;

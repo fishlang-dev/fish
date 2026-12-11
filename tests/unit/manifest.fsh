@@ -360,7 +360,7 @@ test("[fmt] width is a whole number of columns, at least 1", () => {
   is(refused(head + `width = "100"\n`), `fish.toml:5:9: ${form}`, "a string");
   is(refused(head + "width = 0\n"), `fish.toml:5:9: ${form}`, "zero");
   is(refused(head + "width = 80.5\n"), `fish.toml:5:9: ${form}`, "a float");
-  is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width", "a misspelled key");
+  is(refused(head + "wdth = 80\n"), "fish.toml:5:1: error[E0905]: [fmt] has no key 'wdth'; it has exclude, width, sortImports", "a misspelled key");
 });
 
 // The paths an alias gives `specifier`, space-separated, or "" when none matches.

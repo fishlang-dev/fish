@@ -670,7 +670,7 @@ function fixesAt(uri: string, line: i64): string {
 function fixed(uri: string, v: Ref<Json>): string {
   let out: string[] = [];
   for (const a of items(v)) {
-    if (shown(at(a, "kind")) !== "quickfix") continue;
+    if (shown(at(a, "kind")) !== "quickfix" || shown(at(a, "title")).startsWith("Explain ")) continue;
     const edits = at(at(at(a, "edit"), "changes"), uri);
     out.push(shown(at(a, "title")) + " " + shown(at(a, "kind")) + " " + canon(item(edits, 0)));
   }
@@ -1005,6 +1005,7 @@ facts.set("exit", code);`);
     typeHint(src, "let a", ": i64"),
     typeHint(src, "1, b", ": string"),
     typeHint(src, "const copy", ": " + object.slice(0, 27) + "...", object),
+    `{"label":"move","paddingRight":true,"position":${spot(src, "const copy = longer", 13)}}`,
   ];
   same(fact(r, "all"), `[${want.join(",")}]`, "the hints");
   exited(r, 0);
