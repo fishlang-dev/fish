@@ -5212,6 +5212,16 @@ class MoveChecker<T extends Tables, B extends Body, I extends Instance> {
           for (const q of this.pointsInto(cx, popped.args[i]!)) out.push(q);
       return out;
     }
+    // A copy of a value points where the value does: a reference's copy is the reference itself.
+    if (
+      e.kind === "call" &&
+      e.callee.kind === "member" &&
+      e.callee.name === "clone" &&
+      e.args.length === 0 &&
+      !cx.instance.calls.has(e) &&
+      cx.instance.types.get(e) === cx.instance.types.get(e.callee.object)
+    )
+      return this.pointsInto(cx, e.callee.object);
     const instance = cx.instance;
     const from = instance.borrowsFrom.get(e);
     if (from !== undefined) {
