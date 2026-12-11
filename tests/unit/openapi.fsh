@@ -106,11 +106,14 @@ function document(paths: string, schemas: string = ""): string {
 }
 
 // The responses of a handler answering with `schema`, of one that reads a body, and of one that
-// says nothing of what it answers with.
+// says nothing of what it answers with; and a request body of `schema` read from JSON or a form.
 function ok(schema: string): string {
   return `"200":{"description":"OK","content":{"application/json":{"schema":${schema}}}}`;
 }
-const REFUSED = `"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}`;
+const REFUSED = `"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}`;
+function formed(schema: string): string {
+  return `"requestBody":{"required":true,"content":{"application/json":{"schema":${schema}},"application/x-www-form-urlencoded":{"schema":${schema}},"multipart/form-data":{"schema":${schema}}}}`;
+}
 const UNTYPED = `"responses":{"default":{"description":"the handler's own response"}}`;
 
 // A program whose main adds `routes` to a router `app`, after `declarations`.
@@ -141,7 +144,7 @@ type Item = { id: u32; price: f64; note?: string; color: Color; size: "s" | "m";
     same(
       made.document,
       document(
-        `"/items":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":${taken}}}},"responses":{${ok(given)},${REFUSED}}}}`,
+        `"/items":{"post":{${formed(taken)},"responses":{${ok(given)},${REFUSED}}}}`,
       ),
       "the document",
     );
@@ -372,7 +375,7 @@ async function main(): Promise<void> {
 }
 `;
 
-const SERVICE_DOCUMENT = `{"openapi":"3.1.0","info":{"title":"main.fsh","version":"0.0.0"},"paths":{"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}}}}}}}`;
+const SERVICE_DOCUMENT = `{"openapi":"3.1.0","info":{"title":"main.fsh","version":"0.0.0"},"paths":{"/users":{"post":{"requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"application/x-www-form-urlencoded":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}},"multipart/form-data":{"schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}},"responses":{"200":{"description":"OK","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"}},"required":["id","name"]}}}},"400":{"description":"Bad Request","content":{"text/plain":{"schema":{"type":"string"}}}},"415":{"description":"Unsupported Media Type","content":{"text/plain":{"schema":{"type":"string"}}}}}}}}}`;
 
 // A directory holding `files`, each a name and its text.
 function project(files: Ref<[string, string][]>): string {
