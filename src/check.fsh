@@ -3658,6 +3658,7 @@ class Checker
             .rec(this.tables.arenas.classOf(next).type)
             .name.startsWith(OBJECT_CLASS);
           for (const f of this.registry().settle(next)) {
+            if (!defining && this.calledOnly(next, f)) continue;
             const reported = this.errors.length;
             // An object literal's class has a field type only in each instance.
             if (defining && literal) {
@@ -3707,7 +3708,15 @@ class Checker
           this.settling = undefined;
         } else {
           const pending = this.instancingState.pending.shift()!;
-          if (!this.onlyAsked(pending)) this.checkBody(pending);
+          if (!this.onlyAsked(pending)) {
+            try {
+              this.checkBody(pending);
+            } catch (e) {
+              if (!(e instanceof CompileError)) throw e;
+              const moved = this.atCall(pending, e);
+              this.recover(moved);
+            }
+          }
         }
       } catch (e) {
         if (!(e instanceof CompileError)) throw e;
@@ -3744,6 +3753,66 @@ class Checker
       return false;
     const c = this.registryState.infoOf.get(f.owner!);
     return c !== undefined && !this.declaredClasses.has(c);
+  }
+
+  // Whether a member of a concrete instance of one of std's generic classes is checked, and
+  // instanced, only where something calls it, as Map's methods are: its class's definition checks
+  // it with placeholders, and an uncalled one may need what its type arguments lack, as `get`'s
+  // `clone()` does of a value. `new` runs the constructor, a drop the disposer and printing
+  // `__inspect`, with no call written, so these are made with the class, as is a generic method,
+  // whose calls instance its checked definition.
+  /** @throws {CompileError} */
+  private calledOnly(
+    this: Mut<this>,
+    c: ClassId,
+    f: BodyId,
+  ): boolean throws CompileError {
+    if (this.instancing().generic(f)) return false;
+    const info = this.tables.arenas.classOf(c);
+    if (this.tables.typing.rec(info.type).generic === undefined) return false;
+    if (!this.inStd(info.node.start)) return false;
+    return (
+      f !== info.constructor &&
+      info.methods.get(DISPOSE) !== f &&
+      info.methods.get(ASYNC_DISPOSE) !== f &&
+      info.methods.get("__inspect") !== f
+    );
+  }
+
+  private inStd(at: usize): boolean {
+    return at >= STD_BASE || stdModuleAt(this.tables.files, at) !== undefined;
+  }
+
+  // An error inside such a member, checked because the program called it, is reported at the
+  // program's first call of it, as Map's methods report theirs: std's line means nothing to it.
+  /** @throws {CompileError} */
+  private atCall(
+    this: Mut<this>,
+    id: InstanceId,
+    e: CompileError,
+  ): CompileError throws CompileError {
+    if (!this.inStd(e.start)) return e;
+    const body = this.tables.arenas.instanceOf(id).body;
+    const owner = this.tables.arenas.bodyOf(body).owner;
+    if (owner === undefined) return e;
+    const c = this.registryState.infoOf.get(owner!);
+    if (c === undefined || !this.calledOnly(c, body)) return e;
+    let at: Span | undefined = undefined;
+    for (let i: usize = 1; i <= this.tables.arenas.instanceCount(); i++) {
+      const calls = this.tables.arenas.instanceOf(i as InstanceId).calls;
+      for (const site of calls.ids()) {
+        if (calls.getById(site) !== id) continue;
+        const span = calls.spanById(site);
+        if (span === undefined || this.inStd(span.start)) continue;
+        if (at === undefined || span.start < at.start) at = span;
+      }
+    }
+    if (at === undefined) return e;
+    let out = e.clone();
+    out.start = at.start;
+    out.end = at.end;
+    out.fixes = [];
+    return out;
   }
 
   // Records a class's own disposer, once it is an instance to compile, for the class's drop to

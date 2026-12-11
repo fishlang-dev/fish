@@ -234,3 +234,16 @@ function count(s: Ref<WeakSet<{ n: i64 }>>): i64 {
 }
 
 function main() {}
+// case: weak_map_get_not_clone
+// error: weak_map_get_not_clone.fsh:11:15: error[E0213]: can't clone a 'Note'
+class Note {
+  text: string;
+  constructor(text: string) { this.text = text; }
+  [Symbol.dispose]() { console.log("dropped", this.text); }
+}
+
+function main() {
+  let notes = new WeakMap<Rc<string>, Note>();
+  const k = new Rc("k" + "");
+  console.log(notes.get(k) !== undefined);
+}
