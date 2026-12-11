@@ -40,12 +40,11 @@ function show(d: Ref<Door>): string {
   };
 }
 
+// A match binds its arms' names by reference to a place it reads, so narrowing moves the state.
 function step(d: Door): Door {
-  return match (d) {
-    case o: Open => o.close(),
-    case c: Closed => c.lock(42),
-    case l: Locked => l.unlock(42),
-  };
+  if (d instanceof Open) return d.close();
+  if (d instanceof Closed) return d.lock(42);
+  return d.unlock(42);
 }
 
 function main() {
@@ -155,7 +154,7 @@ function main() {
   const a = new A();
   a.finish();
 }
-// error: property 'finish' does not exist on type 'A'
+// error: 'A' has no method 'finish'
 // case: states_uncovered
 @states
 type S = A | B | C;

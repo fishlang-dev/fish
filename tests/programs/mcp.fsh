@@ -85,8 +85,8 @@ async function post(url: string, body: string, origin: string, version: string):
   if (origin.length > 0) headers.set("origin", origin);
   if (version.length > 0) headers.set("mcp-protocol-version", version);
   const res = await fetch(url, { method: "POST", headers: headers, body: body });
-  const body = await res.text();
-  console.log(body.length > 0 ? String(res.status) + " " + body.trimEnd() : String(res.status));
+  const text = await res.text();
+  console.log(text.length > 0 ? String(res.status) + " " + text.trimEnd() : String(res.status));
 }
 async function main(): Promise<void> throws IoError | AbortError {
   let server = new McpServer("calc", "1.0.0");

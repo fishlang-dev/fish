@@ -74,7 +74,7 @@ function main() {
 // error: 'loud' is '@memo', so what it gives has to depend on its arguments alone, but here it does I/O; drop '@memo' or move that out of it
 // case: memo_clock
 @memo
-function stamped(n: i64): f64 {
+function stamped(n: i64): i64 {
   return Date.now() + n;
 }
 
@@ -85,7 +85,7 @@ function main() {
 // case: memo_random
 @memo
 function noisy(n: i64): f64 {
-  return Math.random() * n;
+  return Math.random() * (n as f64);
 }
 
 function main() {

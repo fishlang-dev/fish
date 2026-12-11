@@ -5955,7 +5955,10 @@ class Checker
     }
     const bindings = copyScope(this.tables.arenas.instanceOf(id).bindings);
     const declared = this.instancing().returnTypeOf(f, bindings);
-    if (declared !== undefined && !this.describes(declared)) return declared;
+    if (declared !== undefined && !this.describes(declared))
+      return f.comptime === "const" && f.async === true
+        ? (this.tables.typing.promiseElement(declared) ?? declared)
+        : declared;
     if (this.inProgress.has(id)) {
       if (f.generator === true)
         throw catalogued(
@@ -8080,7 +8083,9 @@ class BodyChecker implements BodyHost<Checker>, GuardHost {
         this.f().end,
       );
     }
-    this.instance().returns = type;
+    // A const that awaits is made at start-up, holding what its body gives once awaited.
+    this.instance().returns =
+      this.f().comptime === "const" && future !== undefined ? gives : type;
     const lowered = this.instance().id;
     if (this.instance().concrete) this.cx.lowerTables(lowered);
     const framed = this.state.generatorType;

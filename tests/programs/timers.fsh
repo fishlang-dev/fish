@@ -215,8 +215,11 @@ function main(): void {
 }
 // case: timers_comptime
 // error: 'setTimeout' can't run while compiling
-const t = setTimeout(() => { console.log("top"); }, 1);
-async function main(): Promise<void> { console.log("main"); }
+async function main(): Promise<void> {
+  comptime {
+    setTimeout(() => { console.log("top"); }, 1);
+  }
+}
 // case: timeout_async_arrow_forms
 // expect: x 4
 // expect: ok

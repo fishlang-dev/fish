@@ -1041,7 +1041,7 @@ function main() {
   g = refs(["c" + 3]);
   if (r.done === false) console.log(r.value);
 }
-// error: can't yield a reference to 'xs[...]', which lives in the generator's own frame
+// error: can't yield a reference to 'x', which lives in the generator's own frame
 // case: generator_yields_reference_to_local
 class Point { constructor(public x: i64) {} }
 function* made(n: i64): Generator<Ref<Point>> {

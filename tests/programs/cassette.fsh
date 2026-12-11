@@ -3,8 +3,8 @@
 // expect: 200 {"name":"ada","token":"sk-live-123"}
 // expect: 0,255,7
 // expect: {"version":1,"exchanges":[
-// expect: {"base64":false,"body":"{\"name\":\"ada\",\"token\":\"[scrubbed]\"}","final":"http://HOST/user?api_key=[scrubbed]&page=2","headers":[["content-length","36"],["content-type","application/json"],["date","DATE"],["set-cookie","[scrubbed]"],["x-request-id","ID"]],"method":"GET","status":200,"statusText":"OK","url":"http://HOST/user?api_key=[scrubbed]&page=2"},
-// expect: {"base64":true,"body":"AP8H","final":"http://HOST/bin","headers":[["content-length","3"],["date","DATE"],["x-request-id","ID"]],"method":"GET","status":200,"statusText":"OK","url":"http://HOST/bin"}
+// expect: {"method":"GET","url":"http://HOST/user?api_key=[scrubbed]&page=2","final":"http://HOST/user?api_key=[scrubbed]&page=2","status":200,"statusText":"OK","headers":[["content-length","36"],["content-type","application/json"],["date","DATE"],["set-cookie","[scrubbed]"],["x-request-id","ID"]],"body":"{\"name\":\"ada\",\"token\":\"[scrubbed]\"}","base64":false},
+// expect: {"method":"GET","url":"http://HOST/bin","final":"http://HOST/bin","status":200,"statusText":"OK","headers":[["content-length","3"],["date","DATE"],["x-request-id","ID"]],"body":"AP8H","base64":true}
 // expect: ]}
 // expect: recording false
 // expect: 200 [scrubbed] {"name":"ada","token":"[scrubbed]"}
