@@ -30,6 +30,10 @@ static int fsh_child_wait(pid_t pid, int in_fd, int out_fd, int err_fd, const ui
   sigaddset(&pipe_only, SIGPIPE);
   pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
   if (in[1] >= 0) fcntl(in[1], F_SETFL, fcntl(in[1], F_GETFL) | O_NONBLOCK);
+#ifdef F_SETNOSIGPIPE
+  // macOS sends a pipe's SIGPIPE to the process, where another thread may take it.
+  if (in[1] >= 0) fcntl(in[1], F_SETNOSIGPIPE, 1);
+#endif
   int64_t written = 0;
   if (in[1] >= 0 && length == 0) {
     close(in[1]);
@@ -152,6 +156,10 @@ int64_t fsh_rt_spawn_write(int64_t fd, const uint8_t *data, int64_t length) {
   sigemptyset(&pipe_only);
   sigaddset(&pipe_only, SIGPIPE);
   pthread_sigmask(SIG_BLOCK, &pipe_only, &before);
+#ifdef F_SETNOSIGPIPE
+  // macOS sends a pipe's SIGPIPE to the process, where another thread may take it.
+  fcntl((int)fd, F_SETNOSIGPIPE, 1);
+#endif
   int64_t failure = 0, written = 0;
   while (written < length) {
     ssize_t n = write((int)fd, data + written, (size_t)(length - written));
